@@ -2,6 +2,10 @@
 
 **TejonMap** es una aplicación de escritorio nativa para **Windows 10/11** (construida con **Wails v2 + Go + Vue 3 + SQLite puro en Go**) diseñada para descubrir e inventariar de forma **estrictamente de solo lectura** entornos mixtos de **SQL Server** y **PostgreSQL**, visualizar su topología, dependencias cruzadas y permisos en diagramas interactivos, y exportar contexto seguro para asistencia con IA.
 
+## ¿Por qué TejonMap?
+
+Al igual que el tejón excava y construye extensas redes de túneles subterráneos con total precisión, TejonMap se sumerge en las profundidades de tus bases de datos para descubrir, conectar y trazar un mapa visual claro de toda tu arquitectura de información.
+
 ## Características principales (v1)
 
 - **Descubrimiento estrictamente en solo lectura:** Sin superficie para ejecutar SQL arbitrario; únicamente plantillas `SELECT` fijas y auditables sobre vistas de catálogo del sistema.
