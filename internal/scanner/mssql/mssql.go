@@ -34,15 +34,29 @@ type dbOpener func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error)
 // Scanner implements scanner.EngineScanner for Microsoft SQL Server (2008 R2+).
 type Scanner struct {
 	openDB dbOpener
+	now    func() time.Time
 }
 
 // New creates a SQL Server EngineScanner backed by go-mssqldb.
 func New() *Scanner {
-	return &Scanner{openDB: defaultOpenDB}
+	return &Scanner{
+		openDB: defaultOpenDB,
+		now:    func() time.Time { return time.Now().UTC() },
+	}
 }
 
 func newWithOpener(openDB dbOpener) *Scanner {
-	return &Scanner{openDB: openDB}
+	return &Scanner{
+		openDB: openDB,
+		now:    func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *Scanner) utcNow() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // EngineType returns storage.EngineMSSQL.
@@ -793,7 +807,7 @@ func (s *Scanner) scanSessions(ctx context.Context, ro *scanner.ReadOnlyDB, serv
 	}
 	defer rows.Close()
 
-	capturedAt := time.Now().UTC().Format(time.RFC3339)
+	capturedAt := s.utcNow().Format(time.RFC3339Nano)
 	idx := 0
 	for rows.Next() {
 		var (
@@ -805,7 +819,7 @@ func (s *Scanner) scanSessions(ctx context.Context, ro *scanner.ReadOnlyDB, serv
 		}
 		idx++
 		meta.Sessions = append(meta.Sessions, storage.SessionSnapshotRecord{
-			ID:           makeStableID("sess", serverKey, dbName, loginName, clientHost, clientIP, appName, strconv.Itoa(idx)),
+			ID:           makeStableID("sess", serverKey, capturedAt, dbName, loginName, clientHost, clientIP, appName, strconv.Itoa(idx)),
 			ServerID:     serverID,
 			CapturedAt:   capturedAt,
 			DatabaseName: dbName,
@@ -1053,6 +1067,9 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 
 		if cleanDef != "" {
 			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, cleanDef)
+			for i := range refs {
+				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
+			}
 			snap.CodeReferences = append(snap.CodeReferences, refs...)
 		}
 	}

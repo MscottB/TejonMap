@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/microsoft/go-mssqldb/msdsn"
@@ -611,5 +612,174 @@ func TestAuditDatabaseAndParseProductVersion(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestScanServerMetaDistinctSessionIDsAcrossScans(t *testing.T) {
+	currentTime := time.Date(2026, 12, 1, 23, 0, 0, 100000000, time.UTC)
+
+	expectServerMeta := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+		)
+		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
+			sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}),
+		)
+		mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
+			sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+		)
+		mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(
+			sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}),
+		)
+		mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(
+			sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}),
+		)
+		mock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnRows(
+			sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}).
+				AddRow("ERP", "app_facturacion", "APP-HOST-01", "10.1.2.50", "FacturacionSvc", 3),
+		)
+		mock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(
+			sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}),
+		)
+	}
+
+	db1, mock1, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db1.Close()
+	db2, mock2, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db2.Close()
+
+	call := 0
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		call++
+		if call == 1 {
+			return db1, nil
+		}
+		return db2, nil
+	})
+	s.now = func() time.Time { return currentTime }
+
+	cfg := scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10", AuthMode: storage.AuthSQL, Username: "tejonmap_ro"}
+
+	expectServerMeta(mock1)
+	meta1, err := s.ScanServerMeta(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("first ScanServerMeta failed: %v", err)
+	}
+
+	currentTime = currentTime.Add(5 * time.Second)
+	expectServerMeta(mock2)
+	meta2, err := s.ScanServerMeta(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("second ScanServerMeta failed: %v", err)
+	}
+
+	if len(meta1.Sessions) != 1 || len(meta2.Sessions) != 1 {
+		t.Fatalf("expected 1 session in each scan, got %d and %d", len(meta1.Sessions), len(meta2.Sessions))
+	}
+	if meta1.Sessions[0].ID == meta2.Sessions[0].ID {
+		t.Fatalf("expected distinct SessionSnapshotRecord.ID across scans at different timestamps, got identical %q", meta1.Sessions[0].ID)
+	}
+	if meta1.Sessions[0].CapturedAt == meta2.Sessions[0].CapturedAt {
+		t.Fatalf("expected distinct CapturedAt values across scans, got %q", meta1.Sessions[0].CapturedAt)
+	}
+	if err := mock1.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mock1 expectations: %v", err)
+	}
+	if err := mock2.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mock2 expectations: %v", err)
+	}
+}
+
+func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+
+	expectDBScan := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.check_constraints`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "table_name", "column_name", "constraint_name", "definition"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.foreign_keys`).WillReturnRows(
+			sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}).
+				AddRow("dbo", "sp_Cierre", "P",
+					"CREATE PROCEDURE dbo.sp_Cierre AS SELECT * FROM [SRV_FIN].[Contabilidad].[dbo].[Asientos]",
+					""),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.synonyms`).WillReturnRows(
+			sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
+			sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
+			sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+		)
+		mock.ExpectQuery(prefix + `.*FROM sys\.database_permissions`).WillReturnRows(
+			sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}),
+		)
+	}
+
+	dbA, mockA, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer dbA.Close()
+	dbB, mockB, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer dbB.Close()
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		if dbName == "DB_A" {
+			return dbA, nil
+		}
+		return dbB, nil
+	})
+	cfg := scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10", AuthMode: storage.AuthSQL, Username: "tejonmap_ro"}
+
+	expectDBScan(mockA)
+	snapA, err := s.ScanDatabase(context.Background(), cfg, "DB_A")
+	if err != nil {
+		t.Fatalf("ScanDatabase(DB_A) failed: %v", err)
+	}
+
+	expectDBScan(mockB)
+	snapB, err := s.ScanDatabase(context.Background(), cfg, "DB_B")
+	if err != nil {
+		t.Fatalf("ScanDatabase(DB_B) failed: %v", err)
+	}
+
+	if len(snapA.CodeReferences) != 1 || len(snapB.CodeReferences) != 1 {
+		t.Fatalf("expected 1 code reference per DB, got %d and %d", len(snapA.CodeReferences), len(snapB.CodeReferences))
+	}
+	if snapA.CodeReferences[0].SourceDatabaseID != "" || snapB.CodeReferences[0].SourceDatabaseID != "" {
+		t.Fatalf("expected empty SourceDatabaseID for ReplaceDatabaseSnapshot assignment")
+	}
+	if snapA.CodeReferences[0].ID == snapB.CodeReferences[0].ID {
+		t.Fatalf("expected distinct CodeReferenceRecord.ID across DB_A and DB_B, got identical %q", snapA.CodeReferences[0].ID)
+	}
+	if err := mockA.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mockA expectations: %v", err)
+	}
+	if err := mockB.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mockB expectations: %v", err)
 	}
 }
