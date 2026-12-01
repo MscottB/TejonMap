@@ -55,8 +55,13 @@ El objetivo central de trabajo es:
 
 La seguridad operativa es la prioridad número uno de TejonMap:
 
-### 3.1 Superficie Cero de SQL Arbitrario
-No existe ningún punto de entrada para ejecutar SQL escrito por el usuario contra los servidores destino. Toda consulta ejecutada por TejonMap proviene de plantillas `SELECT` fijas, auditables y compiladas directamente en el backend Go sobre vistas de catálogo del sistema.
+### 3.1 Superficie Cero de SQL Arbitrario y Cortafuegos de Ejecución Solo Lectura (`ReadOnlyGuard`)
+No existe ningún punto de entrada para ejecutar SQL escrito por el usuario contra los servidores destino. Además, independientemente de los permisos de la credencial (incluso si el usuario ingresa una cuenta administrativa o `sysadmin` tras habilitar el modo catálogo), **TejonMap impone un cortafuegos en 4 capas antes y durante la ejecución de cualquier consulta**:
+
+1. **Superficie Go sin `Exec` (`ReadOnlyDB`):** el envoltorio `WrapReadOnlyDB` en `internal/scanner` expone únicamente `QueryContext`, `QueryRowContext` y `Close` — no existe método `Exec` ni `ExecContext` en los escáneres de catálogo.
+2. **Cortafuegos SQL previo a la ejecución (`ValidateReadOnlyQuery`):** toda sentencia pasa antes de tocar el driver por un analizador léxico que elimina comentarios (`--`, `/* */`) y neutraliza literales (`'...'`, `$$...$$`), rechaza múltiples sentencias apiladas (`;`, salvo los pragmas de sesión de solo lectura permitidos `SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED`, `SET LOCK_TIMEOUT 2000`, `SET TRANSACTION READ ONLY`), exige que la sentencia principal empiece por `SELECT`, `WITH` o `SHOW`, y bloquea con `ErrWriteQueryBlocked` cualquier palabra clave prohibida en toda la consulta (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `TRUNCATE`, `MERGE`, `EXEC`, `EXECUTE`, `SP_EXECUTESQL`, `GRANT`, `REVOKE`, `DENY`, `BACKUP`, `RESTORE`, `SHUTDOWN`, `KILL`, `RECONFIGURE`, `DBCC`, `BULK`, `WRITETEXT`, `UPDATETEXT`, `COPY`, `CALL`, `DO`, `VACUUM`, `ANALYZE`, `CLUSTER`, `REINDEX`, `REFRESH`, `LOCK`, `INTO` — atrapando también `SELECT ... INTO` y CTEs destructivos como `WITH d AS (DELETE ...) SELECT ...`), además de funciones destructivas de PostgreSQL (`pg_terminate_backend`, `pg_cancel_backend`, `set_config`, `lo_unlink`, `lo_import`, `lo_export`).
+3. **Bloqueo en sesión del motor:** PostgreSQL fuerza `default_transaction_read_only=on` y transacciones `READ ONLY`; SQL Server fuerza `ApplicationIntent=ReadOnly` y `READ UNCOMMITTED`.
+4. **Compuerta de pruebas + indicador visual permanente:** pruebas unitarias obligatorias verifican que el 100% de las plantillas de catálogo pasan `ValidateReadOnlyQuery` y que toda sentencia destructiva es bloqueada antes de llegar al driver; la barra lateral muestra en todo momento el escudo `"Escudo Solo Lectura: ACTIVO"`.
 
 ### 3.2 Auditoría Previa de Permisos (*Pre-Flight Audit*)
 Antes de lanzar cualquier escaneo de catálogo, TejonMap evalúa los permisos efectivos de la credencial **consultando exclusivamente vistas de privilegios del motor** (jamás intentando escribir o borrar para "probar"):
