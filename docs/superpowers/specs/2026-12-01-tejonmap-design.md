@@ -275,14 +275,15 @@ La interfaz se organiza en una barra lateral izquierda fija con la marca **Tejon
 3. **Explorador de Estructura, Accesos y Anotaciones de Negocio**
    - Buscador instantáneo offline (sobre SQLite) por tabla, columna, vista, SP, sinónimo, usuario o nota de negocio.
    - Visor de código fuente de SPs/funciones/vistas con resaltado de referencias externas detectadas.
-   - **Panel de contexto de negocio:** muestra descripciones nativas del motor (`MS_Description`/`pg_description`), valores `CHECK`/`ENUM` y notas editables por servidor/aplicación, base de datos, tabla, columna o SP, con insignia `[borrador IA]` cuando provienen de inferencia hasta que el desarrollador las valide, más importador rápido pegando JSON.
+   - **Panel de contexto de negocio:** muestra descripciones nativas del motor (`MS_Description`/`pg_description`), valores `CHECK`/`ENUM` y notas editables por servidor/aplicación, base de datos, tabla, columna o SP (incluyendo **reglas condicionales o valores derivados de otras columnas/tablas mediante SPs o triggers**), con insignia `[borrador IA]` cuando provienen de inferencia hasta que el desarrollador las valide, más importador rápido pegando JSON.
+   - **Rastreo de SPs y triggers que tocan una tabla/columna:** muestra qué procedimientos almacenados o triggers leen o escriben (`READ` / `WRITE`) esa tabla o columna, marcando aquellos con lógica condicional (`CASE WHEN`, `IF`, `UPDATE ... SET ... FROM`) para entender de dónde salen sus valores sin leer datos reales.
    - **Doble lente de permisos:**
      - *"¿A qué accede el usuario/rol X?"* (membresías heredadas + permisos efectivos).
      - *"¿Quién accede a la base/tabla Y?"* (logins, usuarios, roles y nivel de permiso).
 
 4. **Constructor de Contexto para IA & Colaboración en Equipo**
    - Canasta lateral donde se agregan elementos desde el Explorador o el Mapa (servidores, bases, tablas, SPs, enlaces externos y permisos), incluyendo automáticamente las anotaciones de negocio y restricciones `CHECK`/`ENUM` en la salida.
-   - Botón inteligente **"Agregar tablas relacionadas por FK (1 salto)"** para completar el subgrafo necesario antes de pedir una consulta a la IA.
+   - Botón inteligente **"Agregar tablas relacionadas por FK (1 salto)"** y botón **"Agregar SPs/triggers que tocan estas tablas"** para incluir automáticamente la lógica de negocio condicional (reglas entre columnas y tablas vía SPs) antes de pedir una consulta o inferir significados con la IA.
    - **Estimador de tamaño:** contador en tiempo real de caracteres y tokens estimados (heurística `~caracteres / 4`, etiquetada explícitamente como aproximación).
    - **Toggle de privacidad:** anonimizar nombres de servidores, IPs reales y nombres de logins antes de copiar o enviar.
    - **Formatos de salida:** Markdown compacto / Pseudo-DDL optimizado para LLMs (por defecto), diagrama Mermaid o JSON estructurado.
