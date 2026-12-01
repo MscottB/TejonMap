@@ -1,0 +1,165 @@
+package scanner
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"tejonmap/internal/storage"
+)
+
+// ServerConfig holds runtime connection parameters derived from a storage.ServerRecord.
+type ServerConfig struct {
+	ID                string
+	Name              string
+	Engine            storage.EngineKind
+	Host              string
+	Port              int
+	InstanceName      string
+	DefaultDB         string
+	AuthMode          storage.AuthMode
+	Username          string
+	Password          string
+	TLSMode           storage.TLSMode
+	TrustServerCert   bool
+	ROOverrideAllowed bool
+	Timeout           time.Duration
+}
+
+// ServerConfigFromRecord maps a persisted ServerRecord and runtime credentials into ServerConfig.
+func ServerConfigFromRecord(rec storage.ServerRecord, password string, timeout time.Duration) ServerConfig {
+	return ServerConfig{
+		ID:                rec.ID,
+		Name:              rec.Name,
+		Engine:            rec.Engine,
+		Host:              rec.Host,
+		Port:              rec.Port,
+		InstanceName:      rec.InstanceName,
+		DefaultDB:         rec.DefaultDB,
+		AuthMode:          rec.AuthMode,
+		Username:          rec.Username,
+		Password:          password,
+		TLSMode:           rec.TLSMode,
+		TrustServerCert:   rec.TrustServerCert,
+		ROOverrideAllowed: rec.ROOverrideAllowed,
+		Timeout:           timeout,
+	}
+}
+
+// AuditIssue describes a single permission, connectivity, or compatibility finding.
+type AuditIssue struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Detail   string `json:"detail"`
+}
+
+// AuditReport summarizes the pre-flight read-only permission and version check.
+type AuditReport struct {
+	Status              storage.AuditStatus `json:"status"`
+	EngineVersion       string              `json:"engine_version"`
+	EngineMajorVersion  int                 `json:"engine_major_version"`
+	EngineEdition       string              `json:"engine_edition"`
+	Issues              []AuditIssue        `json:"issues"`
+	Warnings            []string            `json:"warnings"`
+	RecommendedROScript string              `json:"recommended_ro_script"`
+}
+
+// DatabaseInfo describes a cataloged database discovered on a server.
+type DatabaseInfo struct {
+	Name         string  `json:"name"`
+	State        string  `json:"state"`
+	Accessible   bool    `json:"accessible"`
+	Owner        string  `json:"owner"`
+	Collation    string  `json:"collation"`
+	SizeMB       float64 `json:"size_mb"`
+	MetadataJSON string  `json:"metadata_json"`
+}
+
+// ServerMeta holds server-level catalog, security, link, and session data returned by a scan.
+type ServerMeta struct {
+	Databases     []DatabaseInfo
+	Principals    []storage.PrincipalRecord
+	Memberships   []storage.MembershipRecord
+	Permissions   []storage.PermissionRecord
+	ExternalLinks []storage.ExternalLinkRecord
+	Sessions      []storage.SessionSnapshotRecord
+	Warnings      []string
+}
+
+// DatabaseSnapshot holds database-level schema, routine, security, and reference data.
+type DatabaseSnapshot struct {
+	Objects        []storage.DBObjectRecord
+	Columns        []storage.ColumnRecord
+	ForeignKeys    []storage.ForeignKeyRecord
+	Routines       []storage.RoutineRecord
+	Principals     []storage.PrincipalRecord
+	Memberships    []storage.MembershipRecord
+	Permissions    []storage.PermissionRecord
+	ExternalLinks  []storage.ExternalLinkRecord
+	CodeReferences []storage.CodeReferenceRecord
+	Warnings       []string
+}
+
+// EngineScanner defines the database-agnostic catalog scanning contract implemented by each engine driver.
+type EngineScanner interface {
+	EngineType() storage.EngineKind
+	TestAndAudit(ctx context.Context, cfg ServerConfig) (AuditReport, error)
+	AuditDatabase(ctx context.Context, cfg ServerConfig, dbName string) (AuditReport, error)
+	GenerateReadOnlyScript(cfg ServerConfig, report AuditReport) string
+	ListDatabases(ctx context.Context, cfg ServerConfig) ([]DatabaseInfo, error)
+	ScanServerMeta(ctx context.Context, cfg ServerConfig) (ServerMeta, error)
+	ScanDatabase(ctx context.Context, cfg ServerConfig, dbName string) (DatabaseSnapshot, error)
+}
+
+// Registry stores EngineScanner implementations keyed by EngineKind.
+type Registry struct {
+	mu       sync.RWMutex
+	scanners map[storage.EngineKind]EngineScanner
+}
+
+// NewRegistry creates an empty EngineScanner registry.
+func NewRegistry() *Registry {
+	return &Registry{
+		scanners: make(map[storage.EngineKind]EngineScanner),
+	}
+}
+
+// Register adds or replaces an EngineScanner for its EngineType.
+func (r *Registry) Register(s EngineScanner) {
+	if r == nil || s == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.scanners[s.EngineType()] = s
+}
+
+// Get retrieves the EngineScanner registered for kind.
+func (r *Registry) Get(kind storage.EngineKind) (EngineScanner, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s, ok := r.scanners[kind]
+	return s, ok
+}
+
+// SupportedEngines returns the sorted list of registered EngineKind values.
+func (r *Registry) SupportedEngines() []storage.EngineKind {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]storage.EngineKind, 0, len(r.scanners))
+	for k := range r.scanners {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i] < out[j]
+	})
+	return out
+}

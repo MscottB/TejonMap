@@ -1,0 +1,775 @@
+package analyzer
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// RoutineHit describes a stored procedure, function, or trigger referencing a target table/column.
+type RoutineHit struct {
+	RoutineID           string   `json:"routine_id"`
+	SchemaName          string   `json:"schema_name"`
+	RoutineName         string   `json:"routine_name"`
+	RoutineType         string   `json:"routine_type"`
+	AccessKind          string   `json:"access_kind"` // "WRITE" | "READ"
+	HasConditionalLogic bool     `json:"has_conditional_logic"`
+	Snippets            []string `json:"snippets"`
+}
+
+const identPart = `(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_@#][A-Za-z0-9_@#$]*)`
+
+var (
+	fourPartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
+	threePartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
+	callPrefixRe = regexp.MustCompile(`(?i)\b(OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\s*\(`)
+	connKVServerRe = regexp.MustCompile(`(?i)(?:^|[;\s])(?:server|data\s+source|host|hostaddr)\s*=\s*([^;\s'"]+)`)
+	connKVDBRe     = regexp.MustCompile(`(?i)(?:^|[;\s])(?:database|initial\s+catalog|dbname)\s*=\s*([^;\s'"]+)`)
+	caseOrIfRe     = regexp.MustCompile(`(?i)\b(?:CASE\s+WHEN|IF)\b`)
+)
+
+// ParseCodeReferences strips SQL comments, ignores string literals outside external-query
+// calls, and extracts 4part, 3part, openquery, openrowset, and dblink references.
+func ParseCodeReferences(sourceDBID, sourceName, sourceType, sqlText string) []storage.CodeReferenceRecord {
+	cleaned := StripSQLComments(sqlText)
+	if strings.TrimSpace(cleaned) == "" {
+		return nil
+	}
+
+	var refs []storage.CodeReferenceRecord
+	seen := make(map[string]struct{})
+	addRef := func(ref storage.CodeReferenceRecord) {
+		ref.SourceDatabaseID = sourceDBID
+		ref.SourceRoutineOrObjectName = sourceName
+		ref.SourceType = sourceType
+		ref.TargetServerRaw = scanner.SanitizeSecrets(strings.TrimSpace(ref.TargetServerRaw))
+		ref.TargetDBRaw = scanner.SanitizeSecrets(strings.TrimSpace(ref.TargetDBRaw))
+		ref.TargetSchemaRaw = strings.TrimSpace(ref.TargetSchemaRaw)
+		ref.TargetObjectRaw = strings.TrimSpace(ref.TargetObjectRaw)
+
+		dedupKey := strings.Join([]string{
+			ref.RefKind,
+			strings.ToLower(ref.TargetServerRaw),
+			strings.ToLower(ref.TargetDBRaw),
+			strings.ToLower(ref.TargetSchemaRaw),
+			strings.ToLower(ref.TargetObjectRaw),
+		}, "|")
+		if _, exists := seen[dedupKey]; exists {
+			return
+		}
+		seen[dedupKey] = struct{}{}
+		ref.ID = deterministicRefID(sourceDBID, sourceName, sourceType, dedupKey)
+		refs = append(refs, ref)
+	}
+
+	// Build a copy where string literals and external call expressions are blanked out
+	// so 4part/3part matching only sees real SQL identifiers.
+	buf := []byte(cleaned)
+	spans := findLiteralAndCallSpans(cleaned)
+	for _, sp := range spans {
+		if sp.kind == spanCall {
+			for _, r := range parseExternalCall(sp.callName, cleaned[sp.argsStart:sp.argsEnd]) {
+				addRef(r)
+			}
+		}
+		for i := sp.start; i < sp.end && i < len(buf); i++ {
+			if buf[i] != '\n' {
+				buf[i] = ' '
+			}
+		}
+	}
+
+	neutral := string(buf)
+	fourMatches := fourPartRe.FindAllStringSubmatchIndex(neutral, -1)
+	var fourSpans [][2]int
+	for _, m := range fourMatches {
+		start, end := m[0], m[1]
+		if hasDotBoundary(neutral, start, end) {
+			continue
+		}
+		fourSpans = append(fourSpans, [2]int{start, end})
+		addRef(storage.CodeReferenceRecord{
+			RefKind:         "4part",
+			TargetServerRaw: unquoteIdent(extractGroup(neutral, m, 1)),
+			TargetDBRaw:     unquoteIdent(extractGroup(neutral, m, 2)),
+			TargetSchemaRaw: unquoteIdent(extractGroup(neutral, m, 3)),
+			TargetObjectRaw: unquoteIdent(extractGroup(neutral, m, 4)),
+		})
+	}
+
+	threeMatches := threePartRe.FindAllStringSubmatchIndex(neutral, -1)
+	for _, m := range threeMatches {
+		start, end := m[0], m[1]
+		if overlapsAny(start, end, fourSpans) || hasDotBoundary(neutral, start, end) {
+			continue
+		}
+		addRef(storage.CodeReferenceRecord{
+			RefKind:         "3part",
+			TargetDBRaw:     unquoteIdent(extractGroup(neutral, m, 1)),
+			TargetSchemaRaw: unquoteIdent(extractGroup(neutral, m, 2)),
+			TargetObjectRaw: unquoteIdent(extractGroup(neutral, m, 3)),
+		})
+	}
+
+	return refs
+}
+
+type spanKind int
+
+const (
+	spanLiteral spanKind = iota
+	spanCall
+)
+
+type sqlSpan struct {
+	kind      spanKind
+	start     int
+	end       int
+	callName  string
+	argsStart int
+	argsEnd   int
+}
+
+func findLiteralAndCallSpans(s string) []sqlSpan {
+	var spans []sqlSpan
+	n := len(s)
+	for i := 0; i < n; {
+		ch := s[i]
+
+		// String literal '...'
+		if ch == '\'' {
+			start := i
+			i = skipSingleQuoted(s, i)
+			spans = append(spans, sqlSpan{kind: spanLiteral, start: start, end: i})
+			continue
+		}
+
+		// Dollar-quoted literal $tag$...$tag$
+		if ch == '$' {
+			if tag, ok := matchDollarTag(s[i:]); ok {
+				endIdx := strings.Index(s[i+len(tag):], tag)
+				if endIdx >= 0 {
+					end := i + len(tag) + endIdx + len(tag)
+					spans = append(spans, sqlSpan{kind: spanLiteral, start: i, end: end})
+					i = end
+					continue
+				}
+			}
+		}
+
+		// Bracketed or double-quoted identifiers can contain arbitrary text (not external calls)
+		if ch == '[' {
+			i = skipBracketed(s, i)
+			continue
+		}
+		if ch == '"' {
+			i = skipDoubleQuoted(s, i)
+			continue
+		}
+
+		// Check OPENQUERY(...), OPENROWSET(...), dblink(...) on identifier start boundary
+		if isIdentStartByte(ch) && (i == 0 || !isIdentByte(s[i-1])) {
+			if loc := callPrefixRe.FindStringSubmatchIndex(s[i:]); loc != nil && loc[0] == 0 {
+				callName := strings.ToUpper(s[i+loc[2] : i+loc[3]])
+				openParen := i + loc[1] - 1
+				closeParen := findMatchingParen(s, openParen)
+				if closeParen > openParen {
+					spans = append(spans, sqlSpan{
+						kind:      spanCall,
+						start:     i,
+						end:       closeParen + 1,
+						callName:  callName,
+						argsStart: openParen + 1,
+						argsEnd:   closeParen,
+					})
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+
+		i++
+	}
+	return spans
+}
+
+func parseExternalCall(callName, rawArgs string) []storage.CodeReferenceRecord {
+	args := splitTopLevelArgs(rawArgs)
+	switch {
+	case callName == "OPENQUERY":
+		if len(args) == 0 {
+			return nil
+		}
+		srv := unquoteAny(args[0])
+		if srv == "" {
+			return nil
+		}
+		return []storage.CodeReferenceRecord{{
+			RefKind:         "openquery",
+			TargetServerRaw: srv,
+		}}
+
+	case callName == "OPENROWSET":
+		if len(args) < 2 {
+			return nil
+		}
+		// BULK 'path' has no remote server reference.
+		if strings.EqualFold(strings.TrimSpace(args[0]), "BULK") {
+			return nil
+		}
+		connArg := scanner.SanitizeSecrets(unquoteAny(args[1]))
+		srv, db := extractConnInfoTargets(connArg)
+		if srv == "" {
+			srv = connArg
+		}
+		var obj string
+		if len(args) >= 3 && !strings.HasPrefix(strings.TrimSpace(args[2]), "'") {
+			obj = strings.TrimSpace(args[2])
+		}
+		return []storage.CodeReferenceRecord{{
+			RefKind:         "openrowset",
+			TargetServerRaw: srv,
+			TargetDBRaw:     db,
+			TargetObjectRaw: obj,
+		}}
+
+	case strings.HasPrefix(callName, "DBLINK"):
+		if len(args) == 0 {
+			return nil
+		}
+		connArg := scanner.SanitizeSecrets(unquoteAny(args[0]))
+		if connArg == "" {
+			return nil
+		}
+		srv, db := extractConnInfoTargets(connArg)
+		if srv == "" {
+			// Named foreign server or dblink connection name (when not a host=... string).
+			if !strings.Contains(connArg, "=") {
+				srv = connArg
+			}
+		}
+		return []storage.CodeReferenceRecord{{
+			RefKind:         "dblink",
+			TargetServerRaw: srv,
+			TargetDBRaw:     db,
+		}}
+	}
+	return nil
+}
+
+func extractConnInfoTargets(conn string) (server string, db string) {
+	if m := connKVServerRe.FindStringSubmatch(conn); len(m) >= 2 {
+		server = strings.TrimSpace(m[1])
+	}
+	if m := connKVDBRe.FindStringSubmatch(conn); len(m) >= 2 {
+		db = strings.TrimSpace(m[1])
+	}
+	return server, db
+}
+
+func splitTopLevelArgs(s string) []string {
+	var args []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\'':
+			i = skipSingleQuoted(s, i)
+		case '"':
+			i = skipDoubleQuoted(s, i)
+		case '[':
+			i = skipBracketed(s, i)
+		case '$':
+			if tag, ok := matchDollarTag(s[i:]); ok {
+				if endIdx := strings.Index(s[i+len(tag):], tag); endIdx >= 0 {
+					i = i + len(tag) + endIdx + len(tag)
+					continue
+				}
+			}
+			i++
+		case '(':
+			depth++
+			i++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+		case ',':
+			if depth == 0 {
+				args = append(args, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	if tail := strings.TrimSpace(s[start:]); tail != "" {
+		args = append(args, tail)
+	}
+	return args
+}
+
+func findMatchingParen(s string, openIdx int) int {
+	depth := 0
+	for i := openIdx; i < len(s); {
+		switch s[i] {
+		case '\'':
+			i = skipSingleQuoted(s, i)
+		case '"':
+			i = skipDoubleQuoted(s, i)
+		case '[':
+			i = skipBracketed(s, i)
+		case '$':
+			if tag, ok := matchDollarTag(s[i:]); ok {
+				if endIdx := strings.Index(s[i+len(tag):], tag); endIdx >= 0 {
+					i = i + len(tag) + endIdx + len(tag)
+					continue
+				}
+			}
+			i++
+		case '(':
+			depth++
+			i++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return -1
+}
+
+func skipSingleQuoted(s string, i int) int {
+	escapeBackslash := i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isIdentByte(s[i-2]))
+	i++
+	for i < len(s) {
+		if escapeBackslash && s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		if s[i] == '\'' {
+			if i+1 < len(s) && s[i+1] == '\'' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipDoubleQuoted(s string, i int) int {
+	i++
+	for i < len(s) {
+		if s[i] == '"' {
+			if i+1 < len(s) && s[i+1] == '"' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipBracketed(s string, i int) int {
+	i++
+	for i < len(s) {
+		if s[i] == ']' {
+			if i+1 < len(s) && s[i+1] == ']' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func extractGroup(s string, m []int, group int) string {
+	idx := group * 2
+	if idx+1 >= len(m) || m[idx] < 0 || m[idx+1] < 0 {
+		return ""
+	}
+	return s[m[idx]:m[idx+1]]
+}
+
+func hasDotBoundary(s string, start, end int) bool {
+	if start > 0 && s[start-1] == '.' {
+		return true
+	}
+	if end < len(s) && s[end] == '.' {
+		return true
+	}
+	if start > 0 && isIdentByte(s[start-1]) {
+		return true
+	}
+	if end < len(s) && isIdentByte(s[end]) {
+		return true
+	}
+	return false
+}
+
+func overlapsAny(start, end int, spans [][2]int) bool {
+	for _, sp := range spans {
+		if start < sp[1] && end > sp[0] {
+			return true
+		}
+	}
+	return false
+}
+
+func unquoteAny(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	return unquoteIdent(s)
+}
+
+func unquoteIdent(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 {
+		if s[0] == '[' && s[len(s)-1] == ']' {
+			return strings.ReplaceAll(s[1:len(s)-1], "]]", "]")
+		}
+		if s[0] == '"' && s[len(s)-1] == '"' {
+			return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
+		}
+	}
+	return s
+}
+
+func deterministicRefID(dbID, sourceName, sourceType, dedupKey string) string {
+	sum := sha256.Sum256([]byte(dbID + "|" + sourceName + "|" + sourceType + "|" + dedupKey))
+	return "ref-" + hex.EncodeToString(sum[:8])
+}
+
+// FindRoutinesReferencing scans routine definitions (after stripping SQL comments) for
+// whole-word references to tableName and optional columnName, classifying WRITE vs READ
+// and detecting nearby CASE WHEN / IF conditional business logic.
+func FindRoutinesReferencing(tableName, columnName string, routines []storage.RoutineRecord) []RoutineHit {
+	schemaFilter, bareTable := splitSchemaTable(tableName)
+	bareCol := unquoteIdent(strings.TrimSpace(columnName))
+	if bareTable == "" {
+		return nil
+	}
+
+	tableRe := buildTableMatchRegex(schemaFilter, bareTable)
+	var colRe *regexp.Regexp
+	if bareCol != "" {
+		colRe = buildWordMatchRegex(bareCol)
+	}
+
+	var hits []RoutineHit
+	for _, rt := range routines {
+		cleaned := StripSQLComments(rt.Definition)
+		if !tableRe.MatchString(cleaned) {
+			continue
+		}
+		if colRe != nil && !colRe.MatchString(cleaned) {
+			continue
+		}
+
+		accessKind := classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol, tableRe)
+		hasConditional, snippets := extractSnippetsAndConditionals(cleaned, tableRe, colRe)
+
+		hits = append(hits, RoutineHit{
+			RoutineID:           rt.ID,
+			SchemaName:          rt.SchemaName,
+			RoutineName:         rt.Name,
+			RoutineType:         rt.RoutineType,
+			AccessKind:          accessKind,
+			HasConditionalLogic: hasConditional,
+			Snippets:            snippets,
+		})
+	}
+	return hits
+}
+
+func splitSchemaTable(raw string) (schema string, table string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) >= 2 {
+		return unquoteIdent(parts[len(parts)-2]), unquoteIdent(parts[len(parts)-1])
+	}
+	return "", unquoteIdent(parts[0])
+}
+
+func buildWordMatchRegex(ident string) *regexp.Regexp {
+	q := regexp.QuoteMeta(ident)
+	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(?:\[` + q + `\]|"` + q + `"|` + q + `)(?:[^A-Za-z0-9_]|$)`)
+}
+
+func buildTableMatchRegex(schema, table string) *regexp.Regexp {
+	qt := regexp.QuoteMeta(table)
+	tablePart := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	if schema != "" {
+		qs := regexp.QuoteMeta(schema)
+		schemaPart := `(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)`
+		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+	}
+	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+}
+
+var (
+	dmlStartRe = regexp.MustCompile(`(?im)\b(UPDATE|INSERT|MERGE|DELETE)\b`)
+	stmtEndRe  = regexp.MustCompile(`(?im)(?:;|\n\s*(?:UPDATE|INSERT|MERGE|DELETE|CREATE|ALTER|DROP|RETURN)\b)`)
+)
+
+func classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol string, tableRe *regexp.Regexp) string {
+	// Check INSERT INTO [schema.]table
+	insertPattern := buildTableTargetRegex(`INSERT\s+(?:INTO\s+)?`, schemaFilter, bareTable)
+	if insertPattern.MatchString(cleaned) {
+		if bareCol == "" {
+			return "WRITE"
+		}
+		if insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol) {
+			return "WRITE"
+		}
+	}
+
+	// Check MERGE INTO [schema.]table
+	mergePattern := buildTableTargetRegex(`MERGE\s+(?:INTO\s+)?`, schemaFilter, bareTable)
+	if mergePattern.MatchString(cleaned) {
+		if bareCol == "" || isColumnAssignedInSet(cleaned, "", bareCol) {
+			return "WRITE"
+		}
+	}
+
+	// Check DELETE targeting table (only a WRITE when searching at table level)
+	if bareCol == "" {
+		deletePattern := buildTableTargetRegex(`DELETE\s+(?:FROM\s+)?`, schemaFilter, bareTable)
+		if deletePattern.MatchString(cleaned) {
+			return "WRITE"
+		}
+	}
+
+	// Check UPDATE statements (both ANSI `UPDATE tbl SET ...` and T-SQL `UPDATE alias SET ... FROM tbl alias`)
+	matches := dmlStartRe.FindAllStringSubmatchIndex(cleaned, -1)
+	for _, m := range matches {
+		kw := strings.ToUpper(cleaned[m[2]:m[3]])
+		if kw != "UPDATE" {
+			continue
+		}
+		stmtStart := m[0]
+		stmtEnd := len(cleaned)
+		if endLoc := stmtEndRe.FindStringIndex(cleaned[m[1]:]); endLoc != nil {
+			stmtEnd = m[1] + endLoc[0]
+		}
+		stmt := cleaned[stmtStart:stmtEnd]
+		targetAlias, targetsTable := updateTargetsTable(stmt, schemaFilter, bareTable, tableRe)
+		if !targetsTable {
+			continue
+		}
+		if bareCol == "" {
+			return "WRITE"
+		}
+		if isColumnAssignedInSet(stmt, targetAlias, bareCol) {
+			return "WRITE"
+		}
+	}
+
+	return "READ"
+}
+
+func buildTableTargetRegex(verbPrefix, schemaFilter, bareTable string) *regexp.Regexp {
+	qt := regexp.QuoteMeta(bareTable)
+	tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	if schemaFilter != "" {
+		qs := regexp.QuoteMeta(schemaFilter)
+		return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `(?:[^A-Za-z0-9_]|$)`)
+	}
+	return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:` + identPart + `\s*\.\s*)?` + tableExpr + `(?:[^A-Za-z0-9_]|$)`)
+}
+
+func insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol string) bool {
+	qt := regexp.QuoteMeta(bareTable)
+	tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	prefix := `(?i)\bINSERT\s+(?:INTO\s+)?(?:` + identPart + `\s*\.\s*)?` + tableExpr
+	if schemaFilter != "" {
+		qs := regexp.QuoteMeta(schemaFilter)
+		prefix = `(?i)\bINSERT\s+(?:INTO\s+)?(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr
+	}
+	re := regexp.MustCompile(prefix + `\s*\(([^)]+)\)`)
+	colRe := buildWordMatchRegex(bareCol)
+	for _, m := range re.FindAllStringSubmatch(cleaned, -1) {
+		if len(m) >= 2 && colRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+var updateTargetRe = regexp.MustCompile(`(?i)^UPDATE\s+(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `(?:\s*\.\s*` + identPart + `)?)`)
+
+func updateTargetsTable(stmt, schemaFilter, bareTable string, tableRe *regexp.Regexp) (alias string, targets bool) {
+	m := updateTargetRe.FindStringSubmatch(strings.TrimSpace(stmt))
+	if len(m) < 2 {
+		return "", false
+	}
+	target := strings.TrimSpace(m[1])
+	_, targetBare := splitSchemaTable(target)
+	if strings.EqualFold(targetBare, bareTable) {
+		if schemaFilter != "" && !tableRe.MatchString(target) {
+			return "", false
+		}
+		// Check optional alias right before SET (e.g., UPDATE dbo.Documentos d SET ...)
+		afterTarget := strings.TrimSpace(stmt[len(m[0]):])
+		aliasRe := regexp.MustCompile(`(?i)^(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+SET\b`)
+		if am := aliasRe.FindStringSubmatch(afterTarget); len(am) >= 2 {
+			return am[1], true
+		}
+		return "", true
+	}
+
+	// T-SQL style: UPDATE d SET ... FROM dbo.Documentos d
+	if !strings.Contains(target, ".") {
+		alias = unquoteIdent(target)
+		qa := regexp.QuoteMeta(alias)
+		var fromRe *regexp.Regexp
+		qt := regexp.QuoteMeta(bareTable)
+		tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+		if schemaFilter != "" {
+			qs := regexp.QuoteMeta(schemaFilter)
+			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+		} else {
+			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+		}
+		if fromRe.MatchString(stmt) {
+			return alias, true
+		}
+	}
+
+	return "", false
+}
+
+func isColumnAssignedInSet(stmt, alias, col string) bool {
+	qc := regexp.QuoteMeta(col)
+	colExpr := `(?:\[` + qc + `\]|"` + qc + `"|` + qc + `)`
+	var prefixExpr string
+	if alias != "" {
+		qa := regexp.QuoteMeta(alias)
+		prefixExpr = `(?:(?:\[` + qa + `\]|"` + qa + `"|` + qa + `)\s*\.\s*)?`
+	} else {
+		prefixExpr = `(?:` + identPart + `\s*\.\s*)?`
+	}
+	re := regexp.MustCompile(`(?i)(?:\bSET\b|,)\s*` + prefixExpr + colExpr + `\s*(?:\+|-|\*|\/|%)?=`)
+	return re.MatchString(stmt)
+}
+
+func extractSnippetsAndConditionals(cleaned string, tableRe, colRe *regexp.Regexp) (bool, []string) {
+	lines := strings.Split(cleaned, "\n")
+	var matchLineIdxs []int
+	for i, line := range lines {
+		matched := tableRe.MatchString(line) || (colRe != nil && colRe.MatchString(line))
+		if matched {
+			matchLineIdxs = append(matchLineIdxs, i)
+		}
+	}
+
+	hasConditional := false
+	condLineIdx := -1
+	for _, idx := range matchLineIdxs {
+		start := idx - 5
+		if start < 0 {
+			start = 0
+		}
+		end := idx + 5
+		if end >= len(lines) {
+			end = len(lines) - 1
+		}
+		for j := start; j <= end; j++ {
+			if caseOrIfRe.MatchString(lines[j]) {
+				hasConditional = true
+				if condLineIdx == -1 {
+					condLineIdx = j
+				}
+				break
+			}
+		}
+		if hasConditional {
+			break
+		}
+	}
+
+	var snippets []string
+	seen := make(map[string]struct{})
+	addSnippet := func(line string) {
+		compact := compactSnippet(line)
+		if compact == "" {
+			return
+		}
+		if _, ok := seen[compact]; ok {
+			return
+		}
+		seen[compact] = struct{}{}
+		snippets = append(snippets, compact)
+	}
+
+	// Prefer lines matching column first (if specified), then table lines.
+	if colRe != nil {
+		for _, idx := range matchLineIdxs {
+			if len(snippets) >= 3 {
+				break
+			}
+			if colRe.MatchString(lines[idx]) {
+				addSnippet(lines[idx])
+			}
+		}
+	}
+	for _, idx := range matchLineIdxs {
+		if len(snippets) >= 3 {
+			break
+		}
+		addSnippet(lines[idx])
+	}
+
+	if hasConditional && condLineIdx >= 0 {
+		alreadyHasCond := false
+		for _, s := range snippets {
+			if caseOrIfRe.MatchString(s) {
+				alreadyHasCond = true
+				break
+			}
+		}
+		if !alreadyHasCond {
+			condCompact := compactSnippet(lines[condLineIdx])
+			if condCompact != "" {
+				if len(snippets) < 3 {
+					snippets = append(snippets, condCompact)
+				} else {
+					snippets[len(snippets)-1] = condCompact
+				}
+			}
+		}
+	}
+
+	return hasConditional, snippets
+}
+
+func compactSnippet(line string) string {
+	trimmed := strings.TrimSpace(strings.Join(strings.Fields(line), " "))
+	const maxLen = 200
+	if len(trimmed) > maxLen {
+		return fmt.Sprintf("%s...", trimmed[:maxLen-3])
+	}
+	return trimmed
+}

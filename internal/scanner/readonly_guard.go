@@ -1,0 +1,380 @@
+package scanner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+// ErrWriteQueryBlocked is returned whenever a query fails the read-only SQL firewall.
+var ErrWriteQueryBlocked = errors.New("read-only firewall blocked non-read query")
+
+var allowlistedPragmas = map[string]struct{}{
+	"SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED": {},
+	"SET LOCK_TIMEOUT 2000":                            {},
+	"SET TRANSACTION READ ONLY":                        {},
+}
+
+var allowedStartTokens = map[string]struct{}{
+	"SELECT": {},
+	"WITH":   {},
+	"SHOW":   {},
+}
+
+var forbiddenKeywords = map[string]struct{}{
+	"INSERT":               {},
+	"UPDATE":               {},
+	"DELETE":               {},
+	"DROP":                 {},
+	"ALTER":                {},
+	"CREATE":               {},
+	"TRUNCATE":             {},
+	"MERGE":                {},
+	"EXEC":                 {},
+	"EXECUTE":              {},
+	"SP_EXECUTESQL":        {},
+	"GRANT":                {},
+	"REVOKE":               {},
+	"DENY":                 {},
+	"BACKUP":               {},
+	"RESTORE":              {},
+	"SHUTDOWN":             {},
+	"KILL":                 {},
+	"RECONFIGURE":          {},
+	"DBCC":                 {},
+	"BULK":                 {},
+	"WRITETEXT":            {},
+	"UPDATETEXT":           {},
+	"COPY":                 {},
+	"CALL":                 {},
+	"DO":                   {},
+	"VACUUM":               {},
+	"ANALYZE":              {},
+	"CLUSTER":              {},
+	"REINDEX":              {},
+	"REFRESH":              {},
+	"LOCK":                 {},
+	"INTO":                 {},
+	"PG_TERMINATE_BACKEND": {},
+	"PG_CANCEL_BACKEND":    {},
+	"SET_CONFIG":           {},
+	"LO_UNLINK":            {},
+	"LO_IMPORT":            {},
+	"LO_EXPORT":            {},
+}
+
+// ReadOnlyRow wraps *sql.Row or a pre-execution firewall error so QueryRowContext
+// never touches *sql.DB when a query is blocked.
+type ReadOnlyRow struct {
+	row *sql.Row
+	err error
+}
+
+// Scan copies the columns from the matched row or returns the firewall error.
+func (r *ReadOnlyRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.row.Scan(dest...)
+}
+
+// Err returns the firewall or query error without consuming a row.
+func (r *ReadOnlyRow) Err() error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.row.Err()
+}
+
+// ReadOnlyDB wraps *sql.DB and enforces ValidateReadOnlyQuery before every query.
+// It deliberately exposes no Exec, ExecContext, Begin, or Prepare methods.
+type ReadOnlyDB struct {
+	db *sql.DB
+}
+
+// WrapReadOnlyDB constructs a ReadOnlyDB firewall around db.
+func WrapReadOnlyDB(db *sql.DB) *ReadOnlyDB {
+	return &ReadOnlyDB{db: db}
+}
+
+// QueryContext validates query as read-only before forwarding to *sql.DB.QueryContext.
+func (r *ReadOnlyDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := ValidateReadOnlyQuery(query); err != nil {
+		return nil, err
+	}
+	if r == nil || r.db == nil {
+		return nil, errors.New("read-only db is nil")
+	}
+	return r.db.QueryContext(ctx, query, args...)
+}
+
+// QueryRowContext validates query as read-only before forwarding to *sql.DB.QueryRowContext.
+func (r *ReadOnlyDB) QueryRowContext(ctx context.Context, query string, args ...any) *ReadOnlyRow {
+	if err := ValidateReadOnlyQuery(query); err != nil {
+		return &ReadOnlyRow{err: err}
+	}
+	if r == nil || r.db == nil {
+		return &ReadOnlyRow{err: errors.New("read-only db is nil")}
+	}
+	return &ReadOnlyRow{row: r.db.QueryRowContext(ctx, query, args...)}
+}
+
+// Close closes the underlying *sql.DB.
+func (r *ReadOnlyDB) Close() error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	return r.db.Close()
+}
+
+// ValidateReadOnlyQuery verifies that sqlText contains only an optional sequence of
+// allowlisted read-only session pragmas followed by a single SELECT/WITH/SHOW query
+// free of bare mutating or administrative keywords.
+func ValidateReadOnlyQuery(sqlText string) error {
+	neutralized, err := stripCommentsAndNeutralizeLiterals(sqlText)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrWriteQueryBlocked, err)
+	}
+
+	rawStmts := strings.Split(neutralized, ";")
+	if len(rawStmts) > 0 && strings.TrimSpace(rawStmts[len(rawStmts)-1]) == "" {
+		rawStmts = rawStmts[:len(rawStmts)-1]
+	}
+	if len(rawStmts) == 0 {
+		return fmt.Errorf("%w: empty query", ErrWriteQueryBlocked)
+	}
+
+	for i, raw := range rawStmts {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return fmt.Errorf("%w: empty statement at position %d", ErrWriteQueryBlocked, i)
+		}
+		if i < len(rawStmts)-1 {
+			norm := normalizeSQLWhitespace(trimmed)
+			if _, ok := allowlistedPragmas[norm]; !ok {
+				return fmt.Errorf("%w: disallowed multi-statement or pragma", ErrWriteQueryBlocked)
+			}
+		}
+	}
+
+	mainStmt := strings.TrimSpace(rawStmts[len(rawStmts)-1])
+	tokens := tokenizeSQLWords(mainStmt)
+	if len(tokens) == 0 {
+		return fmt.Errorf("%w: empty main statement", ErrWriteQueryBlocked)
+	}
+	if _, ok := allowedStartTokens[tokens[0]]; !ok {
+		return fmt.Errorf("%w: statement must start with SELECT, WITH, or SHOW (got %s)", ErrWriteQueryBlocked, tokens[0])
+	}
+	// Ensure no leading punctuation (e.g., '(') wraps a non-standard expression before the start keyword.
+	if !startsWithWord(mainStmt) {
+		return fmt.Errorf("%w: statement must start directly with SELECT, WITH, or SHOW", ErrWriteQueryBlocked)
+	}
+
+	for _, tok := range tokens {
+		if _, bad := forbiddenKeywords[tok]; bad {
+			return fmt.Errorf("%w: forbidden keyword %s", ErrWriteQueryBlocked, tok)
+		}
+	}
+	return nil
+}
+
+func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+
+	n := len(s)
+	for i := 0; i < n; {
+		ch := s[i]
+
+		// Line comment -- ...
+		if ch == '-' && i+1 < n && s[i+1] == '-' {
+			i += 2
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
+		// Block comment /* ... */ (supports nesting as in T-SQL and PostgreSQL)
+		if ch == '/' && i+1 < n && s[i+1] == '*' {
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if s[i] == '/' && i+1 < n && s[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if s[i] == '*' && i+1 < n && s[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			if depth > 0 {
+				return "", errors.New("unterminated block comment")
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
+		// Single-quoted literal '...'
+		if ch == '\'' {
+			escapeBackslash := i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isIdentChar(s[i-2]))
+			i++
+			closed := false
+			for i < n {
+				if escapeBackslash && s[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if s[i] == '\'' {
+					if i+1 < n && s[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", errors.New("unterminated string literal")
+			}
+			b.WriteString(" ' ' ")
+			continue
+		}
+
+		// PostgreSQL dollar-quoted literal $tag$...$tag$
+		if ch == '$' {
+			if tag, ok := parseDollarTag(s[i:]); ok {
+				endIdx := strings.Index(s[i+len(tag):], tag)
+				if endIdx < 0 {
+					return "", errors.New("unterminated dollar-quoted literal")
+				}
+				i += len(tag) + endIdx + len(tag)
+				b.WriteString(" ' ' ")
+				continue
+			}
+		}
+
+		// Bracketed identifier [...]
+		if ch == '[' {
+			i++
+			closed := false
+			for i < n {
+				if s[i] == ']' {
+					if i+1 < n && s[i+1] == ']' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", errors.New("unterminated bracketed identifier")
+			}
+			b.WriteString(" _ident_ ")
+			continue
+		}
+
+		// Double-quoted identifier "..."
+		if ch == '"' {
+			i++
+			closed := false
+			for i < n {
+				if s[i] == '"' {
+					if i+1 < n && s[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", errors.New("unterminated quoted identifier")
+			}
+			b.WriteString(" _ident_ ")
+			continue
+		}
+
+		b.WriteByte(ch)
+		i++
+	}
+
+	return b.String(), nil
+}
+
+func parseDollarTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	if s[1] == '$' {
+		return "$$", true
+	}
+	if !isTagStart(s[1]) {
+		return "", false
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[:i+1], true
+		}
+		if !isIdentChar(s[i]) {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func isTagStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentChar(c byte) bool {
+	return isTagStart(c) || (c >= '0' && c <= '9')
+}
+
+func normalizeSQLWhitespace(s string) string {
+	fields := strings.Fields(s)
+	return strings.ToUpper(strings.Join(fields, " "))
+}
+
+func startsWithWord(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+	}
+	return false
+}
+
+func tokenizeSQLWords(s string) []string {
+	var tokens []string
+	n := len(s)
+	for i := 0; i < n; {
+		if isTagStart(s[i]) {
+			start := i
+			i++
+			for i < n && (isIdentChar(s[i]) || s[i] == '$') {
+				i++
+			}
+			tokens = append(tokens, strings.ToUpper(s[start:i]))
+			continue
+		}
+		i++
+	}
+	return tokens
+}
