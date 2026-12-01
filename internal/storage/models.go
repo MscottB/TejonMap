@@ -1,0 +1,301 @@
+package storage
+
+// EngineKind identifies a supported or planned database engine.
+type EngineKind string
+
+const (
+	EngineMSSQL    EngineKind = "mssql"
+	EnginePostgres EngineKind = "postgres"
+	EngineMySQL    EngineKind = "mysql"
+	EngineMariaDB  EngineKind = "mariadb"
+	EngineOracle   EngineKind = "oracle"
+)
+
+// AuthMode identifies how TejonMap authenticates to a database server.
+type AuthMode string
+
+const (
+	AuthSQL         AuthMode = "sql"
+	AuthWindowsSSPI AuthMode = "windows_sspi"
+	AuthWindowsNTLM AuthMode = "windows_ntlm"
+	AuthPGPassword  AuthMode = "pg_password"
+)
+
+// TLSMode configures transport encryption when connecting to a database server.
+type TLSMode string
+
+const (
+	TLSDisable     TLSMode = "disable"
+	TLSTrue        TLSMode = "true"
+	TLSStrict      TLSMode = "strict"
+	TLSLegacyTLS10 TLSMode = "legacy_tls10"
+)
+
+// AuditStatus represents the pre-flight read-only permission audit state.
+type AuditStatus string
+
+const (
+	AuditNone  AuditStatus = ""
+	AuditGreen AuditStatus = "green"
+	AuditAmber AuditStatus = "amber"
+	AuditRed   AuditStatus = "red"
+)
+
+// ServerRecord stores connection metadata and last audit state for a server.
+// Host, Username, and LastAuditJSON are encrypted at rest in SQLite.
+type ServerRecord struct {
+	ID                 string      `json:"id"`
+	Name               string      `json:"name"`
+	Engine             EngineKind  `json:"engine"`
+	EngineVersion      string      `json:"engine_version"`
+	EngineMajorVersion int         `json:"engine_major_version"`
+	EngineEdition      string      `json:"engine_edition"`
+	Host               string      `json:"host"`
+	Port               int         `json:"port"`
+	InstanceName       string      `json:"instance_name"`
+	DefaultDB          string      `json:"default_db"`
+	AuthMode           AuthMode    `json:"auth_mode"`
+	Username           string      `json:"username"`
+	TLSMode            TLSMode     `json:"tls_mode"`
+	TrustServerCert    bool        `json:"trust_server_cert"`
+	SavePassword       bool        `json:"save_password"`
+	ROOverrideAllowed  bool        `json:"ro_override_allowed"`
+	LastAuditStatus    AuditStatus `json:"last_audit_status"`
+	LastAuditJSON      string      `json:"last_audit_json"`
+	LastScannedAt      string      `json:"last_scanned_at"`
+}
+
+// ScanRun tracks the lifecycle, stats, and warnings of a server scan.
+type ScanRun struct {
+	ID           string `json:"id"`
+	ServerID     string `json:"server_id"`
+	StartedAt    string `json:"started_at"`
+	FinishedAt   string `json:"finished_at"`
+	Status       string `json:"status"`
+	StatsJSON    string `json:"stats_json"`
+	WarningsJSON string `json:"warnings_json"`
+	ErrorMessage string `json:"error_message"`
+}
+
+// DatabaseRecord represents a cataloged database inside a server.
+type DatabaseRecord struct {
+	ID           string  `json:"id"`
+	ServerID     string  `json:"server_id"`
+	Name         string  `json:"name"`
+	State        string  `json:"state"`
+	Accessible   bool    `json:"accessible"`
+	Owner        string  `json:"owner"`
+	Collation    string  `json:"collation"`
+	SizeMB       float64 `json:"size_mb"`
+	MetadataJSON string  `json:"metadata_json"`
+	LastSeenAt   string  `json:"last_seen_at"`
+}
+
+// DBObjectRecord represents a table, view, materialized view, foreign table, partitioned table, or synonym.
+type DBObjectRecord struct {
+	ID             string `json:"id"`
+	DatabaseID     string `json:"database_id"`
+	SchemaName     string `json:"schema_name"`
+	Name           string `json:"name"`
+	ObjectType     string `json:"object_type"`
+	ParentObjectID string `json:"parent_object_id"`
+	RowEstimate    int64  `json:"row_estimate"`
+	Description    string `json:"description"`
+	IsEncrypted    bool   `json:"is_encrypted"`
+	MetadataJSON   string `json:"metadata_json"`
+	ContentHash    string `json:"content_hash"`
+	LastSeenAt     string `json:"last_seen_at"`
+}
+
+// ColumnRecord represents a column belonging to a DBObjectRecord.
+type ColumnRecord struct {
+	ID                string `json:"id"`
+	ObjectID          string `json:"object_id"`
+	OrdinalPos        int    `json:"ordinal_pos"`
+	Name              string `json:"name"`
+	DataType          string `json:"data_type"`
+	IsNullable        bool   `json:"is_nullable"`
+	IsPK              bool   `json:"is_pk"`
+	DefaultExpr       string `json:"default_expr"`
+	Description       string `json:"description"`
+	CheckOrEnumValues string `json:"check_or_enum_values"`
+}
+
+// ForeignKeyRecord represents a foreign-key relationship inside a database.
+type ForeignKeyRecord struct {
+	ID             string `json:"id"`
+	DatabaseID     string `json:"database_id"`
+	ConstraintName string `json:"constraint_name"`
+	SrcObjectID    string `json:"src_object_id"`
+	SrcColumn      string `json:"src_column"`
+	DstObjectID    string `json:"dst_object_id"`
+	DstColumn      string `json:"dst_column"`
+}
+
+// RoutineRecord represents a stored procedure, function, or trigger.
+// Definition is encrypted at rest in SQLite.
+type RoutineRecord struct {
+	ID          string `json:"id"`
+	DatabaseID  string `json:"database_id"`
+	SchemaName  string `json:"schema_name"`
+	Name        string `json:"name"`
+	RoutineType string `json:"routine_type"`
+	Signature   string `json:"signature"`
+	Description string `json:"description"`
+	Definition  string `json:"definition"`
+	IsEncrypted bool   `json:"is_encrypted"`
+	ContentHash string `json:"content_hash"`
+	LastSeenAt  string `json:"last_seen_at"`
+}
+
+// PrincipalRecord represents a server login, database user, or role.
+type PrincipalRecord struct {
+	ID                    string `json:"id"`
+	ServerID              string `json:"server_id"`
+	DatabaseID            string `json:"database_id"`
+	Name                  string `json:"name"`
+	PrincipalType         string `json:"principal_type"`
+	IsSuperuserOrSysadmin bool   `json:"is_superuser_or_sysadmin"`
+	IsDisabled            bool   `json:"is_disabled"`
+	MetadataJSON          string `json:"metadata_json"`
+}
+
+// MembershipRecord links a member principal to a role principal.
+type MembershipRecord struct {
+	ID                string `json:"id"`
+	ServerID          string `json:"server_id"`
+	DatabaseID        string `json:"database_id"`
+	MemberPrincipalID string `json:"member_principal_id"`
+	RolePrincipalID   string `json:"role_principal_id"`
+}
+
+// PermissionRecord captures an effective or explicit permission grant/deny.
+type PermissionRecord struct {
+	ID             string `json:"id"`
+	ServerID       string `json:"server_id"`
+	DatabaseID     string `json:"database_id"`
+	PrincipalID    string `json:"principal_id"`
+	ScopeType      string `json:"scope_type"`
+	ObjectName     string `json:"object_name"`
+	PermissionName string `json:"permission_name"`
+	State          string `json:"state"`
+}
+
+// ExternalLinkRecord represents a linked server, FDW, dblink, synonym, or job step reference.
+// TargetRaw, TargetHost, and MetadataJSON are encrypted at rest in SQLite.
+type ExternalLinkRecord struct {
+	ID                 string `json:"id"`
+	SourceServerID     string `json:"source_server_id"`
+	SourceDatabaseID   string `json:"source_database_id"`
+	LinkType           string `json:"link_type"`
+	Name               string `json:"name"`
+	Provider           string `json:"provider"`
+	TargetRaw          string `json:"target_raw"`
+	TargetHost         string `json:"target_host"`
+	TargetDB           string `json:"target_db"`
+	ResolvedServerID   string `json:"resolved_server_id"`
+	ResolvedDatabaseID string `json:"resolved_database_id"`
+	MetadataJSON       string `json:"metadata_json"`
+}
+
+// CodeReferenceRecord represents an external reference parsed from SQL code.
+// TargetServerRaw, TargetDBRaw, TargetSchemaRaw, and TargetObjectRaw are encrypted at rest in SQLite.
+type CodeReferenceRecord struct {
+	ID                        string `json:"id"`
+	SourceDatabaseID          string `json:"source_database_id"`
+	SourceRoutineOrObjectName string `json:"source_routine_or_object_name"`
+	SourceType                string `json:"source_type"`
+	TargetServerRaw           string `json:"target_server_raw"`
+	TargetDBRaw               string `json:"target_db_raw"`
+	TargetSchemaRaw           string `json:"target_schema_raw"`
+	TargetObjectRaw           string `json:"target_object_raw"`
+	RefKind                   string `json:"ref_kind"`
+	ResolvedServerID          string `json:"resolved_server_id"`
+	ResolvedDatabaseID        string `json:"resolved_database_id"`
+}
+
+// SessionSnapshotRecord stores a point-in-time client session snapshot.
+// LoginName, ClientHost, and ClientIP are encrypted at rest in SQLite.
+type SessionSnapshotRecord struct {
+	ID           string `json:"id"`
+	ScanRunID    string `json:"scan_run_id"`
+	ServerID     string `json:"server_id"`
+	CapturedAt   string `json:"captured_at"`
+	DatabaseName string `json:"database_name"`
+	LoginName    string `json:"login_name"`
+	ClientHost   string `json:"client_host"`
+	ClientIP     string `json:"client_ip"`
+	AppName      string `json:"app_name"`
+	SessionCount int    `json:"session_count"`
+}
+
+// ManualLinkRecord binds an unmapped external link or server edge manually.
+type ManualLinkRecord struct {
+	ID               string `json:"id"`
+	ExternalLinkID   string `json:"external_link_id"`
+	SourceServerID   string `json:"source_server_id"`
+	TargetServerID   string `json:"target_server_id"`
+	TargetDatabaseID string `json:"target_database_id"`
+	Label            string `json:"label"`
+	Notes            string `json:"notes"`
+}
+
+// ContextPresetRecord saves a reusable AI context selection and export configuration.
+type ContextPresetRecord struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	SelectionJSON string `json:"selection_json"`
+	Format        string `json:"format"`
+	RedactHosts   bool   `json:"redact_hosts"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// AnnotationRecord stores persistent business context notes for a catalog entity.
+// Notes is encrypted at rest in SQLite.
+type AnnotationRecord struct {
+	ID         string `json:"id"`
+	TargetKind string `json:"target_kind"`
+	TargetKey  string `json:"target_key"`
+	Notes      string `json:"notes"`
+	Source     string `json:"source"`
+	Revision   int    `json:"revision"`
+	UpdatedAt  string `json:"updated_at"`
+}
+
+// BundleImportRecord records a previously imported team knowledge bundle hash.
+type BundleImportRecord struct {
+	ID            string `json:"id"`
+	BundleID      string `json:"bundle_id"`
+	ContentSHA256 string `json:"content_sha256"`
+	ExportedAt    string `json:"exported_at"`
+	ExportedBy    string `json:"exported_by"`
+	ImportedAt    string `json:"imported_at"`
+	SummaryJSON   string `json:"summary_json"`
+}
+
+// ServerMetaSnapshot holds server-level metadata replaced atomically after a scan.
+type ServerMetaSnapshot struct {
+	Databases     []DatabaseRecord
+	Principals    []PrincipalRecord
+	Memberships   []MembershipRecord
+	Permissions   []PermissionRecord
+	ExternalLinks []ExternalLinkRecord
+	Sessions      []SessionSnapshotRecord
+	ScannedAt     string
+}
+
+// DatabaseSnapshot holds database-level metadata replaced atomically after a scan.
+type DatabaseSnapshot struct {
+	ServerID       string
+	Objects        []DBObjectRecord
+	Columns        []ColumnRecord
+	ForeignKeys    []ForeignKeyRecord
+	Routines       []RoutineRecord
+	Principals     []PrincipalRecord
+	Memberships    []MembershipRecord
+	Permissions    []PermissionRecord
+	ExternalLinks  []ExternalLinkRecord
+	CodeReferences []CodeReferenceRecord
+}

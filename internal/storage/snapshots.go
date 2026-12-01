@@ -1,0 +1,364 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"tejonmap/internal/secrets"
+)
+
+// ReplaceServerMeta atomically upserts databases, replaces server-level principals,
+// memberships, permissions, and external links, inserts session snapshots, and
+// updates servers.last_scanned_at.
+func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta ServerMetaSnapshot) error {
+	if serverID == "" {
+		return errors.New("serverID must not be empty")
+	}
+	scannedAt := meta.ScannedAt
+	if scannedAt == "" {
+		scannedAt = nowUTC()
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin ReplaceServerMeta: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, dbRec := range meta.Databases {
+		if dbRec.ServerID == "" {
+			dbRec.ServerID = serverID
+		}
+		if dbRec.LastSeenAt == "" {
+			dbRec.LastSeenAt = scannedAt
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO databases (id, server_id, name, state, accessible, owner, collation, size_mb, metadata_json, last_seen_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				state = excluded.state,
+				accessible = excluded.accessible,
+				owner = excluded.owner,
+				collation = excluded.collation,
+				size_mb = excluded.size_mb,
+				metadata_json = excluded.metadata_json,
+				last_seen_at = excluded.last_seen_at`,
+			dbRec.ID, dbRec.ServerID, dbRec.Name, dbRec.State, boolToInt(dbRec.Accessible),
+			dbRec.Owner, dbRec.Collation, dbRec.SizeMB, dbRec.MetadataJSON, dbRec.LastSeenAt); err != nil {
+			return fmt.Errorf("upsert database %s: %w", dbRec.ID, err)
+		}
+	}
+
+	// Delete server-level items in FK-safe order (database_id IS NULL preserves DB-level records).
+	for _, stmt := range []string{
+		`DELETE FROM external_links WHERE source_server_id = ? AND source_database_id IS NULL`,
+		`DELETE FROM permissions WHERE server_id = ? AND database_id IS NULL`,
+		`DELETE FROM principal_memberships WHERE server_id = ? AND database_id IS NULL`,
+		`DELETE FROM principals WHERE server_id = ? AND database_id IS NULL`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, serverID); err != nil {
+			return fmt.Errorf("clear server meta: %w", err)
+		}
+	}
+
+	if err := insertPrincipals(ctx, tx, serverID, "", meta.Principals); err != nil {
+		return err
+	}
+	if err := insertMemberships(ctx, tx, serverID, "", meta.Memberships); err != nil {
+		return err
+	}
+	if err := insertPermissions(ctx, tx, serverID, "", meta.Permissions); err != nil {
+		return err
+	}
+	if err := insertExternalLinks(ctx, tx, s.vault, serverID, "", meta.ExternalLinks); err != nil {
+		return err
+	}
+	if err := insertSessions(ctx, tx, s.vault, serverID, meta.Sessions); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE servers SET last_scanned_at = ? WHERE id = ?`, scannedAt, serverID); err != nil {
+		return fmt.Errorf("update server last_scanned_at: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit ReplaceServerMeta: %w", err)
+	}
+	return nil
+}
+
+// ReplaceDatabaseSnapshot atomically replaces all catalog objects, columns,
+// foreign keys, routines, DB-level security, external links, and code references
+// for dbID while preserving annotations, manual_links, context_presets, and bundle_imports.
+func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap DatabaseSnapshot) error {
+	if dbID == "" {
+		return errors.New("dbID must not be empty")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin ReplaceDatabaseSnapshot: %w", err)
+	}
+	defer tx.Rollback()
+
+	var dbServerID string
+	if err := tx.QueryRowContext(ctx, `SELECT server_id FROM databases WHERE id = ?`, dbID).Scan(&dbServerID); err != nil {
+		return fmt.Errorf("lookup database %s: %w", dbID, err)
+	}
+	serverID := snap.ServerID
+	if serverID == "" {
+		serverID = dbServerID
+	}
+
+	for _, stmt := range []string{
+		`DELETE FROM code_references WHERE source_database_id = ?`,
+		`DELETE FROM external_links WHERE source_database_id = ?`,
+		`DELETE FROM permissions WHERE database_id = ?`,
+		`DELETE FROM principal_memberships WHERE database_id = ?`,
+		`DELETE FROM principals WHERE database_id = ?`,
+		`DELETE FROM routines WHERE database_id = ?`,
+		`DELETE FROM foreign_keys WHERE database_id = ?`,
+		`DELETE FROM columns WHERE object_id IN (SELECT id FROM db_objects WHERE database_id = ?)`,
+		`DELETE FROM db_objects WHERE database_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, dbID); err != nil {
+			return fmt.Errorf("clear database snapshot: %w", err)
+		}
+	}
+
+	for _, obj := range orderDBObjectsForInsert(snap.Objects) {
+		if obj.DatabaseID == "" {
+			obj.DatabaseID = dbID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO db_objects (
+				id, database_id, schema_name, name, object_type, parent_object_id,
+				row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			obj.ID, obj.DatabaseID, obj.SchemaName, obj.Name, obj.ObjectType, nullStr(obj.ParentObjectID),
+			obj.RowEstimate, obj.Description, boolToInt(obj.IsEncrypted), obj.MetadataJSON, obj.ContentHash, obj.LastSeenAt); err != nil {
+			return fmt.Errorf("insert db_object %s: %w", obj.ID, err)
+		}
+	}
+
+	for _, col := range snap.Columns {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO columns (
+				id, object_id, ordinal_pos, name, data_type, is_nullable,
+				is_pk, default_expr, description, check_or_enum_values
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			col.ID, col.ObjectID, col.OrdinalPos, col.Name, col.DataType, boolToInt(col.IsNullable),
+			boolToInt(col.IsPK), col.DefaultExpr, col.Description, col.CheckOrEnumValues); err != nil {
+			return fmt.Errorf("insert column %s: %w", col.ID, err)
+		}
+	}
+
+	for _, fk := range snap.ForeignKeys {
+		if fk.DatabaseID == "" {
+			fk.DatabaseID = dbID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO foreign_keys (id, database_id, constraint_name, src_object_id, src_column, dst_object_id, dst_column)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			fk.ID, fk.DatabaseID, fk.ConstraintName, fk.SrcObjectID, fk.SrcColumn, fk.DstObjectID, fk.DstColumn); err != nil {
+			return fmt.Errorf("insert foreign_key %s: %w", fk.ID, err)
+		}
+	}
+
+	for _, rt := range snap.Routines {
+		if rt.DatabaseID == "" {
+			rt.DatabaseID = dbID
+		}
+		defEnc := rt.Definition
+		if err := encryptStrings(s.vault, &defEnc); err != nil {
+			return fmt.Errorf("encrypt routine %s: %w", rt.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO routines (
+				id, database_id, schema_name, name, routine_type, signature,
+				description, definition, is_encrypted, content_hash, last_seen_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rt.ID, rt.DatabaseID, rt.SchemaName, rt.Name, rt.RoutineType, rt.Signature,
+			rt.Description, defEnc, boolToInt(rt.IsEncrypted), rt.ContentHash, rt.LastSeenAt); err != nil {
+			return fmt.Errorf("insert routine %s: %w", rt.ID, err)
+		}
+	}
+
+	if err := insertPrincipals(ctx, tx, serverID, dbID, snap.Principals); err != nil {
+		return err
+	}
+	if err := insertMemberships(ctx, tx, serverID, dbID, snap.Memberships); err != nil {
+		return err
+	}
+	if err := insertPermissions(ctx, tx, serverID, dbID, snap.Permissions); err != nil {
+		return err
+	}
+	if err := insertExternalLinks(ctx, tx, s.vault, serverID, dbID, snap.ExternalLinks); err != nil {
+		return err
+	}
+	if err := insertCodeReferences(ctx, tx, s.vault, dbID, snap.CodeReferences); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit ReplaceDatabaseSnapshot: %w", err)
+	}
+	return nil
+}
+
+func insertPrincipals(ctx context.Context, tx *sql.Tx, serverID, dbID string, items []PrincipalRecord) error {
+	for _, p := range items {
+		if p.ServerID == "" {
+			p.ServerID = serverID
+		}
+		if p.DatabaseID == "" {
+			p.DatabaseID = dbID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO principals (id, server_id, database_id, name, principal_type, is_superuser_or_sysadmin, is_disabled, metadata_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.ServerID, nullStr(p.DatabaseID), p.Name, p.PrincipalType,
+			boolToInt(p.IsSuperuserOrSysadmin), boolToInt(p.IsDisabled), p.MetadataJSON); err != nil {
+			return fmt.Errorf("insert principal %s: %w", p.ID, err)
+		}
+	}
+	return nil
+}
+
+func insertMemberships(ctx context.Context, tx *sql.Tx, serverID, dbID string, items []MembershipRecord) error {
+	for _, m := range items {
+		if m.ServerID == "" {
+			m.ServerID = serverID
+		}
+		if m.DatabaseID == "" {
+			m.DatabaseID = dbID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO principal_memberships (id, server_id, database_id, member_principal_id, role_principal_id)
+			VALUES (?, ?, ?, ?, ?)`,
+			m.ID, m.ServerID, nullStr(m.DatabaseID), m.MemberPrincipalID, m.RolePrincipalID); err != nil {
+			return fmt.Errorf("insert membership %s: %w", m.ID, err)
+		}
+	}
+	return nil
+}
+
+func insertPermissions(ctx context.Context, tx *sql.Tx, serverID, dbID string, items []PermissionRecord) error {
+	for _, p := range items {
+		if p.ServerID == "" {
+			p.ServerID = serverID
+		}
+		if p.DatabaseID == "" {
+			p.DatabaseID = dbID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO permissions (id, server_id, database_id, principal_id, scope_type, object_name, permission_name, state)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.ServerID, nullStr(p.DatabaseID), p.PrincipalID, p.ScopeType, p.ObjectName, p.PermissionName, p.State); err != nil {
+			return fmt.Errorf("insert permission %s: %w", p.ID, err)
+		}
+	}
+	return nil
+}
+
+func insertExternalLinks(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, serverID, dbID string, items []ExternalLinkRecord) error {
+	for _, l := range items {
+		if l.SourceServerID == "" {
+			l.SourceServerID = serverID
+		}
+		if l.SourceDatabaseID == "" {
+			l.SourceDatabaseID = dbID
+		}
+		if err := encryptStrings(vault, &l.TargetRaw, &l.TargetHost, &l.MetadataJSON); err != nil {
+			return fmt.Errorf("encrypt external link %s: %w", l.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO external_links (
+				id, source_server_id, source_database_id, link_type, name, provider,
+				target_raw, target_host, target_db, resolved_server_id, resolved_database_id, metadata_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			l.ID, l.SourceServerID, nullStr(l.SourceDatabaseID), l.LinkType, l.Name, l.Provider,
+			l.TargetRaw, l.TargetHost, l.TargetDB, nullStr(l.ResolvedServerID), nullStr(l.ResolvedDatabaseID), l.MetadataJSON); err != nil {
+			return fmt.Errorf("insert external link %s: %w", l.ID, err)
+		}
+	}
+	return nil
+}
+
+func insertCodeReferences(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, dbID string, items []CodeReferenceRecord) error {
+	for _, r := range items {
+		if r.SourceDatabaseID == "" {
+			r.SourceDatabaseID = dbID
+		}
+		if err := encryptStrings(vault, &r.TargetServerRaw, &r.TargetDBRaw, &r.TargetSchemaRaw, &r.TargetObjectRaw); err != nil {
+			return fmt.Errorf("encrypt code reference %s: %w", r.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO code_references (
+				id, source_database_id, source_routine_or_object_name, source_type,
+				target_server_raw, target_db_raw, target_schema_raw, target_object_raw,
+				ref_kind, resolved_server_id, resolved_database_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.SourceDatabaseID, r.SourceRoutineOrObjectName, r.SourceType,
+			r.TargetServerRaw, r.TargetDBRaw, r.TargetSchemaRaw, r.TargetObjectRaw,
+			r.RefKind, nullStr(r.ResolvedServerID), nullStr(r.ResolvedDatabaseID)); err != nil {
+			return fmt.Errorf("insert code reference %s: %w", r.ID, err)
+		}
+	}
+	return nil
+}
+
+func insertSessions(ctx context.Context, tx *sql.Tx, vault *secrets.Vault, serverID string, items []SessionSnapshotRecord) error {
+	for _, ss := range items {
+		if ss.ServerID == "" {
+			ss.ServerID = serverID
+		}
+		if err := encryptStrings(vault, &ss.LoginName, &ss.ClientHost, &ss.ClientIP); err != nil {
+			return fmt.Errorf("encrypt session %s: %w", ss.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_snapshots (
+				id, scan_run_id, server_id, captured_at, database_name,
+				login_name, client_host, client_ip, app_name, session_count
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ss.ID, ss.ScanRunID, ss.ServerID, ss.CapturedAt, ss.DatabaseName,
+			ss.LoginName, ss.ClientHost, ss.ClientIP, ss.AppName, ss.SessionCount); err != nil {
+			return fmt.Errorf("insert session snapshot %s: %w", ss.ID, err)
+		}
+	}
+	return nil
+}
+
+// orderDBObjectsForInsert orders parent objects before child partitions so
+// parent_object_id self-FK checks succeed regardless of input slice order.
+func orderDBObjectsForInsert(objs []DBObjectRecord) []DBObjectRecord {
+	if len(objs) <= 1 {
+		return objs
+	}
+	inserted := make(map[string]bool, len(objs))
+	ordered := make([]DBObjectRecord, 0, len(objs))
+	remaining := append([]DBObjectRecord(nil), objs...)
+
+	for len(remaining) > 0 {
+		var next []DBObjectRecord
+		progressed := false
+		for _, o := range remaining {
+			if o.ParentObjectID == "" || inserted[o.ParentObjectID] {
+				ordered = append(ordered, o)
+				inserted[o.ID] = true
+				progressed = true
+				continue
+			}
+			next = append(next, o)
+		}
+		if !progressed {
+			ordered = append(ordered, next...)
+			break
+		}
+		remaining = next
+	}
+	return ordered
+}

@@ -1,0 +1,637 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+	"tejonmap/internal/secrets"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+// Store manages the local SQLite database with transparent AES-256-GCM encryption
+// for sensitive metadata fields.
+type Store struct {
+	db    *sql.DB
+	vault *secrets.Vault
+}
+
+// Open opens (or creates) the SQLite database at dbPath, configures WAL mode and
+// foreign key enforcement, and applies embedded SQL migrations.
+func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("dbPath must not be empty")
+	}
+	if vault == nil {
+		return nil, errors.New("vault must not be nil")
+	}
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("create db directory: %w", err)
+			}
+		}
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Single open connection guarantees per-connection PRAGMAs stay active and
+	// serializes writes cleanly without SQLITE_BUSY contention.
+	db.SetMaxOpenConns(1)
+
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
+	}
+
+	s := &Store{db: db, vault: vault}
+	if err := s.applyMigrations(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close closes the underlying SQLite connection.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *Store) applyMigrations(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version    TEXT PRIMARY KEY,
+			applied_at TEXT NOT NULL
+		)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("read migrations: %w", err)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		version := entry.Name()
+		var exists int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM schema_migrations WHERE version = ?`, version).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check migration %s: %w", version, err)
+		}
+
+		sqlBytes, err := migrationsFS.ReadFile("migrations/" + version)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", version, err)
+		}
+
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", version, err)
+		}
+		if _, err := tx.ExecContext(ctx, string(sqlBytes)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("exec migration %s: %w", version, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+			version, nowUTC()); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("record migration %s: %w", version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %s: %w", version, err)
+		}
+	}
+	return nil
+}
+
+// GetAppSetting retrieves a JSON setting by key from app_settings.
+func (s *Store) GetAppSetting(ctx context.Context, key string) (string, bool, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get app setting: %w", err)
+	}
+	return val, true, nil
+}
+
+// SetAppSetting stores or updates a JSON setting in app_settings.
+func (s *Store) SetAppSetting(ctx context.Context, key, valueJSON string) error {
+	if key == "" {
+		return errors.New("setting key must not be empty")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			value_json = excluded.value_json,
+			updated_at = excluded.updated_at`,
+		key, valueJSON, nowUTC())
+	if err != nil {
+		return fmt.Errorf("set app setting: %w", err)
+	}
+	return nil
+}
+
+// UpsertServer inserts or updates a server record, encrypting sensitive fields at rest.
+func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
+	if srv.ID == "" {
+		return errors.New("server id must not be empty")
+	}
+	if err := encryptStrings(s.vault, &srv.Host, &srv.Username, &srv.LastAuditJSON); err != nil {
+		return fmt.Errorf("encrypt server fields: %w", err)
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO servers (
+			id, name, engine, engine_version, engine_major_version, engine_edition,
+			host, port, instance_name, default_db, auth_mode, username,
+			tls_mode, trust_server_cert, save_password, ro_override_allowed,
+			last_audit_status, last_audit_json, last_scanned_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			engine = excluded.engine,
+			engine_version = excluded.engine_version,
+			engine_major_version = excluded.engine_major_version,
+			engine_edition = excluded.engine_edition,
+			host = excluded.host,
+			port = excluded.port,
+			instance_name = excluded.instance_name,
+			default_db = excluded.default_db,
+			auth_mode = excluded.auth_mode,
+			username = excluded.username,
+			tls_mode = excluded.tls_mode,
+			trust_server_cert = excluded.trust_server_cert,
+			save_password = excluded.save_password,
+			ro_override_allowed = excluded.ro_override_allowed,
+			last_audit_status = excluded.last_audit_status,
+			last_audit_json = excluded.last_audit_json,
+			last_scanned_at = excluded.last_scanned_at`,
+		srv.ID, srv.Name, string(srv.Engine), srv.EngineVersion, srv.EngineMajorVersion, srv.EngineEdition,
+		srv.Host, srv.Port, srv.InstanceName, srv.DefaultDB, string(srv.AuthMode), srv.Username,
+		string(srv.TLSMode), boolToInt(srv.TrustServerCert), boolToInt(srv.SavePassword), boolToInt(srv.ROOverrideAllowed),
+		string(srv.LastAuditStatus), srv.LastAuditJSON, srv.LastScannedAt)
+	if err != nil {
+		return fmt.Errorf("upsert server: %w", err)
+	}
+	return nil
+}
+
+// GetServer retrieves and decrypts a single server record by ID.
+func (s *Store) GetServer(ctx context.Context, id string) (ServerRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
+		       host, port, instance_name, default_db, auth_mode, username,
+		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
+		       last_audit_status, last_audit_json, last_scanned_at
+		FROM servers WHERE id = ?`, id)
+	srv, err := s.scanServer(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ServerRecord{}, err
+		}
+		return ServerRecord{}, fmt.Errorf("get server: %w", err)
+	}
+	return srv, nil
+}
+
+// ListServers returns all registered servers ordered by name with sensitive fields decrypted.
+func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
+		       host, port, instance_name, default_db, auth_mode, username,
+		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
+		       last_audit_status, last_audit_json, last_scanned_at
+		FROM servers ORDER BY name ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list servers: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ServerRecord, 0)
+	for rows.Next() {
+		srv, err := s.scanServer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan server row: %w", err)
+		}
+		out = append(out, srv)
+	}
+	return out, rows.Err()
+}
+
+// DeleteServer removes a server and all cascading catalog data.
+func (s *Store) DeleteServer(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete server: %w", err)
+	}
+	return nil
+}
+
+// CreateScanRun inserts a new scan run record.
+func (s *Store) CreateScanRun(ctx context.Context, run ScanRun) error {
+	if run.ID == "" {
+		return errors.New("scan run id must not be empty")
+	}
+	if run.StartedAt == "" {
+		run.StartedAt = nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO scan_runs (id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.ServerID, run.StartedAt, run.FinishedAt, run.Status, run.StatsJSON, run.WarningsJSON, run.ErrorMessage)
+	if err != nil {
+		return fmt.Errorf("create scan run: %w", err)
+	}
+	return nil
+}
+
+// FinishScanRun updates an existing scan run's completion status, stats, warnings, and error message.
+func (s *Store) FinishScanRun(ctx context.Context, run ScanRun) error {
+	if run.FinishedAt == "" {
+		run.FinishedAt = nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE scan_runs
+		SET finished_at = ?, status = ?, stats_json = ?, warnings_json = ?, error_message = ?
+		WHERE id = ?`,
+		run.FinishedAt, run.Status, run.StatsJSON, run.WarningsJSON, run.ErrorMessage, run.ID)
+	if err != nil {
+		return fmt.Errorf("finish scan run: %w", err)
+	}
+	return nil
+}
+
+// ListScanRuns lists scan runs for a server, newest first.
+func (s *Store) ListScanRuns(ctx context.Context, serverID string) ([]ScanRun, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message
+		FROM scan_runs WHERE server_id = ? ORDER BY started_at DESC, id DESC`, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("list scan runs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ScanRun, 0)
+	for rows.Next() {
+		var r ScanRun
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.StartedAt, &r.FinishedAt, &r.Status, &r.StatsJSON, &r.WarningsJSON, &r.ErrorMessage); err != nil {
+			return nil, fmt.Errorf("scan run row: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpsertAnnotation saves an annotation (encrypting notes) and increments its
+// revision if an annotation already exists for (target_kind, target_key).
+func (s *Store) UpsertAnnotation(ctx context.Context, ann AnnotationRecord) (AnnotationRecord, error) {
+	if ann.TargetKind == "" || ann.TargetKey == "" {
+		return AnnotationRecord{}, errors.New("target_kind and target_key must not be empty")
+	}
+	if ann.Source == "" {
+		ann.Source = "human"
+	}
+	if ann.UpdatedAt == "" {
+		ann.UpdatedAt = nowUTC()
+	}
+
+	notesEnc := ann.Notes
+	if err := encryptStrings(s.vault, &notesEnc); err != nil {
+		return AnnotationRecord{}, fmt.Errorf("encrypt annotation notes: %w", err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AnnotationRecord{}, fmt.Errorf("begin UpsertAnnotation: %w", err)
+	}
+	defer tx.Rollback()
+
+	var existingID string
+	var existingRev int
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, revision FROM annotations WHERE target_kind = ? AND target_key = ?`,
+		ann.TargetKind, ann.TargetKey).Scan(&existingID, &existingRev)
+	switch {
+	case err == nil:
+		ann.ID = existingID
+		ann.Revision = existingRev + 1
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE annotations SET notes = ?, source = ?, revision = ?, updated_at = ?
+			WHERE id = ?`,
+			notesEnc, ann.Source, ann.Revision, ann.UpdatedAt, ann.ID); err != nil {
+			return AnnotationRecord{}, fmt.Errorf("update annotation: %w", err)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if ann.ID == "" {
+			ann.ID = uuid.NewString()
+		}
+		if ann.Revision <= 0 {
+			ann.Revision = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO annotations (id, target_kind, target_key, notes, source, revision, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			ann.ID, ann.TargetKind, ann.TargetKey, notesEnc, ann.Source, ann.Revision, ann.UpdatedAt); err != nil {
+			return AnnotationRecord{}, fmt.Errorf("insert annotation: %w", err)
+		}
+	default:
+		return AnnotationRecord{}, fmt.Errorf("lookup annotation: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return AnnotationRecord{}, fmt.Errorf("commit UpsertAnnotation: %w", err)
+	}
+	return ann, nil
+}
+
+// ListAnnotations returns decrypted annotations filtered optionally by targetKind and targetKeyPrefix.
+func (s *Store) ListAnnotations(ctx context.Context, targetKind, targetKeyPrefix string) ([]AnnotationRecord, error) {
+	query := `SELECT id, target_kind, target_key, notes, source, revision, updated_at FROM annotations`
+	var clauses []string
+	var args []any
+	if targetKind != "" {
+		clauses = append(clauses, `target_kind = ?`)
+		args = append(args, targetKind)
+	}
+	if targetKeyPrefix != "" {
+		clauses = append(clauses, `substr(target_key, 1, length(?)) = ?`)
+		args = append(args, targetKeyPrefix, targetKeyPrefix)
+	}
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
+	query += ` ORDER BY target_kind ASC, target_key ASC, id ASC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list annotations: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]AnnotationRecord, 0)
+	for rows.Next() {
+		var a AnnotationRecord
+		if err := rows.Scan(&a.ID, &a.TargetKind, &a.TargetKey, &a.Notes, &a.Source, &a.Revision, &a.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan annotation: %w", err)
+		}
+		if err := decryptStrings(s.vault, &a.Notes); err != nil {
+			return nil, fmt.Errorf("decrypt annotation %s: %w", a.ID, err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// DeleteAnnotation removes an annotation by ID.
+func (s *Store) DeleteAnnotation(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM annotations WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete annotation: %w", err)
+	}
+	return nil
+}
+
+// HasImportedBundleHash reports whether a bundle with the given SHA-256 hash was already imported.
+func (s *Store) HasImportedBundleHash(ctx context.Context, sha256 string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM bundle_imports WHERE content_sha256 = ? LIMIT 1`, sha256).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check bundle import hash: %w", err)
+	}
+	return true, nil
+}
+
+// RecordBundleImport stores a bundle import history record.
+func (s *Store) RecordBundleImport(ctx context.Context, rec BundleImportRecord) error {
+	if rec.ID == "" {
+		rec.ID = uuid.NewString()
+	}
+	if rec.ImportedAt == "" {
+		rec.ImportedAt = nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO bundle_imports (id, bundle_id, content_sha256, exported_at, exported_by, imported_at, summary_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.BundleID, rec.ContentSHA256, rec.ExportedAt, rec.ExportedBy, rec.ImportedAt, rec.SummaryJSON)
+	if err != nil {
+		return fmt.Errorf("record bundle import: %w", err)
+	}
+	return nil
+}
+
+// ListBundleImports lists imported team knowledge bundles, newest first.
+func (s *Store) ListBundleImports(ctx context.Context) ([]BundleImportRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, bundle_id, content_sha256, exported_at, exported_by, imported_at, summary_json
+		FROM bundle_imports ORDER BY imported_at DESC, id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list bundle imports: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]BundleImportRecord, 0)
+	for rows.Next() {
+		var r BundleImportRecord
+		if err := rows.Scan(&r.ID, &r.BundleID, &r.ContentSHA256, &r.ExportedAt, &r.ExportedBy, &r.ImportedAt, &r.SummaryJSON); err != nil {
+			return nil, fmt.Errorf("scan bundle import: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SaveManualLink inserts or updates a manual link binding.
+func (s *Store) SaveManualLink(ctx context.Context, link ManualLinkRecord) error {
+	if link.ID == "" {
+		link.ID = uuid.NewString()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO manual_links (id, external_link_id, source_server_id, target_server_id, target_database_id, label, notes)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			external_link_id = excluded.external_link_id,
+			source_server_id = excluded.source_server_id,
+			target_server_id = excluded.target_server_id,
+			target_database_id = excluded.target_database_id,
+			label = excluded.label,
+			notes = excluded.notes`,
+		link.ID, nullStr(link.ExternalLinkID), link.SourceServerID, link.TargetServerID,
+		nullStr(link.TargetDatabaseID), link.Label, link.Notes)
+	if err != nil {
+		return fmt.Errorf("save manual link: %w", err)
+	}
+	return nil
+}
+
+// ListManualLinks returns all saved manual links.
+func (s *Store) ListManualLinks(ctx context.Context) ([]ManualLinkRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, external_link_id, source_server_id, target_server_id, target_database_id, label, notes
+		FROM manual_links ORDER BY label ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list manual links: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ManualLinkRecord, 0)
+	for rows.Next() {
+		var l ManualLinkRecord
+		var extID, targetDBID sql.NullString
+		if err := rows.Scan(&l.ID, &extID, &l.SourceServerID, &l.TargetServerID, &targetDBID, &l.Label, &l.Notes); err != nil {
+			return nil, fmt.Errorf("scan manual link: %w", err)
+		}
+		l.ExternalLinkID = extID.String
+		l.TargetDatabaseID = targetDBID.String
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// DeleteManualLink deletes a manual link by ID.
+func (s *Store) DeleteManualLink(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM manual_links WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete manual link: %w", err)
+	}
+	return nil
+}
+
+// SaveContextPreset inserts or updates a saved AI context preset.
+func (s *Store) SaveContextPreset(ctx context.Context, preset ContextPresetRecord) error {
+	if preset.ID == "" {
+		preset.ID = uuid.NewString()
+	}
+	now := nowUTC()
+	if preset.CreatedAt == "" {
+		preset.CreatedAt = now
+	}
+	if preset.UpdatedAt == "" {
+		preset.UpdatedAt = now
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO context_presets (id, name, description, selection_json, format, redact_hosts, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			description = excluded.description,
+			selection_json = excluded.selection_json,
+			format = excluded.format,
+			redact_hosts = excluded.redact_hosts,
+			updated_at = excluded.updated_at`,
+		preset.ID, preset.Name, preset.Description, preset.SelectionJSON, preset.Format,
+		boolToInt(preset.RedactHosts), preset.CreatedAt, preset.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("save context preset: %w", err)
+	}
+	return nil
+}
+
+// ListContextPresets returns all saved AI context presets ordered by name.
+func (s *Store) ListContextPresets(ctx context.Context) ([]ContextPresetRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, description, selection_json, format, redact_hosts, created_at, updated_at
+		FROM context_presets ORDER BY name ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list context presets: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ContextPresetRecord, 0)
+	for rows.Next() {
+		var p ContextPresetRecord
+		var redact int
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.SelectionJSON, &p.Format, &redact, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan context preset: %w", err)
+		}
+		p.RedactHosts = redact != 0
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeleteContextPreset deletes a saved AI context preset by ID.
+func (s *Store) DeleteContextPreset(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_presets WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete context preset: %w", err)
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (s *Store) scanServer(row rowScanner) (ServerRecord, error) {
+	var srv ServerRecord
+	var engine, authMode, tlsMode, auditStatus string
+	var trust, savePw, roOverride int
+	err := row.Scan(
+		&srv.ID, &srv.Name, &engine, &srv.EngineVersion, &srv.EngineMajorVersion, &srv.EngineEdition,
+		&srv.Host, &srv.Port, &srv.InstanceName, &srv.DefaultDB, &authMode, &srv.Username,
+		&tlsMode, &trust, &savePw, &roOverride,
+		&auditStatus, &srv.LastAuditJSON, &srv.LastScannedAt,
+	)
+	if err != nil {
+		return ServerRecord{}, err
+	}
+	srv.Engine = EngineKind(engine)
+	srv.AuthMode = AuthMode(authMode)
+	srv.TLSMode = TLSMode(tlsMode)
+	srv.LastAuditStatus = AuditStatus(auditStatus)
+	srv.TrustServerCert = trust != 0
+	srv.SavePassword = savePw != 0
+	srv.ROOverrideAllowed = roOverride != 0
+
+	if err := decryptStrings(s.vault, &srv.Host, &srv.Username, &srv.LastAuditJSON); err != nil {
+		return ServerRecord{}, fmt.Errorf("decrypt server %s: %w", srv.ID, err)
+	}
+	return srv, nil
+}
+
+func nullStr(v string) sql.NullString {
+	if v == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: v, Valid: true}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func nowUTC() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
