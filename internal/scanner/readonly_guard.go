@@ -290,10 +290,12 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 		// Double-quoted identifier "..."
 		if ch == '"' {
 			i++
+			var identBuf strings.Builder
 			closed := false
 			for i < n {
 				if s[i] == '"' {
 					if i+1 < n && s[i+1] == '"' {
+						identBuf.WriteByte('"')
 						i += 2
 						continue
 					}
@@ -301,12 +303,20 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 					closed = true
 					break
 				}
+				identBuf.WriteByte(s[i])
 				i++
 			}
 			if !closed {
 				return "", errors.New("unterminated quoted identifier")
 			}
-			b.WriteString(" _ident_ ")
+			upperIdent := strings.ToUpper(identBuf.String())
+			if _, forbidden := forbiddenKeywords[upperIdent]; forbidden {
+				b.WriteByte(' ')
+				b.WriteString(upperIdent)
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(" _ident_ ")
+			}
 			continue
 		}
 

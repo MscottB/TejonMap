@@ -228,7 +228,7 @@ func parseExternalCall(callName, rawArgs string) []storage.CodeReferenceRecord {
 			srv = connArg
 		}
 		var obj string
-		if len(args) >= 3 && !strings.HasPrefix(strings.TrimSpace(args[2]), "'") {
+		if len(args) >= 3 && !isStringLiteralArg(args[2]) {
 			obj = strings.TrimSpace(args[2])
 		}
 		return []storage.CodeReferenceRecord{{
@@ -433,10 +433,30 @@ func overlapsAny(start, end int, spans [][2]int) bool {
 	return false
 }
 
-func unquoteAny(s string) string {
+func isStringLiteralArg(s string) bool {
 	s = strings.TrimSpace(s)
 	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return true
+	}
+	if len(s) >= 3 && (s[0] == 'N' || s[0] == 'n' || s[0] == 'E' || s[0] == 'e') && s[1] == '\'' && s[len(s)-1] == '\'' {
+		return true
+	}
+	if tag, ok := matchDollarTag(s); ok && len(s) >= 2*len(tag) && strings.HasSuffix(s, tag) {
+		return true
+	}
+	return false
+}
+
+func unquoteAny(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 3 && (s[0] == 'N' || s[0] == 'n' || s[0] == 'E' || s[0] == 'e') && s[1] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[2:len(s)-1], "''", "'")
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
 		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	if tag, ok := matchDollarTag(s); ok && len(s) >= 2*len(tag) && strings.HasSuffix(s, tag) {
+		return s[len(tag) : len(s)-len(tag)]
 	}
 	return unquoteIdent(s)
 }

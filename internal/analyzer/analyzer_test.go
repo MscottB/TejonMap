@@ -232,3 +232,21 @@ SELECT * FROM dblink('host=10.0.0.40 dbname=bi user=ro password=SuperPGSecret', 
 	}
 }
 
+func TestParseCodeReferencesOpenRowsetUnicodeLiterals(t *testing.T) {
+	sqlText := `SELECT * FROM OPENROWSET('SQLNCLI', N'Server=10.0.0.30;Database=ERP;Pwd=TopSecret!;', N'SELECT 1');`
+	refs := ParseCodeReferences("db-erp", "dbo.sp_unicode_rowset", "procedure", sqlText)
+	if len(refs) != 1 {
+		t.Fatalf("expected 1 openrowset ref, got %d: %+v", len(refs), refs)
+	}
+	r := refs[0]
+	if r.RefKind != "openrowset" ||
+		r.TargetServerRaw != "10.0.0.30" ||
+		r.TargetDBRaw != "ERP" ||
+		r.TargetObjectRaw != "" {
+		t.Fatalf("unexpected openrowset ref for N'...' literals: %+v", r)
+	}
+	if strings.Contains(r.TargetServerRaw+r.TargetDBRaw+r.TargetObjectRaw, "TopSecret") {
+		t.Fatalf("secret leaked in openrowset ref: %+v", r)
+	}
+}
+
