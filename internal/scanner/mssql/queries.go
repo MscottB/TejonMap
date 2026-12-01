@@ -1,0 +1,272 @@
+package mssql
+
+const sessionGuardrailsPrefix = "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; "
+
+const (
+	queryServerVersion = sessionGuardrailsPrefix + `SELECT
+	CAST(ISNULL(SERVERPROPERTY('ProductVersion'), '') AS NVARCHAR(128)) AS product_version,
+	CAST(ISNULL(SERVERPROPERTY('Edition'), '') AS NVARCHAR(128)) AS edition,
+	CAST(ISNULL(SUSER_SNAME(), '') AS NVARCHAR(128)) AS login_name`
+
+	queryServerAudit = sessionGuardrailsPrefix + `SELECT
+	ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) AS is_sysadmin,
+	ISNULL(IS_SRVROLEMEMBER('serveradmin'), 0) AS is_serveradmin,
+	ISNULL(IS_SRVROLEMEMBER('securityadmin'), 0) AS is_securityadmin,
+	ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0) AS is_dbcreator,
+	ISNULL(IS_SRVROLEMEMBER('bulkadmin'), 0) AS is_bulkadmin,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), 0) AS has_view_server_state,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) AS has_view_any_definition`
+
+	queryDatabaseAudit = sessionGuardrailsPrefix + `SELECT
+	ISNULL(IS_MEMBER('db_owner'), 0) AS is_db_owner,
+	ISNULL(IS_MEMBER('db_datawriter'), 0) AS is_db_datawriter,
+	ISNULL(IS_MEMBER('db_ddladmin'), 0) AS is_db_ddladmin,
+	ISNULL(IS_MEMBER('db_securityadmin'), 0) AS is_db_securityadmin,
+	ISNULL(IS_MEMBER('db_accessadmin'), 0) AS is_db_accessadmin,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION'), 0) AS has_view_definition,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT'), 0) AS has_insert,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE'), 0) AS has_update,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE'), 0) AS has_delete,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER'), 0) AS has_alter`
+
+	queryDatabases = sessionGuardrailsPrefix + `SELECT
+	d.name,
+	d.state_desc,
+	CAST(CASE WHEN d.state_desc = 'ONLINE' AND ISNULL(HAS_DBACCESS(d.name), 0) = 1 THEN 1 ELSE 0 END AS BIT) AS accessible,
+	ISNULL(SUSER_SNAME(d.owner_sid), '') AS owner,
+	ISNULL(d.collation_name, '') AS collation,
+	ISNULL((SELECT SUM(CAST(mf.size AS FLOAT)) * 8.0 / 1024.0 FROM sys.master_files mf WHERE mf.database_id = d.database_id), 0) AS size_mb,
+	CAST(d.compatibility_level AS INT) AS compatibility_level,
+	ISNULL(d.recovery_model_desc, '') AS recovery_model_desc
+FROM sys.databases d
+ORDER BY d.name`
+
+	queryServerPrincipals = sessionGuardrailsPrefix + `SELECT
+	sp.principal_id,
+	sp.name,
+	sp.type_desc,
+	sp.is_disabled,
+	CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin
+FROM sys.server_principals sp
+WHERE sp.type IN ('S', 'U', 'G', 'R')
+ORDER BY sp.principal_id`
+
+	queryServerRoleMembers = sessionGuardrailsPrefix + `SELECT
+	srm.member_principal_id,
+	srm.role_principal_id
+FROM sys.server_role_members srm`
+
+	queryServerPermissions = sessionGuardrailsPrefix + `SELECT
+	sp.grantee_principal_id,
+	sp.class_desc,
+	ISNULL(OBJECT_NAME(sp.major_id), '') AS object_name,
+	sp.permission_name,
+	sp.state_desc
+FROM sys.server_permissions sp`
+
+	queryLinkedServers = sessionGuardrailsPrefix + `SELECT
+	s.name,
+	ISNULL(s.product, '') AS product,
+	ISNULL(s.provider, '') AS provider,
+	ISNULL(s.data_source, '') AS data_source,
+	ISNULL(s.catalog, '') AS catalog,
+	s.is_data_access_enabled,
+	s.is_rpc_out_enabled
+FROM sys.servers s
+WHERE s.is_linked = 1 OR s.server_id > 0
+ORDER BY s.name`
+
+	querySessions = sessionGuardrailsPrefix + `SELECT
+	ISNULL(DB_NAME(p.dbid), '') AS database_name,
+	ISNULL(s.login_name, '') AS login_name,
+	ISNULL(s.host_name, '') AS client_host,
+	ISNULL(c.client_net_address, '') AS client_ip,
+	ISNULL(s.program_name, '') AS app_name,
+	COUNT(*) AS session_count
+FROM sys.dm_exec_sessions s
+LEFT JOIN (
+	SELECT session_id, MAX(client_net_address) AS client_net_address
+	FROM sys.dm_exec_connections
+	GROUP BY session_id
+) c ON c.session_id = s.session_id
+LEFT JOIN (
+	SELECT spid, MAX(dbid) AS dbid
+	FROM sys.sysprocesses
+	GROUP BY spid
+) p ON p.spid = s.session_id
+WHERE s.is_user_process = 1
+GROUP BY DB_NAME(p.dbid), s.login_name, s.host_name, c.client_net_address, s.program_name`
+
+	queryAgentJobSteps = sessionGuardrailsPrefix + `SELECT
+	CAST(j.job_id AS NVARCHAR(64)) AS job_id,
+	j.name AS job_name,
+	j.enabled,
+	s.step_id,
+	s.step_name,
+	ISNULL(s.subsystem, '') AS subsystem,
+	ISNULL(s.database_name, '') AS database_name,
+	ISNULL(s.command, '') AS command
+FROM msdb.dbo.sysjobsteps s
+INNER JOIN msdb.dbo.sysjobs j ON j.job_id = s.job_id
+ORDER BY j.name, s.step_id`
+
+	queryDBObjects = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	o.name AS name,
+	RTRIM(o.type) AS type_code,
+	ISNULL(p.row_estimate, 0) AS row_estimate,
+	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description,
+	CAST(CASE WHEN RTRIM(o.type) = 'V' AND sm.definition IS NULL THEN 1 ELSE 0 END AS BIT) AS is_encrypted
+FROM sys.objects o
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN (
+	SELECT object_id, SUM(CASE WHEN index_id IN (0, 1) THEN rows ELSE 0 END) AS row_estimate
+	FROM sys.partitions
+	GROUP BY object_id
+) p ON p.object_id = o.object_id
+LEFT JOIN sys.sql_modules sm ON sm.object_id = o.object_id
+LEFT JOIN sys.extended_properties ep ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
+WHERE o.type IN ('U', 'V', 'SN') AND o.is_ms_shipped = 0
+ORDER BY s.name, o.name`
+
+	queryDBColumns = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	o.name AS table_name,
+	c.column_id AS ordinal_pos,
+	c.name AS column_name,
+	ISNULL(t.name, '') AS data_type,
+	CAST(c.max_length AS INT) AS max_length,
+	CAST(c.precision AS INT) AS precision,
+	CAST(c.scale AS INT) AS scale,
+	c.is_nullable,
+	CAST(CASE WHEN EXISTS (
+		SELECT 1
+		FROM sys.index_columns ic
+		INNER JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+		WHERE ic.object_id = c.object_id AND ic.column_id = c.column_id AND i.is_primary_key = 1
+	) THEN 1 ELSE 0 END AS BIT) AS is_pk,
+	ISNULL(dc.definition, '') AS default_expr,
+	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description
+FROM sys.columns c
+INNER JOIN sys.objects o ON o.object_id = c.object_id
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN sys.types t ON t.user_type_id = c.user_type_id
+LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+LEFT JOIN sys.extended_properties ep ON ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.class = 1 AND ep.name = N'MS_Description'
+WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
+ORDER BY s.name, o.name, c.column_id`
+
+	queryDBCheckConstraints = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	o.name AS table_name,
+	ISNULL(COL_NAME(cc.parent_object_id, cc.parent_column_id), '') AS column_name,
+	cc.name AS constraint_name,
+	ISNULL(cc.definition, '') AS definition
+FROM sys.check_constraints cc
+INNER JOIN sys.objects o ON o.object_id = cc.parent_object_id
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+WHERE o.is_ms_shipped = 0
+ORDER BY s.name, o.name, cc.name`
+
+	queryDBForeignKeys = sessionGuardrailsPrefix + `SELECT
+	fk.name AS constraint_name,
+	ss.name AS src_schema,
+	so.name AS src_table,
+	sc.name AS src_column,
+	ds.name AS dst_schema,
+	dto.name AS dst_table,
+	dc.name AS dst_column
+FROM sys.foreign_keys fk
+INNER JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+INNER JOIN sys.objects so ON so.object_id = fkc.parent_object_id
+INNER JOIN sys.schemas ss ON ss.schema_id = so.schema_id
+INNER JOIN sys.columns sc ON sc.object_id = fkc.parent_object_id AND sc.column_id = fkc.parent_column_id
+INNER JOIN sys.objects dto ON dto.object_id = fkc.referenced_object_id
+INNER JOIN sys.schemas ds ON ds.schema_id = dto.schema_id
+INNER JOIN sys.columns dc ON dc.object_id = fkc.referenced_object_id AND dc.column_id = fkc.referenced_column_id
+ORDER BY fk.name, fkc.constraint_column_id`
+
+	queryDBRoutines = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	o.name AS name,
+	RTRIM(o.type) AS type_code,
+	sm.definition,
+	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description
+FROM sys.sql_modules sm
+INNER JOIN sys.objects o ON o.object_id = sm.object_id
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN sys.extended_properties ep ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
+WHERE o.type IN ('P', 'FN', 'IF', 'TF', 'TR') AND o.is_ms_shipped = 0
+ORDER BY s.name, o.name`
+
+	queryDBParameters = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	o.name AS routine_name,
+	ISNULL(p.name, '') AS param_name,
+	ISNULL(t.name, '') AS data_type,
+	CAST(p.max_length AS INT) AS max_length,
+	CAST(p.precision AS INT) AS precision,
+	CAST(p.scale AS INT) AS scale,
+	p.is_output
+FROM sys.parameters p
+INNER JOIN sys.objects o ON o.object_id = p.object_id
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN sys.types t ON t.user_type_id = p.user_type_id
+WHERE o.type IN ('P', 'FN', 'IF', 'TF') AND o.is_ms_shipped = 0
+ORDER BY s.name, o.name, p.parameter_id`
+
+	queryDBSynonyms = sessionGuardrailsPrefix + `SELECT
+	s.name AS schema_name,
+	syn.name,
+	ISNULL(syn.base_object_name, '') AS base_object_name
+FROM sys.synonyms syn
+INNER JOIN sys.schemas s ON s.schema_id = syn.schema_id
+WHERE syn.is_ms_shipped = 0
+ORDER BY s.name, syn.name`
+
+	queryDBPrincipals = sessionGuardrailsPrefix + `SELECT
+	dp.principal_id,
+	dp.name,
+	dp.type_desc
+FROM sys.database_principals dp
+WHERE dp.type IN ('S', 'U', 'G', 'R', 'A', 'E', 'X')
+ORDER BY dp.principal_id`
+
+	queryDBRoleMembers = sessionGuardrailsPrefix + `SELECT
+	drm.member_principal_id,
+	drm.role_principal_id
+FROM sys.database_role_members drm`
+
+	queryDBPermissions = sessionGuardrailsPrefix + `SELECT
+	dp.grantee_principal_id,
+	dp.class_desc,
+	ISNULL(OBJECT_NAME(dp.major_id), '') AS object_name,
+	dp.permission_name,
+	dp.state_desc
+FROM sys.database_permissions dp`
+)
+
+func allCatalogQueries() map[string]string {
+	return map[string]string{
+		"server_version":       queryServerVersion,
+		"server_audit":         queryServerAudit,
+		"database_audit":       queryDatabaseAudit,
+		"databases":            queryDatabases,
+		"server_principals":    queryServerPrincipals,
+		"server_role_members":  queryServerRoleMembers,
+		"server_permissions":   queryServerPermissions,
+		"linked_servers":       queryLinkedServers,
+		"sessions":             querySessions,
+		"agent_job_steps":      queryAgentJobSteps,
+		"db_objects":           queryDBObjects,
+		"db_columns":           queryDBColumns,
+		"db_check_constraints": queryDBCheckConstraints,
+		"db_foreign_keys":      queryDBForeignKeys,
+		"db_routines":          queryDBRoutines,
+		"db_parameters":        queryDBParameters,
+		"db_synonyms":          queryDBSynonyms,
+		"db_principals":        queryDBPrincipals,
+		"db_role_members":      queryDBRoleMembers,
+		"db_permissions":       queryDBPermissions,
+	}
+}

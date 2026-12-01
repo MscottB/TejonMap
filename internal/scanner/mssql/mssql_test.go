@@ -1,0 +1,615 @@
+package mssql
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/microsoft/go-mssqldb/msdsn"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+func TestBuildDSNModes(t *testing.T) {
+	cases := []struct {
+		name           string
+		cfg            scanner.ServerConfig
+		wantSubstrings []string
+		wantErr        bool
+		checkParsed    func(t *testing.T, p msdsn.Config)
+	}{
+		{
+			name: "sql_auth_default",
+			cfg: scanner.ServerConfig{
+				Host:      "sql-prod.corp.local",
+				Port:      1433,
+				DefaultDB: "ERP",
+				AuthMode:  storage.AuthSQL,
+				Username:  "tejonmap_ro",
+				Password:  "s3cr3t;pass",
+				TLSMode:   storage.TLSTrue,
+			},
+			wantSubstrings: []string{
+				"ApplicationIntent=ReadOnly",
+				"app name=TejonMap_RO",
+				"database=ERP",
+				"encrypt=true",
+				"TrustServerCertificate=false",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.Host != "sql-prod.corp.local" || p.Port != 1433 {
+					t.Fatalf("unexpected host/port: %s:%d", p.Host, p.Port)
+				}
+				if p.Database != "ERP" || p.User != "tejonmap_ro" || p.Password != "s3cr3t;pass" {
+					t.Fatalf("unexpected credentials/db: db=%q user=%q", p.Database, p.User)
+				}
+				if !p.ReadOnlyIntent || p.AppName != "TejonMap_RO" {
+					t.Fatalf("unexpected ReadOnlyIntent=%v AppName=%q", p.ReadOnlyIntent, p.AppName)
+				}
+			},
+		},
+		{
+			name: "windows_sspi_named_instance",
+			cfg: scanner.ServerConfig{
+				Host:         "HOST",
+				InstanceName: "INSTANCE",
+				AuthMode:     storage.AuthWindowsSSPI,
+				TLSMode:      storage.TLSDisable,
+			},
+			wantSubstrings: []string{
+				`HOST\INSTANCE`,
+				"ApplicationIntent=ReadOnly",
+				"app name=TejonMap_RO",
+				"authenticator=winsspi",
+				"encrypt=disable",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.Host != "HOST" || p.Instance != "INSTANCE" {
+					t.Fatalf("unexpected named instance: host=%q instance=%q", p.Host, p.Instance)
+				}
+				if p.Database != "master" {
+					t.Fatalf("expected default database=master for ApplicationIntent=ReadOnly, got %q", p.Database)
+				}
+				if p.Parameters["authenticator"] != "winsspi" {
+					t.Fatalf("expected authenticator=winsspi, got %q", p.Parameters["authenticator"])
+				}
+			},
+		},
+		{
+			name: "windows_ntlm_legacy_tls10",
+			cfg: scanner.ServerConfig{
+				Host:            "10.0.0.15",
+				DefaultDB:       "Ventas",
+				AuthMode:        storage.AuthWindowsNTLM,
+				Username:        `DOMINIO\usuario`,
+				Password:        "ntlmPass!",
+				TLSMode:         storage.TLSLegacyTLS10,
+				TrustServerCert: true,
+			},
+			wantSubstrings: []string{
+				"ApplicationIntent=ReadOnly",
+				"app name=TejonMap_RO",
+				`DOMINIO\usuario`,
+				"authenticator=ntlm",
+				"TrustServerCertificate=true",
+				"tlsmin=1.0",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.User != `DOMINIO\usuario` || p.Password != "ntlmPass!" {
+					t.Fatalf("unexpected NTLM user/pass: %q", p.User)
+				}
+				if p.Parameters["authenticator"] != "ntlm" {
+					t.Fatalf("expected authenticator=ntlm, got %q", p.Parameters["authenticator"])
+				}
+				if p.TLSConfig == nil || p.TLSConfig.MinVersion != tls.VersionTLS10 {
+					t.Fatalf("expected tls.VersionTLS10 MinVersion, got %+v", p.TLSConfig)
+				}
+				if !p.TrustServerCertificate {
+					t.Fatalf("expected TrustServerCertificate=true")
+				}
+			},
+		},
+		{
+			name: "strict_tls",
+			cfg: scanner.ServerConfig{
+				Host:            "sql-strict.corp.local",
+				AuthMode:        storage.AuthSQL,
+				Username:        "ro",
+				Password:        "pw",
+				TLSMode:         storage.TLSStrict,
+				TrustServerCert: true, // strict forces verification
+			},
+			wantSubstrings: []string{
+				"ApplicationIntent=ReadOnly",
+				"app name=TejonMap_RO",
+				"encrypt=strict",
+				"TrustServerCertificate=false",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.Encryption != msdsn.EncryptionStrict || p.TrustServerCertificate {
+					t.Fatalf("expected strict TLS with TrustServerCertificate=false, got enc=%v trust=%v", p.Encryption, p.TrustServerCertificate)
+				}
+			},
+		},
+		{
+			name: "ntlm_without_domain_fails",
+			cfg: scanner.ServerConfig{
+				Host:     "10.0.0.15",
+				AuthMode: storage.AuthWindowsNTLM,
+				Username: "usuario_sin_dominio",
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn, err := BuildDSN(tc.cfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil (dsn=%q)", dsn)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildDSN failed: %v", err)
+			}
+			for _, sub := range tc.wantSubstrings {
+				if !strings.Contains(dsn, sub) {
+					t.Fatalf("expected DSN %q to contain %q", dsn, sub)
+				}
+			}
+			parsed, err := msdsn.Parse(dsn)
+			if err != nil {
+				t.Fatalf("msdsn.Parse(%q) failed: %v", dsn, err)
+			}
+			if tc.checkParsed != nil {
+				tc.checkParsed(t, parsed)
+			}
+		})
+	}
+}
+
+func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
+	t.Run("amber_overrides_red_on_2008_r2", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+
+		mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+				AddRow("10.50.6000.34", "Standard Edition (64-bit)", "tejonmap_ro"),
+		)
+		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1), // missing VIEW SERVER STATE -> red
+		)
+		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
+				AddRow(0, 1, 0, 0, 0, 1, 1, 1, 1, 0), // db_datawriter -> amber
+		)
+
+		cfg := scanner.ServerConfig{
+			Host:      "legacy-sql",
+			DefaultDB: "ERP",
+			AuthMode:  storage.AuthSQL,
+			Username:  "tejonmap_ro",
+		}
+		report, err := s.TestAndAudit(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("TestAndAudit failed: %v", err)
+		}
+		if report.Status != storage.AuditAmber {
+			t.Fatalf("expected AuditStatus=%q (amber > red), got %q (issues=%+v)", storage.AuditAmber, report.Status, report.Issues)
+		}
+		if report.EngineMajorVersion != 10 {
+			t.Fatalf("expected EngineMajorVersion=10 for 10.50.6000.34, got %d", report.EngineMajorVersion)
+		}
+		if strings.Contains(strings.ToUpper(report.RecommendedROScript), "CONNECT ANY DATABASE") {
+			t.Fatalf("2008 R2 RO script must NOT contain CONNECT ANY DATABASE:\n%s", report.RecommendedROScript)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet sqlmock expectations: %v", err)
+		}
+	})
+
+	t.Run("clean_green_2019", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+
+		mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+				AddRow("15.0.2000.5", "Enterprise Edition", "tejonmap_ro"),
+		)
+		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
+				AddRow(0, 0, 0, 0, 0, 1, 1),
+		)
+		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+		)
+
+		cfg := scanner.ServerConfig{
+			Host:      "sql-2019",
+			DefaultDB: "ERP",
+			AuthMode:  storage.AuthSQL,
+			Username:  "tejonmap_ro",
+		}
+		report, err := s.TestAndAudit(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("TestAndAudit failed: %v", err)
+		}
+		if report.Status != storage.AuditGreen {
+			t.Fatalf("expected AuditStatus=%q, got %q (issues=%+v)", storage.AuditGreen, report.Status, report.Issues)
+		}
+		if report.EngineMajorVersion != 15 {
+			t.Fatalf("expected EngineMajorVersion=15, got %d", report.EngineMajorVersion)
+		}
+		if !strings.Contains(strings.ToUpper(report.RecommendedROScript), "CONNECT ANY DATABASE") {
+			t.Fatalf("SQL Server 2019 RO script should include CONNECT ANY DATABASE:\n%s", report.RecommendedROScript)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet sqlmock expectations: %v", err)
+		}
+	})
+
+	t.Run("red_missing_view_server_state", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+
+		mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+				AddRow("14.0.1000.169", "Standard Edition", "tejonmap_ro"),
+		)
+		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1),
+		)
+		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+		)
+
+		report, err := s.TestAndAudit(context.Background(), scanner.ServerConfig{
+			Host:      "sql-2017",
+			DefaultDB: "ERP",
+			AuthMode:  storage.AuthSQL,
+			Username:  "tejonmap_ro",
+		})
+		if err != nil {
+			t.Fatalf("TestAndAudit failed: %v", err)
+		}
+		if report.Status != storage.AuditRed {
+			t.Fatalf("expected AuditStatus=%q, got %q", storage.AuditRed, report.Status)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet sqlmock expectations: %v", err)
+		}
+	})
+}
+
+func TestScanServerMetaGracefulMsdbDenied(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+
+	mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 512.5, 130, "FULL").
+			AddRow("Archive_Offline", "OFFLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 100, "SIMPLE"),
+	)
+	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
+			AddRow(1, "sa", "SQL_LOGIN", false, true).
+			AddRow(2, "tejonmap_ro", "SQL_LOGIN", false, false),
+	)
+	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}).
+			AddRow(1, 3),
+	)
+	mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(2, "SERVER", "", "VIEW SERVER STATE", "GRANT"),
+	)
+	mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}).
+			AddRow("LS_FINANZAS", "SQL Server", "SQLNCLI11", "10.0.0.50,1433", "Contabilidad", true, false),
+	)
+	mock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}).
+			AddRow("ERP", "app_facturacion", "APP-HOST-01", "10.1.2.50", "FacturacionSvc", 3),
+	)
+	mock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnError(
+		errors.New("mssql: The SELECT permission was denied on the object 'sysjobsteps', database 'msdb', schema 'dbo'."),
+	)
+
+	meta, err := s.ScanServerMeta(context.Background(), scanner.ServerConfig{
+		ID:       "srv-1",
+		Host:     "10.0.0.10",
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+	})
+	if err != nil {
+		t.Fatalf("ScanServerMeta should degrade gracefully on msdb denial, got err: %v", err)
+	}
+	if len(meta.Databases) != 2 || !meta.Databases[0].Accessible || meta.Databases[1].Accessible {
+		t.Fatalf("unexpected databases accessibility: %+v", meta.Databases)
+	}
+	if len(meta.ExternalLinks) != 1 || meta.ExternalLinks[0].Name != "LS_FINANZAS" || meta.ExternalLinks[0].TargetHost != "10.0.0.50" {
+		t.Fatalf("expected 1 linked server LS_FINANZAS, got %+v", meta.ExternalLinks)
+	}
+	if len(meta.Sessions) != 1 || meta.Sessions[0].AppName != "FacturacionSvc" || meta.Sessions[0].SessionCount != 3 {
+		t.Fatalf("expected 1 session snapshot, got %+v", meta.Sessions)
+	}
+	if len(meta.Warnings) == 0 {
+		t.Fatalf("expected non-empty Warnings when msdb.dbo.sysjobsteps fails")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func TestScanDatabaseEncryptedModulesAndLimits(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+
+	mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}).
+			AddRow("dbo", "Pedidos", "U", int64(1500), "Tabla maestra de pedidos", false).
+			AddRow("dbo", "Clientes", "U", int64(200), "", false).
+			AddRow("dbo", "v_PedidosActivos", "V", int64(0), "", false),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}).
+			AddRow("dbo", "Pedidos", 1, "PedidoID", "int", 4, 10, 0, false, true, "", "PK autoincremental").
+			AddRow("dbo", "Pedidos", 2, "Estado", "varchar", 20, 0, 0, false, false, "('P')", "Estado del pedido"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.check_constraints`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "column_name", "constraint_name", "definition"}).
+			AddRow("dbo", "Pedidos", "Estado", "CK_Pedidos_Estado", "([Estado]='C' OR [Estado]='P')"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.foreign_keys`).WillReturnRows(
+		sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}).
+			AddRow("FK_Pedidos_Clientes", "dbo", "Pedidos", "ClienteID", "dbo", "Clientes", "ClienteID"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}).
+			AddRow("dbo", "sp_Oculto", "P", nil, "").
+			AddRow("dbo", "sp_SyncRemoto", "P",
+				"CREATE PROCEDURE dbo.sp_SyncRemoto AS SELECT * FROM OPENROWSET('SQLNCLI', 'Server=10.0.0.88;Uid=sa;Pwd=SuperSecret99;', 'SELECT 1')",
+				"Sincroniza datos externos"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}).
+			AddRow("dbo", "sp_SyncRemoto", "@Desde", "datetime2", 8, 27, 3, false),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.synonyms`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}).
+			AddRow("dbo", "syn_Clientes", "[SRV_CRM].[CRM].[dbo].[Clientes]"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}).
+			AddRow(1, "dbo", "SQL_USER").
+			AddRow(16384, "db_datareader", "DATABASE_ROLE"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}).
+			AddRow(1, 16384),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(1, "OBJECT_OR_COLUMN", "Pedidos", "SELECT", "GRANT"),
+	)
+
+	snap, err := s.ScanDatabase(context.Background(), scanner.ServerConfig{
+		ID:       "srv-1",
+		Host:     "10.0.0.10",
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+	}, "ERP")
+	if err != nil {
+		t.Fatalf("ScanDatabase failed: %v", err)
+	}
+
+	if len(snap.Objects) != 3 {
+		t.Fatalf("expected 3 objects, got %d", len(snap.Objects))
+	}
+	if len(snap.ForeignKeys) != 1 || snap.ForeignKeys[0].ConstraintName != "FK_Pedidos_Clientes" {
+		t.Fatalf("expected FK_Pedidos_Clientes, got %+v", snap.ForeignKeys)
+	}
+	if len(snap.ExternalLinks) != 1 || snap.ExternalLinks[0].LinkType != "synonym" || snap.ExternalLinks[0].TargetHost != "SRV_CRM" || snap.ExternalLinks[0].TargetDB != "CRM" {
+		t.Fatalf("expected synonym external link to SRV_CRM/CRM, got %+v", snap.ExternalLinks)
+	}
+	if len(snap.Principals) != 2 || len(snap.Memberships) != 1 || len(snap.Permissions) != 1 {
+		t.Fatalf("expected DB security metadata, got principals=%d memberships=%d perms=%d", len(snap.Principals), len(snap.Memberships), len(snap.Permissions))
+	}
+	if snap.Objects[0].Description != "Tabla maestra de pedidos" || snap.Objects[0].RowEstimate != 1500 {
+		t.Fatalf("unexpected first object: %+v", snap.Objects[0])
+	}
+	if len(snap.Columns) != 2 {
+		t.Fatalf("expected 2 columns, got %d", len(snap.Columns))
+	}
+	estadoCol := snap.Columns[1]
+	if estadoCol.DataType != "varchar(20)" {
+		t.Fatalf("expected varchar(20), got %q", estadoCol.DataType)
+	}
+	if estadoCol.Description != "Estado del pedido" {
+		t.Fatalf("expected MS_Description on column, got %q", estadoCol.Description)
+	}
+	if !strings.Contains(estadoCol.CheckOrEnumValues, "[Estado]='C'") {
+		t.Fatalf("expected CHECK constraint on Estado column, got %q", estadoCol.CheckOrEnumValues)
+	}
+
+	if len(snap.Routines) != 2 {
+		t.Fatalf("expected 2 routines, got %d", len(snap.Routines))
+	}
+	var encryptedRt, openrowsetRt *storage.RoutineRecord
+	for i := range snap.Routines {
+		switch snap.Routines[i].Name {
+		case "sp_Oculto":
+			encryptedRt = &snap.Routines[i]
+		case "sp_SyncRemoto":
+			openrowsetRt = &snap.Routines[i]
+		}
+	}
+	if encryptedRt == nil || !encryptedRt.IsEncrypted || encryptedRt.Definition != "" {
+		t.Fatalf("expected sp_Oculto to have IsEncrypted=true and empty Definition, got %+v", encryptedRt)
+	}
+	if openrowsetRt == nil {
+		t.Fatalf("missing sp_SyncRemoto routine")
+	}
+	if openrowsetRt.Signature != "(@Desde datetime2(3))" {
+		t.Fatalf("expected signature (@Desde datetime2(3)), got %q", openrowsetRt.Signature)
+	}
+	if strings.Contains(openrowsetRt.Definition, "SuperSecret99") || !strings.Contains(openrowsetRt.Definition, "***REDACTED***") {
+		t.Fatalf("expected OPENROWSET password scrubbed in routine definition, got %q", openrowsetRt.Definition)
+	}
+	if len(snap.CodeReferences) == 0 {
+		t.Fatalf("expected OPENROWSET code reference parsed from sp_SyncRemoto")
+	}
+	for _, ref := range snap.CodeReferences {
+		if strings.Contains(ref.TargetServerRaw, "SuperSecret99") || strings.Contains(ref.TargetDBRaw, "SuperSecret99") {
+			t.Fatalf("secret leaked in code reference: %+v", ref)
+		}
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func TestAllCatalogQueriesPassReadOnlyGuard(t *testing.T) {
+	queries := allCatalogQueries()
+	if len(queries) == 0 {
+		t.Fatalf("allCatalogQueries returned empty slice")
+	}
+	for name, q := range queries {
+		if err := scanner.ValidateReadOnlyQuery(q); err != nil {
+			t.Fatalf("catalog query %q failed ValidateReadOnlyQuery: %v\nsql:\n%s", name, err, q)
+		}
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	ro := scanner.WrapReadOnlyDB(db)
+	ctx := context.Background()
+	for _, badSQL := range []string{
+		"DELETE FROM dbo.Pedidos",
+		"UPDATE dbo.Pedidos SET Estado = 'X'",
+		"EXEC sp_executesql N'SELECT 1'",
+		"SELECT * INTO dbo.BackupPedidos FROM dbo.Pedidos",
+	} {
+		if _, err := ro.QueryContext(ctx, badSQL); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+			t.Fatalf("QueryContext(%q) expected ErrWriteQueryBlocked, got %v", badSQL, err)
+		}
+		if err := ro.QueryRowContext(ctx, badSQL).Err(); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+			t.Fatalf("QueryRowContext(%q) expected ErrWriteQueryBlocked, got %v", badSQL, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("blocked queries must never touch sql.DB: %v", err)
+	}
+}
+
+func TestAuditDatabaseAndParseProductVersion(t *testing.T) {
+	for _, tc := range []struct {
+		in    string
+		major int
+		minor int
+	}{
+		{"10.50.6000.34", 10, 50},
+		{"15.0.2000.5", 15, 0},
+		{"  16.0.1000.6 ", 16, 0},
+		{"", 0, 0},
+		{"invalid", 0, 0},
+	} {
+		maj, min := ParseProductVersion(tc.in)
+		if maj != tc.major || min != tc.minor {
+			t.Fatalf("ParseProductVersion(%q) = (%d, %d), want (%d, %d)", tc.in, maj, min, tc.major, tc.minor)
+		}
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	var seenDB string
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		seenDB = dbName
+		return db, nil
+	})
+
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("12.0.5000.0", "Standard Edition", "tejonmap_ro"),
+	)
+	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+	)
+
+	rep, err := s.AuditDatabase(context.Background(), scanner.ServerConfig{
+		Host:     "sql-2014",
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+	}, "Contabilidad")
+	if err != nil {
+		t.Fatalf("AuditDatabase failed: %v", err)
+	}
+	if seenDB != "Contabilidad" {
+		t.Fatalf("expected AuditDatabase to open Contabilidad, got %q", seenDB)
+	}
+	if rep.Status != storage.AuditGreen || rep.EngineMajorVersion != 12 {
+		t.Fatalf("unexpected AuditDatabase report: %+v", rep)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
