@@ -387,31 +387,33 @@ func loadOrCreateDEK(appDir string, kr Keyring, dp DataProtector) ([]byte, error
 	keyPath := filepath.Join(appDir, vaultKeyFile)
 
 	sealed, err := os.ReadFile(keyPath)
-	if err == nil && len(sealed) > 0 {
-		dek, unprotectErr := dp.Unprotect(sealed)
-		if unprotectErr != nil {
-			return nil, fmt.Errorf("unprotect vault key: %w", unprotectErr)
+	keyFileExists := err == nil
+	var keyErr error
+
+	if err == nil {
+		if len(sealed) == 0 {
+			keyErr = fmt.Errorf("%w: empty vault key file", ErrDecryptFailed)
+		} else {
+			dek, unprotectErr := unprotectDEK(dp, sealed)
+			if unprotectErr == nil {
+				// Keep keyring backup synchronized (best effort).
+				_ = kr.Set(keyringService, dekBackupUser, base64.StdEncoding.EncodeToString(sealed))
+				return dek, nil
+			}
+			keyErr = unprotectErr
 		}
-		if len(dek) != dekSize {
-			zeroBytes(dek)
-			return nil, fmt.Errorf("invalid vault key length: %d", len(dek))
-		}
-		// Keep keyring backup synchronized (best effort).
-		_ = kr.Set(keyringService, dekBackupUser, base64.StdEncoding.EncodeToString(sealed))
-		return dek, nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read vault key: %w", err)
 	}
 
-	// Fallback to keyring backup if vault.key is missing.
-	if b64, krErr := kr.Get(keyringService, dekBackupUser); krErr == nil && b64 != "" {
-		if backupSealed, decErr := base64.StdEncoding.DecodeString(b64); decErr == nil {
-			if dek, unprotectErr := dp.Unprotect(backupSealed); unprotectErr == nil && len(dek) == dekSize {
-				_ = os.WriteFile(keyPath, backupSealed, 0o600)
-				return dek, nil
-			}
-		}
+	// Fallback to keyring backup when vault.key is missing, empty, or corrupted.
+	if dek, ok := recoverDEKFromKeyring(keyPath, kr, dp); ok {
+		return dek, nil
+	}
+
+	// Never silently overwrite an existing 0-byte or corrupted vault.key with a new DEK.
+	if keyFileExists {
+		return nil, fmt.Errorf("unprotect vault key: %w", keyErr)
 	}
 
 	// First initialization: generate fresh 256-bit DEK.
@@ -435,6 +437,35 @@ func loadOrCreateDEK(appDir string, kr Keyring, dp DataProtector) ([]byte, error
 		return nil, fmt.Errorf("backup vault key in keyring: %w", err)
 	}
 	return dek, nil
+}
+
+func unprotectDEK(dp DataProtector, sealed []byte) ([]byte, error) {
+	dek, err := dp.Unprotect(sealed)
+	if err != nil {
+		return nil, err
+	}
+	if len(dek) != dekSize {
+		zeroBytes(dek)
+		return nil, fmt.Errorf("invalid vault key length: %d", len(dek))
+	}
+	return dek, nil
+}
+
+func recoverDEKFromKeyring(keyPath string, kr Keyring, dp DataProtector) ([]byte, bool) {
+	b64, err := kr.Get(keyringService, dekBackupUser)
+	if err != nil || b64 == "" {
+		return nil, false
+	}
+	backupSealed, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, false
+	}
+	dek, err := unprotectDEK(dp, backupSealed)
+	if err != nil {
+		return nil, false
+	}
+	_ = os.WriteFile(keyPath, backupSealed, 0o600)
+	return dek, true
 }
 
 func readVaultMeta(path string) (vaultMeta, bool, error) {

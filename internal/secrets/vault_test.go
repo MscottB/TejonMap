@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zalando/go-keyring"
 )
 
 type memKeyring struct {
@@ -30,7 +32,7 @@ func (m *memKeyring) Set(service, user, secret string) error {
 func (m *memKeyring) Get(service, user string) (string, error) {
 	v, ok := m.data[m.key(service, user)]
 	if !ok {
-		return "", errors.New("secret not found")
+		return "", keyring.ErrNotFound
 	}
 	return v, nil
 }
@@ -38,7 +40,7 @@ func (m *memKeyring) Get(service, user string) (string, error) {
 func (m *memKeyring) Delete(service, user string) error {
 	k := m.key(service, user)
 	if _, ok := m.data[k]; !ok {
-		return errors.New("secret not found")
+		return keyring.ErrNotFound
 	}
 	delete(m.data, k)
 	return nil
@@ -225,8 +227,11 @@ func TestVaultKeyringAndPassphraseHelpers(t *testing.T) {
 	if err := v.DeleteServerPassword("srv-1"); err != nil {
 		t.Fatalf("DeleteServerPassword failed: %v", err)
 	}
-	if _, err := v.GetServerPassword("srv-1"); err == nil {
-		t.Fatal("expected error getting deleted server password")
+	if _, err := v.GetServerPassword("srv-1"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("expected keyring.ErrNotFound getting deleted server password, got %v", err)
+	}
+	if err := v.DeleteServerPassword("srv-absent"); err != nil {
+		t.Fatalf("DeleteServerPassword for missing ID should be idempotent, got %v", err)
 	}
 
 	if err := v.SaveAIAPIKey("openai", "sk-test-12345"); err != nil {
@@ -242,8 +247,11 @@ func TestVaultKeyringAndPassphraseHelpers(t *testing.T) {
 	if err := v.DeleteAIAPIKey("openai"); err != nil {
 		t.Fatalf("DeleteAIAPIKey failed: %v", err)
 	}
-	if _, err := v.GetAIAPIKey("openai"); err == nil {
-		t.Fatal("expected error getting deleted AI API key")
+	if _, err := v.GetAIAPIKey("openai"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("expected keyring.ErrNotFound getting deleted AI API key, got %v", err)
+	}
+	if err := v.DeleteAIAPIKey("ai-absent"); err != nil {
+		t.Fatalf("DeleteAIAPIKey for missing ID should be idempotent, got %v", err)
 	}
 
 	bundlePlain := []byte(`{"bundle_version":1,"servers":[{"id":"srv-1"}]}`)
@@ -337,6 +345,74 @@ func TestVaultRecoversDEKFromKeyringBackup(t *testing.T) {
 	}
 	if dec != "persisted-secret" {
 		t.Fatalf("recovered decrypt mismatch: got %q", dec)
+	}
+}
+
+func TestVaultCorruptAndZeroByteKeyRecovery(t *testing.T) {
+	// 1. Corrupted non-empty vault.key (DPAPI unprotect failure) recovers from keyring backup.
+	dir := t.TempDir()
+	kr := newMemKeyring()
+	dp := NewWindowsDPAPI()
+
+	v1, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("NewVault failed: %v", err)
+	}
+	enc, err := v1.Encrypt("recover-from-corrupt-key")
+	if err != nil {
+		t.Fatalf("Encrypt failed: %v", err)
+	}
+
+	keyPath := filepath.Join(dir, "vault.key")
+	if err := os.WriteFile(keyPath, []byte("corrupted-dpapi-blob"), 0o600); err != nil {
+		t.Fatalf("WriteFile corrupt vault.key failed: %v", err)
+	}
+
+	v2, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("NewVault recovery from corrupted vault.key failed: %v", err)
+	}
+	dec, err := v2.Decrypt(enc)
+	if err != nil {
+		t.Fatalf("Decrypt after corrupt-key recovery failed: %v", err)
+	}
+	if dec != "recover-from-corrupt-key" {
+		t.Fatalf("recovered decrypt mismatch: got %q", dec)
+	}
+
+	// 2. 0-byte vault.key recovers from keyring backup too.
+	if err := os.WriteFile(keyPath, []byte{}, 0o600); err != nil {
+		t.Fatalf("WriteFile 0-byte vault.key failed: %v", err)
+	}
+	v3, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("NewVault recovery from 0-byte vault.key failed: %v", err)
+	}
+	if dec3, err := v3.Decrypt(enc); err != nil || dec3 != "recover-from-corrupt-key" {
+		t.Fatalf("Decrypt after 0-byte recovery failed: dec=%q err=%v", dec3, err)
+	}
+
+	// 3. 0-byte vault.key with NO keyring backup must return an error rather than minting a new DEK.
+	dirZeroNoBackup := t.TempDir()
+	zeroKeyPath := filepath.Join(dirZeroNoBackup, "vault.key")
+	if err := os.WriteFile(zeroKeyPath, []byte{}, 0o600); err != nil {
+		t.Fatalf("WriteFile 0-byte vault.key failed: %v", err)
+	}
+	if _, err := NewVault(dirZeroNoBackup, newMemKeyring(), dp); err == nil {
+		t.Fatal("expected error when 0-byte vault.key exists without keyring backup")
+	}
+	info, statErr := os.Stat(zeroKeyPath)
+	if statErr != nil || info.Size() != 0 {
+		t.Fatalf("expected 0-byte vault.key not to be overwritten on failure, err=%v size=%v", statErr, info)
+	}
+
+	// 4. Corrupted vault.key with NO keyring backup must also return an error.
+	dirCorruptNoBackup := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirCorruptNoBackup, "vault.key"), []byte("bad"), 0o600); err != nil {
+		t.Fatalf("WriteFile corrupt vault.key failed: %v", err)
+	}
+	if _, err := NewVault(dirCorruptNoBackup, newMemKeyring(), dp); err == nil {
+		t.Fatal("expected error when corrupted vault.key exists without keyring backup")
 	}
 }
 
