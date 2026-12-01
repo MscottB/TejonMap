@@ -1,0 +1,834 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+type mockRow struct {
+	vals []any
+	err  error
+}
+
+func (r *mockRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	return assignRowValues(r.vals, dest)
+}
+
+type mockRows struct {
+	data [][]any
+	idx  int
+	err  error
+}
+
+func (r *mockRows) Next() bool {
+	if r.err != nil {
+		return false
+	}
+	if r.idx >= len(r.data) {
+		return false
+	}
+	r.idx++
+	return true
+}
+
+func (r *mockRows) Scan(dest ...any) error {
+	if r.idx == 0 || r.idx > len(r.data) {
+		return errors.New("mockRows.Scan called without active row")
+	}
+	return assignRowValues(r.data[r.idx-1], dest)
+}
+
+func (r *mockRows) Err() error { return r.err }
+func (r *mockRows) Close()     {}
+
+func assignRowValues(src []any, dest []any) error {
+	if len(src) != len(dest) {
+		return fmt.Errorf("column count mismatch: got %d values, want %d dests", len(src), len(dest))
+	}
+	for i := range dest {
+		dv := reflect.ValueOf(dest[i])
+		if dv.Kind() != reflect.Ptr || dv.IsNil() {
+			return fmt.Errorf("dest[%d] is not a non-nil pointer (%T)", i, dest[i])
+		}
+		if src[i] == nil {
+			dv.Elem().SetZero()
+			continue
+		}
+		sv := reflect.ValueOf(src[i])
+		if sv.Type().AssignableTo(dv.Elem().Type()) {
+			dv.Elem().Set(sv)
+			continue
+		}
+		if sv.Type().ConvertibleTo(dv.Elem().Type()) {
+			dv.Elem().Set(sv.Convert(dv.Elem().Type()))
+			continue
+		}
+		return fmt.Errorf("cannot assign %T to %s at col %d", src[i], dv.Elem().Type(), i)
+	}
+	return nil
+}
+
+type queryExpectation struct {
+	match func(sql string) bool
+	rows  [][]any
+	err   error
+}
+
+type mockRunner struct {
+	expectations []queryExpectation
+	executed     []string
+	closed       bool
+}
+
+func (m *mockRunner) Query(_ context.Context, sql string, _ ...any) (pgxRows, error) {
+	m.executed = append(m.executed, sql)
+	for _, exp := range m.expectations {
+		if exp.match(sql) {
+			if exp.err != nil {
+				return nil, exp.err
+			}
+			return &mockRows{data: exp.rows}, nil
+		}
+	}
+	return nil, fmt.Errorf("unexpected Query SQL: %s", sql)
+}
+
+func (m *mockRunner) QueryRow(_ context.Context, sql string, _ ...any) pgxRow {
+	m.executed = append(m.executed, sql)
+	for _, exp := range m.expectations {
+		if exp.match(sql) {
+			if exp.err != nil {
+				return &mockRow{err: exp.err}
+			}
+			if len(exp.rows) == 0 {
+				return &mockRow{err: errors.New("no rows in result set")}
+			}
+			return &mockRow{vals: exp.rows[0]}
+		}
+	}
+	return &mockRow{err: fmt.Errorf("unexpected QueryRow SQL: %s", sql)}
+}
+
+func (m *mockRunner) Close() { m.closed = true }
+
+func TestBuildConnConfigForcesReadOnlyGuardrails(t *testing.T) {
+	cases := []struct {
+		name               string
+		cfg                scanner.ServerConfig
+		dbOverride         string
+		wantDB             string
+		wantPort           uint16
+		wantTLSNil         bool
+		wantInsecureSkip   bool
+		wantErrSubstr      string
+	}{
+		{
+			name: "default_pg_password_tls_disable",
+			cfg: scanner.ServerConfig{
+				Host:      "pg-prod.corp.local",
+				DefaultDB: "erp",
+				Username:  "tejonmap_ro",
+				Password:  "p@ss'w\\ord",
+				TLSMode:   storage.TLSDisable,
+				Timeout:   10 * time.Second,
+			},
+			wantDB:     "erp",
+			wantPort:   5432,
+			wantTLSNil: true,
+		},
+		{
+			name: "tls_true_trust_server_cert_and_db_override",
+			cfg: scanner.ServerConfig{
+				Host:            "10.0.0.20",
+				Port:            5433,
+				DefaultDB:       "postgres",
+				AuthMode:        storage.AuthPGPassword,
+				Username:        "ro_user",
+				Password:        "secret",
+				TLSMode:         storage.TLSTrue,
+				TrustServerCert: true,
+			},
+			dbOverride:       "analytics",
+			wantDB:           "analytics",
+			wantPort:         5433,
+			wantTLSNil:       false,
+			wantInsecureSkip: true,
+		},
+		{
+			name: "tls_strict_verifies_cert_and_hostname",
+			cfg: scanner.ServerConfig{
+				Host:            "pg.example.com",
+				Port:            5432,
+				AuthMode:        storage.AuthPGPassword,
+				Username:        "ro_user",
+				Password:        "secret",
+				TLSMode:         storage.TLSStrict,
+				TrustServerCert: true, // strict must ignore TrustServerCert
+			},
+			wantDB:           "postgres",
+			wantPort:         5432,
+			wantTLSNil:       false,
+			wantInsecureSkip: false,
+		},
+		{
+			name: "rejects_windows_auth",
+			cfg: scanner.ServerConfig{
+				Host:     "pg.example.com",
+				AuthMode: storage.AuthWindowsSSPI,
+				Username: "user",
+			},
+			wantErrSubstr: "auth_mode",
+		},
+		{
+			name: "rejects_legacy_tls10",
+			cfg: scanner.ServerConfig{
+				Host:     "pg.example.com",
+				Username: "user",
+				TLSMode:  storage.TLSLegacyTLS10,
+			},
+			wantErrSubstr: "tls_mode",
+		},
+		{
+			name: "rejects_missing_host",
+			cfg: scanner.ServerConfig{
+				Username: "user",
+			},
+			wantErrSubstr: "host",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cc, err := BuildConnConfig(tc.cfg, tc.dbOverride)
+			if tc.wantErrSubstr != "" {
+				if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantErrSubstr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErrSubstr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildConnConfig unexpected error: %v", err)
+			}
+
+			if cc.RuntimeParams["default_transaction_read_only"] != "on" {
+				t.Fatalf("default_transaction_read_only = %q, want on", cc.RuntimeParams["default_transaction_read_only"])
+			}
+			if cc.RuntimeParams["statement_timeout"] != "15000" {
+				t.Fatalf("statement_timeout = %q, want 15000", cc.RuntimeParams["statement_timeout"])
+			}
+			if cc.RuntimeParams["lock_timeout"] != "2000" {
+				t.Fatalf("lock_timeout = %q, want 2000", cc.RuntimeParams["lock_timeout"])
+			}
+			if cc.RuntimeParams["application_name"] != "TejonMap_RO" {
+				t.Fatalf("application_name = %q, want TejonMap_RO", cc.RuntimeParams["application_name"])
+			}
+			if cc.Database != tc.wantDB {
+				t.Fatalf("Database = %q, want %q", cc.Database, tc.wantDB)
+			}
+			if cc.Port != tc.wantPort {
+				t.Fatalf("Port = %d, want %d", cc.Port, tc.wantPort)
+			}
+			if cc.Password != tc.cfg.Password {
+				t.Fatalf("Password mismatch: got %q, want %q", cc.Password, tc.cfg.Password)
+			}
+			if tc.wantTLSNil {
+				if cc.TLSConfig != nil {
+					t.Fatalf("expected nil TLSConfig, got %+v", cc.TLSConfig)
+				}
+			} else {
+				if cc.TLSConfig == nil {
+					t.Fatalf("expected non-nil TLSConfig")
+				}
+				if cc.TLSConfig.InsecureSkipVerify != tc.wantInsecureSkip {
+					t.Fatalf("InsecureSkipVerify = %v, want %v", cc.TLSConfig.InsecureSkipVerify, tc.wantInsecureSkip)
+				}
+			}
+		})
+	}
+}
+
+func TestAuditPG96FallbackAndPG14PublicSchema(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{
+		ID:        "srv-pg",
+		Host:      "pg.internal",
+		DefaultDB: "appdb",
+		Username:  "tejonmap_ro",
+		Password:  "secret",
+	}
+
+	t.Run("pg96_clean_ro_user", func(t *testing.T) {
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"9.6.24", 90624, "PostgreSQL 9.6.24 on x86_64-pc-linux-gnu", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows:  [][]any{{false, false, false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") },
+					rows:  [][]any{{"public", true, true, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+			},
+		}
+
+		sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+
+		report, err := sc.TestAndAudit(ctx, cfg)
+		if err != nil {
+			t.Fatalf("TestAndAudit error: %v", err)
+		}
+		for _, q := range runner.executed {
+			if strings.Contains(q, "pg_monitor") {
+				t.Fatalf("PG 9.6 audit must not query pg_monitor: %s", q)
+			}
+			if strings.Contains(q, "'p'") {
+				t.Fatalf("PG 9.6 audit must not reference relkind 'p': %s", q)
+			}
+		}
+		if report.Status != storage.AuditGreen {
+			t.Fatalf("expected AuditGreen on PG 9.6 clean RO user, got %q (issues: %+v)", report.Status, report.Issues)
+		}
+		if report.EngineMajorVersion != 9 {
+			t.Fatalf("expected EngineMajorVersion 9, got %d", report.EngineMajorVersion)
+		}
+		if !containsSubstring(report.Warnings, "pg_stat_activity") {
+			t.Fatalf("expected warning about pg_stat_activity visibility on PG 9.6, got %+v", report.Warnings)
+		}
+		if strings.Contains(report.RecommendedROScript, "GRANT pg_monitor") {
+			t.Fatalf("PG 9.6 RecommendedROScript must omit GRANT pg_monitor:\n%s", report.RecommendedROScript)
+		}
+		if script := sc.GenerateReadOnlyScript(cfg, report); strings.Contains(script, "GRANT pg_monitor") {
+			t.Fatalf("GenerateReadOnlyScript must omit GRANT pg_monitor for PG 9.6:\n%s", script)
+		}
+	})
+
+	t.Run("pg14_public_schema_default_create_not_amber", func(t *testing.T) {
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"14.11", 140011, "PostgreSQL 14.11", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows:  [][]any{{false, false, false, false, false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") },
+					// Only PUBLIC has CREATE on public; direct_or_role_create = false.
+					rows: [][]any{{"public", true, true, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+			},
+		}
+
+		sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+
+		report, err := sc.TestAndAudit(ctx, cfg)
+		if err != nil {
+			t.Fatalf("TestAndAudit error: %v", err)
+		}
+		if report.Status != storage.AuditGreen {
+			t.Fatalf("expected AuditGreen on PG 14.11 with default PUBLIC CREATE on public, got %q (issues: %+v)", report.Status, report.Issues)
+		}
+		if !containsSubstring(report.Warnings, "REVOKE CREATE ON SCHEMA public FROM PUBLIC;") {
+			t.Fatalf("expected warning recommending REVOKE CREATE ON SCHEMA public FROM PUBLIC;, got %+v", report.Warnings)
+		}
+		if !strings.Contains(report.RecommendedROScript, "REVOKE CREATE ON SCHEMA public FROM PUBLIC;") {
+			t.Fatalf("expected RecommendedROScript to include REVOKE CREATE ON SCHEMA public FROM PUBLIC;\n%s", report.RecommendedROScript)
+		}
+		if !strings.Contains(report.RecommendedROScript, "GRANT pg_monitor TO") {
+			t.Fatalf("expected PG 14 RecommendedROScript to include GRANT pg_monitor\n%s", report.RecommendedROScript)
+		}
+	})
+
+	t.Run("precedence_amber_over_red", func(t *testing.T) {
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "admin_user"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					// rolsuper=true (amber) AND has_pg_monitor=false
+					rows: [][]any{{true, false, false, false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, false}}, // missing connect (red)
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+			},
+		}
+
+		sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+		report, err := sc.TestAndAudit(ctx, cfg)
+		if err != nil {
+			t.Fatalf("TestAndAudit error: %v", err)
+		}
+		if report.Status != storage.AuditAmber {
+			t.Fatalf("expected AuditAmber precedence over red, got %q", report.Status)
+		}
+	})
+
+	t.Run("audit_database_explicit_create_on_pg14_is_amber", func(t *testing.T) {
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"14.11", 140011, "PostgreSQL 14.11", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") },
+					rows:  [][]any{{"public", true, true, true}}, // explicit/owned CREATE
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+			},
+		}
+
+		sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+		report, err := sc.AuditDatabase(ctx, cfg, "reporting")
+		if err != nil {
+			t.Fatalf("AuditDatabase error: %v", err)
+		}
+		if report.Status != storage.AuditAmber {
+			t.Fatalf("expected AuditAmber when role holds explicit CREATE on public, got %q", report.Status)
+		}
+	})
+}
+
+func TestScanDatabasePartitionsAndFDWScrub(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{
+		ID:        "srv-pg-1",
+		Host:      "pg.corp.local",
+		DefaultDB: "erp",
+		Username:  "tejonmap_ro",
+	}
+
+	makeDBRunner := func(dbName string) *mockRunner {
+		return &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_inherits") },
+					rows: [][]any{
+						{"public", "events", "p", "", "", int64(0), "Partitioned event log", ""},
+						{"public", "events_2026", "r", "public", "events", int64(1200), "2026 partition", ""},
+						{"public", "orders", "r", "", "", int64(500), "Customer orders", ""},
+						{"public", "v_orders", "v", "", "", int64(0), "Orders view", "SELECT id FROM public.orders"},
+						{"pg_catalog", "pg_class", "r", "", "", int64(100), "", ""},
+						{"information_schema", "tables", "v", "", "", int64(0), "", ""},
+						{"pg_toast_99", "pg_toast_99", "t", "", "", int64(0), "", ""},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_attribute") && strings.Contains(s, "format_type") },
+					rows: [][]any{
+						{"public", "orders", 1, "id", "bigint", false, true, "", "Primary key", uint32(20)},
+						{"public", "orders", 2, "status", "order_status", false, false, "'pending'::order_status", "Order workflow state", uint32(16385)},
+						{"public", "orders", 3, "total", "numeric(12,2)", false, false, "0", "Gross total", uint32(1700)},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "con.contype = 'c'") },
+					rows: [][]any{
+						{"public", "orders", "total", "chk_total_nonneg", "CHECK ((total >= (0)::numeric))"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") },
+					rows: [][]any{
+						{uint32(16385), "order_status", "pending"},
+						{uint32(16385), "order_status", "paid"},
+						{uint32(16385), "order_status", "shipped"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "con.contype = 'f'") },
+					rows: [][]any{
+						{"fk_orders_events", "public", "orders", "id", "public", "events", "id"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_proc") },
+					rows: [][]any{
+						{
+							"public",
+							"sync_billing",
+							"function",
+							"(p_id integer)",
+							"Syncs billing via dblink",
+							"CREATE OR REPLACE FUNCTION public.sync_billing(p_id integer) RETURNS void AS $$ SELECT * FROM dblink('host=10.0.0.9 dbname=billing password=proc_secret', 'SELECT 1') AS t(x int); $$ LANGUAGE sql;",
+						},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") },
+					rows: [][]any{
+						{"public", "orders", "trg_orders_audit", "AFTER INSERT trigger", "CREATE TRIGGER trg_orders_audit AFTER INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.sync_billing()"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") },
+					rows: [][]any{
+						{uint32(20001), "billing_srv", "postgres_fdw", "postgres", "16", []string{"host=10.0.0.9", "port=5432", "dbname=billing", "password=fdw_pass", "client_secret=abc123"}},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_user_mappings") },
+					rows: [][]any{
+						{uint32(20001), "tejonmap_ro", []string{"user=remote_ro", "password=map_secret", "access_token=tok999"}},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows: [][]any{
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
+						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					rows: [][]any{
+						{"public", "orders", "r", uint32(0), "SELECT", false},
+						{"public", "orders", "r", uint32(16384), "SELECT", false},
+					},
+				},
+			},
+		}
+	}
+
+	sc := newWithRunner(func(_ context.Context, _ scanner.ServerConfig, dbName string) (queryRunner, error) {
+		return makeDBRunner(dbName), nil
+	})
+
+	snap, err := sc.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase error: %v", err)
+	}
+
+	// Verify system schemas excluded and partitions collapsed under parent_object_id.
+	objByName := make(map[string]storage.DBObjectRecord)
+	for _, o := range snap.Objects {
+		if o.SchemaName == "pg_catalog" || o.SchemaName == "information_schema" || strings.HasPrefix(o.SchemaName, "pg_toast") {
+			t.Fatalf("system schema object should be excluded: %+v", o)
+		}
+		objByName[o.SchemaName+"."+o.Name] = o
+	}
+	parentObj, ok := objByName["public.events"]
+	if !ok || parentObj.ObjectType != "partitioned_table" {
+		t.Fatalf("expected public.events partitioned_table, got %+v (ok=%v)", parentObj, ok)
+	}
+	childObj, ok := objByName["public.events_2026"]
+	if !ok || childObj.ParentObjectID != parentObj.ID {
+		t.Fatalf("expected public.events_2026 ParentObjectID=%q, got %+v", parentObj.ID, childObj)
+	}
+	if ordersObj := objByName["public.orders"]; ordersObj.Description != "Customer orders" {
+		t.Fatalf("expected pg_description on orders, got %q", ordersObj.Description)
+	}
+
+	// Verify columns, pg_description, CHECK, ENUM.
+	colByName := make(map[string]storage.ColumnRecord)
+	for _, c := range snap.Columns {
+		colByName[c.Name] = c
+	}
+	if colByName["status"].Description != "Order workflow state" {
+		t.Fatalf("expected column description on status, got %q", colByName["status"].Description)
+	}
+	if !strings.Contains(colByName["status"].CheckOrEnumValues, "pending") ||
+		!strings.Contains(colByName["status"].CheckOrEnumValues, "paid") ||
+		!strings.Contains(colByName["status"].CheckOrEnumValues, "shipped") {
+		t.Fatalf("expected ENUM values on status column, got %q", colByName["status"].CheckOrEnumValues)
+	}
+	if !strings.Contains(colByName["total"].CheckOrEnumValues, "CHECK ((total >= (0)::numeric))") {
+		t.Fatalf("expected CHECK constraint on total column, got %q", colByName["total"].CheckOrEnumValues)
+	}
+
+	// Verify FDW secrets scrubbed.
+	if len(snap.ExternalLinks) != 1 {
+		t.Fatalf("expected 1 FDW external link, got %d", len(snap.ExternalLinks))
+	}
+	fdw := snap.ExternalLinks[0]
+	if fdw.TargetHost != "10.0.0.9" || fdw.TargetDB != "billing" {
+		t.Fatalf("unexpected FDW target host/db: host=%q db=%q", fdw.TargetHost, fdw.TargetDB)
+	}
+	for _, secret := range []string{"fdw_pass", "abc123", "map_secret", "tok999"} {
+		if strings.Contains(fdw.TargetRaw, secret) || strings.Contains(fdw.MetadataJSON, secret) {
+			t.Fatalf("FDW link leaked secret %q: raw=%q meta=%q", secret, fdw.TargetRaw, fdw.MetadataJSON)
+		}
+	}
+	if !strings.Contains(fdw.TargetRaw, "***REDACTED***") || !strings.Contains(fdw.MetadataJSON, "***REDACTED***") {
+		t.Fatalf("expected ***REDACTED*** in FDW raw/meta: raw=%q meta=%q", fdw.TargetRaw, fdw.MetadataJSON)
+	}
+
+	// Verify CodeReferences have empty SourceDatabaseID and unique IDs across databases.
+	if len(snap.CodeReferences) == 0 {
+		t.Fatalf("expected CodeReferences extracted from routine")
+	}
+	for _, ref := range snap.CodeReferences {
+		if ref.SourceDatabaseID != "" {
+			t.Fatalf("expected empty SourceDatabaseID, got %q", ref.SourceDatabaseID)
+		}
+	}
+	snap2, err := sc.ScanDatabase(ctx, cfg, "erp_archive")
+	if err != nil {
+		t.Fatalf("ScanDatabase second DB error: %v", err)
+	}
+	if snap.CodeReferences[0].ID == snap2.CodeReferences[0].ID {
+		t.Fatalf("expected distinct CodeReferenceRecord.ID across DBs, both got %q", snap.CodeReferences[0].ID)
+	}
+}
+
+func TestScanDatabasePG96UsesLegacyCatalogQueries(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{ID: "srv-96", Host: "pg96.local", Username: "ro"}
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+				rows:  [][]any{{"9.6.24", 90624, "PostgreSQL 9.6.24", "ro"}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_inherits") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_attribute") && strings.Contains(s, "format_type") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'c'") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'f'") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_proc") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
+		},
+	}
+
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return runner, nil
+	})
+	if _, err := sc.ScanDatabase(ctx, cfg, "legacy_db"); err != nil {
+		t.Fatalf("ScanDatabase PG 9.6 error: %v", err)
+	}
+	for _, q := range runner.executed {
+		if strings.Contains(q, "'p'") {
+			t.Fatalf("PG 9.6 ScanDatabase must not query relkind 'p': %s", q)
+		}
+		if strings.Contains(q, "prokind") {
+			t.Fatalf("PG 9.6 ScanDatabase must not query pg_proc.prokind: %s", q)
+		}
+	}
+}
+
+func TestScanServerMetaAndSessionIDs(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{
+		ID:        "srv-pg-meta",
+		Host:      "pg.internal",
+		DefaultDB: "postgres",
+		Username:  "tejonmap_ro",
+	}
+
+	tick := 0
+	timestamps := []time.Time{
+		time.Date(2026, 12, 1, 20, 0, 0, 100, time.UTC),
+		time.Date(2026, 12, 1, 20, 0, 1, 200, time.UTC),
+	}
+
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_database d") && strings.Contains(s, "datistemplate") },
+					rows: [][]any{
+						{"template0", "postgres", "en_US.UTF-8", float64(7.5), true, false, true, "UTF8"},
+						{"template1", "postgres", "en_US.UTF-8", float64(7.5), true, true, true, "UTF8"},
+						{"restricted", "postgres", "en_US.UTF-8", float64(10.0), false, false, true, "UTF8"},
+						{"no_priv_db", "postgres", "en_US.UTF-8", float64(10.0), false, true, false, "UTF8"},
+						{"erp", "postgres", "en_US.UTF-8", float64(120.5), false, true, true, "UTF8"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows: [][]any{
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
+						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_auth_members") },
+					rows: [][]any{
+						{uint32(16384), uint32(10)},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") && strings.Contains(s, "pg_database") },
+					rows: [][]any{
+						{"erp", uint32(16384), "CONNECT", false},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_stat_activity") },
+					rows: [][]any{
+						{"erp", "app_svc", "app-01", "10.0.1.5", "GoService", 3},
+					},
+				},
+			},
+		}, nil
+	})
+	sc.now = func() time.Time {
+		t := timestamps[tick]
+		tick++
+		return t
+	}
+
+	meta1, err := sc.ScanServerMeta(ctx, cfg)
+	if err != nil {
+		t.Fatalf("ScanServerMeta 1 error: %v", err)
+	}
+	if len(meta1.Databases) != 1 || meta1.Databases[0].Name != "erp" {
+		t.Fatalf("expected only erp database after skipping templates/non-conn/no-priv, got %+v", meta1.Databases)
+	}
+	meta2, err := sc.ScanServerMeta(ctx, cfg)
+	if err != nil {
+		t.Fatalf("ScanServerMeta 2 error: %v", err)
+	}
+	if len(meta1.Sessions) != 1 || len(meta2.Sessions) != 1 {
+		t.Fatalf("expected 1 session per scan")
+	}
+	if meta1.Sessions[0].ID == meta2.Sessions[0].ID {
+		t.Fatalf("repeated scans produced colliding SessionSnapshotRecord.ID %q", meta1.Sessions[0].ID)
+	}
+}
+
+func TestAllCatalogQueriesPassReadOnlyGuard(t *testing.T) {
+	queries := allCatalogQueries()
+	if len(queries) == 0 {
+		t.Fatal("allCatalogQueries returned empty map")
+	}
+	for name, q := range queries {
+		if err := scanner.ValidateReadOnlyQuery(q); err != nil {
+			t.Errorf("catalog query %q failed ReadOnlyGuard: %v\nSQL:\n%s", name, err, q)
+		}
+	}
+
+	spy := &mockRunner{}
+	ro := wrapReadOnlyRunner(spy)
+
+	blockedQueries := []string{
+		"INSERT INTO t VALUES (1)",
+		"UPDATE t SET x = 1",
+		"DELETE FROM t",
+		"DROP TABLE t",
+		"CREATE TABLE t (id int)",
+		"ALTER TABLE t ADD COLUMN c int",
+		"SELECT pg_terminate_backend(123)",
+		"SELECT pg_cancel_backend(123)",
+		"SELECT set_config('default_transaction_read_only', 'off', false)",
+		"COPY t TO '/tmp/x'",
+	}
+	for _, bq := range blockedQueries {
+		if _, err := ro.Query(context.Background(), bq); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+			t.Fatalf("Query(%q) expected ErrWriteQueryBlocked, got %v", bq, err)
+		}
+		if err := ro.QueryRow(context.Background(), bq).Scan(); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+			t.Fatalf("QueryRow(%q) expected ErrWriteQueryBlocked, got %v", bq, err)
+		}
+	}
+	if len(spy.executed) != 0 {
+		t.Fatalf("inner runner must never be touched for blocked queries, saw %d calls", len(spy.executed))
+	}
+}
+
+func containsSubstring(items []string, needle string) bool {
+	for _, s := range items {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
+}

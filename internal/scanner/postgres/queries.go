@@ -1,0 +1,434 @@
+package postgres
+
+const (
+	queryServerVersion = `SELECT
+	current_setting('server_version') AS server_version,
+	CAST(current_setting('server_version_num') AS integer) AS server_version_num,
+	version() AS full_version,
+	current_user AS current_user_name`
+
+	queryServerAuditLegacy = `SELECT
+	r.rolsuper,
+	r.rolcreaterole,
+	r.rolcreatedb,
+	r.rolbypassrls,
+	r.rolreplication
+FROM pg_catalog.pg_roles r
+WHERE r.rolname = current_user`
+
+	queryServerAudit = `SELECT
+	r.rolsuper,
+	r.rolcreaterole,
+	r.rolcreatedb,
+	r.rolbypassrls,
+	r.rolreplication,
+	pg_catalog.pg_has_role(current_user, 'pg_monitor', 'USAGE') AS has_pg_monitor
+FROM pg_catalog.pg_roles r
+WHERE r.rolname = current_user`
+
+	queryDatabaseAudit = `SELECT
+	pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE') AS can_create_db,
+	pg_catalog.has_database_privilege(current_user, current_database(), 'CONNECT') AS can_connect_db`
+
+	querySchemaPrivileges = `SELECT
+	n.nspname AS schema_name,
+	pg_catalog.has_schema_privilege(current_user, n.oid, 'CREATE') AS user_has_create,
+	EXISTS (
+		SELECT 1
+		FROM pg_catalog.aclexplode(COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+		WHERE a.grantee = 0
+		  AND a.privilege_type = 'CREATE'
+	) AS public_has_create,
+	(
+		pg_catalog.pg_has_role(current_user, n.nspowner, 'USAGE')
+		OR EXISTS (
+			SELECT 1
+			FROM pg_catalog.aclexplode(COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+			WHERE a.grantee <> 0
+			  AND pg_catalog.pg_has_role(current_user, a.grantee, 'USAGE')
+			  AND a.privilege_type = 'CREATE'
+		)
+	) AS direct_or_role_create
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname`
+
+	queryTableWritePrivilegesLegacy = `SELECT
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'INSERT')), false) AS can_insert,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'UPDATE')), false) AS can_update,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'DELETE')), false) AS can_delete,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'TRUNCATE')), false) AS can_truncate
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'`
+
+	queryTableWritePrivileges = `SELECT
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'INSERT')), false) AS can_insert,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'UPDATE')), false) AS can_update,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'DELETE')), false) AS can_delete,
+	COALESCE(bool_or(pg_catalog.has_table_privilege(current_user, c.oid, 'TRUNCATE')), false) AS can_truncate
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'`
+
+	queryDatabases = `SELECT
+	d.datname,
+	COALESCE(pg_catalog.pg_get_userbyid(d.datdba), '') AS owner,
+	COALESCE(d.datcollate, '') AS collation,
+	CASE
+		WHEN pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
+			THEN CAST(pg_catalog.pg_database_size(d.oid) AS double precision) / 1048576.0
+		ELSE 0.0
+	END AS size_mb,
+	d.datistemplate,
+	d.datallowconn,
+	pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT') AS has_connect,
+	COALESCE(pg_catalog.pg_encoding_to_char(d.encoding), '') AS encoding
+FROM pg_catalog.pg_database d
+WHERE NOT d.datistemplate
+  AND d.datallowconn
+  AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
+ORDER BY d.datname`
+
+	queryRoles = `SELECT
+	r.oid,
+	r.rolname,
+	CASE WHEN r.rolcanlogin THEN 'LOGIN_ROLE' ELSE 'GROUP_ROLE' END AS principal_type,
+	r.rolsuper,
+	COALESCE(r.rolvaliduntil < CURRENT_TIMESTAMP, false) AS is_disabled,
+	r.rolcreatedb,
+	r.rolcreaterole,
+	r.rolbypassrls,
+	r.rolreplication
+FROM pg_catalog.pg_roles r
+ORDER BY r.oid`
+
+	queryRoleMemberships = `SELECT
+	m.member,
+	m.roleid
+FROM pg_catalog.pg_auth_members m`
+
+	queryDatabaseACL = `SELECT
+	d.datname,
+	a.grantee,
+	a.privilege_type,
+	a.is_grantable
+FROM pg_catalog.pg_database d
+CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) a
+WHERE NOT d.datistemplate
+  AND d.datallowconn
+ORDER BY d.datname, a.grantee, a.privilege_type`
+
+	querySessions = `SELECT
+	COALESCE(a.datname, '') AS database_name,
+	COALESCE(a.usename, '') AS login_name,
+	COALESCE(a.client_hostname, '') AS client_host,
+	COALESCE(host(a.client_addr), '') AS client_ip,
+	COALESCE(a.application_name, '') AS app_name,
+	COUNT(*) AS session_count
+FROM pg_catalog.pg_stat_activity a
+WHERE a.pid <> pg_backend_pid()
+GROUP BY
+	COALESCE(a.datname, ''),
+	COALESCE(a.usename, ''),
+	COALESCE(a.client_hostname, ''),
+	COALESCE(host(a.client_addr), ''),
+	COALESCE(a.application_name, '')`
+
+	queryDBObjectsLegacy = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS name,
+	c.relkind::text AS relkind,
+	COALESCE(parent_ns.nspname, '') AS parent_schema,
+	COALESCE(parent_cls.relname, '') AS parent_name,
+	GREATEST(CAST(c.reltuples AS bigint), 0) AS row_estimate,
+	COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') AS description,
+	CASE
+		WHEN c.relkind IN ('v', 'm') THEN COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '')
+		ELSE ''
+	END AS view_def
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_inherits inh ON inh.inhrelid = c.oid AND inh.inhseqno = 1
+LEFT JOIN pg_catalog.pg_class parent_cls ON parent_cls.oid = inh.inhparent
+LEFT JOIN pg_catalog.pg_namespace parent_ns ON parent_ns.oid = parent_cls.relnamespace
+WHERE c.relkind IN ('r', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname`
+
+	queryDBObjects = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS name,
+	c.relkind::text AS relkind,
+	COALESCE(parent_ns.nspname, '') AS parent_schema,
+	COALESCE(parent_cls.relname, '') AS parent_name,
+	GREATEST(CAST(c.reltuples AS bigint), 0) AS row_estimate,
+	COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') AS description,
+	CASE
+		WHEN c.relkind IN ('v', 'm') THEN COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '')
+		ELSE ''
+	END AS view_def
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_inherits inh ON inh.inhrelid = c.oid AND inh.inhseqno = 1
+LEFT JOIN pg_catalog.pg_class parent_cls ON parent_cls.oid = inh.inhparent
+LEFT JOIN pg_catalog.pg_namespace parent_ns ON parent_ns.oid = parent_cls.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname`
+
+	queryDBColumnsLegacy = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS table_name,
+	a.attnum AS ordinal_pos,
+	a.attname AS column_name,
+	pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+	NOT a.attnotnull AS is_nullable,
+	EXISTS (
+		SELECT 1
+		FROM pg_catalog.pg_index i
+		WHERE i.indrelid = c.oid
+		  AND i.indisprimary
+		  AND a.attnum = ANY(i.indkey)
+	) AS is_pk,
+	COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') AS default_expr,
+	COALESCE(pg_catalog.col_description(c.oid, a.attnum), '') AS description,
+	a.atttypid AS type_oid
+FROM pg_catalog.pg_attribute a
+INNER JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+WHERE a.attnum > 0
+  AND NOT a.attisdropped
+  AND c.relkind IN ('r', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, a.attnum`
+
+	queryDBColumns = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS table_name,
+	a.attnum AS ordinal_pos,
+	a.attname AS column_name,
+	pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+	NOT a.attnotnull AS is_nullable,
+	EXISTS (
+		SELECT 1
+		FROM pg_catalog.pg_index i
+		WHERE i.indrelid = c.oid
+		  AND i.indisprimary
+		  AND a.attnum = ANY(i.indkey)
+	) AS is_pk,
+	COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') AS default_expr,
+	COALESCE(pg_catalog.col_description(c.oid, a.attnum), '') AS description,
+	a.atttypid AS type_oid
+FROM pg_catalog.pg_attribute a
+INNER JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+WHERE a.attnum > 0
+  AND NOT a.attisdropped
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, a.attnum`
+
+	queryDBCheckConstraints = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS table_name,
+	COALESCE(a.attname, '') AS column_name,
+	con.conname AS constraint_name,
+	COALESCE(pg_catalog.pg_get_constraintdef(con.oid, true), '') AS definition
+FROM pg_catalog.pg_constraint con
+INNER JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid
+	AND a.attnum = ANY(con.conkey)
+WHERE con.contype = 'c'
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, con.conname`
+
+	queryDBEnumValues = `SELECT
+	e.enumtypid AS type_oid,
+	t.typname AS type_name,
+	e.enumlabel AS enum_label
+FROM pg_catalog.pg_enum e
+INNER JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+ORDER BY e.enumtypid, e.enumsortorder`
+
+	queryDBForeignKeys = `SELECT
+	con.conname AS constraint_name,
+	sn.nspname AS src_schema,
+	sc.relname AS src_table,
+	sa.attname AS src_column,
+	dn.nspname AS dst_schema,
+	dc.relname AS dst_table,
+	da.attname AS dst_column
+FROM pg_catalog.pg_constraint con
+INNER JOIN pg_catalog.pg_class sc ON sc.oid = con.conrelid
+INNER JOIN pg_catalog.pg_namespace sn ON sn.oid = sc.relnamespace
+INNER JOIN pg_catalog.pg_class dc ON dc.oid = con.confrelid
+INNER JOIN pg_catalog.pg_namespace dn ON dn.oid = dc.relnamespace
+CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(src_attnum, dst_attnum, ord)
+INNER JOIN pg_catalog.pg_attribute sa ON sa.attrelid = con.conrelid AND sa.attnum = k.src_attnum
+INNER JOIN pg_catalog.pg_attribute da ON da.attrelid = con.confrelid AND da.attnum = k.dst_attnum
+WHERE con.contype = 'f'
+  AND sn.nspname <> 'pg_catalog'
+  AND sn.nspname <> 'information_schema'
+  AND sn.nspname NOT LIKE 'pg_toast%'
+  AND sn.nspname NOT LIKE 'pg_temp_%'
+ORDER BY con.conname, k.ord`
+
+	queryDBRoutinesLegacy = `SELECT
+	n.nspname AS schema_name,
+	p.proname AS name,
+	CASE
+		WHEN pg_catalog.format_type(p.prorettype, NULL) = 'trigger' THEN 'trigger'
+		ELSE 'function'
+	END AS routine_type,
+	pg_catalog.pg_get_function_arguments(p.oid) AS signature,
+	COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '') AS description,
+	CASE
+		WHEN l.lanname IN ('c', 'internal') THEN COALESCE(p.prosrc, '')
+		ELSE COALESCE(pg_catalog.pg_get_functiondef(p.oid), COALESCE(p.prosrc, ''))
+	END AS definition
+FROM pg_catalog.pg_proc p
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+INNER JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+WHERE NOT p.proisagg
+  AND NOT p.proiswindow
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, p.proname`
+
+	queryDBRoutines = `SELECT
+	n.nspname AS schema_name,
+	p.proname AS name,
+	CASE
+		WHEN p.prokind = 'p' THEN 'procedure'
+		WHEN pg_catalog.format_type(p.prorettype, NULL) = 'trigger' THEN 'trigger'
+		ELSE 'function'
+	END AS routine_type,
+	pg_catalog.pg_get_function_arguments(p.oid) AS signature,
+	COALESCE(pg_catalog.obj_description(p.oid, 'pg_proc'), '') AS description,
+	CASE
+		WHEN l.lanname IN ('c', 'internal') THEN COALESCE(p.prosrc, '')
+		ELSE COALESCE(pg_catalog.pg_get_functiondef(p.oid), COALESCE(p.prosrc, ''))
+	END AS definition
+FROM pg_catalog.pg_proc p
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+INNER JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+WHERE p.prokind IN ('f', 'p')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, p.proname`
+
+	queryDBTriggers = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS table_name,
+	t.tgname AS trigger_name,
+	COALESCE(pg_catalog.obj_description(t.oid, 'pg_trigger'), '') AS description,
+	COALESCE(pg_catalog.pg_get_triggerdef(t.oid, true), '') AS definition
+FROM pg_catalog.pg_trigger t
+INNER JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE NOT t.tgisinternal
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, t.tgname`
+
+	queryDBForeignServers = `SELECT
+	fs.oid,
+	fs.srvname,
+	COALESCE(fdw.fdwname, '') AS fdw_name,
+	COALESCE(fs.srvtype, '') AS srv_type,
+	COALESCE(fs.srvversion, '') AS srv_version,
+	COALESCE(fs.srvoptions, ARRAY[]::text[]) AS srv_options
+FROM pg_catalog.pg_foreign_server fs
+LEFT JOIN pg_catalog.pg_foreign_data_wrapper fdw ON fdw.oid = fs.srvfdw
+ORDER BY fs.srvname`
+
+	queryDBUserMappings = `SELECT
+	um.srvid,
+	COALESCE(um.usename, '') AS user_name,
+	COALESCE(um.umoptions, ARRAY[]::text[]) AS um_options
+FROM pg_catalog.pg_user_mappings um
+ORDER BY um.srvid, um.usename`
+
+	queryDBTablePermissions = `SELECT
+	n.nspname AS schema_name,
+	c.relname AS object_name,
+	c.relkind::text AS relkind,
+	a.grantee,
+	a.privilege_type,
+	a.is_grantable
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+WHERE c.relacl IS NOT NULL
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, a.grantee, a.privilege_type`
+)
+
+func allCatalogQueries() map[string]string {
+	return map[string]string{
+		"server_version":            queryServerVersion,
+		"server_audit_legacy":       queryServerAuditLegacy,
+		"server_audit":              queryServerAudit,
+		"database_audit":            queryDatabaseAudit,
+		"schema_privileges":         querySchemaPrivileges,
+		"table_write_privs_legacy":  queryTableWritePrivilegesLegacy,
+		"table_write_privs":         queryTableWritePrivileges,
+		"databases":                 queryDatabases,
+		"roles":                     queryRoles,
+		"role_memberships":          queryRoleMemberships,
+		"database_acl":              queryDatabaseACL,
+		"sessions":                  querySessions,
+		"db_objects_legacy":         queryDBObjectsLegacy,
+		"db_objects":                queryDBObjects,
+		"db_columns_legacy":         queryDBColumnsLegacy,
+		"db_columns":                queryDBColumns,
+		"db_check_constraints":      queryDBCheckConstraints,
+		"db_enum_values":            queryDBEnumValues,
+		"db_foreign_keys":           queryDBForeignKeys,
+		"db_routines_legacy":        queryDBRoutinesLegacy,
+		"db_routines":               queryDBRoutines,
+		"db_triggers":               queryDBTriggers,
+		"db_foreign_servers":        queryDBForeignServers,
+		"db_user_mappings":          queryDBUserMappings,
+		"db_table_permissions":      queryDBTablePermissions,
+	}
+}

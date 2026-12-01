@@ -1,0 +1,462 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"tejonmap/internal/analyzer"
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// ScanDatabase extracts tables, partitioned tables, child partitions, views, materialized
+// views, foreign tables, columns (with pg_description, CHECKs, and ENUMs), foreign keys,
+// routines/triggers, code references, FDW external links (with secrets scrubbed), and table ACLs.
+func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string) (scanner.DatabaseSnapshot, error) {
+	targetDB := effectiveDBName(dbName)
+	ro, err := s.openRunner(ctx, cfg, targetDB)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	defer ro.Close()
+
+	verInfo, err := s.readServerVersion(ctx, ro)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+
+	var snap scanner.DatabaseSnapshot
+	serverKey := effectiveServerKey(cfg)
+	seenAt := s.utcNow().Format(time.RFC3339)
+
+	objIDs, err := s.scanDBObjects(ctx, ro, verInfo.versionNum, serverKey, targetDB, seenAt, &snap)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBColumnsChecksEnums(ctx, ro, verInfo.versionNum, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBRoutines(ctx, ro, verInfo.versionNum, serverKey, targetDB, seenAt, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBTriggers(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
+	}
+	if err := s.scanDBForeignServers(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign servers in %q skipped: %v", targetDB, err))
+	}
+	if err := s.scanDBSecurity(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, err))
+	}
+
+	return snap, nil
+}
+
+func (s *Scanner) scanDBObjects(ctx context.Context, ro queryRunner, versionNum int, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	objQuery := queryDBObjects
+	if versionNum > 0 && versionNum < 100000 {
+		objQuery = queryDBObjectsLegacy
+	}
+	rows, err := ro.Query(qCtx, objQuery)
+	if err != nil {
+		return nil, fmt.Errorf("scan postgres objects in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	type pendingParent struct {
+		idx          int
+		parentSchema string
+		parentName   string
+	}
+	var pendingParents []pendingParent
+
+	objIDs := make(map[string]string)
+	for rows.Next() {
+		var (
+			schemaName, name, relkind, parentSchema, parentName, desc, viewDef string
+			rowEst                                                             int64
+		)
+		if err := rows.Scan(&schemaName, &name, &relkind, &parentSchema, &parentName, &rowEst, &desc, &viewDef); err != nil {
+			return nil, fmt.Errorf("scan postgres object row: %w", err)
+		}
+		if isSystemSchema(schemaName) {
+			continue
+		}
+		objType := mapPGObjectType(relkind)
+		id := makeStableID("obj", serverKey, dbName, schemaName, name)
+		objIDs[objectMapKey(schemaName, name)] = id
+
+		idx := len(snap.Objects)
+		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
+			ID:          id,
+			SchemaName:  schemaName,
+			Name:        name,
+			ObjectType:  objType,
+			RowEstimate: rowEst,
+			Description: desc,
+			ContentHash: hashStrings(schemaName, name, objType, parentSchema, parentName, strconv.FormatInt(rowEst, 10), desc),
+			LastSeenAt:  seenAt,
+		})
+		if parentSchema != "" && parentName != "" && !isSystemSchema(parentSchema) {
+			pendingParents = append(pendingParents, pendingParent{
+				idx:          idx,
+				parentSchema: parentSchema,
+				parentName:   parentName,
+			})
+		}
+
+		if cleanDef := scanner.SanitizeSecrets(viewDef); cleanDef != "" {
+			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, objType, cleanDef)
+			for i := range refs {
+				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
+			}
+			snap.CodeReferences = append(snap.CodeReferences, refs...)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate postgres objects: %w", err)
+	}
+
+	for _, pp := range pendingParents {
+		if parentID := objIDs[objectMapKey(pp.parentSchema, pp.parentName)]; parentID != "" {
+			snap.Objects[pp.idx].ParentObjectID = parentID
+		}
+	}
+	return objIDs, nil
+}
+
+func (s *Scanner) scanDBColumnsChecksEnums(ctx context.Context, ro queryRunner, versionNum int, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	colQuery := queryDBColumns
+	if versionNum > 0 && versionNum < 100000 {
+		colQuery = queryDBColumnsLegacy
+	}
+	rows, err := ro.Query(qCtx, colQuery)
+	if err != nil {
+		return fmt.Errorf("scan postgres columns in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	colIndexByKey := make(map[string]int)
+	colTypeOIDs := make(map[int]uint32)
+	for rows.Next() {
+		var (
+			schemaName, tableName, colName, dataType, defaultExpr, desc string
+			ordinalPos                                                  int
+			isNullable, isPK                                            bool
+			typeOID                                                     uint32
+		)
+		if err := rows.Scan(&schemaName, &tableName, &ordinalPos, &colName, &dataType, &isNullable, &isPK, &defaultExpr, &desc, &typeOID); err != nil {
+			return fmt.Errorf("scan postgres column row: %w", err)
+		}
+		if isSystemSchema(schemaName) {
+			continue
+		}
+		objID := objIDs[objectMapKey(schemaName, tableName)]
+		if objID == "" {
+			objID = makeStableID("obj", serverKey, dbName, schemaName, tableName)
+		}
+		idx := len(snap.Columns)
+		snap.Columns = append(snap.Columns, storage.ColumnRecord{
+			ID:          makeStableID("col", serverKey, dbName, schemaName, tableName, colName),
+			ObjectID:    objID,
+			OrdinalPos:  ordinalPos,
+			Name:        colName,
+			DataType:    dataType,
+			IsNullable:  isNullable,
+			IsPK:        isPK,
+			DefaultExpr: defaultExpr,
+			Description: desc,
+		})
+		colIndexByKey[columnMapKey(schemaName, tableName, colName)] = idx
+		colTypeOIDs[idx] = typeOID
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate postgres columns: %w", err)
+	}
+
+	s.attachCheckConstraints(ctx, ro, dbName, colIndexByKey, snap)
+	s.attachEnumValues(ctx, ro, dbName, colTypeOIDs, snap)
+	return nil
+}
+
+func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, dbName string, colIndexByKey map[string]int, snap *scanner.DatabaseSnapshot) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDBCheckConstraints)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var schemaName, tableName, colName, constraintName, def string
+		if err := rows.Scan(&schemaName, &tableName, &colName, &constraintName, &def); err != nil {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
+			return
+		}
+		if isSystemSchema(schemaName) || colName == "" || def == "" {
+			continue
+		}
+		if idx, ok := colIndexByKey[columnMapKey(schemaName, tableName, colName)]; ok {
+			appendColumnConstraint(&snap.Columns[idx], def)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
+	}
+}
+
+func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName string, colTypeOIDs map[int]uint32, snap *scanner.DatabaseSnapshot) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDBEnumValues)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values in %q skipped: %v", dbName, err))
+		return
+	}
+	defer rows.Close()
+
+	enumsByType := make(map[uint32][]string)
+	for rows.Next() {
+		var (
+			typeOID             uint32
+			typeName, enumLabel string
+		)
+		if err := rows.Scan(&typeOID, &typeName, &enumLabel); err != nil {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum value row in %q skipped: %v", dbName, err))
+			return
+		}
+		enumsByType[typeOID] = append(enumsByType[typeOID], "'"+strings.ReplaceAll(enumLabel, "'", "''")+"'")
+	}
+	if err := rows.Err(); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values iteration in %q skipped: %v", dbName, err))
+		return
+	}
+
+	for idx, typeOID := range colTypeOIDs {
+		if labels := enumsByType[typeOID]; len(labels) > 0 {
+			appendColumnConstraint(&snap.Columns[idx], "ENUM("+strings.Join(labels, ", ")+")")
+		}
+	}
+}
+
+func appendColumnConstraint(col *storage.ColumnRecord, expr string) {
+	if col.CheckOrEnumValues == "" {
+		col.CheckOrEnumValues = expr
+		return
+	}
+	col.CheckOrEnumValues += "; " + expr
+}
+
+func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro queryRunner, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDBForeignKeys)
+	if err != nil {
+		return fmt.Errorf("scan postgres foreign keys in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var constraintName, srcSchema, srcTable, srcCol, dstSchema, dstTable, dstCol string
+		if err := rows.Scan(&constraintName, &srcSchema, &srcTable, &srcCol, &dstSchema, &dstTable, &dstCol); err != nil {
+			return fmt.Errorf("scan postgres foreign key row: %w", err)
+		}
+		if isSystemSchema(srcSchema) || isSystemSchema(dstSchema) {
+			continue
+		}
+		srcID := objIDs[objectMapKey(srcSchema, srcTable)]
+		if srcID == "" {
+			srcID = makeStableID("obj", serverKey, dbName, srcSchema, srcTable)
+		}
+		dstID := objIDs[objectMapKey(dstSchema, dstTable)]
+		if dstID == "" {
+			dstID = makeStableID("obj", serverKey, dbName, dstSchema, dstTable)
+		}
+		snap.ForeignKeys = append(snap.ForeignKeys, storage.ForeignKeyRecord{
+			ID:             makeStableID("fk", serverKey, dbName, constraintName, srcSchema, srcTable, srcCol, dstSchema, dstTable, dstCol),
+			ConstraintName: constraintName,
+			SrcObjectID:    srcID,
+			SrcColumn:      srcCol,
+			DstObjectID:    dstID,
+			DstColumn:      dstCol,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBRoutines(ctx context.Context, ro queryRunner, versionNum int, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rtQuery := queryDBRoutines
+	if versionNum > 0 && versionNum < 110000 {
+		rtQuery = queryDBRoutinesLegacy
+	}
+	rows, err := ro.Query(qCtx, rtQuery)
+	if err != nil {
+		return fmt.Errorf("scan postgres routines in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var schemaName, name, rType, sig, desc, def string
+		if err := rows.Scan(&schemaName, &name, &rType, &sig, &desc, &def); err != nil {
+			return fmt.Errorf("scan postgres routine row: %w", err)
+		}
+		if isSystemSchema(schemaName) {
+			continue
+		}
+		cleanDef := scanner.SanitizeSecrets(def)
+		formattedSig := sig
+		if formattedSig != "" && !strings.HasPrefix(formattedSig, "(") {
+			formattedSig = "(" + formattedSig + ")"
+		}
+		snap.Routines = append(snap.Routines, storage.RoutineRecord{
+			ID:          makeStableID("rt", serverKey, dbName, schemaName, name, rType, formattedSig),
+			SchemaName:  schemaName,
+			Name:        name,
+			RoutineType: rType,
+			Signature:   formattedSig,
+			Description: desc,
+			Definition:  cleanDef,
+			ContentHash: hashStrings(schemaName, name, rType, formattedSig, cleanDef, desc),
+			LastSeenAt:  seenAt,
+		})
+		if cleanDef != "" {
+			parseText := unwrapPGRoutineBody(cleanDef)
+			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, parseText)
+			for i := range refs {
+				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
+			}
+			snap.CodeReferences = append(snap.CodeReferences, refs...)
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBTriggers(ctx context.Context, ro queryRunner, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDBTriggers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var schemaName, tableName, triggerName, desc, def string
+		if err := rows.Scan(&schemaName, &tableName, &triggerName, &desc, &def); err != nil {
+			return err
+		}
+		if isSystemSchema(schemaName) {
+			continue
+		}
+		cleanDef := scanner.SanitizeSecrets(def)
+		fullName := tableName + "." + triggerName
+		snap.Routines = append(snap.Routines, storage.RoutineRecord{
+			ID:          makeStableID("trg", serverKey, dbName, schemaName, tableName, triggerName),
+			SchemaName:  schemaName,
+			Name:        fullName,
+			RoutineType: "trigger",
+			Description: desc,
+			Definition:  cleanDef,
+			ContentHash: hashStrings(schemaName, fullName, "trigger", cleanDef, desc),
+			LastSeenAt:  seenAt,
+		})
+	}
+	return rows.Err()
+}
+
+func mapPGObjectType(relkind string) string {
+	switch strings.ToLower(strings.TrimSpace(relkind)) {
+	case "r":
+		return "table"
+	case "p":
+		return "partitioned_table"
+	case "v":
+		return "view"
+	case "m":
+		return "materialized_view"
+	case "f":
+		return "foreign_table"
+	default:
+		return "table"
+	}
+}
+
+// unwrapPGRoutineBody extracts the SQL/PLpgSQL body from a pg_get_functiondef
+// dollar-quoted block (e.g. AS $function$ ... $function$) so analyzer.ParseCodeReferences
+// inspects statements inside the routine rather than skipping the outer dollar-quote literal.
+func unwrapPGRoutineBody(def string) string {
+	upper := strings.ToUpper(def)
+	searchFrom := 0
+	for {
+		idx := strings.Index(upper[searchFrom:], "AS")
+		if idx < 0 {
+			return def
+		}
+		pos := searchFrom + idx
+		if (pos == 0 || !isIdentBytePG(def[pos-1])) && pos+2 < len(def) && isSpaceBytePG(def[pos+2]) {
+			j := pos + 2
+			for j < len(def) && isSpaceBytePG(def[j]) {
+				j++
+			}
+			if j < len(def) && def[j] == '$' {
+				if tag, ok := parsePGDollarTag(def[j:]); ok {
+					bodyStart := j + len(tag)
+					if endRel := strings.Index(def[bodyStart:], tag); endRel >= 0 {
+						return def[bodyStart : bodyStart+endRel]
+					}
+				}
+			}
+		}
+		searchFrom = pos + 2
+	}
+}
+
+func parsePGDollarTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	if s[1] == '$' {
+		return "$$", true
+	}
+	if !((s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z') || s[1] == '_') {
+		return "", false
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[:i+1], true
+		}
+		if !isIdentBytePG(s[i]) {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func isSpaceBytePG(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+func isIdentBytePG(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}

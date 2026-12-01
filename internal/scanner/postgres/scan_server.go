@@ -1,0 +1,283 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// ListDatabases returns non-template databases where datallowconn = true and the current
+// role has CONNECT privilege.
+func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) ([]scanner.DatabaseInfo, error) {
+	ro, err := s.openRunner(ctx, cfg, effectiveDBName(cfg.DefaultDB))
+	if err != nil {
+		return nil, err
+	}
+	defer ro.Close()
+	return s.listDatabasesWithRunner(ctx, ro)
+}
+
+func (s *Scanner) listDatabasesWithRunner(ctx context.Context, ro queryRunner) ([]scanner.DatabaseInfo, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDatabases)
+	if err != nil {
+		return nil, fmt.Errorf("list postgres databases: %w", err)
+	}
+	defer rows.Close()
+
+	var out []scanner.DatabaseInfo
+	for rows.Next() {
+		var (
+			name, owner, collation, encoding      string
+			sizeMB                                float64
+			isTemplate, allowConn, hasConnectPriv bool
+		)
+		if err := rows.Scan(&name, &owner, &collation, &sizeMB, &isTemplate, &allowConn, &hasConnectPriv, &encoding); err != nil {
+			return nil, fmt.Errorf("scan postgres database row: %w", err)
+		}
+		if isTemplate || !allowConn || !hasConnectPriv {
+			continue
+		}
+		metaBytes, _ := json.Marshal(map[string]any{
+			"encoding": encoding,
+		})
+		out = append(out, scanner.DatabaseInfo{
+			Name:         name,
+			State:        "ONLINE",
+			Accessible:   true,
+			Owner:        owner,
+			Collation:    collation,
+			SizeMB:       sizeMB,
+			MetadataJSON: string(metaBytes),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate postgres databases: %w", err)
+	}
+	return out, nil
+}
+
+// ScanServerMeta extracts accessible databases, cluster roles/memberships, database ACLs,
+// and active client sessions from pg_stat_activity.
+func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
+	ro, err := s.openRunner(ctx, cfg, effectiveDBName(cfg.DefaultDB))
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	defer ro.Close()
+
+	var meta scanner.ServerMeta
+	serverKey := effectiveServerKey(cfg)
+
+	dbs, err := s.listDatabasesWithRunner(ctx, ro)
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	meta.Databases = dbs
+
+	principalMap := make(map[uint32]string)
+	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres roles skipped: %v", err))
+	}
+	if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres role memberships skipped: %v", err))
+	}
+	if err := s.scanDatabaseACLs(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres database ACLs skipped: %v", err))
+	}
+	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("pg_stat_activity sessions skipped: %v", err))
+	}
+
+	return meta, nil
+}
+
+type pgRoleRow struct {
+	oid        uint32
+	name       string
+	pType      string
+	isSuper    bool
+	isDisabled bool
+	createDB   bool
+	createRole bool
+	bypassRLS  bool
+	repl       bool
+}
+
+func (s *Scanner) fetchRoles(ctx context.Context, ro queryRunner) ([]pgRoleRow, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryRoles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []pgRoleRow
+	for rows.Next() {
+		var r pgRoleRow
+		if err := rows.Scan(&r.oid, &r.name, &r.pType, &r.isSuper, &r.isDisabled, &r.createDB, &r.createRole, &r.bypassRLS, &r.repl); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Scanner) scanServerPrincipals(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string) error {
+	roles, err := s.fetchRoles(ctx, ro)
+	if err != nil {
+		return err
+	}
+	for _, r := range roles {
+		id := makeStableID("sprin", serverKey, strconv.FormatUint(uint64(r.oid), 10), r.name)
+		principalMap[r.oid] = id
+		metaBytes, _ := json.Marshal(map[string]bool{
+			"createdb":    r.createDB,
+			"createrole":  r.createRole,
+			"bypassrls":   r.bypassRLS,
+			"replication": r.repl,
+		})
+		meta.Principals = append(meta.Principals, storage.PrincipalRecord{
+			ID:                    id,
+			ServerID:              serverID,
+			Name:                  r.name,
+			PrincipalType:         r.pType,
+			IsSuperuserOrSysadmin: r.isSuper,
+			IsDisabled:            r.isDisabled,
+			MetadataJSON:          string(metaBytes),
+		})
+	}
+	return nil
+}
+
+func (s *Scanner) scanServerMemberships(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryRoleMemberships)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var memberOID, roleOID uint32
+		if err := rows.Scan(&memberOID, &roleOID); err != nil {
+			return err
+		}
+		memberID := principalMap[memberOID]
+		roleID := principalMap[roleOID]
+		if memberID == "" || roleID == "" {
+			continue
+		}
+		meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
+			ID:                makeStableID("smem", serverKey, memberID, roleID),
+			ServerID:          serverID,
+			MemberPrincipalID: memberID,
+			RolePrincipalID:   roleID,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDatabaseACLs(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryDatabaseACL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	hasPublic := false
+	for rows.Next() {
+		var (
+			dbName, privType string
+			granteeOID       uint32
+			isGrantable      bool
+		)
+		if err := rows.Scan(&dbName, &granteeOID, &privType, &isGrantable); err != nil {
+			return err
+		}
+		granteeID := principalMap[granteeOID]
+		if granteeOID == 0 && granteeID == "" {
+			granteeID = makeStableID("sprin", serverKey, "0", "PUBLIC")
+			principalMap[0] = granteeID
+			if !hasPublic {
+				meta.Principals = append(meta.Principals, storage.PrincipalRecord{
+					ID:            granteeID,
+					ServerID:      serverID,
+					Name:          "PUBLIC",
+					PrincipalType: "PSEUDO_ROLE",
+				})
+				hasPublic = true
+			}
+		}
+		if granteeID == "" {
+			continue
+		}
+		state := "GRANT"
+		if isGrantable {
+			state = "GRANT_WITH_GRANT_OPTION"
+		}
+		meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("sperm", serverKey, granteeID, "DATABASE", dbName, privType, state),
+			ServerID:       serverID,
+			PrincipalID:    granteeID,
+			ScopeType:      "DATABASE",
+			ObjectName:     dbName,
+			PermissionName: privType,
+			State:          state,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanSessions(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, querySessions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	capturedAt := s.utcNow().Format(time.RFC3339Nano)
+	idx := 0
+	for rows.Next() {
+		var (
+			dbName, loginName, clientHost, clientIP, appName string
+			count                                            int
+		)
+		if err := rows.Scan(&dbName, &loginName, &clientHost, &clientIP, &appName, &count); err != nil {
+			return err
+		}
+		idx++
+		meta.Sessions = append(meta.Sessions, storage.SessionSnapshotRecord{
+			ID:           makeStableID("sess", serverKey, capturedAt, dbName, loginName, clientHost, clientIP, appName, strconv.Itoa(idx)),
+			ServerID:     serverID,
+			CapturedAt:   capturedAt,
+			DatabaseName: dbName,
+			LoginName:    loginName,
+			ClientHost:   clientHost,
+			ClientIP:     clientIP,
+			AppName:      appName,
+			SessionCount: count,
+		})
+	}
+	return rows.Err()
+}
