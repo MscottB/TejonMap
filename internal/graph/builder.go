@@ -442,49 +442,65 @@ func BuildLevel2(
 			continue
 		}
 
+		isLocalSource := ref.SourceDatabaseID == "" || ref.SourceDatabaseID == db.ID
 		srcKey := strings.ToLower(strings.TrimSpace(ref.SourceRoutineOrObjectName))
 		var srcNodeID string
-		if rt, ok := routineByName[srcKey]; ok {
-			srcNodeID = rt.ID
-			acc.addNode(GraphNode{
-				ID:         rt.ID,
-				Type:       fallbackString(rt.RoutineType, "routine"),
-				Label:      qualifiedName(rt.SchemaName, rt.Name),
+		if isLocalSource {
+			if rt, ok := routineByName[srcKey]; ok {
+				srcNodeID = rt.ID
+				acc.addNode(GraphNode{
+					ID:         rt.ID,
+					Type:       fallbackString(rt.RoutineType, "routine"),
+					Label:      qualifiedName(rt.SchemaName, rt.Name),
+					Provenance: "catalog",
+					Data: map[string]any{
+						"routine_id":   rt.ID,
+						"routine_type": rt.RoutineType,
+						"schema_name":  rt.SchemaName,
+					},
+				})
+			} else if obj, ok := objByName[srcKey]; ok {
+				srcNodeID = obj.ID
+				acc.addNode(GraphNode{
+					ID:         obj.ID,
+					Type:       fallbackString(obj.ObjectType, "object"),
+					Label:      qualifiedName(obj.SchemaName, obj.Name),
+					Provenance: "catalog",
+					Data: map[string]any{
+						"object_id":   obj.ID,
+						"object_type": obj.ObjectType,
+					},
+				})
+			} else {
+				srcNodeID = "src:" + shortDeterministicHash(ref.SourceDatabaseID+"|"+ref.SourceRoutineOrObjectName)
+				acc.addNode(GraphNode{
+					ID:         srcNodeID,
+					Type:       fallbackString(ref.SourceType, "routine"),
+					Label:      fallbackString(ref.SourceRoutineOrObjectName, ref.ID),
+					Provenance: "code",
+				})
+			}
+			acc.addEdge(GraphEdge{
+				ID:         "edge:contains:" + srcNodeID,
+				Source:     db.ID,
+				Target:     srcNodeID,
+				Label:      "contains",
 				Provenance: "catalog",
-				Data: map[string]any{
-					"routine_id":   rt.ID,
-					"routine_type": rt.RoutineType,
-					"schema_name":  rt.SchemaName,
-				},
-			})
-		} else if obj, ok := objByName[srcKey]; ok {
-			srcNodeID = obj.ID
-			acc.addNode(GraphNode{
-				ID:         obj.ID,
-				Type:       fallbackString(obj.ObjectType, "object"),
-				Label:      qualifiedName(obj.SchemaName, obj.Name),
-				Provenance: "catalog",
-				Data: map[string]any{
-					"object_id":   obj.ID,
-					"object_type": obj.ObjectType,
-				},
 			})
 		} else {
-			srcNodeID = "src:" + shortDeterministicHash(ref.SourceDatabaseID+"|"+ref.SourceRoutineOrObjectName)
+			srcNodeID = "extsrc:" + shortDeterministicHash(ref.SourceDatabaseID+"|"+ref.SourceRoutineOrObjectName)
 			acc.addNode(GraphNode{
 				ID:         srcNodeID,
-				Type:       fallbackString(ref.SourceType, "routine"),
+				Type:       fallbackString(ref.SourceType, "external_routine"),
 				Label:      fallbackString(ref.SourceRoutineOrObjectName, ref.ID),
 				Provenance: "code",
+				Data: map[string]any{
+					"source_database_id": ref.SourceDatabaseID,
+					"source_type":        ref.SourceType,
+					"external":           true,
+				},
 			})
 		}
-		acc.addEdge(GraphEdge{
-			ID:         "edge:contains:" + srcNodeID,
-			Source:     db.ID,
-			Target:     srcNodeID,
-			Label:      "contains",
-			Provenance: "catalog",
-		})
 
 		targetParts := make([]string, 0, 4)
 		for _, part := range []string{ref.TargetServerRaw, ref.TargetDBRaw, ref.TargetSchemaRaw, ref.TargetObjectRaw} {
@@ -494,28 +510,51 @@ func BuildLevel2(
 		}
 		targetLabel := fallbackString(strings.Join(targetParts, "."), ref.RefKind, "external_target")
 		targetID := "ext:" + shortDeterministicHash(strings.ToLower(targetLabel))
-		if ref.ResolvedDatabaseID == db.ID && ref.TargetObjectRaw != "" {
-			if matchedObj, ok := objByName[strings.ToLower(qualifiedName(ref.TargetSchemaRaw, ref.TargetObjectRaw))]; ok {
-				targetID = matchedObj.ID
-				acc.addNode(GraphNode{
-					ID:         matchedObj.ID,
-					Type:       fallbackString(matchedObj.ObjectType, "table"),
-					Label:      qualifiedName(matchedObj.SchemaName, matchedObj.Name),
-					Provenance: "catalog",
-				})
+		targetResolvedLocal := false
+		if ref.ResolvedDatabaseID == db.ID {
+			if ref.TargetObjectRaw != "" {
+				for _, cand := range []string{
+					strings.ToLower(qualifiedName(ref.TargetSchemaRaw, ref.TargetObjectRaw)),
+					strings.ToLower(ref.TargetObjectRaw),
+				} {
+					if matchedObj, ok := objByName[cand]; ok {
+						targetID = matchedObj.ID
+						targetResolvedLocal = true
+						acc.addNode(GraphNode{
+							ID:         matchedObj.ID,
+							Type:       fallbackString(matchedObj.ObjectType, "table"),
+							Label:      qualifiedName(matchedObj.SchemaName, matchedObj.Name),
+							Provenance: "catalog",
+						})
+						acc.addEdge(GraphEdge{
+							ID:         "edge:contains:" + matchedObj.ID,
+							Source:     db.ID,
+							Target:     matchedObj.ID,
+							Label:      "contains",
+							Provenance: "catalog",
+						})
+						break
+					}
+				}
+			}
+			if !targetResolvedLocal {
+				targetID = db.ID
+				targetResolvedLocal = true
 			}
 		}
-		acc.addNode(GraphNode{
-			ID:         targetID,
-			Type:       "external_target",
-			Label:      targetLabel,
-			Provenance: "code",
-			Data: map[string]any{
-				"resolved_server_id":   ref.ResolvedServerID,
-				"resolved_database_id": ref.ResolvedDatabaseID,
-				"ref_kind":             ref.RefKind,
-			},
-		})
+		if !targetResolvedLocal {
+			acc.addNode(GraphNode{
+				ID:         targetID,
+				Type:       "external_target",
+				Label:      targetLabel,
+				Provenance: "code",
+				Data: map[string]any{
+					"resolved_server_id":   ref.ResolvedServerID,
+					"resolved_database_id": ref.ResolvedDatabaseID,
+					"ref_kind":             ref.RefKind,
+				},
+			})
+		}
 		acc.addEdge(GraphEdge{
 			ID:         "edge:ref:" + ref.ID,
 			Source:     srcNodeID,

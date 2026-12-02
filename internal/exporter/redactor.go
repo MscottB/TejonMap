@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -27,9 +28,9 @@ type Redactor struct {
 }
 
 type redactEntry struct {
-	lowerRaw string
-	alias    string
-	isIP     bool
+	asciiLowerRaw string
+	alias         string
+	isIP          bool
 }
 
 // NewRedactor initializes deterministic host/IP/login aliases from known servers and session snapshots.
@@ -114,7 +115,7 @@ func (r *Redactor) RedactText(text string) string {
 		return cleaned
 	}
 
-	lowerCleaned := strings.ToLower(cleaned)
+	lowerCleaned := asciiLowerString(cleaned)
 	var b strings.Builder
 	b.Grow(len(cleaned))
 
@@ -122,11 +123,11 @@ func (r *Redactor) RedactText(text string) string {
 	for pos < len(cleaned) {
 		matched := false
 		for _, p := range r.patterns {
-			plen := len(p.lowerRaw)
+			plen := len(p.asciiLowerRaw)
 			if pos+plen > len(cleaned) {
 				continue
 			}
-			if lowerCleaned[pos:pos+plen] != p.lowerRaw {
+			if lowerCleaned[pos:pos+plen] != p.asciiLowerRaw {
 				continue
 			}
 			if !hasRedactBoundary(cleaned, pos, pos+plen, p.isIP) {
@@ -138,8 +139,12 @@ func (r *Redactor) RedactText(text string) string {
 			break
 		}
 		if !matched {
-			b.WriteByte(cleaned[pos])
-			pos++
+			_, size := utf8.DecodeRuneInString(cleaned[pos:])
+			if size <= 0 {
+				size = 1
+			}
+			b.WriteString(cleaned[pos : pos+size])
+			pos += size
 		}
 	}
 	return b.String()
@@ -151,6 +156,7 @@ func (r *Redactor) registerHost(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
+	asciiLower := asciiLowerString(trimmed)
 	if alias, ok := r.hosts[lower]; ok {
 		return alias
 	}
@@ -163,7 +169,7 @@ func (r *Redactor) registerHost(raw string) string {
 		if bare != "" && strings.ToLower(bare) != lower {
 			if bareAlias, ok := r.hosts[strings.ToLower(bare)]; ok {
 				r.hosts[lower] = bareAlias
-				r.patterns = append(r.patterns, redactEntry{lowerRaw: lower, alias: bareAlias, isIP: true})
+				r.patterns = append(r.patterns, redactEntry{asciiLowerRaw: asciiLower, alias: bareAlias, isIP: true})
 				r.dirtyOrder = true
 				return bareAlias
 			}
@@ -176,7 +182,7 @@ func (r *Redactor) registerHost(raw string) string {
 	}
 
 	r.hosts[lower] = alias
-	r.patterns = append(r.patterns, redactEntry{lowerRaw: lower, alias: alias, isIP: isIP})
+	r.patterns = append(r.patterns, redactEntry{asciiLowerRaw: asciiLower, alias: alias, isIP: isIP})
 	r.dirtyOrder = true
 	return alias
 }
@@ -193,7 +199,7 @@ func (r *Redactor) registerLogin(raw string) string {
 	r.loginSeq++
 	alias := fmt.Sprintf("LOGIN_%02d", r.loginSeq)
 	r.logins[lower] = alias
-	r.patterns = append(r.patterns, redactEntry{lowerRaw: lower, alias: alias, isIP: false})
+	r.patterns = append(r.patterns, redactEntry{asciiLowerRaw: asciiLowerString(trimmed), alias: alias, isIP: false})
 	r.dirtyOrder = true
 	return alias
 }
@@ -203,12 +209,22 @@ func (r *Redactor) ensureSortedPatterns() {
 		return
 	}
 	sort.Slice(r.patterns, func(i, j int) bool {
-		if len(r.patterns[i].lowerRaw) != len(r.patterns[j].lowerRaw) {
-			return len(r.patterns[i].lowerRaw) > len(r.patterns[j].lowerRaw)
+		if len(r.patterns[i].asciiLowerRaw) != len(r.patterns[j].asciiLowerRaw) {
+			return len(r.patterns[i].asciiLowerRaw) > len(r.patterns[j].asciiLowerRaw)
 		}
-		return r.patterns[i].lowerRaw < r.patterns[j].lowerRaw
+		return r.patterns[i].asciiLowerRaw < r.patterns[j].asciiLowerRaw
 	})
 	r.dirtyOrder = false
+}
+
+func asciiLowerString(s string) string {
+	buf := []byte(s)
+	for i, b := range buf {
+		if b >= 'A' && b <= 'Z' {
+			buf[i] = b + ('a' - 'A')
+		}
+	}
+	return string(buf)
 }
 
 func hasRedactBoundary(s string, start, end int, isIP bool) bool {

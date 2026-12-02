@@ -279,3 +279,29 @@ func TestRedactorWordBoundariesAndDeterminism(t *testing.T) {
 		t.Fatalf("expected hosts and login redacted: %s", redacted)
 	}
 }
+
+func TestRedactorUnicodeByteLengthSafety(t *testing.T) {
+	servers := []storage.ServerRecord{
+		{ID: "s1", Name: "srv-erp-prod.local", Host: "10.50.8.22", Username: "sa_erp"},
+	}
+	r := NewRedactor(servers, nil)
+
+	// U+212A (Kelvin sign K, 3 bytes -> 'k' 1 byte in strings.ToLower) and
+	// U+0130 (Latin capital I with dot above İ, 2 bytes -> "i\u0307" 3 bytes)
+	// previously caused slice-bounds panics or offset drift in RedactText.
+	input := "-- KKK İİİ prefix\nSELECT * FROM OPENROWSET('SQLNCLI', 'Server=10.50.8.22;Uid=sa_erp;', 'SELECT 1 FROM srv-erp-prod.local.ERP.dbo.Facturas') -- Kİ suffix 10.50.8.22"
+	got := r.RedactText(input)
+
+	for _, forbidden := range []string{"10.50.8.22", "srv-erp-prod.local", "sa_erp"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("expected %q redacted in Unicode-safe RedactText, got: %s", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "KKK İİİ prefix") || !strings.Contains(got, "Kİ suffix") {
+		t.Fatalf("expected non-ASCII characters preserved intact, got: %s", got)
+	}
+	ipAlias := r.AnonymizeHost("10.50.8.22")
+	if strings.Count(got, ipAlias) != 2 {
+		t.Fatalf("expected 2 occurrences of %q, got: %s", ipAlias, got)
+	}
+}

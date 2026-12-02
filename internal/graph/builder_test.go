@@ -222,3 +222,49 @@ func TestGraphLevelsAndCollapsedPartitions(t *testing.T) {
 		t.Fatalf("expected only srv-pg with postgres engine filter, got %+v", l1PGOnly.Nodes)
 	}
 }
+
+func TestBuildLevel2IncomingCrossDBReferenceNoFalseContains(t *testing.T) {
+	dbERP := storage.DatabaseRecord{ID: "db-erp", ServerID: "srv-mssql", Name: "ERP"}
+	objects := []storage.DBObjectRecord{
+		{ID: "obj-orders", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+	}
+	refs := []storage.CodeReferenceRecord{
+		{
+			ID:                        "ref-incoming",
+			SourceDatabaseID:          "db-bi",
+			SourceRoutineOrObjectName: "public.fn_etl_sync",
+			SourceType:                "function",
+			TargetDBRaw:               "ERP",
+			TargetSchemaRaw:           "dbo",
+			TargetObjectRaw:           "Orders",
+			RefKind:                   "3part",
+			ResolvedDatabaseID:        "db-erp",
+		},
+	}
+
+	l2 := BuildLevel2(dbERP, objects, nil, refs, nil, nil)
+
+	var extSrcID string
+	for _, n := range l2.Nodes {
+		if n.Label == "public.fn_etl_sync" {
+			extSrcID = n.ID
+			break
+		}
+	}
+	if extSrcID == "" {
+		t.Fatalf("expected external source node for incoming ref, got nodes=%+v", l2.Nodes)
+	}
+
+	hasRefEdge := false
+	for _, e := range l2.Edges {
+		if e.Source == dbERP.ID && e.Target == extSrcID && e.Label == "contains" {
+			t.Fatalf("incoming cross-DB routine must NOT have a 'contains' edge from focus db: %+v", e)
+		}
+		if e.Source == extSrcID && e.Target == "obj-orders" && e.Provenance == "code" {
+			hasRefEdge = true
+		}
+	}
+	if !hasRefEdge {
+		t.Fatalf("expected code reference edge from %s to obj-orders, got edges=%+v", extSrcID, l2.Edges)
+	}
+}
