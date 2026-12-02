@@ -96,16 +96,14 @@ func (s *Scanner) AuditDatabase(ctx context.Context, cfg scanner.ServerConfig, d
 // adapted to the detected engine major version (omitting GRANT pg_monitor for < 10
 // and including REVOKE CREATE ON SCHEMA public FROM PUBLIC for <= 14).
 func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanner.AuditReport) string {
-	roleName := strings.TrimSpace(cfg.Username)
-	if roleName == "" {
-		roleName = "tejonmap_ro"
-	}
+	const roleName = "tejonmap_ro"
 	quotedRole := quotePGIdent(roleName)
 	targetDB := effectiveDBName(cfg.DefaultDB)
 	quotedDB := quotePGIdent(targetDB)
 
 	var b strings.Builder
 	b.WriteString("-- TejonMap least-privilege read-only setup for PostgreSQL\n")
+	b.WriteString("-- Always targets dedicated role \"tejonmap_ro\"; the currently connected audited account is NOT altered.\n")
 	if report.EngineVersion != "" {
 		fmt.Fprintf(&b, "-- Target PostgreSQL version: %s (major %d)\n", report.EngineVersion, report.EngineMajorVersion)
 	}

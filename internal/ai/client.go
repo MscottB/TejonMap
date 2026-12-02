@@ -43,7 +43,7 @@ func BuildManualInferencePrompt(contextPayload string) string {
 	b.WriteString("- Cross-table UPDATE ... SET ... FROM, MERGE, and INSERT ... SELECT derivations inside stored procedures and functions\n")
 	b.WriteString("- Status codes, enums, and implicit relationships\n\n")
 	b.WriteString("Return ONLY a valid JSON array (no extra prose) where each element has:\n")
-	b.WriteString("{\"target_kind\": \"server|database|object|column|routine\", \"target_key\": \"<schema.table or schema.table.column>\", \"notes\": \"<concise rule or business meaning>\"}\n\n")
+	b.WriteString("{\"target_kind\": \"server|database|object|column|routine\", \"target_key\": \"<server_id>/<database>/<schema>.<table> (or <server_id>/<database>/<schema>.<table>.<column> for column, <server_id>/<database>/<schema>.<routine> for routine, <server_id>/<database> for database, <server_id> for server — matching the exact target_key values in the context)\", \"notes\": \"<concise rule or business meaning>\"}\n\n")
 	b.WriteString("Schema & Routine Context:\n")
 	b.WriteString(strings.TrimSpace(contextPayload))
 	b.WriteByte('\n')

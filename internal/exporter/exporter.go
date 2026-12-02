@@ -426,8 +426,8 @@ func renderMarkdown(re *resolvedExport) string {
 	if len(re.servers) > 0 {
 		b.WriteString("\n## Servers\n")
 		for _, srv := range re.servers {
-			b.WriteString(fmt.Sprintf("- **%s** (`%s`, host: `%s`)\n",
-				re.scrubHost(srv.Name), srv.Engine, re.scrubHost(srv.Host)))
+			b.WriteString(fmt.Sprintf("- **%s** (`%s`, host: `%s`, target_key: `%s`)\n",
+				re.scrubHost(srv.Name), srv.Engine, re.scrubHost(srv.Host), re.scrubText(serverTargetKey(srv))))
 			for _, ann := range re.anns.forServer(srv) {
 				b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
@@ -437,12 +437,14 @@ func renderMarkdown(re *resolvedExport) string {
 	if len(re.databases) > 0 {
 		b.WriteString("\n## Databases\n")
 		for _, db := range re.databases {
+			srv := re.serverByID[db.ServerID]
 			srvLabel := db.ServerID
-			if srv, ok := re.serverByID[db.ServerID]; ok {
+			if srv.ID != "" {
 				srvLabel = re.scrubHost(srv.Name)
 			}
-			b.WriteString(fmt.Sprintf("- **%s** (server: `%s`, state: `%s`)\n", db.Name, srvLabel, db.State))
-			for _, ann := range re.anns.forDatabase(db, re.serverByID[db.ServerID]) {
+			b.WriteString(fmt.Sprintf("- **%s** (server: `%s`, state: `%s`, target_key: `%s`)\n",
+				db.Name, srvLabel, db.State, re.scrubText(databaseTargetKey(db, srv))))
+			for _, ann := range re.anns.forDatabase(db, srv) {
 				b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
 		}
@@ -455,6 +457,7 @@ func renderMarkdown(re *resolvedExport) string {
 			srv := re.serverByID[db.ServerID]
 			objName := qualifiedName(obj.SchemaName, obj.Name)
 			b.WriteString(fmt.Sprintf("\n### %s (`%s`, rows~%d)\n", objName, obj.ObjectType, obj.RowEstimate))
+			b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(objectTargetKey(obj, db, srv))))
 			if db.Name != "" {
 				b.WriteString(fmt.Sprintf("Database: `%s` (server: `%s`)\n", db.Name, re.scrubHost(srv.Name)))
 			}
@@ -485,6 +488,7 @@ func renderMarkdown(re *resolvedExport) string {
 					if col.CheckOrEnumValues != "" {
 						parts = append(parts, re.scrubText(col.CheckOrEnumValues))
 					}
+					parts = append(parts, fmt.Sprintf("target_key: `%s`", re.scrubText(columnTargetKey(col, obj, db, srv))))
 					line := "- " + strings.Join(parts, " | ")
 					if col.Description != "" {
 						line += " — " + re.scrubText(col.Description)
@@ -517,6 +521,7 @@ func renderMarkdown(re *resolvedExport) string {
 			db := re.dbByID[rt.DatabaseID]
 			srv := re.serverByID[db.ServerID]
 			b.WriteString(fmt.Sprintf("\n### %s (`%s`)\n", qualifiedName(rt.SchemaName, rt.Name), rt.RoutineType))
+			b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(routineTargetKey(rt, db, srv))))
 			if rt.Signature != "" {
 				b.WriteString(fmt.Sprintf("Signature: `%s`\n", re.scrubText(rt.Signature)))
 			}
@@ -601,48 +606,53 @@ func (l *annotationLookup) forServer(srv storage.ServerRecord) []storage.Annotat
 func (l *annotationLookup) forDatabase(db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
 	return l.match("database",
 		db.ID,
-		joinNonEmpty("/", srv.ID, db.Name),
-		joinNonEmpty("/", srv.ID, db.ID),
-		joinNonEmpty("/", srv.Name, db.Name),
-		db.Name,
+		joinScoped("/", srv.ID, db.Name),
+		joinScoped("/", srv.ID, db.ID),
+		joinScoped("/", srv.Name, db.Name),
 	)
 }
 
 func (l *annotationLookup) forObject(obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
+	qName := qualifiedName(obj.SchemaName, obj.Name)
 	return l.match("object",
 		obj.ID,
-		joinNonEmpty("/", srv.ID, db.Name, obj.SchemaName, obj.Name),
-		joinNonEmpty("/", srv.ID, db.ID, obj.SchemaName, obj.Name),
-		joinNonEmpty("/", srv.Name, db.Name, obj.SchemaName, obj.Name),
-		joinNonEmpty("/", db.Name, obj.SchemaName, obj.Name),
-		joinNonEmpty("/", obj.SchemaName, obj.Name),
-		qualifiedName(obj.SchemaName, obj.Name),
+		joinScoped("/", srv.ID, db.Name, qName),
+		joinScoped("/", srv.ID, db.Name, obj.SchemaName, obj.Name),
+		joinScoped("/", srv.ID, db.ID, qName),
+		joinScoped("/", srv.ID, db.ID, obj.SchemaName, obj.Name),
+		joinScoped("/", srv.Name, db.Name, qName),
+		joinScoped("/", srv.Name, db.Name, obj.SchemaName, obj.Name),
 	)
 }
 
 func (l *annotationLookup) forColumn(col storage.ColumnRecord, obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
+	qCol := qualifiedName(obj.SchemaName, obj.Name)
+	if col.Name != "" {
+		qCol = joinScoped(".", qCol, col.Name)
+	}
 	return l.match("column",
 		col.ID,
-		joinNonEmpty("/", srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name),
-		joinNonEmpty("/", srv.ID, db.ID, obj.SchemaName, obj.Name, col.Name),
-		joinNonEmpty("/", srv.Name, db.Name, obj.SchemaName, obj.Name, col.Name),
-		joinNonEmpty("/", db.Name, obj.SchemaName, obj.Name, col.Name),
-		joinNonEmpty("/", obj.ID, col.Name),
-		joinNonEmpty(".", obj.ID, col.Name),
-		joinNonEmpty("/", obj.SchemaName, obj.Name, col.Name),
-		joinNonEmpty(".", obj.SchemaName, obj.Name, col.Name),
+		joinScoped("/", srv.ID, db.Name, qCol),
+		joinScoped("/", srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name),
+		joinScoped("/", srv.ID, db.ID, qCol),
+		joinScoped("/", srv.ID, db.ID, obj.SchemaName, obj.Name, col.Name),
+		joinScoped("/", srv.Name, db.Name, qCol),
+		joinScoped("/", srv.Name, db.Name, obj.SchemaName, obj.Name, col.Name),
+		joinScoped("/", obj.ID, col.Name),
+		joinScoped(".", obj.ID, col.Name),
 	)
 }
 
 func (l *annotationLookup) forRoutine(rt storage.RoutineRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
+	qName := qualifiedName(rt.SchemaName, rt.Name)
 	return l.match("routine",
 		rt.ID,
-		joinNonEmpty("/", srv.ID, db.Name, rt.SchemaName, rt.Name),
-		joinNonEmpty("/", srv.ID, db.ID, rt.SchemaName, rt.Name),
-		joinNonEmpty("/", srv.Name, db.Name, rt.SchemaName, rt.Name),
-		joinNonEmpty("/", db.Name, rt.SchemaName, rt.Name),
-		joinNonEmpty("/", rt.SchemaName, rt.Name),
-		qualifiedName(rt.SchemaName, rt.Name),
+		joinScoped("/", srv.ID, db.Name, qName),
+		joinScoped("/", srv.ID, db.Name, rt.SchemaName, rt.Name),
+		joinScoped("/", srv.ID, db.ID, qName),
+		joinScoped("/", srv.ID, db.ID, rt.SchemaName, rt.Name),
+		joinScoped("/", srv.Name, db.Name, qName),
+		joinScoped("/", srv.Name, db.Name, rt.SchemaName, rt.Name),
 	)
 }
 
@@ -693,12 +703,51 @@ func qualifiedName(schema, name string) string {
 	return schema + "." + name
 }
 
-func joinNonEmpty(sep string, parts ...string) string {
-	filtered := make([]string, 0, len(parts))
+func joinScoped(sep string, parts ...string) string {
+	trimmed := make([]string, 0, len(parts))
 	for _, p := range parts {
-		if strings.TrimSpace(p) != "" {
-			filtered = append(filtered, strings.TrimSpace(p))
+		v := strings.TrimSpace(p)
+		if v == "" {
+			return ""
+		}
+		trimmed = append(trimmed, v)
+	}
+	return strings.Join(trimmed, sep)
+}
+
+func serverTargetKey(srv storage.ServerRecord) string {
+	if srv.ID != "" {
+		return srv.ID
+	}
+	return srv.Name
+}
+
+func databaseTargetKey(db storage.DatabaseRecord, srv storage.ServerRecord) string {
+	if k := joinScoped("/", srv.ID, db.Name); k != "" {
+		return k
+	}
+	return db.ID
+}
+
+func objectTargetKey(obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
+	if k := joinScoped("/", srv.ID, db.Name, qualifiedName(obj.SchemaName, obj.Name)); k != "" {
+		return k
+	}
+	return obj.ID
+}
+
+func columnTargetKey(col storage.ColumnRecord, obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
+	if qObj := qualifiedName(obj.SchemaName, obj.Name); qObj != "" && col.Name != "" {
+		if k := joinScoped("/", srv.ID, db.Name, qObj+"."+col.Name); k != "" {
+			return k
 		}
 	}
-	return strings.Join(filtered, sep)
+	return col.ID
+}
+
+func routineTargetKey(rt storage.RoutineRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
+	if k := joinScoped("/", srv.ID, db.Name, qualifiedName(rt.SchemaName, rt.Name)); k != "" {
+		return k
+	}
+	return rt.ID
 }

@@ -553,4 +553,221 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("expected non-conflicting annotation merged, got %+v", colAnns)
 		}
 	})
+
+	t.Run("Existing local server connection, security, databases, and human annotations survive anonymized bundle import", func(t *testing.T) {
+		store := openTestStore(t)
+		localSrv := storage.ServerRecord{
+			ID:                "srv-1",
+			Name:              "Local Prod SQL",
+			Engine:            storage.EngineMSSQL,
+			Host:              "10.20.30.40",
+			Port:              1433,
+			InstanceName:      "PROD01",
+			DefaultDB:         "master",
+			AuthMode:          storage.AuthSQL,
+			Username:          "local_ro",
+			TLSMode:           storage.TLSStrict,
+			TrustServerCert:   false,
+			SavePassword:      true,
+			ROOverrideAllowed: true,
+			LastAuditStatus:   storage.AuditGreen,
+			LastAuditJSON:     `{"status":"green"}`,
+			LastScannedAt:     "2026-12-01T09:00:00Z",
+		}
+		if err := store.UpsertServer(ctx, localSrv); err != nil {
+			t.Fatalf("UpsertServer: %v", err)
+		}
+		if err := store.ReplaceServerMeta(ctx, "srv-1", storage.ServerMetaSnapshot{
+			Databases: []storage.DatabaseRecord{
+				{ID: "db-1", ServerID: "srv-1", Name: "OrdersDB", State: "ONLINE", Accessible: true},
+				{ID: "db-local-only", ServerID: "srv-1", Name: "LocalOnlyDB", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-srv-1", ServerID: "srv-1", Name: "local_admin", PrincipalType: "SQL_LOGIN"},
+			},
+			Permissions: []storage.PermissionRecord{
+				{ID: "perm-srv-1", ServerID: "srv-1", PrincipalID: "p-srv-1", ScopeType: "SERVER", PermissionName: "VIEW SERVER STATE", State: "GRANT"},
+			},
+		}); err != nil {
+			t.Fatalf("ReplaceServerMeta: %v", err)
+		}
+		if err := store.ReplaceDatabaseSnapshot(ctx, "db-1", storage.DatabaseSnapshot{
+			ServerID: "srv-1",
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-db-1", ServerID: "srv-1", DatabaseID: "db-1", Name: "db_owner_local", PrincipalType: "DATABASE_ROLE"},
+			},
+			Permissions: []storage.PermissionRecord{
+				{ID: "perm-db-1", ServerID: "srv-1", DatabaseID: "db-1", PrincipalID: "p-db-1", ScopeType: "OBJECT", ObjectName: "dbo.Orders", PermissionName: "SELECT", State: "GRANT"},
+			},
+		}); err != nil {
+			t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+		}
+		if _, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+			TargetKind: "object",
+			TargetKey:  "OrdersDB/dbo/Orders",
+			Notes:      "Human validated note",
+			Source:     "human",
+			UpdatedAt:  "2026-12-01T10:00:00Z",
+		}); err != nil {
+			t.Fatalf("UpsertAnnotation: %v", err)
+		}
+
+		ds := sampleDataset()
+		ds.Servers[0].EngineVersion = "16.0.4105.2"
+		ds.Servers[0].EngineMajorVersion = 16
+		ds.Servers[0].EngineEdition = "Enterprise Edition"
+		ds.Annotations = []storage.AnnotationRecord{
+			{
+				ID:         "ann-ai",
+				TargetKind: "object",
+				TargetKey:  "OrdersDB/dbo/Orders",
+				Notes:      "AI draft overwrite attempt",
+				Source:     "ai_draft",
+				UpdatedAt:  "2026-12-01T12:00:00Z",
+			},
+		}
+
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		if err != nil {
+			t.Fatalf("ExportBundle: %v", err)
+		}
+		preview, parsed, err := PreviewImport(raw, "", LocalState{
+			ExistingServers: map[string]storage.ServerRecord{"srv-1": localSrv},
+			ServerScanTimes: map[string]string{"srv-1": localSrv.LastScannedAt},
+		})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err != nil {
+			t.Fatalf("ApplyImport: %v", err)
+		}
+
+		gotSrv, err := store.GetServer(ctx, "srv-1")
+		if err != nil {
+			t.Fatalf("GetServer: %v", err)
+		}
+		if gotSrv.Host != "10.20.30.40" || gotSrv.Name != "Local Prod SQL" || gotSrv.InstanceName != "PROD01" ||
+			gotSrv.Username != "local_ro" || !gotSrv.SavePassword || !gotSrv.ROOverrideAllowed ||
+			gotSrv.LastAuditStatus != storage.AuditGreen || gotSrv.LastAuditJSON != `{"status":"green"}` {
+			t.Fatalf("local server connection/security fields were clobbered: %+v", gotSrv)
+		}
+		if gotSrv.EngineVersion != "16.0.4105.2" || gotSrv.EngineMajorVersion != 16 || gotSrv.EngineEdition != "Enterprise Edition" {
+			t.Fatalf("expected non-empty engine version/edition updated, got %+v", gotSrv)
+		}
+
+		dbs, err := store.ListDatabases(ctx, "srv-1")
+		if err != nil || len(dbs) != 2 {
+			t.Fatalf("expected local-only database preserved alongside imported DB, err=%v dbs=%+v", err, dbs)
+		}
+		prins, err := store.ListPrincipals(ctx, "srv-1")
+		if err != nil || len(prins) != 2 {
+			t.Fatalf("expected both server and DB principals preserved, err=%v prins=%+v", err, prins)
+		}
+		perms, err := store.ListPermissions(ctx, "srv-1")
+		if err != nil || len(perms) != 2 {
+			t.Fatalf("expected both server and DB permissions preserved, err=%v perms=%+v", err, perms)
+		}
+		gotAnn, found, err := store.GetAnnotation(ctx, "object", "OrdersDB/dbo/Orders")
+		if err != nil || !found || gotAnn.Source != "human" || gotAnn.Notes != "Human validated note" {
+			t.Fatalf("expected human annotation protected from ai_draft overwrite, got %+v found=%v err=%v", gotAnn, found, err)
+		}
+	})
+
+	t.Run("New server from bundle strips ROOverrideAllowed and LastAuditStatus", func(t *testing.T) {
+		store := openTestStore(t)
+		ds := sampleDataset()
+		ds.Servers[0].ROOverrideAllowed = true
+		ds.Servers[0].LastAuditStatus = storage.AuditGreen
+		ds.Servers[0].LastAuditJSON = `{"status":"green"}`
+		ds.Servers[0].SavePassword = true
+
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle: %v", err)
+		}
+		preview, parsed, err := PreviewImport(raw, "", LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err != nil {
+			t.Fatalf("ApplyImport: %v", err)
+		}
+
+		gotSrv, err := store.GetServer(ctx, "srv-1")
+		if err != nil {
+			t.Fatalf("GetServer: %v", err)
+		}
+		if gotSrv.SavePassword || gotSrv.ROOverrideAllowed || gotSrv.LastAuditStatus != storage.AuditNone || gotSrv.LastAuditJSON != "" {
+			t.Fatalf("expected unsafe trust/audit flags stripped on new imported server, got %+v", gotSrv)
+		}
+	})
+
+	t.Run("Mid-import error rolls back all changes atomically", func(t *testing.T) {
+		store := openTestStore(t)
+		ds := sampleDataset()
+		// Force a foreign-key violation mid-import when saving manual link referencing a non-existent target server.
+		ds.ManualLinks = []storage.ManualLinkRecord{
+			{
+				ID:             "ml-bad",
+				SourceServerID: "srv-1",
+				TargetServerID: "missing-server-id",
+				Label:          "broken",
+			},
+		}
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle: %v", err)
+		}
+		preview, parsed, err := PreviewImport(raw, "", LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err == nil {
+			t.Fatal("expected ApplyImport to fail on invalid manual link FK")
+		}
+
+		servers, err := store.ListServers(ctx)
+		if err != nil || len(servers) != 0 {
+			t.Fatalf("expected atomic rollback of servers, err=%v len=%d", err, len(servers))
+		}
+		dbs, err := store.ListAllDatabases(ctx)
+		if err != nil || len(dbs) != 0 {
+			t.Fatalf("expected atomic rollback of databases, err=%v len=%d", err, len(dbs))
+		}
+		imported, err := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
+		if err != nil || imported {
+			t.Fatalf("expected bundle_imports not recorded on rollback, imported=%v err=%v", imported, err)
+		}
+	})
+
+	t.Run("Routine SQL referencing uncataloged linked server host is anonymized", func(t *testing.T) {
+		ds := sampleDataset()
+		ds.Links = append(ds.Links,
+			storage.ExternalLinkRecord{
+				ID:             "lnk-host",
+				SourceServerID: "srv-1",
+				LinkType:       "linked_server",
+				Name:           "EXT_CORP_FIN",
+				TargetHost:     "sql-fin-secret.corp.local",
+				TargetRaw:      "Data Source=sql-fin-alt.corp.local,1433;Password=secret",
+			},
+		)
+		ds.Refs = append(ds.Refs, storage.CodeReferenceRecord{
+			ID:               "ref-1",
+			SourceDatabaseID: "db-1",
+			TargetServerRaw:  "sql-hr-hidden.corp.local",
+			RefKind:          "4part",
+		})
+		ds.Routines[0].Definition = "CREATE PROCEDURE dbo.sp_Sync AS SELECT * FROM [sql-fin-secret.corp.local].Fin.dbo.Ledger; SELECT * FROM [sql-fin-alt.corp.local].Fin.dbo.Audit; SELECT * FROM [sql-hr-hidden.corp.local].HR.dbo.Staff;"
+
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		if err != nil {
+			t.Fatalf("ExportBundle: %v", err)
+		}
+		for _, leaked := range []string{"sql-fin-secret.corp.local", "sql-fin-alt.corp.local", "sql-hr-hidden.corp.local"} {
+			if bytes.Contains(raw, []byte(leaked)) {
+				t.Fatalf("anonymized bundle leaked linked host %q in routine/payload", leaked)
+			}
+		}
+	})
 }

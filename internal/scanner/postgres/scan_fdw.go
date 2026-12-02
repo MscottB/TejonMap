@@ -65,6 +65,9 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 		defer umCancel()
 		umRows, umErr := ro.Query(umCtx, queryDBUserMappings)
 		if umErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("user mappings in %q skipped: %v", dbName, umErr))
 		} else {
 			for umRows.Next() {
@@ -74,6 +77,10 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 					rawOpts  []string
 				)
 				if err := umRows.Scan(&srvOID, &userName, &rawOpts); err != nil {
+					if ctx.Err() != nil {
+						umRows.Close()
+						return ctx.Err()
+					}
 					snap.Warnings = append(snap.Warnings, fmt.Sprintf("user mapping row in %q skipped: %v", dbName, err))
 					break
 				}
@@ -83,6 +90,10 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 				})
 			}
 			if err := umRows.Err(); err != nil {
+				if ctx.Err() != nil {
+					umRows.Close()
+					return ctx.Err()
+				}
 				snap.Warnings = append(snap.Warnings, fmt.Sprintf("user mappings iteration in %q skipped: %v", dbName, err))
 			}
 			umRows.Close()

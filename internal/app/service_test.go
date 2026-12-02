@@ -299,8 +299,8 @@ func TestAmberBlocksScanWithoutOverride(t *testing.T) {
 		t.Fatalf("StartScan green server: %v", err)
 	}
 	done := h.waitForScanDone(t, 3*time.Second)
-	if done.Status != "completed" {
-		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
+	if done.Status != "partial" {
+		t.Fatalf("expected partial scan when AdminDB skipped, got %q (%s)", done.Status, done.ErrorMessage)
 	}
 	if len(fake.scannedDBs) != 1 || fake.scannedDBs[0] != "AppDB" {
 		t.Fatalf("expected only AppDB scanned when AdminDB is amber without override, got %v", fake.scannedDBs)
@@ -573,7 +573,7 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 	}
 
 	// Import AI annotation drafts from JSON -> saved as ai_draft.
-	drafts, err := h1.svc.ImportAnnotationDraftsJSON("```json\n" + `[{"target_kind":"column","target_key":"dbo.FactSales.Total","notes":"Net invoiced amount"}]` + "\n```")
+	drafts, err := h1.svc.ImportAnnotationDraftsJSON("```json\n" + fmt.Sprintf(`[{"target_kind":"column","target_key":"%s/Sales/dbo.FactSales.Total","notes":"Net invoiced amount"}]`, srv.ID) + "\n```")
 	if err != nil {
 		t.Fatalf("ImportAnnotationDraftsJSON: %v", err)
 	}
@@ -602,7 +602,7 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 		gotAPIKey = apiKey
 		gotModel = cfg.Model
 		return []ai.AnnotationDraft{
-			{TargetKind: "object", TargetKey: "dbo.FactSales", Notes: "Core sales ledger"},
+			{TargetKind: "object", TargetKey: srv.ID + "/Sales/dbo.FactSales", Notes: "Core sales ledger"},
 		}, nil
 	})
 
@@ -1079,8 +1079,8 @@ func TestRedAuditAllowsPartialScanWithWarnings(t *testing.T) {
 		t.Fatalf("expected StartScan to allow partial scan on red audit, got err: %v", err)
 	}
 	done := h.waitForScanDone(t, 3*time.Second)
-	if done.Status != "completed" {
-		t.Fatalf("expected completed partial scan, got %q (%s)", done.Status, done.ErrorMessage)
+	if done.Status != "partial" {
+		t.Fatalf("expected partial scan on red audit with skipped BlockedDB, got %q (%s)", done.Status, done.ErrorMessage)
 	}
 	if len(fake.scannedDBs) != 1 || fake.scannedDBs[0] != "PartialDB" {
 		t.Fatalf("expected only PartialDB scanned (BlockedDB skipped on MISSING_DB_CONNECT), got %v", fake.scannedDBs)
@@ -1138,5 +1138,300 @@ func TestDeleteServerWaitsForActiveScanToCancel(t *testing.T) {
 	servers, err := h.svc.ListServers()
 	if err != nil || len(servers) != 0 {
 		t.Fatalf("expected 0 servers after DeleteServer, err=%v len=%d", err, len(servers))
+	}
+}
+
+func TestAIDraftsDoNotOverwriteHumanAnnotationsAndScopedIsolation(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "DB1", State: "ONLINE", Accessible: true},
+				{Name: "DB2", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"DB1": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-db1-orders", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+				},
+				Columns: []storage.ColumnRecord{
+					{ID: "col-db1-status", ObjectID: "obj-db1-orders", OrdinalPos: 1, Name: "Status", DataType: "varchar(20)"},
+				},
+			},
+			"DB2": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-db2-orders", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+				},
+				Columns: []storage.ColumnRecord{
+					{ID: "col-db2-status", ObjectID: "obj-db2-orders", OrdinalPos: 1, Name: "Status", DataType: "varchar(20)"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:     "SQL-SCOPE",
+		Engine:   storage.EngineMSSQL,
+		Host:     "10.2.2.1",
+		AuthMode: storage.AuthSQL,
+		Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if srv.TLSMode != storage.TLSTrue {
+		t.Fatalf("expected empty TLSMode to default to %q, got %q", storage.TLSTrue, srv.TLSMode)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if done := h.waitForScanDone(t, 3*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+
+	db1ObjKey := srv.ID + "/DB1/dbo.Orders"
+	db1ColKey := srv.ID + "/DB1/dbo.Orders.Status"
+	if _, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "object",
+		TargetKey:  db1ObjKey,
+		Notes:      "Human DB1 Orders note",
+		Source:     "human",
+	}); err != nil {
+		t.Fatalf("UpsertAnnotation object: %v", err)
+	}
+	if _, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "column",
+		TargetKey:  db1ColKey,
+		Notes:      "Human DB1 Status note",
+		Source:     "human",
+	}); err != nil {
+		t.Fatalf("UpsertAnnotation column: %v", err)
+	}
+	// Bare unscoped annotations must not match DB1 or DB2.
+	if _, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "object",
+		TargetKey:  "dbo.Orders",
+		Notes:      "Unscoped bare table note",
+		Source:     "human",
+	}); err != nil {
+		t.Fatalf("UpsertAnnotation bare: %v", err)
+	}
+
+	// JSON paste draft must skip overwriting human annotation.
+	savedDrafts, err := h.svc.ImportAnnotationDraftsJSON(fmt.Sprintf(
+		`[{"target_kind":"object","target_key":%q,"notes":"AI overwrite attempt"},{"target_kind":"column","target_key":%q,"notes":"AI col overwrite"},{"target_kind":"object","target_key":"%s/DB2/dbo.Orders","notes":"DB2 AI note"}]`,
+		db1ObjKey, db1ColKey, srv.ID,
+	))
+	if err != nil {
+		t.Fatalf("ImportAnnotationDraftsJSON: %v", err)
+	}
+	if len(savedDrafts) != 1 || savedDrafts[0].TargetKey != srv.ID+"/DB2/dbo.Orders" {
+		t.Fatalf("expected only non-human DB2 draft saved, got %+v", savedDrafts)
+	}
+
+	// InferDescriptionsWithAI must also skip overwriting human annotations.
+	h.svc.SetAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey, payload string) ([]ai.AnnotationDraft, error) {
+		return []ai.AnnotationDraft{
+			{TargetKind: "object", TargetKey: db1ObjKey, Notes: "Infer overwrite attempt"},
+			{TargetKind: "column", TargetKey: srv.ID + "/DB2/dbo.Orders.Status", Notes: "DB2 Status AI draft"},
+		}, nil
+	})
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{Enabled: true, ProviderID: "test", BaseURL: "https://example.invalid", Model: "m"}, "k"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+	inferred, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{ObjectIDs: []string{"obj-db1-orders"}})
+	if err != nil {
+		t.Fatalf("InferDescriptionsWithAI: %v", err)
+	}
+	if len(inferred) != 1 || inferred[0].TargetKey != srv.ID+"/DB2/dbo.Orders.Status" {
+		t.Fatalf("expected InferDescriptionsWithAI to skip human DB1 annotation, got %+v", inferred)
+	}
+
+	// Verify DB1 vs DB2 isolation in GetObjectDetail.
+	d1, err := h.svc.GetObjectDetail("obj-db1-orders")
+	if err != nil {
+		t.Fatalf("GetObjectDetail DB1: %v", err)
+	}
+	if len(d1.Annotations) != 2 {
+		t.Fatalf("expected 2 scoped annotations on DB1 Orders (excluding bare dbo.Orders and DB2), got %+v", d1.Annotations)
+	}
+	for _, a := range d1.Annotations {
+		if a.Notes != "Human DB1 Orders note" && a.Notes != "Human DB1 Status note" {
+			t.Fatalf("unexpected annotation leaked onto DB1 Orders: %+v", a)
+		}
+	}
+
+	d2, err := h.svc.GetObjectDetail("obj-db2-orders")
+	if err != nil {
+		t.Fatalf("GetObjectDetail DB2: %v", err)
+	}
+	if len(d2.Annotations) != 2 {
+		t.Fatalf("expected 2 DB2 AI annotations on DB2 Orders, got %+v", d2.Annotations)
+	}
+	for _, a := range d2.Annotations {
+		if !strings.Contains(a.TargetKey, "/DB2/") {
+			t.Fatalf("expected only DB2-scoped annotations on DB2 Orders, got %+v", a)
+		}
+	}
+}
+
+func TestScanLifecyclePartialTimestampShutdownAndInterruptedRecovery(t *testing.T) {
+	startedCh := make(chan string, 2)
+	fake := &fakeScanner{
+		engine:        storage.EnginePostgres,
+		serverAudit:   scanner.AuditReport{Status: storage.AuditGreen},
+		startedDBScan: startedCh,
+		scanDelay:     250 * time.Millisecond,
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "appdb", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-kept", Name: "kept_role", PrincipalType: "ROLE"},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"appdb": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-app", SchemaName: "public", Name: "items", ObjectType: "table"},
+				},
+				Routines: []storage.RoutineRecord{
+					{ID: "rt-app", SchemaName: "public", Name: "fn_item", RoutineType: "function", Definition: "SELECT 1;"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PG-LIFE", Engine: storage.EnginePostgres, Host: "10.3.3.1", AuthMode: storage.AuthPGPassword, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	// 1. Cancelled scan must NOT update last_scanned_at.
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan 1: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for scan start")
+	}
+	if err := h.svc.CancelScan(srv.ID); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	done := h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "cancelled" {
+		t.Fatalf("expected cancelled status, got %q", done.Status)
+	}
+	gotSrv, err := h.store.GetServer(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("GetServer: %v", err)
+	}
+	if gotSrv.LastScannedAt != "" {
+		t.Fatalf("expected cancelled scan NOT to update last_scanned_at, got %q", gotSrv.LastScannedAt)
+	}
+
+	// 2. Full baseline scan populates principals, routines, and last_scanned_at.
+	fake.scanDelay = 0
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan 2: %v", err)
+	}
+	done = h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed status, got %q", done.Status)
+	}
+	gotSrv, _ = h.store.GetServer(context.Background(), srv.ID)
+	if gotSrv.LastScannedAt == "" {
+		t.Fatal("expected completed scan to set last_scanned_at")
+	}
+
+	// 3. Partial section failure (PrincipalsFailed + RoutinesFailed) sets status=="partial" and preserves prior data.
+	fake.mu.Lock()
+	fake.meta.PrincipalsFailed = true
+	fake.meta.Principals = nil
+	fake.dbSnaps["appdb"] = scanner.DatabaseSnapshot{
+		Objects:        fake.dbSnaps["appdb"].Objects,
+		RoutinesFailed: true,
+		Routines:       nil,
+	}
+	fake.mu.Unlock()
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan 3 partial: %v", err)
+	}
+	done = h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "partial" {
+		t.Fatalf("expected partial status on section failure, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+	prins, err := h.store.ListPrincipals(context.Background(), srv.ID)
+	if err != nil || len(prins) != 1 || prins[0].ID != "p-kept" {
+		t.Fatalf("expected previously scanned principals preserved on PrincipalsFailed, got %+v err=%v", prins, err)
+	}
+	dbs, _ := h.store.ListDatabases(context.Background(), srv.ID)
+	rts, err := h.store.ListRoutines(context.Background(), dbs[0].ID)
+	if err != nil || len(rts) != 1 || rts[0].ID != "rt-app" {
+		t.Fatalf("expected previously scanned routines preserved on RoutinesFailed, got %+v err=%v", rts, err)
+	}
+
+	// 4. Shutdown cancels active scan and waits for completion before returning.
+	fake.mu.Lock()
+	fake.meta.PrincipalsFailed = false
+	fake.scanDelay = 400 * time.Millisecond
+	fake.mu.Unlock()
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan 4 shutdown: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for scan start before Shutdown")
+	}
+	h.svc.Shutdown(context.Background())
+	h.svc.mu.Lock()
+	remaining := len(h.svc.activeScans)
+	h.svc.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected Shutdown to wait until activeScans is empty, got %d", remaining)
+	}
+
+	// 5. Startup / NewService recovers stale 'running' scan_runs rows to 'interrupted'.
+	if err := h.store.CreateScanRun(context.Background(), storage.ScanRun{
+		ID:       "stale-run-1",
+		ServerID: srv.ID,
+		Status:   "running",
+	}); err != nil {
+		t.Fatalf("CreateScanRun stale: %v", err)
+	}
+	h.svc.Startup(context.Background())
+	runs, err := h.store.ListScanRuns(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("ListScanRuns: %v", err)
+	}
+	foundInterrupted := false
+	for _, r := range runs {
+		if r.ID == "stale-run-1" {
+			if r.Status != "interrupted" || r.FinishedAt == "" {
+				t.Fatalf("expected stale run marked interrupted with finished_at, got %+v", r)
+			}
+			foundInterrupted = true
+		}
+	}
+	if !foundInterrupted {
+		t.Fatal("stale-run-1 not found in scan_runs")
 	}
 }

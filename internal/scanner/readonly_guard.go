@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"tejonmap/internal/storage"
 )
 
 // ErrWriteQueryBlocked is returned whenever a query fails the read-only SQL firewall.
@@ -92,17 +94,28 @@ func (r *ReadOnlyRow) Err() error {
 // ReadOnlyDB wraps *sql.DB and enforces ValidateReadOnlyQuery before every query.
 // It deliberately exposes no Exec, ExecContext, Begin, or Prepare methods.
 type ReadOnlyDB struct {
-	db *sql.DB
+	db     *sql.DB
+	engine storage.EngineKind
 }
 
-// WrapReadOnlyDB constructs a ReadOnlyDB firewall around db.
+// WrapReadOnlyDB constructs a ReadOnlyDB firewall around db in strict common mode.
 func WrapReadOnlyDB(db *sql.DB) *ReadOnlyDB {
 	return &ReadOnlyDB{db: db}
 }
 
+// WrapReadOnlyDBForEngine constructs a ReadOnlyDB firewall enforcing dialect-specific
+// SQL validation rules for engine.
+func WrapReadOnlyDBForEngine(db *sql.DB, engine storage.EngineKind) *ReadOnlyDB {
+	return &ReadOnlyDB{db: db, engine: engine}
+}
+
 // QueryContext validates query as read-only before forwarding to *sql.DB.QueryContext.
 func (r *ReadOnlyDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if err := ValidateReadOnlyQuery(query); err != nil {
+	var engine storage.EngineKind
+	if r != nil {
+		engine = r.engine
+	}
+	if err := ValidateReadOnlyQueryForEngine(engine, query); err != nil {
 		return nil, err
 	}
 	if r == nil || r.db == nil {
@@ -113,7 +126,11 @@ func (r *ReadOnlyDB) QueryContext(ctx context.Context, query string, args ...any
 
 // QueryRowContext validates query as read-only before forwarding to *sql.DB.QueryRowContext.
 func (r *ReadOnlyDB) QueryRowContext(ctx context.Context, query string, args ...any) *ReadOnlyRow {
-	if err := ValidateReadOnlyQuery(query); err != nil {
+	var engine storage.EngineKind
+	if r != nil {
+		engine = r.engine
+	}
+	if err := ValidateReadOnlyQueryForEngine(engine, query); err != nil {
 		return &ReadOnlyRow{err: err}
 	}
 	if r == nil || r.db == nil {
@@ -132,9 +149,15 @@ func (r *ReadOnlyDB) Close() error {
 
 // ValidateReadOnlyQuery verifies that sqlText contains only an optional sequence of
 // allowlisted read-only session pragmas followed by a single SELECT/WITH/SHOW query
-// free of bare mutating or administrative keywords.
+// free of bare mutating or administrative keywords in strict common mode.
 func ValidateReadOnlyQuery(sqlText string) error {
-	neutralized, err := stripCommentsAndNeutralizeLiterals(sqlText)
+	return ValidateReadOnlyQueryForEngine("", sqlText)
+}
+
+// ValidateReadOnlyQueryForEngine verifies sqlText using dialect-specific quoting and
+// identifier rules for engine (mssql, postgres, or strict common mode when empty).
+func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) error {
+	neutralized, err := stripCommentsAndNeutralizeLiterals(sqlText, engine)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrWriteQueryBlocked, err)
 	}
@@ -181,9 +204,13 @@ func ValidateReadOnlyQuery(sqlText string) error {
 	return nil
 }
 
-func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
+func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (string, error) {
 	var b strings.Builder
 	b.Grow(len(s))
+
+	allowDollarQuote := engine == storage.EnginePostgres || engine == ""
+	allowEBackslash := engine == storage.EnginePostgres
+	allowBrackets := engine == storage.EngineMSSQL || engine == ""
 
 	n := len(s)
 	for i := 0; i < n; {
@@ -225,7 +252,7 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 
 		// Single-quoted literal '...'
 		if ch == '\'' {
-			escapeBackslash := i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isIdentChar(s[i-2]))
+			escapeBackslash := allowEBackslash && i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isIdentChar(s[i-2]))
 			i++
 			closed := false
 			for i < n {
@@ -252,25 +279,31 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 		}
 
 		// PostgreSQL dollar-quoted literal $tag$...$tag$
-		if ch == '$' {
+		if ch == '$' && allowDollarQuote {
 			if tag, ok := parseDollarTag(s[i:]); ok {
-				endIdx := strings.Index(s[i+len(tag):], tag)
+				bodyStart := i + len(tag)
+				endIdx := strings.Index(s[bodyStart:], tag)
 				if endIdx < 0 {
 					return "", errors.New("unterminated dollar-quoted literal")
 				}
-				i += len(tag) + endIdx + len(tag)
+				if engine == "" && strings.Contains(s[bodyStart:bodyStart+endIdx], ";") {
+					return "", errors.New("semicolon inside dollar-quoted literal is not allowed in strict mode")
+				}
+				i = bodyStart + endIdx + len(tag)
 				b.WriteString(" ' ' ")
 				continue
 			}
 		}
 
-		// Bracketed identifier [...]
-		if ch == '[' {
+		// MSSQL bracketed identifier [...]
+		if ch == '[' && allowBrackets {
 			i++
+			var identBuf strings.Builder
 			closed := false
 			for i < n {
 				if s[i] == ']' {
 					if i+1 < n && s[i+1] == ']' {
+						identBuf.WriteByte(']')
 						i += 2
 						continue
 					}
@@ -278,12 +311,24 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 					closed = true
 					break
 				}
+				identBuf.WriteByte(s[i])
 				i++
 			}
 			if !closed {
 				return "", errors.New("unterminated bracketed identifier")
 			}
-			b.WriteString(" _ident_ ")
+			ident := identBuf.String()
+			if engine == "" && strings.Contains(ident, ";") {
+				return "", errors.New("semicolon inside bracketed identifier is not allowed in strict mode")
+			}
+			upperIdent := strings.ToUpper(ident)
+			if _, forbidden := forbiddenKeywords[upperIdent]; forbidden {
+				b.WriteByte(' ')
+				b.WriteString(upperIdent)
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(" _ident_ ")
+			}
 			continue
 		}
 

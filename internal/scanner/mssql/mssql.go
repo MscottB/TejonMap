@@ -161,7 +161,7 @@ func BuildDSN(cfg scanner.ServerConfig) (string, error) {
 
 	tlsMode := cfg.TLSMode
 	if tlsMode == "" {
-		tlsMode = storage.TLSDisable
+		tlsMode = storage.TLSTrue
 	}
 	switch tlsMode {
 	case storage.TLSDisable:
@@ -236,7 +236,7 @@ func (s *Scanner) openReadOnly(cfg scanner.ServerConfig, dbName string) (*scanne
 	if err != nil {
 		return nil, err
 	}
-	return scanner.WrapReadOnlyDB(db), nil
+	return scanner.WrapReadOnlyDBForEngine(db, storage.EngineMSSQL), nil
 }
 
 func withQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {

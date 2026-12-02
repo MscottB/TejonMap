@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { KeyRound, Lock } from 'lucide-vue-next'
+import { AlertTriangle, KeyRound, Lock } from 'lucide-vue-next'
 
 const props = defineProps<{
   open: boolean
@@ -81,6 +81,20 @@ function handleSubmit(): void {
       </div>
 
       <div class="space-y-4 p-6">
+        <div
+          v-if="mode === 'setup'"
+          data-testid="passphrase-irreversible-warning"
+          class="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+        >
+          <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <p class="font-semibold">Advertencia: pérdida irreversible sin respaldo automático</p>
+            <p class="mt-0.5 leading-relaxed">
+              Configurar una contraseña maestra elimina las copias de recuperación automáticas de Windows DPAPI y del Administrador de Credenciales. Si la olvidas, el catálogo cifrado local y las anotaciones existentes serán irrecuperables.
+            </p>
+          </div>
+        </div>
+
         <div>
           <label class="block text-xs font-semibold text-slate-700">Contraseña maestra</label>
           <input

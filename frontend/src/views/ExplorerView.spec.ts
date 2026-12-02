@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ExplorerView from './ExplorerView.vue'
 import {
   resetApiOverride,
@@ -10,6 +10,7 @@ import {
   type SearchResults,
   type TejonApi,
 } from '../types/api'
+import { createFallbackMockApi } from '../types/mockApi'
 
 function makeObjectDetail(): ObjectDetail {
   return {
@@ -94,7 +95,7 @@ function makeObjectDetail(): ObjectDetail {
       {
         id: 'ann-draft-1',
         target_kind: 'column',
-        target_key: 'dbo.Orders.Status',
+        target_key: 'srv-1/CoreERP/dbo.Orders.Status',
         notes: 'Cambia a CLOSED tras conciliación nocturna',
         source: 'ai_draft',
         revision: 1,
@@ -255,6 +256,10 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('Task 11: ExplorerView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    setApiOverride(createFallbackMockApi())
+  })
+
+  afterEach(() => {
     resetApiOverride()
   })
 
@@ -310,7 +315,7 @@ describe('Task 11: ExplorerView', () => {
     expect(upsertAnnotation).toHaveBeenCalledWith(
       expect.objectContaining({
         target_kind: 'column',
-        target_key: 'dbo.Orders.Status',
+        target_key: 'srv-1/CoreERP/dbo.Orders.Status',
         source: 'human',
       })
     )
@@ -323,8 +328,22 @@ describe('Task 11: ExplorerView', () => {
     expect(upsertAnnotation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         target_kind: 'object',
-        target_key: 'dbo.Orders',
+        target_key: 'srv-1/CoreERP/dbo.Orders',
         notes: 'Regla confirmada con Finanzas',
+        source: 'human',
+      })
+    )
+
+    await wrapper.find('[data-testid="col-note-select"]').setValue('OrderId')
+    await wrapper.find('[data-testid="col-note-input"]').setValue('PK del pedido')
+    await wrapper.find('[data-testid="col-note-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(upsertAnnotation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target_kind: 'column',
+        target_key: 'srv-1/CoreERP/dbo.Orders.OrderId',
+        notes: 'PK del pedido',
         source: 'human',
       })
     )
@@ -370,7 +389,7 @@ describe('Task 11: ExplorerView', () => {
       {
         id: 'ann-imported-1',
         target_kind: 'column',
-        target_key: 'dbo.Orders.Status',
+        target_key: 'srv-1/CoreERP/dbo.Orders.Status',
         notes: 'Importado desde LLM',
         source: 'ai_draft',
         revision: 1,
@@ -383,12 +402,63 @@ describe('Task 11: ExplorerView', () => {
     await flushPromises()
 
     await wrapper.find('[data-testid="import-drafts-toggle"]').trigger('click')
-    await wrapper.find('[data-testid="import-drafts-textarea"]').setValue('[{"target_kind":"column","target_key":"dbo.Orders.Status","notes":"Importado desde LLM"}]')
+    await wrapper.find('[data-testid="import-drafts-textarea"]').setValue('[{"target_kind":"column","target_key":"srv-1/CoreERP/dbo.Orders.Status","notes":"Importado desde LLM"}]')
     await wrapper.find('[data-testid="import-drafts-btn"]').trigger('click')
     await flushPromises()
 
     expect(importAnnotationDraftsJSON).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('1 borrador(es) importados.')
+  })
+
+  it('ignores bare unscoped annotations on ExplorerView object detail', async () => {
+    const detailWithUnscoped = makeObjectDetail()
+    detailWithUnscoped.annotations = [
+      {
+        id: 'ann-bare-obj',
+        target_kind: 'object',
+        target_key: 'dbo.Orders',
+        notes: 'Bare unscoped object note should be ignored',
+        source: 'human',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'ann-bare-col',
+        target_kind: 'column',
+        target_key: 'dbo.Orders.Status',
+        notes: 'Bare unscoped col note should be ignored',
+        source: 'human',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'ann-scoped-obj',
+        target_kind: 'object',
+        target_key: 'srv-1/CoreERP/dbo.Orders',
+        notes: 'Scoped object note should render',
+        source: 'human',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ]
+    setApiOverride(
+      createMockApi({
+        getObjectDetail: vi.fn().mockResolvedValue(detailWithUnscoped),
+      })
+    )
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Scoped object note should render')
+    expect(wrapper.text()).not.toContain('Bare unscoped object note should be ignored')
+    expect(wrapper.text()).not.toContain('Bare unscoped col note should be ignored')
   })
 
   it('renders annotation-only search hits cleanly and pre-fills column note draft on selection', async () => {

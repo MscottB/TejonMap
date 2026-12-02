@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MapView from './MapView.vue'
 import {
   resetApiOverride,
@@ -8,6 +8,7 @@ import {
   type GraphPayload,
   type TejonApi,
 } from '../types/api'
+import { createFallbackMockApi } from '../types/mockApi'
 
 function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
   const level1Payload: GraphPayload = {
@@ -130,6 +131,10 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('Task 11: MapView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    setApiOverride(createFallbackMockApi())
+  })
+
+  afterEach(() => {
     resetApiOverride()
   })
 

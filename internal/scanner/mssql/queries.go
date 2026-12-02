@@ -15,7 +15,8 @@ const (
 	ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0) AS is_dbcreator,
 	ISNULL(IS_SRVROLEMEMBER('bulkadmin'), 0) AS is_bulkadmin,
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), 0) AS has_view_server_state,
-	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) AS has_view_any_definition`
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) AS has_view_any_definition,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER'), 0) AS has_control_server`
 
 	queryDatabaseAudit = sessionGuardrailsPrefix + `SELECT
 	ISNULL(IS_MEMBER('db_owner'), 0) AS is_db_owner,
@@ -27,7 +28,9 @@ const (
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'INSERT'), 0) AS has_insert,
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'UPDATE'), 0) AS has_update,
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE'), 0) AS has_delete,
-	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER'), 0) AS has_alter`
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER'), 0) AS has_alter,
+	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CONTROL'), 0) AS has_control_db,
+	CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest') AND s.schema_id < 16384 AND (ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL'), 0) = 1)) THEN 1 ELSE 0 END AS INT) AS has_schema_write`
 
 	queryDatabases = sessionGuardrailsPrefix + `SELECT
 	ISNULL(d.name, '') AS name,

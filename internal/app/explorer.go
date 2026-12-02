@@ -423,6 +423,13 @@ func (s *Service) saveAnnotationDrafts(drafts []ai.AnnotationDraft) ([]storage.A
 	ctx := s.baseContext()
 	saved := make([]storage.AnnotationRecord, 0, len(drafts))
 	for _, d := range drafts {
+		existing, found, err := s.store.GetAnnotation(ctx, d.TargetKind, d.TargetKey)
+		if err != nil {
+			return nil, err
+		}
+		if found && existing.Source != "ai_draft" {
+			continue
+		}
 		rec, err := s.store.UpsertAnnotation(ctx, storage.AnnotationRecord{
 			TargetKind: d.TargetKind,
 			TargetKey:  d.TargetKey,
@@ -451,15 +458,40 @@ func (s *Service) matchingObjectAnnotations(
 	if obj.SchemaName != "" {
 		qualifiedObj = obj.SchemaName + "." + obj.Name
 	}
-	colPrefixDot := strings.ToLower(qualifiedObj + ".")
-	colPrefixSlash := strings.ToLower(qualifiedObj + "/")
-	objKeyCandidates := map[string]bool{
-		strings.ToLower(obj.ID):                                     true,
-		strings.ToLower(qualifiedObj):                               true,
-		strings.ToLower(db.Name + "." + qualifiedObj):               true,
-		strings.ToLower(db.Name + "/" + qualifiedObj):               true,
-		strings.ToLower(srv.Name + "/" + db.Name + "/" + qualifiedObj): true,
+
+	scopedBases := make([]string, 0, 10)
+	addBase := func(parts ...string) {
+		for _, p := range parts {
+			if strings.TrimSpace(p) == "" {
+				return
+			}
+		}
+		scopedBases = append(scopedBases, strings.ToLower(strings.Join(parts, "/")))
 	}
+	if obj.ID != "" {
+		scopedBases = append(scopedBases, strings.ToLower(obj.ID))
+	}
+	addBase(srv.ID, db.Name, qualifiedObj)
+	addBase(srv.ID, db.ID, qualifiedObj)
+	addBase(srv.Name, db.Name, qualifiedObj)
+	addBase(db.Name, qualifiedObj)
+	if db.Name != "" && qualifiedObj != "" {
+		scopedBases = append(scopedBases, strings.ToLower(db.Name+"."+qualifiedObj))
+	}
+	if obj.SchemaName != "" {
+		addBase(srv.ID, db.Name, obj.SchemaName, obj.Name)
+		addBase(srv.ID, db.ID, obj.SchemaName, obj.Name)
+		addBase(srv.Name, db.Name, obj.SchemaName, obj.Name)
+		addBase(db.Name, obj.SchemaName, obj.Name)
+	}
+
+	objKeyCandidates := make(map[string]bool, len(scopedBases))
+	colPrefixes := make([]string, 0, len(scopedBases)*2)
+	for _, base := range scopedBases {
+		objKeyCandidates[base] = true
+		colPrefixes = append(colPrefixes, base+".", base+"/")
+	}
+
 	colIDSet := make(map[string]bool, len(cols))
 	for _, c := range cols {
 		colIDSet[strings.ToLower(c.ID)] = true
@@ -474,9 +506,15 @@ func (s *Service) matchingObjectAnnotations(
 				out = append(out, ann)
 			}
 		case "column":
-			if colIDSet[k] || strings.HasPrefix(k, colPrefixDot) || strings.HasPrefix(k, colPrefixSlash) ||
-				strings.Contains(k, strings.ToLower("."+qualifiedObj+".")) || strings.Contains(k, strings.ToLower("/"+qualifiedObj+"/")) {
+			if colIDSet[k] {
 				out = append(out, ann)
+				continue
+			}
+			for _, prefix := range colPrefixes {
+				if strings.HasPrefix(k, prefix) && len(k) > len(prefix) {
+					out = append(out, ann)
+					break
+				}
 			}
 		}
 	}

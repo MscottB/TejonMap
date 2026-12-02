@@ -7,33 +7,57 @@ import (
 
 const redactedValue = "***REDACTED***"
 
-// secretKeyPattern matches key= assignments for password, pwd, secret, or token
-// (including prefixed keys like client_secret= or access_token=), stopping at
-// a boundary before the key so non-secret keys like password_policy= are untouched.
-var secretKeyPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:password|pwd|secret|token))\s*=\s*`)
+// secretKeyPattern matches key= assignments for sensitive keys (including
+// prefixed keys like client_secret= or access_token=), stopping at a boundary
+// before the key so non-secret keys like password_policy= are untouched, as well
+// as space-separated SQL PASSWORD '...' / "..." / N'...' and IDENTIFIED BY ... clauses.
+var secretKeyPattern = regexp.MustCompile(
+	`(?i)(^|[^A-Za-z0-9_])(?:` +
+		`(?:[A-Za-z0-9_]*_)?(?:@?rmtpassword|password|passwd|pass|pwd|secret|token|api_?key|access_key)\s*=\s*` +
+		`|IDENTIFIED\s+BY\s+` +
+		`|PASSWORD\s+([NnEe]?['"])` +
+		`)`,
+)
 
-// SanitizeSecrets masks password=..., pwd=..., secret=..., and token=... values
-// inside connection strings and SQL text with "***REDACTED***".
+// uriUserinfoPattern masks the password in <scheme>://<user>:<secret>@<host>.
+var uriUserinfoPattern = regexp.MustCompile(
+	`([A-Za-z][A-Za-z0-9+.-]*://[^:/?#\s@'"]+:)[^/?#\s@'"]+(@[^\s/?#'";)]+)`,
+)
+
+// openRowsetPositionalPattern masks the 3rd semicolon-delimited password segment
+// in positional OPENROWSET('provider', 'host';'user';'pass', ...).
+var openRowsetPositionalPattern = regexp.MustCompile(
+	`(?is)(\bOPENROWSET\s*\(\s*[Nn]?'(?:''|[^'])*'\s*,\s*[Nn]?'(?:''|[^'])*'\s*;\s*[Nn]?'(?:''|[^'])*'\s*;\s*)([Nn]?)'(?:''|[^'])*'`,
+)
+
+// SanitizeSecrets masks password=..., pwd=..., secret=..., token=..., SQL PASSWORD/IDENTIFIED BY
+// clauses, URI userinfo credentials, and positional OPENROWSET credentials with "***REDACTED***".
 func SanitizeSecrets(input string) string {
 	if input == "" {
 		return ""
 	}
+	input = openRowsetPositionalPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
+	input = uriUserinfoPattern.ReplaceAllString(input, "${1}"+redactedValue+"${2}")
+
 	var b strings.Builder
 	b.Grow(len(input))
 
 	pos := 0
 	for pos < len(input) {
-		loc := secretKeyPattern.FindStringIndex(input[pos:])
-		if loc == nil {
+		sub := secretKeyPattern.FindStringSubmatchIndex(input[pos:])
+		if sub == nil {
 			b.WriteString(input[pos:])
 			break
 		}
-		matchStart := pos + loc[0]
-		matchEnd := pos + loc[1]
-		b.WriteString(input[pos:matchEnd])
+		matchStart := pos + sub[0]
+		valStart := pos + sub[1]
+		if sub[4] >= 0 {
+			valStart = pos + sub[4]
+		}
+		b.WriteString(input[pos:valStart])
 
-		// Mask the value starting at matchEnd.
-		valEnd, wrapped := consumeSecretValue(input, matchEnd)
+		// Mask the value starting at valStart.
+		valEnd, wrapped := consumeSecretValue(input, valStart)
 		b.WriteString(wrapped)
 		pos = valEnd
 		if pos == matchStart {
@@ -49,24 +73,13 @@ func consumeSecretValue(s string, start int) (int, string) {
 	if start >= len(s) {
 		return start, redactedValue
 	}
+	if start+1 < len(s) && (s[start] == 'N' || s[start] == 'n' || s[start] == 'E' || s[start] == 'e') && s[start+1] == '\'' {
+		end, masked := consumeSingleQuoted(s, start+1)
+		return end, s[start:start+1] + masked
+	}
 	switch s[start] {
 	case '\'':
-		i := start + 1
-		for i < len(s) {
-			if s[i] == '\\' && i+1 < len(s) {
-				i += 2
-				continue
-			}
-			if s[i] == '\'' {
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i += 2
-					continue
-				}
-				return i + 1, "'" + redactedValue + "'"
-			}
-			i++
-		}
-		return len(s), "'" + redactedValue + "'"
+		return consumeSingleQuoted(s, start)
 	case '"':
 		i := start + 1
 		for i < len(s) {
@@ -97,7 +110,7 @@ func consumeSecretValue(s string, start int) (int, string) {
 		i := start
 		for i < len(s) {
 			ch := s[i]
-			if ch == ';' || ch == '\'' || ch == '"' || ch == ')' ||
+			if ch == ';' || ch == '\'' || ch == '"' || ch == ')' || ch == ',' ||
 				ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
 				break
 			}
@@ -105,6 +118,25 @@ func consumeSecretValue(s string, start int) (int, string) {
 		}
 		return i, redactedValue
 	}
+}
+
+func consumeSingleQuoted(s string, start int) (int, string) {
+	i := start + 1
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		if s[i] == '\'' {
+			if i+1 < len(s) && s[i+1] == '\'' {
+				i += 2
+				continue
+			}
+			return i + 1, "'" + redactedValue + "'"
+		}
+		i++
+	}
+	return len(s), "'" + redactedValue + "'"
 }
 
 // SanitizeFDWOptions returns a new map with sensitive option values replaced by "***REDACTED***"
@@ -126,7 +158,10 @@ func SanitizeFDWOptions(opts map[string]string) map[string]string {
 
 func isSensitiveOptionKey(key string) bool {
 	lower := strings.ToLower(strings.TrimSpace(key))
-	for _, needle := range []string{"password", "pwd", "secret", "token"} {
+	if lower == "pass" || strings.HasSuffix(lower, "_pass") {
+		return true
+	}
+	for _, needle := range []string{"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "access_key"} {
 		if lower == needle || strings.HasSuffix(lower, "_"+needle) || strings.HasSuffix(lower, needle) {
 			return true
 		}

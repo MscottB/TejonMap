@@ -156,6 +156,12 @@ func TestVaultDecryptTamperedOrWrongPassphrase(t *testing.T) {
 	if !v.IsPassphraseEnabled() {
 		t.Fatal("expected IsPassphraseEnabled to be true")
 	}
+	if _, err := os.Stat(filepath.Join(dir, vaultKeyFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected vault.key to be deleted after SetMasterPassphrase, got err=%v", err)
+	}
+	if _, err := kr.Get(keyringService, dekBackupUser); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("expected keyring DEK backup to be deleted after SetMasterPassphrase, got err=%v", err)
+	}
 
 	// Reload vault from disk; it must start locked.
 	v2, err := NewVault(dir, kr, dp)
@@ -499,5 +505,32 @@ func TestVaultEdgeCasesAndValidation(t *testing.T) {
 	}
 	if _, err := NewWindowsDPAPI().Unprotect(nil); !errors.Is(err, ErrDecryptFailed) {
 		t.Fatalf("expected ErrDecryptFailed for empty DPAPI blob, got %v", err)
+	}
+}
+
+type failingDeleteKeyring struct {
+	*memKeyring
+	deleteErr error
+}
+
+func (f *failingDeleteKeyring) Delete(service, user string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	return f.memKeyring.Delete(service, user)
+}
+
+func TestSetMasterPassphraseFailsOnUnexpectedDeleteError(t *testing.T) {
+	dir := t.TempDir()
+	kr := &failingDeleteKeyring{
+		memKeyring: newMemKeyring(),
+		deleteErr:  errors.New("keyring backend unavailable"),
+	}
+	v, err := NewVault(dir, kr, xorProtector{mask: 0x42})
+	if err != nil {
+		t.Fatalf("NewVault failed: %v", err)
+	}
+	if err := v.SetMasterPassphrase("strong-pass"); err == nil {
+		t.Fatal("expected SetMasterPassphrase to fail when keyring delete returns unexpected error")
 	}
 }

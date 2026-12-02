@@ -146,6 +146,43 @@ func TestBuildDSNModes(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "empty_tls_mode_defaults_to_tls_true",
+			cfg: scanner.ServerConfig{
+				Host:     "sql-default-tls.corp.local",
+				AuthMode: storage.AuthSQL,
+				Username: "tejonmap_ro",
+				Password: "pw",
+			},
+			wantSubstrings: []string{
+				"encrypt=true",
+				"TrustServerCertificate=false",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.Encryption == msdsn.EncryptionOff || p.TrustServerCertificate {
+					t.Fatalf("expected TLS enabled and verified by default, got enc=%v trust=%v", p.Encryption, p.TrustServerCertificate)
+				}
+			},
+		},
+		{
+			name: "empty_tls_mode_with_trust_server_cert",
+			cfg: scanner.ServerConfig{
+				Host:            "sql-default-tls-trust.corp.local",
+				AuthMode:        storage.AuthSQL,
+				Username:        "tejonmap_ro",
+				Password:        "pw",
+				TrustServerCert: true,
+			},
+			wantSubstrings: []string{
+				"encrypt=true",
+				"TrustServerCertificate=true",
+			},
+			checkParsed: func(t *testing.T, p msdsn.Config) {
+				if p.Encryption == msdsn.EncryptionOff || !p.TrustServerCertificate {
+					t.Fatalf("expected encrypt=true with TrustServerCertificate=true, got enc=%v trust=%v", p.Encryption, p.TrustServerCertificate)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -193,12 +230,12 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("10.50.6000.34", "Standard Edition (64-bit)", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
-				AddRow(0, 0, 0, 0, 0, 0, 1), // missing VIEW SERVER STATE -> red
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1, 0), // missing VIEW SERVER STATE -> red
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
-			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
-				AddRow(0, 1, 0, 0, 0, 1, 1, 1, 1, 0), // db_datawriter -> amber
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+				AddRow(0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0), // db_datawriter -> amber
 		)
 
 		cfg := scanner.ServerConfig{
@@ -241,12 +278,12 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("15.0.2000.5", "Enterprise Edition", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
-				AddRow(0, 0, 0, 0, 0, 1, 1),
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server"}).
+				AddRow(0, 0, 0, 0, 0, 1, 1, 0),
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
-			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
-				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
 		)
 
 		cfg := scanner.ServerConfig{
@@ -289,12 +326,12 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("14.0.1000.169", "Standard Edition", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition"}).
-				AddRow(0, 0, 0, 0, 0, 0, 1),
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1, 0),
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
-			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
-				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
 		)
 
 		report, err := s.TestAndAudit(context.Background(), scanner.ServerConfig{
@@ -592,8 +629,8 @@ func TestAuditDatabaseAndParseProductVersion(t *testing.T) {
 			AddRow("12.0.5000.0", "Standard Edition", "tejonmap_ro"),
 	)
 	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
-		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter"}).
-			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
 	)
 
 	rep, err := s.AuditDatabase(context.Background(), scanner.ServerConfig{
@@ -613,6 +650,164 @@ func TestAuditDatabaseAndParseProductVersion(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
+}
+
+func TestControlServerSchemaWriteAndHardcodedROScript(t *testing.T) {
+	t.Run("control_server_triggers_amber", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+		mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+				AddRow("15.0.2000.5", "Standard Edition", "erp_app"),
+		)
+		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server"}).
+				AddRow(0, 0, 0, 0, 0, 1, 1, 1),
+		)
+		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
+		)
+
+		rep, err := s.TestAndAudit(context.Background(), scanner.ServerConfig{
+			Host:      "sql-2019",
+			DefaultDB: "ERP",
+			AuthMode:  storage.AuthSQL,
+			Username:  "erp_app",
+		})
+		if err != nil {
+			t.Fatalf("TestAndAudit failed: %v", err)
+		}
+		if rep.Status != storage.AuditAmber {
+			t.Fatalf("expected AuditAmber for CONTROL SERVER, got %q", rep.Status)
+		}
+		found := false
+		for _, iss := range rep.Issues {
+			if iss.Code == "EXCESSIVE_SERVER_PERMISSION" && iss.Severity == string(storage.AuditAmber) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected EXCESSIVE_SERVER_PERMISSION issue, got %+v", rep.Issues)
+		}
+		if !strings.Contains(rep.RecommendedROScript, "[tejonmap_ro]") || strings.Contains(rep.RecommendedROScript, "erp_app") {
+			t.Fatalf("RO script must target tejonmap_ro and never alter connected account erp_app:\n%s", rep.RecommendedROScript)
+		}
+		if !strings.Contains(strings.ToLower(rep.RecommendedROScript), "not altered") {
+			t.Fatalf("RO script must explain audited account is not altered:\n%s", rep.RecommendedROScript)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("schema_level_write_and_control_db_trigger_amber", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+		mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+				AddRow("15.0.2000.5", "Standard Edition", "erp_app"),
+		)
+		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write"}).
+				AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1),
+		)
+
+		rep, err := s.AuditDatabase(context.Background(), scanner.ServerConfig{
+			Host:     "sql-2019",
+			AuthMode: storage.AuthSQL,
+			Username: "erp_app",
+		}, "ERP")
+		if err != nil {
+			t.Fatalf("AuditDatabase failed: %v", err)
+		}
+		if rep.Status != storage.AuditAmber {
+			t.Fatalf("expected AuditAmber for schema-level write, got %q", rep.Status)
+		}
+		found := false
+		for _, iss := range rep.Issues {
+			if iss.Code == "EXCESSIVE_DB_PERMISSION" && iss.Severity == string(storage.AuditAmber) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected EXCESSIVE_DB_PERMISSION issue, got %+v", rep.Issues)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestMSSQLScanFailedFlagsAndContextCancellation(t *testing.T) {
+	t.Run("cancelled_context_returns_error_immediately", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+		)
+		// Cancel parent ctx right before optional query fails.
+		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnError(errors.New("context canceled"))
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+		cancel()
+		_, scanErr := s.ScanServerMeta(ctx, scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10"})
+		if !errors.Is(scanErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", scanErr)
+		}
+	})
+
+	t.Run("optional_failures_set_failed_flags", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+		)
+		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnError(errors.New("denied"))
+		mock.ExpectQuery(`FROM sys\.servers`).WillReturnError(errors.New("denied"))
+		mock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnError(errors.New("denied"))
+		mock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(
+			sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}),
+		)
+
+		s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+			return db, nil
+		})
+		meta, scanErr := s.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10"})
+		if scanErr != nil {
+			t.Fatalf("expected non-fatal optional failures to succeed with flags, got %v", scanErr)
+		}
+		if !meta.PrincipalsFailed || !meta.PermissionsFailed || !meta.LinksFailed || !meta.SessionsFailed {
+			t.Fatalf("expected failed flags set, got %+v", meta)
+		}
+	})
 }
 
 func TestScanServerMetaDistinctSessionIDsAcrossScans(t *testing.T) {

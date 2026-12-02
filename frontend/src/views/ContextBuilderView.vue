@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import {
   Bot,
   Bookmark,
@@ -41,30 +41,52 @@ const savingPreset = ref(false)
 const quickQuery = ref('')
 const quickResults = ref<SearchResults | null>(null)
 
-const autoClearClipboard = ref(true)
-let clearTimer: ReturnType<typeof setTimeout> | null = null
+let inFlightPreview: Promise<void> | null = null
+let previewRequestSeq = 0
+const lastPreviewSignature = ref('')
 
-function resetClipboardTimer(): void {
-  if (clearTimer !== null) {
-    clearTimeout(clearTimer)
-    clearTimer = null
-  }
+function currentPreviewSignature(): string {
+  return JSON.stringify(basket.toExportRequest())
 }
 
-onUnmounted(() => {
-  resetClipboardTimer()
-})
-
 async function refreshPreview(): Promise<void> {
+  const sig = currentPreviewSignature()
+  const seq = ++previewRequestSeq
   previewLoading.value = true
   error.value = null
-  try {
-    preview.value = await api.previewAIContext(basket.toExportRequest())
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    previewLoading.value = false
+  const run = (async () => {
+    try {
+      const res = await api.previewAIContext(basket.toExportRequest())
+      if (seq === previewRequestSeq) {
+        preview.value = res
+        lastPreviewSignature.value = sig
+      }
+    } catch (err) {
+      if (seq === previewRequestSeq) {
+        error.value = err instanceof Error ? err.message : String(err)
+      }
+    } finally {
+      if (seq === previewRequestSeq) {
+        previewLoading.value = false
+        inFlightPreview = null
+      }
+    }
+  })()
+  inFlightPreview = run
+  return run
+}
+
+async function ensureFreshPreview(): Promise<ExportResult | null> {
+  const sig = currentPreviewSignature()
+  if (inFlightPreview && lastPreviewSignature.value !== sig) {
+    await inFlightPreview
   }
+  if (currentPreviewSignature() !== lastPreviewSignature.value || !preview.value) {
+    await refreshPreview()
+  } else if (inFlightPreview) {
+    await inFlightPreview
+  }
+  return preview.value
 }
 
 async function loadInitial(): Promise<void> {
@@ -137,17 +159,8 @@ async function handleExpandRoutines(): Promise<void> {
 }
 
 async function copyTextWithOptionalClear(text: string, label: string): Promise<void> {
-  resetClipboardTimer()
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text)
-  }
-  if (autoClearClipboard.value) {
-    clearTimer = setTimeout(() => {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText('').catch(() => {})
-      }
-      clearTimer = null
-    }, 60_000)
+  const autoCleared = await basket.copyWithAutoClear(text)
+  if (autoCleared) {
     statusNotice.value = `${label} copiado al portapapeles (auto-limpieza en 60s activa).`
   } else {
     statusNotice.value = `${label} copiado al portapapeles.`
@@ -155,10 +168,11 @@ async function copyTextWithOptionalClear(text: string, label: string): Promise<v
 }
 
 async function handleCopyContext(): Promise<void> {
-  if (!preview.value?.content) return
   error.value = null
   try {
-    await copyTextWithOptionalClear(preview.value.content, 'Contexto IA')
+    const fresh = await ensureFreshPreview()
+    if (!fresh?.content) return
+    await copyTextWithOptionalClear(fresh.content, 'Contexto IA')
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -179,6 +193,7 @@ async function handleSaveFile(): Promise<void> {
 async function handleCopyInferencePrompt(): Promise<void> {
   error.value = null
   try {
+    await ensureFreshPreview()
     const prompt = await api.buildManualInferencePrompt(basket.toExportRequest())
     await copyTextWithOptionalClear(prompt, 'Prompt para inferir reglas')
   } catch (err) {
@@ -434,7 +449,7 @@ async function runQuickSearch(): Promise<void> {
           <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
             <span class="font-medium text-slate-700">Auto-limpiar portapapeles en 60s</span>
             <input
-              v-model="autoClearClipboard"
+              v-model="basket.autoClearClipboard"
               type="checkbox"
               data-testid="autoclear-clipboard-toggle"
               class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"

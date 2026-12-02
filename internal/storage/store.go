@@ -21,11 +21,64 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // Store manages the local SQLite database with transparent AES-256-GCM encryption
 // for sensitive metadata fields.
 type Store struct {
 	db    *sql.DB
+	tx    *sql.Tx
 	vault *secrets.Vault
+}
+
+func (s *Store) exec() sqlExecutor {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
+}
+
+func (s *Store) withTx(ctx context.Context, opName string, fn func(ex sqlExecutor) error) error {
+	if s.tx != nil {
+		return fn(s.tx)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin %s: %w", opName, err)
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit %s: %w", opName, err)
+	}
+	return nil
+}
+
+// ApplyBundleTx executes fn inside a single atomic SQLite transaction using a
+// transaction-scoped *Store. Any error returned by fn rolls back all writes.
+func (s *Store) ApplyBundleTx(ctx context.Context, fn func(txStore *Store) error) error {
+	if s.tx != nil {
+		return fn(s)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin ApplyBundleTx: %w", err)
+	}
+	defer tx.Rollback()
+	txStore := &Store{db: s.db, tx: tx, vault: s.vault}
+	if err := fn(txStore); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit ApplyBundleTx: %w", err)
+	}
+	return nil
 }
 
 // Open opens (or creates) the SQLite database at dbPath, configures WAL mode and
@@ -133,7 +186,7 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 // GetAppSetting retrieves a JSON setting by key from app_settings.
 func (s *Store) GetAppSetting(ctx context.Context, key string) (string, bool, error) {
 	var val string
-	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, key).Scan(&val)
+	err := s.exec().QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -148,7 +201,7 @@ func (s *Store) SetAppSetting(ctx context.Context, key, valueJSON string) error 
 	if key == "" {
 		return errors.New("setting key must not be empty")
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO app_settings (key, value_json, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
@@ -170,7 +223,7 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 		return fmt.Errorf("encrypt server fields: %w", err)
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO servers (
 			id, name, engine, engine_version, engine_major_version, engine_edition,
 			host, port, instance_name, default_db, auth_mode, username,
@@ -208,7 +261,7 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 
 // GetServer retrieves and decrypts a single server record by ID.
 func (s *Store) GetServer(ctx context.Context, id string) (ServerRecord, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.exec().QueryRowContext(ctx, `
 		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
 		       host, port, instance_name, default_db, auth_mode, username,
 		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
@@ -226,7 +279,7 @@ func (s *Store) GetServer(ctx context.Context, id string) (ServerRecord, error) 
 
 // ListServers returns all registered servers ordered by name with sensitive fields decrypted.
 func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
 		       host, port, instance_name, default_db, auth_mode, username,
 		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
@@ -250,8 +303,22 @@ func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
 
 // DeleteServer removes a server and all cascading catalog data.
 func (s *Store) DeleteServer(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
+	if _, err := s.exec().ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete server: %w", err)
+	}
+	return nil
+}
+
+// UpdateServerLastScannedAt updates servers.last_scanned_at for serverID.
+func (s *Store) UpdateServerLastScannedAt(ctx context.Context, serverID, scannedAt string) error {
+	if serverID == "" {
+		return errors.New("serverID must not be empty")
+	}
+	if scannedAt == "" {
+		scannedAt = nowUTC()
+	}
+	if _, err := s.exec().ExecContext(ctx, `UPDATE servers SET last_scanned_at = ? WHERE id = ?`, scannedAt, serverID); err != nil {
+		return fmt.Errorf("update server last_scanned_at: %w", err)
 	}
 	return nil
 }
@@ -264,7 +331,7 @@ func (s *Store) CreateScanRun(ctx context.Context, run ScanRun) error {
 	if run.StartedAt == "" {
 		run.StartedAt = nowUTC()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO scan_runs (id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.ServerID, run.StartedAt, run.FinishedAt, run.Status, run.StatsJSON, run.WarningsJSON, run.ErrorMessage)
@@ -279,7 +346,7 @@ func (s *Store) FinishScanRun(ctx context.Context, run ScanRun) error {
 	if run.FinishedAt == "" {
 		run.FinishedAt = nowUTC()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		UPDATE scan_runs
 		SET finished_at = ?, status = ?, stats_json = ?, warnings_json = ?, error_message = ?
 		WHERE id = ?`,
@@ -290,9 +357,19 @@ func (s *Store) FinishScanRun(ctx context.Context, run ScanRun) error {
 	return nil
 }
 
+// MarkInterruptedScanRuns transitions any stale 'running' scan_runs rows to 'interrupted'.
+func (s *Store) MarkInterruptedScanRuns(ctx context.Context) error {
+	if _, err := s.exec().ExecContext(ctx,
+		`UPDATE scan_runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'`,
+		nowUTC()); err != nil {
+		return fmt.Errorf("mark interrupted scan runs: %w", err)
+	}
+	return nil
+}
+
 // ListScanRuns lists scan runs for a server, newest first.
 func (s *Store) ListScanRuns(ctx context.Context, serverID string) ([]ScanRun, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message
 		FROM scan_runs WHERE server_id = ? ORDER BY started_at DESC, id DESC`, serverID)
 	if err != nil {
@@ -329,48 +406,62 @@ func (s *Store) UpsertAnnotation(ctx context.Context, ann AnnotationRecord) (Ann
 		return AnnotationRecord{}, fmt.Errorf("encrypt annotation notes: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return AnnotationRecord{}, fmt.Errorf("begin UpsertAnnotation: %w", err)
-	}
-	defer tx.Rollback()
-
-	var existingID string
-	var existingRev int
-	err = tx.QueryRowContext(ctx,
-		`SELECT id, revision FROM annotations WHERE target_kind = ? AND target_key = ?`,
-		ann.TargetKind, ann.TargetKey).Scan(&existingID, &existingRev)
-	switch {
-	case err == nil:
-		ann.ID = existingID
-		ann.Revision = existingRev + 1
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE annotations SET notes = ?, source = ?, revision = ?, updated_at = ?
-			WHERE id = ?`,
-			notesEnc, ann.Source, ann.Revision, ann.UpdatedAt, ann.ID); err != nil {
-			return AnnotationRecord{}, fmt.Errorf("update annotation: %w", err)
+	if err := s.withTx(ctx, "UpsertAnnotation", func(tx sqlExecutor) error {
+		var existingID string
+		var existingRev int
+		err := tx.QueryRowContext(ctx,
+			`SELECT id, revision FROM annotations WHERE target_kind = ? AND target_key = ?`,
+			ann.TargetKind, ann.TargetKey).Scan(&existingID, &existingRev)
+		switch {
+		case err == nil:
+			ann.ID = existingID
+			ann.Revision = existingRev + 1
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE annotations SET notes = ?, source = ?, revision = ?, updated_at = ?
+				WHERE id = ?`,
+				notesEnc, ann.Source, ann.Revision, ann.UpdatedAt, ann.ID); err != nil {
+				return fmt.Errorf("update annotation: %w", err)
+			}
+		case errors.Is(err, sql.ErrNoRows):
+			if ann.ID == "" {
+				ann.ID = uuid.NewString()
+			}
+			if ann.Revision <= 0 {
+				ann.Revision = 1
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO annotations (id, target_kind, target_key, notes, source, revision, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				ann.ID, ann.TargetKind, ann.TargetKey, notesEnc, ann.Source, ann.Revision, ann.UpdatedAt); err != nil {
+				return fmt.Errorf("insert annotation: %w", err)
+			}
+		default:
+			return fmt.Errorf("lookup annotation: %w", err)
 		}
-	case errors.Is(err, sql.ErrNoRows):
-		if ann.ID == "" {
-			ann.ID = uuid.NewString()
-		}
-		if ann.Revision <= 0 {
-			ann.Revision = 1
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO annotations (id, target_kind, target_key, notes, source, revision, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			ann.ID, ann.TargetKind, ann.TargetKey, notesEnc, ann.Source, ann.Revision, ann.UpdatedAt); err != nil {
-			return AnnotationRecord{}, fmt.Errorf("insert annotation: %w", err)
-		}
-	default:
-		return AnnotationRecord{}, fmt.Errorf("lookup annotation: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return AnnotationRecord{}, fmt.Errorf("commit UpsertAnnotation: %w", err)
+		return nil
+	}); err != nil {
+		return AnnotationRecord{}, err
 	}
 	return ann, nil
+}
+
+// GetAnnotation retrieves and decrypts a single annotation by (target_kind, target_key).
+func (s *Store) GetAnnotation(ctx context.Context, targetKind, targetKey string) (AnnotationRecord, bool, error) {
+	var a AnnotationRecord
+	err := s.exec().QueryRowContext(ctx, `
+		SELECT id, target_kind, target_key, notes, source, revision, updated_at
+		FROM annotations WHERE target_kind = ? AND target_key = ?`,
+		targetKind, targetKey).Scan(&a.ID, &a.TargetKind, &a.TargetKey, &a.Notes, &a.Source, &a.Revision, &a.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AnnotationRecord{}, false, nil
+	}
+	if err != nil {
+		return AnnotationRecord{}, false, fmt.Errorf("get annotation: %w", err)
+	}
+	if err := decryptStrings(s.vault, &a.Notes); err != nil {
+		return AnnotationRecord{}, false, fmt.Errorf("decrypt annotation %s: %w", a.ID, err)
+	}
+	return a, true, nil
 }
 
 // ListAnnotations returns decrypted annotations filtered optionally by targetKind and targetKeyPrefix.
@@ -391,7 +482,7 @@ func (s *Store) ListAnnotations(ctx context.Context, targetKind, targetKeyPrefix
 	}
 	query += ` ORDER BY target_kind ASC, target_key ASC, id ASC`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.exec().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list annotations: %w", err)
 	}
@@ -413,7 +504,7 @@ func (s *Store) ListAnnotations(ctx context.Context, targetKind, targetKeyPrefix
 
 // DeleteAnnotation removes an annotation by ID.
 func (s *Store) DeleteAnnotation(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM annotations WHERE id = ?`, id); err != nil {
+	if _, err := s.exec().ExecContext(ctx, `DELETE FROM annotations WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete annotation: %w", err)
 	}
 	return nil
@@ -422,7 +513,7 @@ func (s *Store) DeleteAnnotation(ctx context.Context, id string) error {
 // HasImportedBundleHash reports whether a bundle with the given SHA-256 hash was already imported.
 func (s *Store) HasImportedBundleHash(ctx context.Context, sha256 string) (bool, error) {
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM bundle_imports WHERE content_sha256 = ? LIMIT 1`, sha256).Scan(&one)
+	err := s.exec().QueryRowContext(ctx, `SELECT 1 FROM bundle_imports WHERE content_sha256 = ? LIMIT 1`, sha256).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -440,7 +531,7 @@ func (s *Store) RecordBundleImport(ctx context.Context, rec BundleImportRecord) 
 	if rec.ImportedAt == "" {
 		rec.ImportedAt = nowUTC()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO bundle_imports (id, bundle_id, content_sha256, exported_at, exported_by, imported_at, summary_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.BundleID, rec.ContentSHA256, rec.ExportedAt, rec.ExportedBy, rec.ImportedAt, rec.SummaryJSON)
@@ -452,7 +543,7 @@ func (s *Store) RecordBundleImport(ctx context.Context, rec BundleImportRecord) 
 
 // ListBundleImports lists imported team knowledge bundles, newest first.
 func (s *Store) ListBundleImports(ctx context.Context) ([]BundleImportRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, bundle_id, content_sha256, exported_at, exported_by, imported_at, summary_json
 		FROM bundle_imports ORDER BY imported_at DESC, id DESC`)
 	if err != nil {
@@ -476,7 +567,7 @@ func (s *Store) SaveManualLink(ctx context.Context, link ManualLinkRecord) error
 	if link.ID == "" {
 		link.ID = uuid.NewString()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO manual_links (id, external_link_id, source_server_id, target_server_id, target_database_id, label, notes)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -496,7 +587,7 @@ func (s *Store) SaveManualLink(ctx context.Context, link ManualLinkRecord) error
 
 // ListManualLinks returns all saved manual links.
 func (s *Store) ListManualLinks(ctx context.Context) ([]ManualLinkRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, external_link_id, source_server_id, target_server_id, target_database_id, label, notes
 		FROM manual_links ORDER BY label ASC, id ASC`)
 	if err != nil {
@@ -520,7 +611,7 @@ func (s *Store) ListManualLinks(ctx context.Context) ([]ManualLinkRecord, error)
 
 // DeleteManualLink deletes a manual link by ID.
 func (s *Store) DeleteManualLink(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM manual_links WHERE id = ?`, id); err != nil {
+	if _, err := s.exec().ExecContext(ctx, `DELETE FROM manual_links WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete manual link: %w", err)
 	}
 	return nil
@@ -538,7 +629,7 @@ func (s *Store) SaveContextPreset(ctx context.Context, preset ContextPresetRecor
 	if preset.UpdatedAt == "" {
 		preset.UpdatedAt = now
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.exec().ExecContext(ctx, `
 		INSERT INTO context_presets (id, name, description, selection_json, format, redact_hosts, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -558,7 +649,7 @@ func (s *Store) SaveContextPreset(ctx context.Context, preset ContextPresetRecor
 
 // ListContextPresets returns all saved AI context presets ordered by name.
 func (s *Store) ListContextPresets(ctx context.Context) ([]ContextPresetRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, name, description, selection_json, format, redact_hosts, created_at, updated_at
 		FROM context_presets ORDER BY name ASC, id ASC`)
 	if err != nil {
@@ -581,7 +672,7 @@ func (s *Store) ListContextPresets(ctx context.Context) ([]ContextPresetRecord, 
 
 // DeleteContextPreset deletes a saved AI context preset by ID.
 func (s *Store) DeleteContextPreset(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_presets WHERE id = ?`, id); err != nil {
+	if _, err := s.exec().ExecContext(ctx, `DELETE FROM context_presets WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete context preset: %w", err)
 	}
 	return nil

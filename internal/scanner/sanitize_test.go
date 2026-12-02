@@ -43,6 +43,66 @@ func TestSanitizeSecrets(t *testing.T) {
 			absent:   nil,
 			contains: "password_policy=strict",
 		},
+		{
+			name:     "n_and_e_string_literal_prefixes",
+			input:    "PASSWORD = N'S3cretN' AND pwd = n'S3cretLower' AND secret = E'S3cret\\'E' AND token = e'S3cretELower'",
+			absent:   []string{"S3cretN", "S3cretLower", "S3cret\\'E", "S3cretELower"},
+			contains: "PASSWORD = N'***REDACTED***' AND pwd = n'***REDACTED***' AND secret = E'***REDACTED***' AND token = e'***REDACTED***'",
+		},
+		{
+			name:     "extended_secret_keys",
+			input:    "EXEC sp_addlinkedsrvlogin @rmtsrvname='LS', @rmtpassword=N'LinkPass!', @rmtuser='sa'; passwd=pw1 pass=pw2 apikey=ak1 api_key=ak2 access_key=ack3 bypass=ok",
+			absent:   []string{"LinkPass!", "pw1", "pw2", "ak1", "ak2", "ack3"},
+			contains: "@rmtpassword=N'***REDACTED***'",
+		},
+		{
+			name:     "extended_keys_preserve_bypass_and_password_policy",
+			input:    "bypass=true password_policy=strict passport=12345",
+			absent:   []string{"***REDACTED***"},
+			contains: "bypass=true password_policy=strict passport=12345",
+		},
+		{
+			name:     "sql_password_clause_pg",
+			input:    `CREATE ROLE app_ro WITH LOGIN PASSWORD 'PgRoleSecret'; CREATE ROLE r2 PASSWORD N'TSqlRoleSecret'; CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'u', password "QuotedSecret");`,
+			absent:   []string{"PgRoleSecret", "TSqlRoleSecret", "QuotedSecret"},
+			contains: `PASSWORD '***REDACTED***'; CREATE ROLE r2 PASSWORD N'***REDACTED***';`,
+		},
+		{
+			name:     "sql_select_password_column_untouched",
+			input:    "SELECT password, password_hash FROM dbo.users WHERE password IS NOT NULL",
+			absent:   []string{"***REDACTED***"},
+			contains: "SELECT password, password_hash FROM dbo.users",
+		},
+		{
+			name:     "oracle_identified_by_quoted_and_bare",
+			input:    `CREATE DATABASE LINK lk_ora CONNECT TO app IDENTIFIED BY 'OraQuoted!' USING 'TNS'; CREATE USER u IDENTIFIED BY OraBare99 DEFAULT TABLESPACE ts;`,
+			absent:   []string{"OraQuoted!", "OraBare99"},
+			contains: `IDENTIFIED BY '***REDACTED***' USING 'TNS'; CREATE USER u IDENTIFIED BY ***REDACTED*** DEFAULT`,
+		},
+		{
+			name:     "uri_userinfo_credentials",
+			input:    "pg='postgres://ro_user:PgUriSecret!@10.0.0.5:5432/erp' pgl='postgresql://adm:my:colon@db.local/app' mssql='sqlserver://sa:MsPass@10.0.0.10:1433' mysql='mysql://u:mPass@10.0.0.11/db' web='https://svc:HttpTok@api.corp.local/v1' plain='http://user:HttpPlain@10.0.0.12:8080/hook'",
+			absent:   []string{"PgUriSecret!", "my:colon", "MsPass", "mPass", "HttpTok", "HttpPlain"},
+			contains: "postgres://ro_user:***REDACTED***@10.0.0.5:5432/erp",
+		},
+		{
+			name:     "windows_paths_emails_and_port_urls_untouched",
+			input:    `path=C:\Users\admin\backups\erp.bak email=alice@example.com url=https://api.example.com:8443/v1/users?email=bob@corp.com`,
+			absent:   []string{"***REDACTED***"},
+			contains: `C:\Users\admin\backups\erp.bak email=alice@example.com url=https://api.example.com:8443/v1/users?email=bob@corp.com`,
+		},
+		{
+			name:     "positional_openrowset",
+			input:    "SELECT * FROM OPENROWSET('SQLNCLI', '10.0.0.55';'sa';'PositionalPass!123', 'SELECT 1')",
+			absent:   []string{"PositionalPass!123"},
+			contains: "OPENROWSET('SQLNCLI', '10.0.0.55';'sa';'***REDACTED***', 'SELECT 1')",
+		},
+		{
+			name:     "positional_openrowset_n_prefix_and_escaped_quote",
+			input:    "SELECT * FROM OPENROWSET(N'SQLNCLI', N'10.0.0.55';N'sa';N'Pos''Pass99', N'SELECT 1')",
+			absent:   []string{"Pos''Pass99"},
+			contains: "OPENROWSET(N'SQLNCLI', N'10.0.0.55';N'sa';N'***REDACTED***', N'SELECT 1')",
+		},
 	}
 
 	for _, tc := range cases {

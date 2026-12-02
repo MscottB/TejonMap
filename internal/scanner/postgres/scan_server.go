@@ -84,15 +84,33 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 
 	principalMap := make(map[uint32]string)
 	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.PrincipalsFailed = true
+		meta.PermissionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres roles skipped: %v", err))
-	}
-	if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
-		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres role memberships skipped: %v", err))
-	}
-	if err := s.scanDatabaseACLs(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
-		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres database ACLs skipped: %v", err))
+	} else {
+		if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.ServerMeta{}, ctx.Err()
+			}
+			meta.PrincipalsFailed = true
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres role memberships skipped: %v", err))
+		}
+		if err := s.scanDatabaseACLs(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.ServerMeta{}, ctx.Err()
+			}
+			meta.PermissionsFailed = true
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres database ACLs skipped: %v", err))
+		}
 	}
 	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.SessionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("pg_stat_activity sessions skipped: %v", err))
 	}
 

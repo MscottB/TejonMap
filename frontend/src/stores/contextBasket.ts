@@ -36,6 +36,32 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const includePermissions = ref(false)
   const format = ref<ExportFormat>('markdown')
   const redactHosts = ref(true)
+  const autoClearClipboard = ref(true)
+  let clearTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearClipboardTimer(): void {
+    if (clearTimer !== null) {
+      clearTimeout(clearTimer)
+      clearTimer = null
+    }
+  }
+
+  async function copyWithAutoClear(text: string): Promise<boolean> {
+    clearClipboardTimer()
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    }
+    if (autoClearClipboard.value) {
+      clearTimer = setTimeout(() => {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText('').catch(() => {})
+        }
+        clearTimer = null
+      }, 60_000)
+      return true
+    }
+    return false
+  }
 
   const totalCount = computed(
     () =>
@@ -181,7 +207,10 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     includePermissions,
     format,
     redactHosts,
+    autoClearClipboard,
     totalCount,
+    clearClipboardTimer,
+    copyWithAutoClear,
     labelFor,
     addServer,
     removeServer,

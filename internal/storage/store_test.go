@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -638,5 +639,228 @@ func TestStoreReadMethodsReopenAndWALMode(t *testing.T) {
 	}
 	if srvs, err := reopened.ListServers(ctx); err != nil || len(srvs) != 0 {
 		t.Fatalf("expected 0 servers after delete, got %+v, err=%v", srvs, err)
+	}
+}
+
+func TestStoreNonDestructiveMergeGetAnnotationLifecycleAndBundleTx(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openTestStore(t)
+
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID:       "srv-1",
+		Name:     "MainSQL",
+		Engine:   EngineMSSQL,
+		Host:     "10.0.0.10",
+		Port:     1433,
+		AuthMode: AuthSQL,
+		Username: "ro",
+		TLSMode:  TLSTrue,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	// 1. GetAnnotation: missing -> found -> decrypted.
+	if _, found, err := store.GetAnnotation(ctx, "object", "srv-1/ERP/dbo.Orders"); err != nil || found {
+		t.Fatalf("expected missing annotation, found=%v err=%v", found, err)
+	}
+	if _, err := store.UpsertAnnotation(ctx, AnnotationRecord{
+		TargetKind: "object",
+		TargetKey:  "srv-1/ERP/dbo.Orders",
+		Notes:      "Primary order ledger",
+		Source:     "human",
+	}); err != nil {
+		t.Fatalf("UpsertAnnotation: %v", err)
+	}
+	gotAnn, found, err := store.GetAnnotation(ctx, "object", "srv-1/ERP/dbo.Orders")
+	if err != nil || !found || gotAnn.Notes != "Primary order ledger" || gotAnn.Revision != 1 {
+		t.Fatalf("GetAnnotation mismatch: found=%v ann=%+v err=%v", found, gotAnn, err)
+	}
+
+	// 2. ReplaceServerMeta does NOT overwrite LastScannedAt; UpdateServerLastScannedAt updates it.
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "ERP", State: "ONLINE", Accessible: true},
+			{ID: "db-old", ServerID: "srv-1", Name: "Legacy", State: "ONLINE", Accessible: true},
+		},
+		Principals: []PrincipalRecord{
+			{ID: "sp-1", Name: "sa", PrincipalType: "SQL_LOGIN"},
+			{ID: "sp-role", Name: "sysadmin", PrincipalType: "SERVER_ROLE"},
+		},
+		Memberships: []MembershipRecord{
+			{ID: "sm-1", MemberPrincipalID: "sp-1", RolePrincipalID: "sp-role"},
+		},
+		Permissions: []PermissionRecord{
+			{ID: "sperm-1", PrincipalID: "sp-1", ScopeType: "SERVER", PermissionName: "VIEW SERVER STATE", State: "GRANT"},
+		},
+		ExternalLinks: []ExternalLinkRecord{
+			{ID: "slnk-1", SourceServerID: "srv-1", LinkType: "linked_server", Name: "LS_1", TargetHost: "10.0.0.50"},
+		},
+		ScannedAt: "2026-12-01T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta seed: %v", err)
+	}
+	srvAfterMeta, err := store.GetServer(ctx, "srv-1")
+	if err != nil || srvAfterMeta.LastScannedAt != "" {
+		t.Fatalf("ReplaceServerMeta must not set LastScannedAt, got %q err=%v", srvAfterMeta.LastScannedAt, err)
+	}
+	if err := store.UpdateServerLastScannedAt(ctx, "srv-1", "2026-12-01T10:05:00Z"); err != nil {
+		t.Fatalf("UpdateServerLastScannedAt: %v", err)
+	}
+	srvAfterUpdate, err := store.GetServer(ctx, "srv-1")
+	if err != nil || srvAfterUpdate.LastScannedAt != "2026-12-01T10:05:00Z" {
+		t.Fatalf("expected LastScannedAt updated, got %q err=%v", srvAfterUpdate.LastScannedAt, err)
+	}
+
+	// 3. PruneMissingDatabases + failed-section preservation in ReplaceServerMeta.
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "ERP", State: "ONLINE", Accessible: true},
+		},
+		PrincipalsFailed:      true,
+		PermissionsFailed:     true,
+		LinksFailed:           true,
+		SessionsFailed:        true,
+		PruneMissingDatabases: true,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta with failed flags: %v", err)
+	}
+	dbs, err := store.ListDatabases(ctx, "srv-1")
+	if err != nil || len(dbs) != 1 || dbs[0].ID != "db-1" {
+		t.Fatalf("expected db-old pruned leaving only db-1, got %+v err=%v", dbs, err)
+	}
+	if principals, err := store.ListPrincipals(ctx, "srv-1"); err != nil || len(principals) != 2 {
+		t.Fatalf("expected principals preserved on PrincipalsFailed, got %+v err=%v", principals, err)
+	}
+	if perms, err := store.ListPermissions(ctx, "srv-1"); err != nil || len(perms) != 1 {
+		t.Fatalf("expected permissions preserved on PermissionsFailed, got %+v err=%v", perms, err)
+	}
+	if links, err := store.ListExternalLinks(ctx, "srv-1"); err != nil || len(links) != 1 {
+		t.Fatalf("expected links preserved on LinksFailed, got %+v err=%v", links, err)
+	}
+
+	// Also verify PreserveSecurity keeps principals/permissions when flags are false.
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "ERP", State: "ONLINE", Accessible: true},
+		},
+		PreserveSecurity: true,
+		LinksFailed:      true,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta PreserveSecurity: %v", err)
+	}
+	if perms, err := store.ListPermissions(ctx, "srv-1"); err != nil || len(perms) != 1 {
+		t.Fatalf("expected permissions preserved on PreserveSecurity, got %+v err=%v", perms, err)
+	}
+
+	// 4. Failed-section preservation in ReplaceDatabaseSnapshot.
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-1", DatabaseSnapshot{
+		Objects: []DBObjectRecord{
+			{ID: "o-1", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+		},
+		Routines: []RoutineRecord{
+			{ID: "rt-1", SchemaName: "dbo", Name: "sp_Keep", RoutineType: "procedure", Definition: "SELECT 1"},
+		},
+		CodeReferences: []CodeReferenceRecord{
+			{ID: "ref-1", SourceRoutineOrObjectName: "dbo.sp_Keep", SourceType: "procedure", TargetObjectRaw: "dbo.Orders", RefKind: "table"},
+		},
+		Principals: []PrincipalRecord{
+			{ID: "dp-1", Name: "db_reader", PrincipalType: "SQL_USER"},
+		},
+		Permissions: []PermissionRecord{
+			{ID: "dperm-1", PrincipalID: "dp-1", ScopeType: "OBJECT", ObjectName: "dbo.Orders", PermissionName: "SELECT", State: "GRANT"},
+		},
+		ExternalLinks: []ExternalLinkRecord{
+			{ID: "dlnk-1", SourceServerID: "srv-1", LinkType: "synonym", Name: "dbo.syn_Orders", TargetHost: "SRV_2"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot seed: %v", err)
+	}
+
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-1", DatabaseSnapshot{
+		Objects: []DBObjectRecord{
+			{ID: "o-1", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+			{ID: "o-2", SchemaName: "dbo", Name: "Invoices", ObjectType: "table"},
+		},
+		RoutinesFailed: true,
+		SecurityFailed: true,
+		LinksFailed:    true,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot with failed flags: %v", err)
+	}
+	if objs, err := store.ListDBObjects(ctx, "db-1"); err != nil || len(objs) != 2 {
+		t.Fatalf("expected 2 updated objects, got %+v err=%v", objs, err)
+	}
+	if rts, err := store.ListRoutines(ctx, "db-1"); err != nil || len(rts) != 1 || rts[0].ID != "rt-1" {
+		t.Fatalf("expected routine preserved on RoutinesFailed, got %+v err=%v", rts, err)
+	}
+	if refs, err := store.ListCodeReferences(ctx, "db-1"); err != nil || len(refs) != 1 {
+		t.Fatalf("expected code reference preserved on RoutinesFailed, got %+v err=%v", refs, err)
+	}
+	if links, err := store.ListExternalLinks(ctx, "srv-1"); err != nil || len(links) != 2 {
+		t.Fatalf("expected both server and db links preserved on LinksFailed, got %+v err=%v", links, err)
+	}
+	if perms, err := store.ListPermissions(ctx, "srv-1"); err != nil || len(perms) != 2 {
+		t.Fatalf("expected db permissions preserved on SecurityFailed, got %+v err=%v", perms, err)
+	}
+
+	// 5. MarkInterruptedScanRuns transitions 'running' runs without touching 'completed' runs.
+	if err := store.CreateScanRun(ctx, ScanRun{ID: "run-done", ServerID: "srv-1", Status: "completed", FinishedAt: "2026-12-01T10:00:00Z"}); err != nil {
+		t.Fatalf("CreateScanRun run-done: %v", err)
+	}
+	if err := store.CreateScanRun(ctx, ScanRun{ID: "run-stale", ServerID: "srv-1", Status: "running"}); err != nil {
+		t.Fatalf("CreateScanRun run-stale: %v", err)
+	}
+	if err := store.MarkInterruptedScanRuns(ctx); err != nil {
+		t.Fatalf("MarkInterruptedScanRuns: %v", err)
+	}
+	runs, err := store.ListScanRuns(ctx, "srv-1")
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("ListScanRuns: %+v err=%v", runs, err)
+	}
+	statusByID := map[string]ScanRun{}
+	for _, r := range runs {
+		statusByID[r.ID] = r
+	}
+	if statusByID["run-stale"].Status != "interrupted" || statusByID["run-stale"].FinishedAt == "" {
+		t.Fatalf("expected run-stale interrupted with FinishedAt, got %+v", statusByID["run-stale"])
+	}
+	if statusByID["run-done"].Status != "completed" {
+		t.Fatalf("expected run-done unchanged, got %+v", statusByID["run-done"])
+	}
+
+	// 6. ApplyBundleTx rolls back all writes on error and commits on nil.
+	sentinel := errors.New("abort bundle")
+	err = store.ApplyBundleTx(ctx, func(txStore *Store) error {
+		if err := txStore.UpsertServer(ctx, ServerRecord{
+			ID: "srv-tx", Name: "TxSrv", Engine: EnginePostgres, Host: "10.9.9.9", AuthMode: AuthPGPassword, Username: "ro", TLSMode: TLSTrue,
+		}); err != nil {
+			return err
+		}
+		if _, err := txStore.UpsertAnnotation(ctx, AnnotationRecord{
+			TargetKind: "object", TargetKey: "srv-tx/db/public.t", Notes: "should rollback", Source: "human",
+		}); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error from ApplyBundleTx, got %v", err)
+	}
+	if srvs, err := store.ListServers(ctx); err != nil || len(srvs) != 1 {
+		t.Fatalf("expected srv-tx rolled back, got %+v err=%v", srvs, err)
+	}
+	if _, found, err := store.GetAnnotation(ctx, "object", "srv-tx/db/public.t"); err != nil || found {
+		t.Fatalf("expected annotation rolled back, found=%v err=%v", found, err)
+	}
+
+	if err := store.ApplyBundleTx(ctx, func(txStore *Store) error {
+		return txStore.UpsertServer(ctx, ServerRecord{
+			ID: "srv-tx", Name: "TxSrv", Engine: EnginePostgres, Host: "10.9.9.9", AuthMode: AuthPGPassword, Username: "ro", TLSMode: TLSTrue,
+		})
+	}); err != nil {
+		t.Fatalf("ApplyBundleTx commit failed: %v", err)
+	}
+	if srvs, err := store.ListServers(ctx); err != nil || len(srvs) != 2 {
+		t.Fatalf("expected srv-tx committed, got %+v err=%v", srvs, err)
 	}
 }

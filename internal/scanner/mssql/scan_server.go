@@ -83,21 +83,47 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 
 	principalMap := make(map[int]string)
 	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.PrincipalsFailed = true
+		meta.PermissionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server principals skipped: %v", err))
-	}
-	if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
-		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server memberships skipped: %v", err))
-	}
-	if err := s.scanServerPermissions(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
-		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server permissions skipped: %v", err))
+	} else {
+		if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.ServerMeta{}, ctx.Err()
+			}
+			meta.PrincipalsFailed = true
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("server memberships skipped: %v", err))
+		}
+		if err := s.scanServerPermissions(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.ServerMeta{}, ctx.Err()
+			}
+			meta.PermissionsFailed = true
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("server permissions skipped: %v", err))
+		}
 	}
 	if err := s.scanLinkedServers(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.LinksFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("linked servers skipped: %v", err))
 	}
 	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.SessionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("active sessions skipped: %v", err))
 	}
 	if err := s.scanAgentJobSteps(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.LinksFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job steps skipped: %v", err))
 	}
 

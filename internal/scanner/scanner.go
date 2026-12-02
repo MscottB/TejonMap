@@ -79,27 +79,37 @@ type DatabaseInfo struct {
 
 // ServerMeta holds server-level catalog, security, link, and session data returned by a scan.
 type ServerMeta struct {
-	Databases     []DatabaseInfo
-	Principals    []storage.PrincipalRecord
-	Memberships   []storage.MembershipRecord
-	Permissions   []storage.PermissionRecord
-	ExternalLinks []storage.ExternalLinkRecord
-	Sessions      []storage.SessionSnapshotRecord
-	Warnings      []string
+	Databases             []DatabaseInfo
+	Principals            []storage.PrincipalRecord
+	Memberships           []storage.MembershipRecord
+	Permissions           []storage.PermissionRecord
+	ExternalLinks         []storage.ExternalLinkRecord
+	Sessions              []storage.SessionSnapshotRecord
+	Warnings              []string
+	PrincipalsFailed      bool
+	PermissionsFailed     bool
+	LinksFailed           bool
+	SessionsFailed        bool
+	PreserveSecurity      bool
+	PruneMissingDatabases bool
 }
 
 // DatabaseSnapshot holds database-level schema, routine, security, and reference data.
 type DatabaseSnapshot struct {
-	Objects        []storage.DBObjectRecord
-	Columns        []storage.ColumnRecord
-	ForeignKeys    []storage.ForeignKeyRecord
-	Routines       []storage.RoutineRecord
-	Principals     []storage.PrincipalRecord
-	Memberships    []storage.MembershipRecord
-	Permissions    []storage.PermissionRecord
-	ExternalLinks  []storage.ExternalLinkRecord
-	CodeReferences []storage.CodeReferenceRecord
-	Warnings       []string
+	Objects          []storage.DBObjectRecord
+	Columns          []storage.ColumnRecord
+	ForeignKeys      []storage.ForeignKeyRecord
+	Routines         []storage.RoutineRecord
+	Principals       []storage.PrincipalRecord
+	Memberships      []storage.MembershipRecord
+	Permissions      []storage.PermissionRecord
+	ExternalLinks    []storage.ExternalLinkRecord
+	CodeReferences   []storage.CodeReferenceRecord
+	Warnings         []string
+	RoutinesFailed   bool
+	SecurityFailed   bool
+	LinksFailed      bool
+	PreserveSecurity bool
 }
 
 // EngineScanner defines the database-agnostic catalog scanning contract implemented by each engine driver.

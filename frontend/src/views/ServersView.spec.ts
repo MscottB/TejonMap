@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.vue'
 import AISettingsModal from '../components/AISettingsModal.vue'
 import BundleModal from '../components/BundleModal.vue'
@@ -14,6 +14,7 @@ import {
   type ServerView,
   type TejonApi,
 } from '../types/api'
+import { createFallbackMockApi } from '../types/mockApi'
 
 function makeServer(overrides: Partial<ServerView> = {}): ServerView {
   return {
@@ -139,6 +140,10 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    setApiOverride(createFallbackMockApi())
+  })
+
+  afterEach(() => {
     resetApiOverride()
   })
 
@@ -602,5 +607,41 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await flushPromises()
     expect(store.auditReports['srv-red']).toBeUndefined()
     expect(store.roScripts['srv-red']).toBeUndefined()
+  })
+
+  it('requires explicit confirmation before deleting a server', async () => {
+    const srv = makeServer({ id: 'srv-del', name: 'SQL-TO-DELETE' })
+    const deleteServer = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv]),
+        deleteServer,
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="delete-btn-srv-del"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteServer).not.toHaveBeenCalled()
+    const modal = wrapper.find('[data-testid="delete-server-modal"]')
+    expect(modal.exists()).toBe(true)
+    expect(modal.text()).toContain('SQL-TO-DELETE')
+    expect(modal.text()).toContain('cascada')
+
+    await wrapper.find('[data-testid="cancel-delete-server-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(false)
+    expect(deleteServer).not.toHaveBeenCalled()
+
+    await wrapper.find('[data-testid="delete-btn-srv-del"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="confirm-delete-server-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteServer).toHaveBeenCalledWith('srv-del')
+    expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(false)
   })
 })

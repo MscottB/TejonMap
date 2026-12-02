@@ -88,6 +88,16 @@ async function handleBundleImported(): Promise<void> {
     />
 
     <main class="flex-1 overflow-y-auto p-6 lg:p-8">
+      <div
+        v-if="!appStore.loaded && appStore.error"
+        role="alert"
+        data-testid="startup-error-banner"
+        class="mb-4 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
+      >
+        <p class="font-bold">Error al conectar con el puente nativo de TejonMap</p>
+        <p class="mt-1 text-xs">{{ appStore.error }}</p>
+      </div>
+
       <section
         v-if="!workspaceReady"
         data-testid="locked-gate-placeholder"
@@ -97,7 +107,9 @@ async function handleBundleImported(): Promise<void> {
         <p class="mt-2 text-sm text-slate-600">
           {{
             !appStore.loaded
-              ? 'Verificando estado del catálogo cifrado local...'
+              ? appStore.error
+                ? 'No se pudo inicializar el motor local.'
+                : 'Verificando estado del catálogo cifrado local...'
               : !appStore.status.disclaimer_accepted
                 ? 'Acepta el aviso de uso AS-IS para inicializar el entorno.'
                 : 'Desbloquea la bóveda local para acceder a servidores y metadatos.'

@@ -1,9 +1,10 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { useAppStore } from './stores/app'
 import { resetApiOverride, setApiOverride, type TejonApi } from './types/api'
+import { createFallbackMockApi } from './types/mockApi'
 
 function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
   return {
@@ -36,12 +37,40 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('App shell', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    setApiOverride(createFallbackMockApi())
+  })
+
+  afterEach(() => {
     resetApiOverride()
   })
 
   it('renders TejonMap brand title', () => {
     const wrapper = mount(App)
     expect(wrapper.text()).toContain('TejonMap')
+  })
+
+  it('renders startup-error-banner when Wails bridge is unavailable', async () => {
+    resetApiOverride()
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const banner = wrapper.find('[data-testid="startup-error-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('Wails')
+  })
+
+  it('renders irreversible DPAPI/Credential Manager warning in UnlockModal setup mode', async () => {
+    const wrapper = mount(App)
+    const appStore = useAppStore()
+    await flushPromises()
+
+    appStore.showPassphraseSetup = true
+    await flushPromises()
+
+    const warn = wrapper.find('[data-testid="passphrase-irreversible-warning"]')
+    expect(warn.exists()).toBe(true)
+    expect(warn.text()).toContain('DPAPI')
+    expect(warn.text()).toContain('Credenciales')
   })
 
   it('does not call listServers while disclaimer is pending or vault is locked, and loads servers after unlock', async () => {

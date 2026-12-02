@@ -119,8 +119,11 @@ func (s *Service) runScan(
 	defer s.clearActiveScan(srv.ID)
 
 	var (
-		warnings []string
-		stats    scanStats
+		warnings           []string
+		stats              scanStats
+		scannedAt          string
+		finished           bool
+		anyDBPartialFailed bool
 	)
 
 	addWarning := func(dbName, msg string) {
@@ -135,6 +138,17 @@ func (s *Service) runScan(
 	}
 
 	finishRun := func(status, errMsg string) {
+		if finished {
+			return
+		}
+		finished = true
+		if status == "completed" || status == "partial" {
+			ts := scannedAt
+			if ts == "" {
+				ts = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			_ = s.store.UpdateServerLastScannedAt(context.Background(), srv.ID, ts)
+		}
 		statsBytes, _ := json.Marshal(stats)
 		warnBytes, _ := json.Marshal(warnings)
 		cleanErr := scanner.SanitizeSecrets(errMsg)
@@ -158,6 +172,12 @@ func (s *Service) runScan(
 			RoutineCount: stats.RoutinesCount,
 		})
 	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			finishRun("failed", fmt.Sprintf("unexpected panic during scan: %v", r))
+		}
+	}()
 
 	if srv.LastAuditStatus == storage.AuditRed {
 		var auditRep scanner.AuditReport
@@ -211,7 +231,7 @@ func (s *Service) runScan(
 		existingByName[strings.ToLower(db.Name)] = db.ID
 	}
 
-	scannedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	scannedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	accessibleDBs := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	for _, info := range meta.Databases {
@@ -245,13 +265,18 @@ func (s *Service) runScan(
 	}
 
 	if err := s.store.ReplaceServerMeta(scanCtx, srv.ID, storage.ServerMetaSnapshot{
-		Databases:     dbRecords,
-		Principals:    meta.Principals,
-		Memberships:   meta.Memberships,
-		Permissions:   meta.Permissions,
-		ExternalLinks: meta.ExternalLinks,
-		Sessions:      sessions,
-		ScannedAt:     scannedAt,
+		Databases:             dbRecords,
+		Principals:            meta.Principals,
+		Memberships:           meta.Memberships,
+		Permissions:           meta.Permissions,
+		ExternalLinks:         meta.ExternalLinks,
+		Sessions:              sessions,
+		ScannedAt:             scannedAt,
+		PrincipalsFailed:      meta.PrincipalsFailed,
+		PermissionsFailed:     meta.PermissionsFailed,
+		LinksFailed:           meta.LinksFailed,
+		SessionsFailed:        meta.SessionsFailed,
+		PruneMissingDatabases: true,
 	}); err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
 			finishRun("cancelled", "scan cancelled")
@@ -354,6 +379,9 @@ func (s *Service) runScan(
 			Permissions:    snap.Permissions,
 			ExternalLinks:  snap.ExternalLinks,
 			CodeReferences: snap.CodeReferences,
+			RoutinesFailed: snap.RoutinesFailed,
+			SecurityFailed: snap.SecurityFailed,
+			LinksFailed:    snap.LinksFailed,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
 				finishRun("cancelled", "scan cancelled")
@@ -364,9 +392,37 @@ func (s *Service) runScan(
 			continue
 		}
 
+		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed {
+			anyDBPartialFailed = true
+		}
 		stats.DatabasesScanned++
 		stats.ObjectsCount += len(snap.Objects)
 		stats.RoutinesCount += len(snap.Routines)
+	}
+
+	if scanCtx.Err() != nil {
+		if errors.Is(scanCtx.Err(), context.Canceled) {
+			finishRun("cancelled", "scan cancelled")
+		} else {
+			finishRun("failed", scanCtx.Err().Error())
+		}
+		return
+	}
+
+	if total > 0 && stats.DatabasesScanned == 0 {
+		finishRun("failed", "no databases could be scanned")
+		return
+	}
+
+	finalStatus := "completed"
+	if stats.DatabasesSkipped > 0 ||
+		len(warnings) > 0 ||
+		meta.PrincipalsFailed ||
+		meta.PermissionsFailed ||
+		meta.LinksFailed ||
+		meta.SessionsFailed ||
+		anyDBPartialFailed {
+		finalStatus = "partial"
 	}
 
 	s.emitEvent("scan:progress", ScanProgressEvent{
@@ -378,7 +434,7 @@ func (s *Service) runScan(
 		Percent:   100,
 		Message:   "Scan completed",
 	})
-	finishRun("completed", "")
+	finishRun(finalStatus, "")
 }
 
 func stableDBID(serverID, dbName string) string {

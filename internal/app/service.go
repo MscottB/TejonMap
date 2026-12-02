@@ -54,6 +54,9 @@ type Service struct {
 
 // NewService constructs a Wails-bindable application service.
 func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Registry) *Service {
+	if store != nil {
+		_ = store.MarkInterruptedScanRuns(context.Background())
+	}
 	return &Service{
 		store:             store,
 		vault:             vault,
@@ -63,26 +66,57 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 	}
 }
 
-// Startup records the Wails runtime context.
+// Startup records the Wails runtime context and marks any stale running scans as interrupted.
 func (s *Service) Startup(ctx context.Context) {
 	s.mu.Lock()
 	s.ctx = ctx
 	s.mu.Unlock()
+	if s.store != nil {
+		markCtx := ctx
+		if markCtx == nil {
+			markCtx = context.Background()
+		}
+		_ = s.store.MarkInterruptedScanRuns(markCtx)
+	}
 }
 
-// Shutdown cancels any in-flight scans when the application exits.
-func (s *Service) Shutdown(_ context.Context) {
+// Shutdown cancels any in-flight scans and waits up to 5s for them to stop before returning.
+func (s *Service) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(s.activeScans))
+	dones := make([]chan struct{}, 0, len(s.activeScans))
 	for _, active := range s.activeScans {
-		if active != nil && active.cancel != nil {
+		if active == nil {
+			continue
+		}
+		if active.cancel != nil {
 			cancels = append(cancels, active.cancel)
+		}
+		if active.done != nil {
+			dones = append(dones, active.done)
 		}
 	}
 	s.mu.Unlock()
 
 	for _, cancel := range cancels {
 		cancel()
+	}
+	if len(dones) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for _, done := range dones {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		}
 	}
 }
 
@@ -239,7 +273,7 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	}
 	tlsMode := req.TLSMode
 	if tlsMode == "" {
-		tlsMode = storage.TLSDisable
+		tlsMode = storage.TLSTrue
 	}
 
 	id := strings.TrimSpace(req.ID)

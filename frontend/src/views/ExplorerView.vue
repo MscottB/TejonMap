@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   CheckCircle2,
   Code2,
@@ -12,6 +12,7 @@ import {
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
 import RoutineSourceCard from '../components/RoutineSourceCard.vue'
 import { useContextBasketStore } from '../stores/contextBasket'
+import { filterObjectAnnotations, findScopedColumnAnnotation } from '../utils/annotations'
 import {
   api,
   type AnnotationRecord,
@@ -66,6 +67,10 @@ async function runSearch(): Promise<void> {
   }
 }
 
+const objectAnnotations = computed<AnnotationRecord[]>(() =>
+  detail.value ? filterObjectAnnotations(detail.value) : []
+)
+
 async function selectObject(objectId: string): Promise<void> {
   detailLoading.value = true
   detailError.value = null
@@ -84,7 +89,7 @@ async function selectObject(objectId: string): Promise<void> {
     targetDbName.value = objDetail.database.name
     targetObjectName.value = qName
 
-    const existingObjNote = objDetail.annotations.find(
+    const existingObjNote = objectAnnotations.value.find(
       (a) => a.target_kind.toLowerCase() === 'object'
     )
     objNoteDraft.value = existingObjNote?.notes ?? ''
@@ -99,19 +104,7 @@ async function selectObject(objectId: string): Promise<void> {
 
 function findColumnAnnotation(colName: string): AnnotationRecord | undefined {
   if (!detail.value || !colName) return undefined
-  const normCol = colName.toLowerCase()
-  const colRecord = detail.value.columns.find((c) => c.name.toLowerCase() === normCol)
-  const colIdLower = colRecord?.id.toLowerCase() ?? ''
-  return detail.value.annotations.find((a) => {
-    if (a.target_kind.toLowerCase() !== 'column') return false
-    const k = a.target_key.toLowerCase()
-    return (
-      (colIdLower && k === colIdLower) ||
-      k === normCol ||
-      k.endsWith(`.${normCol}`) ||
-      k.endsWith(`/${normCol}`)
-    )
-  })
+  return findScopedColumnAnnotation(detail.value, objectAnnotations.value, colName)
 }
 
 watch(colNoteTarget, (colName) => {
@@ -231,9 +224,10 @@ async function saveObjectNote(): Promise<void> {
   savingNote.value = true
   detailError.value = null
   try {
+    const targetKey = `${detail.value.server.id}/${detail.value.database.name}/${qualifiedObjectName.value}`
     const saved = await api.upsertAnnotation({
       target_kind: 'object',
-      target_key: qualifiedObjectName.value,
+      target_key: targetKey,
       notes: objNoteDraft.value.trim(),
       source: 'human',
     })
@@ -251,9 +245,10 @@ async function saveColumnNote(): Promise<void> {
   savingNote.value = true
   detailError.value = null
   try {
+    const targetKey = `${detail.value.server.id}/${detail.value.database.name}/${qualifiedObjectName.value}.${colNoteTarget.value}`
     const saved = await api.upsertAnnotation({
       target_kind: 'column',
-      target_key: `${qualifiedObjectName.value}.${colNoteTarget.value}`,
+      target_key: targetKey,
       notes: colNoteDraft.value.trim(),
       source: 'human',
     })
@@ -664,9 +659,9 @@ async function handleImportDrafts(): Promise<void> {
               Registra reglas de negocio, valores derivados por procedimientos/triggers o lógica condicional (<code class="font-mono">CASE WHEN / IF</code>).
             </p>
 
-            <div v-if="detail.annotations.length > 0" class="mt-3 space-y-2">
+            <div v-if="objectAnnotations.length > 0" class="mt-3 space-y-2">
               <div
-                v-for="ann in detail.annotations"
+                v-for="ann in objectAnnotations"
                 :key="ann.id"
                 class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
               >

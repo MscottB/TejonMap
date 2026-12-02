@@ -41,18 +41,35 @@ func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, db
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBSynonyms(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.LinksFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("synonyms skipped: %v", err))
 	}
 
 	dbPrincipalMap := make(map[int]string)
 	if err := s.scanDBPrincipals(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.SecurityFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database principals skipped: %v", err))
-	}
-	if err := s.scanDBRoleMembers(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
-		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database role memberships skipped: %v", err))
-	}
-	if err := s.scanDBPermissions(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
-		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions skipped: %v", err))
+	} else {
+		if err := s.scanDBRoleMembers(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database role memberships skipped: %v", err))
+		}
+		if err := s.scanDBPermissions(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions skipped: %v", err))
+		}
 	}
 
 	return snap, nil
@@ -147,6 +164,9 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 	defer ccCancel()
 	ccRows, err := ro.QueryContext(ccCtx, queryDBCheckConstraints)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -155,6 +175,9 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 	for ccRows.Next() {
 		var schemaName, tableName, colName, constraintName, def string
 		if err := ccRows.Scan(&schemaName, &tableName, &colName, &constraintName, &def); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
 			return nil
 		}
@@ -171,6 +194,9 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 		}
 	}
 	if err := ccRows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
 	}
 	return nil
@@ -265,6 +291,9 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 	defer pCancel()
 	pRows, err := ro.QueryContext(pCtx, queryDBParameters)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameters in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -278,6 +307,9 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 			isOutput                                     bool
 		)
 		if err := pRows.Scan(&schemaName, &routineName, &paramName, &dataType, &maxLen, &precision, &scale, &isOutput); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameter row in %q skipped: %v", dbName, err))
 			return nil
 		}
@@ -292,6 +324,9 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 		paramsByRoutine[k] = append(paramsByRoutine[k], formatted)
 	}
 	if err := pRows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameters iteration in %q skipped: %v", dbName, err))
 		return nil
 	}

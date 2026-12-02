@@ -69,6 +69,22 @@ func NewRedactor(servers []storage.ServerRecord, snapshots []storage.SessionSnap
 	return r
 }
 
+// RegisterHost registers raw (and its bare host part if distinct) as a host/IP alias
+// so subsequent RedactText calls deterministically scrub external/linked hosts.
+func (r *Redactor) RegisterHost(raw string) {
+	if r == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return
+	}
+	if bare := bareHostPart(trimmed); bare != "" && !strings.EqualFold(bare, trimmed) {
+		r.registerHost(bare)
+	}
+	r.registerHost(trimmed)
+}
+
 // AnonymizeHost returns a deterministic alias (IP_XX or HOST_XX) for host.
 func (r *Redactor) AnonymizeHost(host string) string {
 	trimmed := strings.TrimSpace(host)

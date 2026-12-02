@@ -367,3 +367,110 @@ func TestEncryptedRoutinePlaceholderInMarkdownAndMermaid(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactorRegisterHostAndScopedAnnotations(t *testing.T) {
+	r := NewRedactor(nil, nil)
+	r.RegisterHost("10.88.77.66,1433")
+	r.RegisterHost("LS_EXTERNAL.corp.local")
+
+	scrubbed := r.RedactText("SELECT * FROM [LS_EXTERNAL.corp.local].ERP.dbo.Orders WHERE ip = '10.88.77.66'")
+	if strings.Contains(scrubbed, "10.88.77.66") || strings.Contains(scrubbed, "LS_EXTERNAL.corp.local") {
+		t.Fatalf("RegisterHost failed to scrub pre-registered hosts: %s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, r.AnonymizeHost("10.88.77.66")) || !strings.Contains(scrubbed, r.AnonymizeHost("LS_EXTERNAL.corp.local")) {
+		t.Fatalf("expected deterministic aliases from RegisterHost, got: %s", scrubbed)
+	}
+
+	dataset := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL-A", Engine: storage.EngineMSSQL, Host: "10.0.0.1"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "ERP_A", State: "ONLINE"},
+			{ID: "db-2", ServerID: "srv-1", Name: "ERP_B", State: "ONLINE"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-a", DatabaseID: "db-1", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+			{ID: "obj-b", DatabaseID: "db-2", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "col-a", ObjectID: "obj-a", OrdinalPos: 1, Name: "status", DataType: "varchar(10)"},
+			{ID: "col-b", ObjectID: "obj-b", OrdinalPos: 1, Name: "status", DataType: "varchar(10)"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-a", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Sync", RoutineType: "procedure", Definition: "SELECT 1"},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{ID: "ann-bare-obj", TargetKind: "object", TargetKey: "dbo.Orders", Notes: "BARE_UNSCOPED_OBJ", Source: "human"},
+			{ID: "ann-bare-col", TargetKind: "column", TargetKey: "dbo.Orders.status", Notes: "BARE_UNSCOPED_COL", Source: "human"},
+			{ID: "ann-bare-rt", TargetKind: "routine", TargetKey: "dbo.sp_Sync", Notes: "BARE_UNSCOPED_RT", Source: "human"},
+			{ID: "ann-dbonly-obj", TargetKind: "object", TargetKey: "ERP_A/dbo.Orders", Notes: "DB_ONLY_UNSCOPED_OBJ", Source: "human"},
+			{ID: "ann-scoped-a", TargetKind: "object", TargetKey: "srv-1/ERP_A/dbo.Orders", Notes: "SCOPED_ERP_A_ORDERS", Source: "human"},
+			{ID: "ann-scoped-col-a", TargetKind: "column", TargetKey: "srv-1/ERP_A/dbo.Orders.status", Notes: "SCOPED_ERP_A_STATUS", Source: "human"},
+			{ID: "ann-scoped-rt-a", TargetKind: "routine", TargetKey: "srv-1/ERP_A/dbo.sp_Sync", Notes: "SCOPED_ERP_A_ROUTINE", Source: "human"},
+		},
+	}
+
+	mdRes, err := Render(ExportRequest{
+		ObjectIDs:  []string{"obj-a", "obj-b"},
+		RoutineIDs: []string{"rt-a"},
+		Format:     FormatMarkdown,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render markdown failed: %v", err)
+	}
+
+	for _, forbidden := range []string{"BARE_UNSCOPED_OBJ", "BARE_UNSCOPED_COL", "BARE_UNSCOPED_RT", "DB_ONLY_UNSCOPED_OBJ"} {
+		if strings.Contains(mdRes.Content, forbidden) {
+			t.Fatalf("unscoped annotation %q should not match:\n%s", forbidden, mdRes.Content)
+		}
+	}
+	for _, required := range []string{
+		"Target key: `srv-1/ERP_A/dbo.Orders`",
+		"Target key: `srv-1/ERP_B/dbo.Orders`",
+		"target_key: `srv-1/ERP_A/dbo.Orders.status`",
+		"Target key: `srv-1/ERP_A/dbo.sp_Sync`",
+		"SCOPED_ERP_A_ORDERS",
+		"SCOPED_ERP_A_STATUS",
+		"SCOPED_ERP_A_ROUTINE",
+	} {
+		if !strings.Contains(mdRes.Content, required) {
+			t.Fatalf("expected %q in markdown:\n%s", required, mdRes.Content)
+		}
+	}
+	if strings.Count(mdRes.Content, "SCOPED_ERP_A_ORDERS") != 1 {
+		t.Fatalf("expected SCOPED_ERP_A_ORDERS only once (not leaked onto ERP_B), got:\n%s", mdRes.Content)
+	}
+
+	jsonRes, err := Render(ExportRequest{
+		ObjectIDs:  []string{"obj-a"},
+		RoutineIDs: []string{"rt-a"},
+		Format:     FormatJSON,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render json failed: %v", err)
+	}
+	var payload struct {
+		Objects []struct {
+			TargetKey string `json:"target_key"`
+			Columns   []struct {
+				TargetKey string `json:"target_key"`
+			} `json:"columns"`
+		} `json:"objects"`
+		Routines []struct {
+			TargetKey string `json:"target_key"`
+		} `json:"routines"`
+	}
+	if err := json.Unmarshal([]byte(jsonRes.Content), &payload); err != nil {
+		t.Fatalf("unmarshal json export: %v", err)
+	}
+	if len(payload.Objects) != 1 || payload.Objects[0].TargetKey != "srv-1/ERP_A/dbo.Orders" {
+		t.Fatalf("unexpected JSON object target_key: %+v", payload.Objects)
+	}
+	if len(payload.Objects[0].Columns) != 1 || payload.Objects[0].Columns[0].TargetKey != "srv-1/ERP_A/dbo.Orders.status" {
+		t.Fatalf("unexpected JSON column target_key: %+v", payload.Objects[0].Columns)
+	}
+	if len(payload.Routines) != 1 || payload.Routines[0].TargetKey != "srv-1/ERP_A/dbo.sp_Sync" {
+		t.Fatalf("unexpected JSON routine target_key: %+v", payload.Routines)
+	}
+}

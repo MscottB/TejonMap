@@ -21,6 +21,8 @@ const editingServer = ref<ServerView | null>(null)
 const formSaving = ref(false)
 const formError = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+const deleteTarget = ref<ServerView | null>(null)
+const deletingServer = ref(false)
 const ephemeralPasswords = reactive<Record<string, string>>({})
 
 onMounted(() => {
@@ -57,13 +59,29 @@ async function handleSaveServer(req: SaveServerRequest): Promise<void> {
   }
 }
 
-async function handleDelete(srv: ServerView): Promise<void> {
+function requestDelete(srv: ServerView): void {
+  actionError.value = null
+  deleteTarget.value = srv
+}
+
+function cancelDelete(): void {
+  if (deletingServer.value) return
+  deleteTarget.value = null
+}
+
+async function confirmDelete(): Promise<void> {
+  const srv = deleteTarget.value
+  if (!srv) return
+  deletingServer.value = true
   actionError.value = null
   try {
     await store.deleteServer(srv.id)
     delete ephemeralPasswords[srv.id]
+    deleteTarget.value = null
   } catch (err) {
     actionError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deletingServer.value = false
   }
 }
 
@@ -278,9 +296,10 @@ function formatVersionLabel(srv: ServerView): string {
             </button>
             <button
               type="button"
+              :data-testid="`delete-btn-${srv.id}`"
               class="rounded-lg border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
               title="Eliminar servidor"
-              @click="handleDelete(srv)"
+              @click="requestDelete(srv)"
             >
               <Trash2 class="h-3.5 w-3.5" />
             </button>
@@ -358,5 +377,48 @@ function formatVersionLabel(srv: ServerView): string {
       @close="showFormModal = false"
       @save="handleSaveServer"
     />
+
+    <div
+      v-if="deleteTarget"
+      role="dialog"
+      aria-modal="true"
+      data-testid="delete-server-modal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+    >
+      <div class="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div class="border-b border-slate-200 px-6 py-4">
+          <h3 class="text-base font-bold text-tejon-navy">Eliminar servidor</h3>
+        </div>
+        <div class="space-y-2 px-6 py-4 text-xs text-slate-700">
+          <p>
+            ¿Seguro que deseas eliminar el servidor
+            <strong class="text-tejon-navy">{{ deleteTarget.name }}</strong>?
+          </p>
+          <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
+            Esta acción eliminará en cascada su catálogo local (bases de datos, tablas, rutinas, enlaces y enlaces manuales) y borrará cualquier contraseña guardada en el llavero del sistema.
+          </p>
+        </div>
+        <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-3">
+          <button
+            type="button"
+            data-testid="cancel-delete-server-btn"
+            :disabled="deletingServer"
+            class="rounded-lg border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            @click="cancelDelete"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            data-testid="confirm-delete-server-btn"
+            :disabled="deletingServer"
+            class="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            @click="confirmDelete"
+          >
+            {{ deletingServer ? 'Eliminando...' : 'Eliminar servidor' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>

@@ -45,6 +45,9 @@ func TestAIParseAndInferWithMockServer(t *testing.T) {
 			"UPDATE ... SET ... FROM",
 			"target_kind",
 			"target_key",
+			"<server_id>/<database>/<schema>.<table>",
+			"<server_id>/<database>/<schema>.<table>.<column>",
+			"<server_id>/<database>/<schema>.<routine>",
 			"notes",
 			payload,
 		}

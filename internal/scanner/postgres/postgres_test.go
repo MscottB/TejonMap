@@ -148,6 +148,33 @@ func TestBuildConnConfigForcesReadOnlyGuardrails(t *testing.T) {
 			wantTLSNil: true,
 		},
 		{
+			name: "empty_tls_mode_defaults_to_verify_full",
+			cfg: scanner.ServerConfig{
+				Host:      "pg-prod.corp.local",
+				DefaultDB: "erp",
+				Username:  "tejonmap_ro",
+				Password:  "secret",
+			},
+			wantDB:           "erp",
+			wantPort:         5432,
+			wantTLSNil:       false,
+			wantInsecureSkip: false,
+		},
+		{
+			name: "empty_tls_mode_with_trust_server_cert",
+			cfg: scanner.ServerConfig{
+				Host:            "pg-prod.corp.local",
+				DefaultDB:       "erp",
+				Username:        "tejonmap_ro",
+				Password:        "secret",
+				TrustServerCert: true,
+			},
+			wantDB:           "erp",
+			wantPort:         5432,
+			wantTLSNil:       false,
+			wantInsecureSkip: true,
+		},
+		{
 			name: "tls_true_trust_server_cert_and_db_override",
 			cfg: scanner.ServerConfig{
 				Host:            "10.0.0.20",
@@ -1114,6 +1141,94 @@ func TestOrphanColumnFKAndFDWUserMappingErr(t *testing.T) {
 	if !strings.Contains(joined, "ghost_col") || !strings.Contains(joined, "fk_orphan") || !strings.Contains(joined, "um stream failure") {
 		t.Fatalf("expected warnings for orphan column, orphan FK, and umRows.Err(), got: %v", snap.Warnings)
 	}
+}
+
+func TestPGHardcodedROScriptCrossDialectAndFailedFlags(t *testing.T) {
+	sc := New()
+	script := sc.GenerateReadOnlyScript(scanner.ServerConfig{
+		Host:      "pg.local",
+		DefaultDB: "erp",
+		Username:  "erp_app",
+	}, scanner.AuditReport{
+		EngineVersion:      "16.2",
+		EngineMajorVersion: 16,
+	})
+	if !strings.Contains(script, `"tejonmap_ro"`) {
+		t.Fatalf("expected hardcoded tejonmap_ro in PG RO script:\n%s", script)
+	}
+	if strings.Contains(script, "erp_app") {
+		t.Fatalf("PG RO script must NEVER reference connected audited account erp_app:\n%s", script)
+	}
+	if !strings.Contains(strings.ToLower(script), "not altered") {
+		t.Fatalf("PG RO script must explain audited account is not altered:\n%s", script)
+	}
+
+	// pgxRunner & readOnlyRunner must reject PG bracket array smuggling.
+	pgxDirect := &pgxRunner{}
+	if _, err := pgxDirect.Query(context.Background(), "SELECT a[1]; DELETE FROM t; SELECT a[2]"); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+		t.Fatalf("pgxRunner.Query expected ErrWriteQueryBlocked, got %v", err)
+	}
+	if err := pgxDirect.QueryRow(context.Background(), "SELECT a[1]; DELETE FROM t; SELECT a[2]").Scan(); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
+		t.Fatalf("pgxRunner.QueryRow expected ErrWriteQueryBlocked, got %v", err)
+	}
+
+	// Optional failures set *Failed flags; cancelled context returns ctx.Err() immediately.
+	t.Run("optional_failures_set_failed_flags", func(t *testing.T) {
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_database d") },
+					rows: [][]any{
+						{"erp", "postgres", "en_US.UTF-8", float64(10.0), false, true, true, "UTF8"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					err:   errors.New("permission denied"),
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_stat_activity") },
+					err:   errors.New("permission denied"),
+				},
+			},
+		}
+		scMock := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+		meta, err := scMock.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "pg.local", Username: "ro"})
+		if err != nil {
+			t.Fatalf("ScanServerMeta failed unexpectedly: %v", err)
+		}
+		if !meta.PrincipalsFailed || !meta.PermissionsFailed || !meta.SessionsFailed {
+			t.Fatalf("expected PrincipalsFailed, PermissionsFailed, SessionsFailed to be true, got %+v", meta)
+		}
+	})
+
+	t.Run("cancelled_context_returns_error_immediately", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		runner := &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_database d") },
+					rows: [][]any{
+						{"erp", "postgres", "en_US.UTF-8", float64(10.0), false, true, true, "UTF8"},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					err:   errors.New("cancelled"),
+				},
+			},
+		}
+		scMock := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+			return runner, nil
+		})
+		_, err := scMock.ScanServerMeta(ctx, scanner.ServerConfig{ID: "srv-1", Host: "pg.local", Username: "ro"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	})
 }
 
 type umErrRunner struct {

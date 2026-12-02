@@ -188,3 +188,85 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
+func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
+	// Cross-dialect smuggling payloads must be blocked on their non-native engines AND untyped mode.
+	blockedByEngine := []struct {
+		name   string
+		engine storage.EngineKind
+		sql    string
+	}{
+		{"mssql_dollar_quote_smuggling", storage.EngineMSSQL, "SELECT $$ ; DELETE FROM t -- $$"},
+		{"mssql_named_dollar_tag_smuggling", storage.EngineMSSQL, "SELECT $tag$ ; DROP TABLE t -- $tag$"},
+		{"mssql_e_string_backslash_smuggling", storage.EngineMSSQL, `SELECT E'\'; DELETE FROM t --'`},
+		{"mssql_bracket_forbidden_sp_executesql", storage.EngineMSSQL, "SELECT [SP_EXECUTESQL]"},
+		{"mssql_bracket_forbidden_delete", storage.EngineMSSQL, "SELECT [delete] FROM t"},
+		{"pg_bracket_array_smuggling", storage.EnginePostgres, "SELECT a[1]; DELETE FROM t; SELECT a[2]"},
+		{"pg_bracket_forbidden_exec", storage.EnginePostgres, "SELECT [EXEC]"},
+		{"untyped_dollar_semicolon_smuggling", "", "SELECT $$ ; DELETE FROM t -- $$"},
+		{"untyped_e_string_backslash_smuggling", "", `SELECT E'\'; DELETE FROM t --'`},
+		{"untyped_bracket_semicolon_smuggling", "", "SELECT a[1]; DELETE FROM t; SELECT a[2]"},
+		{"untyped_bracket_forbidden_sp_executesql", "", "SELECT [SP_EXECUTESQL]"},
+	}
+	for _, tc := range blockedByEngine {
+		t.Run("blocked_"+tc.name, func(t *testing.T) {
+			err := ValidateReadOnlyQueryForEngine(tc.engine, tc.sql)
+			if !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("expected ErrWriteQueryBlocked for (%q, %q), got %v", tc.engine, tc.sql, err)
+			}
+		})
+	}
+
+	// Valid dialect-native queries must succeed.
+	allowedByEngine := []struct {
+		name   string
+		engine storage.EngineKind
+		sql    string
+	}{
+		{"mssql_bracket_identifiers", storage.EngineMSSQL, "SELECT [dbo].[Orders].[id] FROM [dbo].[Orders]"},
+		{"mssql_bracket_escaped_closing", storage.EngineMSSQL, "SELECT [col]]name] FROM [dbo].[Orders]"},
+		{"pg_array_subscript", storage.EnginePostgres, "SELECT a[1], b[2:3] FROM pg_catalog.pg_class"},
+		{"pg_dollar_quote_with_semicolon", storage.EnginePostgres, "SELECT $$ ; DELETE FROM t -- $$ AS literal"},
+		{"pg_e_string_escaped_quote", storage.EnginePostgres, `SELECT E'it\'s ok' AS txt`},
+	}
+	for _, tc := range allowedByEngine {
+		t.Run("allowed_"+tc.name, func(t *testing.T) {
+			if err := ValidateReadOnlyQueryForEngine(tc.engine, tc.sql); err != nil {
+				t.Fatalf("expected nil for (%q, %q), got %v", tc.engine, tc.sql, err)
+			}
+		})
+	}
+
+	// Every forbidden keyword must be blocked in bare, double-quoted, and (MSSQL) bracketed forms.
+	for kw := range forbiddenKeywords {
+		for _, engine := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres} {
+			if err := ValidateReadOnlyQueryForEngine(engine, "SELECT "+kw+" FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("keyword %s bypassed bare check on engine %q: %v", kw, engine, err)
+			}
+			if err := ValidateReadOnlyQueryForEngine(engine, `SELECT "`+kw+`" FROM t`); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("keyword %s bypassed double-quoted check on engine %q: %v", kw, engine, err)
+			}
+		}
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT ["+kw+"] FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("keyword %s bypassed bracketed check on MSSQL: %v", kw, err)
+		}
+	}
+
+	// WrapReadOnlyDBForEngine rejects dialect-specific smuggling before touching *sql.DB.
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	roMSSQL := WrapReadOnlyDBForEngine(db, storage.EngineMSSQL)
+	if _, err := roMSSQL.QueryContext(context.Background(), "SELECT $$ ; DELETE FROM t -- $$"); !errors.Is(err, ErrWriteQueryBlocked) {
+		t.Fatalf("WrapReadOnlyDBForEngine(MSSQL) expected ErrWriteQueryBlocked, got %v", err)
+	}
+	if err := roMSSQL.QueryRowContext(context.Background(), "SELECT [SP_EXECUTESQL]").Err(); !errors.Is(err, ErrWriteQueryBlocked) {
+		t.Fatalf("WrapReadOnlyDBForEngine(MSSQL) expected ErrWriteQueryBlocked on [SP_EXECUTESQL], got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+

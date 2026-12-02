@@ -15,6 +15,7 @@ type jsonAnnotation struct {
 }
 
 type jsonColumn struct {
+	TargetKey         string           `json:"target_key"`
 	Name              string           `json:"name"`
 	DataType          string           `json:"data_type"`
 	IsPK              bool             `json:"is_pk"`
@@ -33,6 +34,7 @@ type jsonForeignKey struct {
 }
 
 type jsonObject struct {
+	TargetKey   string           `json:"target_key"`
 	Database    string           `json:"database"`
 	SchemaName  string           `json:"schema_name"`
 	Name        string           `json:"name"`
@@ -45,6 +47,7 @@ type jsonObject struct {
 }
 
 type jsonRoutine struct {
+	TargetKey   string           `json:"target_key"`
 	Database    string           `json:"database"`
 	SchemaName  string           `json:"schema_name"`
 	Name        string           `json:"name"`
@@ -57,6 +60,7 @@ type jsonRoutine struct {
 
 type jsonServer struct {
 	ID          string           `json:"id"`
+	TargetKey   string           `json:"target_key"`
 	Name        string           `json:"name"`
 	Engine      string           `json:"engine"`
 	Host        string           `json:"host"`
@@ -65,6 +69,7 @@ type jsonServer struct {
 
 type jsonDatabase struct {
 	ID          string           `json:"id"`
+	TargetKey   string           `json:"target_key"`
 	ServerName  string           `json:"server_name"`
 	Name        string           `json:"name"`
 	State       string           `json:"state"`
@@ -116,6 +121,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 	for _, srv := range re.servers {
 		payload.Servers = append(payload.Servers, jsonServer{
 			ID:          srv.ID,
+			TargetKey:   re.scrubText(serverTargetKey(srv)),
 			Name:        re.scrubHost(srv.Name),
 			Engine:      string(srv.Engine),
 			Host:        re.scrubHost(srv.Host),
@@ -127,6 +133,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 		srv := re.serverByID[db.ServerID]
 		payload.Databases = append(payload.Databases, jsonDatabase{
 			ID:          db.ID,
+			TargetKey:   re.scrubText(databaseTargetKey(db, srv)),
 			ServerName:  re.scrubHost(srv.Name),
 			Name:        db.Name,
 			State:       db.State,
@@ -140,6 +147,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 		jCols := make([]jsonColumn, 0, len(re.colsByObj[obj.ID]))
 		for _, col := range re.colsByObj[obj.ID] {
 			jCols = append(jCols, jsonColumn{
+				TargetKey:         re.scrubText(columnTargetKey(col, obj, db, srv)),
 				Name:              col.Name,
 				DataType:          col.DataType,
 				IsPK:              col.IsPK,
@@ -164,6 +172,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 			})
 		}
 		payload.Objects = append(payload.Objects, jsonObject{
+			TargetKey:   re.scrubText(objectTargetKey(obj, db, srv)),
 			Database:    db.Name,
 			SchemaName:  obj.SchemaName,
 			Name:        obj.Name,
@@ -180,6 +189,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 		db := re.dbByID[rt.DatabaseID]
 		srv := re.serverByID[db.ServerID]
 		payload.Routines = append(payload.Routines, jsonRoutine{
+			TargetKey:   re.scrubText(routineTargetKey(rt, db, srv)),
 			Database:    db.Name,
 			SchemaName:  rt.SchemaName,
 			Name:        rt.Name,

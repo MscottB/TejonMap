@@ -23,7 +23,7 @@ func (s *Store) ListAllDatabases(ctx context.Context) ([]DatabaseRecord, error) 
 }
 
 func (s *Store) queryDatabases(ctx context.Context, query string, args ...any) ([]DatabaseRecord, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.exec().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list databases: %w", err)
 	}
@@ -44,7 +44,7 @@ func (s *Store) queryDatabases(ctx context.Context, query string, args ...any) (
 
 // ListDBObjects returns all objects belonging to databaseID.
 func (s *Store) ListDBObjects(ctx context.Context, databaseID string) ([]DBObjectRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, database_id, schema_name, name, object_type, parent_object_id,
 		       row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
 		FROM db_objects WHERE database_id = ? ORDER BY schema_name ASC, name ASC, id ASC`, databaseID)
@@ -71,7 +71,7 @@ func (s *Store) ListDBObjects(ctx context.Context, databaseID string) ([]DBObjec
 
 // ListColumns returns all columns belonging to objectID ordered by ordinal position.
 func (s *Store) ListColumns(ctx context.Context, objectID string) ([]ColumnRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, object_id, ordinal_pos, name, data_type, is_nullable,
 		       is_pk, default_expr, description, check_or_enum_values
 		FROM columns WHERE object_id = ? ORDER BY ordinal_pos ASC, name ASC, id ASC`, objectID)
@@ -97,7 +97,7 @@ func (s *Store) ListColumns(ctx context.Context, objectID string) ([]ColumnRecor
 
 // ListForeignKeys returns all foreign keys belonging to databaseID.
 func (s *Store) ListForeignKeys(ctx context.Context, databaseID string) ([]ForeignKeyRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, database_id, constraint_name, src_object_id, src_column, dst_object_id, dst_column
 		FROM foreign_keys WHERE database_id = ? ORDER BY constraint_name ASC, id ASC`, databaseID)
 	if err != nil {
@@ -118,7 +118,7 @@ func (s *Store) ListForeignKeys(ctx context.Context, databaseID string) ([]Forei
 
 // ListRoutines returns all routines belonging to databaseID with definitions decrypted.
 func (s *Store) ListRoutines(ctx context.Context, databaseID string) ([]RoutineRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, database_id, schema_name, name, routine_type, signature,
 		       description, definition, is_encrypted, content_hash, last_seen_at
 		FROM routines WHERE database_id = ? ORDER BY schema_name ASC, name ASC, id ASC`, databaseID)
@@ -146,7 +146,7 @@ func (s *Store) ListRoutines(ctx context.Context, databaseID string) ([]RoutineR
 
 // ListPrincipals returns all server- and database-level principals for serverID.
 func (s *Store) ListPrincipals(ctx context.Context, serverID string) ([]PrincipalRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, server_id, database_id, name, principal_type, is_superuser_or_sysadmin, is_disabled, metadata_json
 		FROM principals WHERE server_id = ? ORDER BY name ASC, id ASC`, serverID)
 	if err != nil {
@@ -172,7 +172,7 @@ func (s *Store) ListPrincipals(ctx context.Context, serverID string) ([]Principa
 
 // ListMemberships returns all principal memberships for serverID.
 func (s *Store) ListMemberships(ctx context.Context, serverID string) ([]MembershipRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, server_id, database_id, member_principal_id, role_principal_id
 		FROM principal_memberships WHERE server_id = ? ORDER BY id ASC`, serverID)
 	if err != nil {
@@ -195,7 +195,7 @@ func (s *Store) ListMemberships(ctx context.Context, serverID string) ([]Members
 
 // ListPermissions returns all permissions for serverID.
 func (s *Store) ListPermissions(ctx context.Context, serverID string) ([]PermissionRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, server_id, database_id, principal_id, scope_type, object_name, permission_name, state
 		FROM permissions WHERE server_id = ? ORDER BY id ASC`, serverID)
 	if err != nil {
@@ -218,7 +218,7 @@ func (s *Store) ListPermissions(ctx context.Context, serverID string) ([]Permiss
 
 // ListExternalLinks returns all external links originating from serverID with sensitive fields decrypted.
 func (s *Store) ListExternalLinks(ctx context.Context, serverID string) ([]ExternalLinkRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, source_server_id, source_database_id, link_type, name, provider,
 		       target_raw, target_host, target_db, resolved_server_id, resolved_database_id, metadata_json
 		FROM external_links WHERE source_server_id = ? ORDER BY name ASC, id ASC`, serverID)
@@ -248,7 +248,7 @@ func (s *Store) ListExternalLinks(ctx context.Context, serverID string) ([]Exter
 
 // ListCodeReferences returns all code references for databaseID with raw target fields decrypted.
 func (s *Store) ListCodeReferences(ctx context.Context, databaseID string) ([]CodeReferenceRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, source_database_id, source_routine_or_object_name, source_type,
 		       target_server_raw, target_db_raw, target_schema_raw, target_object_raw,
 		       ref_kind, resolved_server_id, resolved_database_id
@@ -279,7 +279,7 @@ func (s *Store) ListCodeReferences(ctx context.Context, databaseID string) ([]Co
 
 // ListSessionSnapshots returns all session snapshots for serverID with client identity fields decrypted.
 func (s *Store) ListSessionSnapshots(ctx context.Context, serverID string) ([]SessionSnapshotRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, scan_run_id, server_id, captured_at, database_name,
 		       login_name, client_host, client_ip, app_name, session_count
 		FROM session_snapshots WHERE server_id = ? ORDER BY captured_at DESC, id ASC`, serverID)

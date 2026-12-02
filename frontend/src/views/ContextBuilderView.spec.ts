@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContextBuilderView from './ContextBuilderView.vue'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
@@ -10,6 +10,7 @@ import {
   type ExportRequest,
   type TejonApi,
 } from '../types/api'
+import { createFallbackMockApi } from '../types/mockApi'
 
 function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
   return {
@@ -96,6 +97,11 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('Task 11: ContextBuilderView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    setApiOverride(createFallbackMockApi())
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
     resetApiOverride()
   })
 
@@ -292,5 +298,81 @@ describe('Task 11: ContextBuilderView', () => {
       updated_at: '',
     })
     expect(ok).toBe(false)
+  })
+
+  it('keeps 60s clipboard auto-clear timer alive after navigating away from ContextBuilderView', async () => {
+    vi.useFakeTimers()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    setApiOverride(createMockApi())
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="copy-context-btn"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('dbo.Orders'))
+
+    // Simulate navigating to another tab (unmounting ContextBuilderView).
+    wrapper.unmount()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(writeText).toHaveBeenLastCalledWith('')
+    basket.clearClipboardTimer()
+  })
+
+  it('awaits latest preview after toggling redactHosts before copying context or inference prompt', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const previewAIContext = vi.fn().mockImplementation(async (req: ExportRequest) => {
+      const content = req.redact_hosts ? 'HOST_01' : '10.0.0.10'
+      return {
+        content,
+        char_count: content.length,
+        estimated_tokens: 3,
+        privacy_summary: {
+          row_data_included: false,
+          secrets_redacted: true,
+          hosts_anonymized: req.redact_hosts,
+        },
+      }
+    })
+    const buildManualInferencePrompt = vi
+      .fn()
+      .mockImplementation(async (req: ExportRequest) => (req.redact_hosts ? 'PROMPT:HOST_01' : 'PROMPT:10.0.0.10'))
+    setApiOverride(createMockApi({ previewAIContext, buildManualInferencePrompt }))
+
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toBe('HOST_01')
+
+    // Toggle redactHosts off and immediately click copy without waiting for watcher flush.
+    const toggle = wrapper.find('[data-testid="redact-hosts-toggle"]')
+    await toggle.setValue(false)
+    await wrapper.find('[data-testid="copy-context-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledWith('10.0.0.10')
+
+    await toggle.setValue(true)
+    await wrapper.find('[data-testid="copy-inference-prompt-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenLastCalledWith('PROMPT:HOST_01')
+    basket.clearClipboardTimer()
   })
 })

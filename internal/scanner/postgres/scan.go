@@ -46,12 +46,24 @@ func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, db
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBTriggers(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.RoutinesFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
 	}
 	if err := s.scanDBForeignServers(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.LinksFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign servers in %q skipped: %v", targetDB, err))
 	}
 	if err := s.scanDBSecurity(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.SecurityFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, err))
 	}
 
@@ -184,27 +196,37 @@ func (s *Scanner) scanDBColumnsChecksEnums(ctx context.Context, ro queryRunner, 
 		return fmt.Errorf("iterate postgres columns: %w", err)
 	}
 
-	s.attachCheckConstraints(ctx, ro, dbName, colIndexByKey, snap)
-	s.attachEnumValues(ctx, ro, dbName, colTypeOIDs, snap)
+	if err := s.attachCheckConstraints(ctx, ro, dbName, colIndexByKey, snap); err != nil {
+		return err
+	}
+	if err := s.attachEnumValues(ctx, ro, dbName, colTypeOIDs, snap); err != nil {
+		return err
+	}
 	return nil
 }
 
-func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, dbName string, colIndexByKey map[string]int, snap *scanner.DatabaseSnapshot) {
+func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, dbName string, colIndexByKey map[string]int, snap *scanner.DatabaseSnapshot) error {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.Query(qCtx, queryDBCheckConstraints)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
-		return
+		return nil
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var schemaName, tableName, colName, constraintName, def string
 		if err := rows.Scan(&schemaName, &tableName, &colName, &constraintName, &def); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
-			return
+			return nil
 		}
 		if isSystemSchema(schemaName) || colName == "" || def == "" {
 			continue
@@ -214,18 +236,25 @@ func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, db
 		}
 	}
 	if err := rows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
 	}
+	return nil
 }
 
-func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName string, colTypeOIDs map[int]uint32, snap *scanner.DatabaseSnapshot) {
+func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName string, colTypeOIDs map[int]uint32, snap *scanner.DatabaseSnapshot) error {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.Query(qCtx, queryDBEnumValues)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values in %q skipped: %v", dbName, err))
-		return
+		return nil
 	}
 	defer rows.Close()
 
@@ -236,14 +265,20 @@ func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName s
 			typeName, enumLabel string
 		)
 		if err := rows.Scan(&typeOID, &typeName, &enumLabel); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum value row in %q skipped: %v", dbName, err))
-			return
+			return nil
 		}
 		enumsByType[typeOID] = append(enumsByType[typeOID], "'"+strings.ReplaceAll(enumLabel, "'", "''")+"'")
 	}
 	if err := rows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values iteration in %q skipped: %v", dbName, err))
-		return
+		return nil
 	}
 
 	for idx, typeOID := range colTypeOIDs {
@@ -251,6 +286,7 @@ func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName s
 			appendColumnConstraint(&snap.Columns[idx], "ENUM("+strings.Join(labels, ", ")+")")
 		}
 	}
+	return nil
 }
 
 func appendColumnConstraint(col *storage.ColumnRecord, expr string) {

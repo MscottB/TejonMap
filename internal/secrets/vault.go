@@ -169,6 +169,15 @@ func (v *Vault) SetMasterPassphrase(pass string) error {
 		return err
 	}
 
+	// Remove plaintext-protectable DEK copies so the master passphrase is required
+	// on subsequent launches.
+	if err := os.Remove(filepath.Join(v.appDir, vaultKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove vault key file: %w", err)
+	}
+	if err := v.kr.Delete(keyringService, dekBackupUser); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return fmt.Errorf("delete keyring dek backup: %w", err)
+	}
+
 	v.meta = meta
 	v.passphraseEnabled = true
 	return nil
@@ -428,7 +437,7 @@ func loadOrCreateDEK(appDir string, kr Keyring, dp DataProtector) ([]byte, error
 		return nil, fmt.Errorf("protect dek: %w", err)
 	}
 
-	if err := os.WriteFile(keyPath, sealed, 0o600); err != nil {
+	if err := writeFileAtomic(keyPath, sealed, 0o600); err != nil {
 		zeroBytes(dek)
 		return nil, fmt.Errorf("write vault key: %w", err)
 	}
@@ -464,7 +473,7 @@ func recoverDEKFromKeyring(keyPath string, kr Keyring, dp DataProtector) ([]byte
 	if err != nil {
 		return nil, false
 	}
-	_ = os.WriteFile(keyPath, backupSealed, 0o600)
+	_ = writeFileAtomic(keyPath, backupSealed, 0o600)
 	return dek, true
 }
 
@@ -488,9 +497,40 @@ func writeVaultMeta(path string, meta vaultMeta) error {
 	if err != nil {
 		return fmt.Errorf("marshal vault meta: %w", err)
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := writeFileAtomic(path, raw, 0o600); err != nil {
 		return fmt.Errorf("write vault meta: %w", err)
 	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

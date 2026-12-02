@@ -146,8 +146,11 @@ func BuildConnConfig(cfg scanner.ServerConfig, dbOverride string) (*pgx.ConnConf
 }
 
 func resolvePGSSLMode(tlsMode storage.TLSMode, trustServerCert bool) (string, error) {
+	if tlsMode == "" {
+		tlsMode = storage.TLSTrue
+	}
 	switch tlsMode {
-	case "", storage.TLSDisable:
+	case storage.TLSDisable:
 		return "disable", nil
 	case storage.TLSTrue:
 		if trustServerCert {
@@ -195,7 +198,7 @@ func wrapReadOnlyRunner(inner queryRunner) queryRunner {
 }
 
 func (r *readOnlyRunner) Query(ctx context.Context, sqlText string, args ...any) (pgxRows, error) {
-	if err := scanner.ValidateReadOnlyQuery(sqlText); err != nil {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, sqlText); err != nil {
 		return nil, err
 	}
 	if r == nil || r.inner == nil {
@@ -205,7 +208,7 @@ func (r *readOnlyRunner) Query(ctx context.Context, sqlText string, args ...any)
 }
 
 func (r *readOnlyRunner) QueryRow(ctx context.Context, sqlText string, args ...any) pgxRow {
-	if err := scanner.ValidateReadOnlyQuery(sqlText); err != nil {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, sqlText); err != nil {
 		return errRow{err: err}
 	}
 	if r == nil || r.inner == nil {
@@ -286,6 +289,9 @@ func (p *pgxRunner) release(conn *pgx.Conn, broken bool) {
 }
 
 func (p *pgxRunner) Query(ctx context.Context, sqlText string, args ...any) (pgxRows, error) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, sqlText); err != nil {
+		return nil, err
+	}
 	conn, err := p.acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -305,6 +311,9 @@ func (p *pgxRunner) Query(ctx context.Context, sqlText string, args ...any) (pgx
 }
 
 func (p *pgxRunner) QueryRow(ctx context.Context, sqlText string, args ...any) pgxRow {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, sqlText); err != nil {
+		return errRow{err: err}
+	}
 	return &txRow{pool: p, ctx: ctx, sql: sqlText, args: args}
 }
 

@@ -74,16 +74,14 @@ func (s *Scanner) AuditDatabase(ctx context.Context, cfg scanner.ServerConfig, d
 // GenerateReadOnlyScript produces a least-privilege SQL Server T-SQL setup script
 // adapted to the detected engine major version (omitting CONNECT ANY DATABASE for < 2014).
 func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanner.AuditReport) string {
-	loginName := strings.TrimSpace(cfg.Username)
-	if loginName == "" {
-		loginName = "tejonmap_ro"
-	}
+	const loginName = "tejonmap_ro"
 	quotedLogin := quoteTSQLIdent(loginName)
 	targetDB := effectiveDBName(cfg.DefaultDB)
 	quotedDB := quoteTSQLIdent(targetDB)
 
 	var b strings.Builder
 	b.WriteString("-- TejonMap least-privilege read-only setup for SQL Server\n")
+	b.WriteString("-- Always targets dedicated login [tejonmap_ro]; the currently connected audited account is NOT altered.\n")
 	if report.EngineVersion != "" {
 		fmt.Fprintf(&b, "-- Target SQL Server version: %s (major %d)\n", report.EngineVersion, report.EngineMajorVersion)
 	}
@@ -145,11 +143,11 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 
 	var (
 		sysadmin, serveradmin, securityadmin, dbcreator, bulkadmin int
-		viewServerState, viewAnyDef                                int
+		viewServerState, viewAnyDef, controlServer                 int
 	)
 	if err := ro.QueryRowContext(qCtx, queryServerAudit).Scan(
 		&sysadmin, &serveradmin, &securityadmin, &dbcreator, &bulkadmin,
-		&viewServerState, &viewAnyDef,
+		&viewServerState, &viewAnyDef, &controlServer,
 	); err != nil {
 		return nil, nil, fmt.Errorf("audit mssql server privileges: %w", err)
 	}
@@ -173,6 +171,14 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 				Detail:   "TejonMap recommends a dedicated read-only login without server-admin roles.",
 			})
 		}
+	}
+	if controlServer == 1 {
+		issues = append(issues, scanner.AuditIssue{
+			Code:     "EXCESSIVE_SERVER_PERMISSION",
+			Severity: string(storage.AuditAmber),
+			Message:  "Login holds CONTROL SERVER permission",
+			Detail:   "TejonMap recommends a dedicated read-only login without CONTROL SERVER permission.",
+		})
 	}
 
 	if viewServerState != 1 {
@@ -202,10 +208,12 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro *scanner.ReadOnlyDB,
 	var (
 		dbOwner, dbDatawriter, dbDDLAdmin, dbSecurityAdmin, dbAccessAdmin int
 		viewDef, canInsert, canUpdate, canDelete, canAlter                int
+		hasControlDB, hasSchemaWrite                                      int
 	)
 	if err := ro.QueryRowContext(qCtx, queryDatabaseAudit).Scan(
 		&dbOwner, &dbDatawriter, &dbDDLAdmin, &dbSecurityAdmin, &dbAccessAdmin,
 		&viewDef, &canInsert, &canUpdate, &canDelete, &canAlter,
+		&hasControlDB, &hasSchemaWrite,
 	); err != nil {
 		return nil, nil, fmt.Errorf("audit mssql database %q privileges: %w", dbName, err)
 	}
@@ -242,6 +250,8 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro *scanner.ReadOnlyDB,
 			{"UPDATE", canUpdate},
 			{"DELETE", canDelete},
 			{"ALTER", canAlter},
+			{"CONTROL", hasControlDB},
+			{"SCHEMA WRITE/DDL", hasSchemaWrite},
 		} {
 			if p.flag == 1 {
 				issues = append(issues, scanner.AuditIssue{

@@ -277,25 +277,35 @@ type BundleImportRecord struct {
 
 // ServerMetaSnapshot holds server-level metadata replaced atomically after a scan.
 type ServerMetaSnapshot struct {
-	Databases     []DatabaseRecord
-	Principals    []PrincipalRecord
-	Memberships   []MembershipRecord
-	Permissions   []PermissionRecord
-	ExternalLinks []ExternalLinkRecord
-	Sessions      []SessionSnapshotRecord
-	ScannedAt     string
+	Databases             []DatabaseRecord
+	Principals            []PrincipalRecord
+	Memberships           []MembershipRecord
+	Permissions           []PermissionRecord
+	ExternalLinks         []ExternalLinkRecord
+	Sessions              []SessionSnapshotRecord
+	ScannedAt             string
+	PrincipalsFailed      bool
+	PermissionsFailed     bool
+	LinksFailed           bool
+	SessionsFailed        bool
+	PreserveSecurity      bool
+	PruneMissingDatabases bool
 }
 
 // DatabaseSnapshot holds database-level metadata replaced atomically after a scan.
 type DatabaseSnapshot struct {
-	ServerID       string
-	Objects        []DBObjectRecord
-	Columns        []ColumnRecord
-	ForeignKeys    []ForeignKeyRecord
-	Routines       []RoutineRecord
-	Principals     []PrincipalRecord
-	Memberships    []MembershipRecord
-	Permissions    []PermissionRecord
-	ExternalLinks  []ExternalLinkRecord
-	CodeReferences []CodeReferenceRecord
+	ServerID         string
+	Objects          []DBObjectRecord
+	Columns          []ColumnRecord
+	ForeignKeys      []ForeignKeyRecord
+	Routines         []RoutineRecord
+	Principals       []PrincipalRecord
+	Memberships      []MembershipRecord
+	Permissions      []PermissionRecord
+	ExternalLinks    []ExternalLinkRecord
+	CodeReferences   []CodeReferenceRecord
+	RoutinesFailed   bool
+	SecurityFailed   bool
+	LinksFailed      bool
+	PreserveSecurity bool
 }

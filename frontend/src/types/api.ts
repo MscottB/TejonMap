@@ -1,5 +1,4 @@
 export type EngineKind = 'mssql' | 'postgres' | 'mysql' | 'mariadb' | 'oracle'
-import { createFallbackMockApi } from './mockApi'
 export type AuthMode = 'sql' | 'windows_sspi' | 'windows_ntlm' | 'pg_password'
 export type TLSMode = 'disable' | 'true' | 'strict' | 'legacy_tls10'
 export type AuditStatus = '' | 'green' | 'amber' | 'red'
@@ -518,7 +517,6 @@ function getWailsService(): WailsServiceProxy | undefined {
   return (window as WailsWindow).go?.app?.Service
 }
 
-const fallbackApi = createFallbackMockApi()
 let apiOverride: TejonApi | null = null
 
 export function setApiOverride(customApi: TejonApi): void {
@@ -578,14 +576,25 @@ function wailsApi(): TejonApi | null {
           callback(payload as T)
         })
       }
-      return fallbackApi.eventsOn(eventName, callback)
+      return () => {}
     },
   }
 }
 
 export function getApi(): TejonApi {
   if (apiOverride) return apiOverride
-  return wailsApi() ?? fallbackApi
+  const native = wailsApi()
+  if (native) return native
+  throw new Error('El puente nativo de Wails no está disponible. Ejecuta TejonMap desde la aplicación de escritorio.')
+}
+
+function requireMethod<K extends keyof TejonApi>(name: K): NonNullable<TejonApi[K]> {
+  const client = getApi()
+  const fn = client[name]
+  if (typeof fn !== 'function') {
+    throw new Error(`Método ${String(name)} no disponible en el puente API.`)
+  }
+  return fn as NonNullable<TejonApi[K]>
 }
 
 export const api: Required<TejonApi> = {
@@ -606,35 +615,29 @@ export const api: Required<TejonApi> = {
   previewTeamBundle: (filePath, passphrase) => getApi().previewTeamBundle(filePath, passphrase),
   importTeamBundle: (filePath, passphrase, policy) => getApi().importTeamBundle(filePath, passphrase, policy),
   getGraph: (level, focusID, objectIDs, filter) =>
-    (getApi().getGraph ?? fallbackApi.getGraph!)(level, focusID, objectIDs, filter),
-  bindManualLink: (req) => (getApi().bindManualLink ?? fallbackApi.bindManualLink!)(req),
-  deleteManualLink: (id) => (getApi().deleteManualLink ?? fallbackApi.deleteManualLink!)(id),
-  searchCatalog: (query) => (getApi().searchCatalog ?? fallbackApi.searchCatalog!)(query),
-  getObjectDetail: (objectID) => (getApi().getObjectDetail ?? fallbackApi.getObjectDetail!)(objectID),
-  getRoutineDetail: (routineID) => (getApi().getRoutineDetail ?? fallbackApi.getRoutineDetail!)(routineID),
+    requireMethod('getGraph')(level, focusID, objectIDs, filter),
+  bindManualLink: (req) => requireMethod('bindManualLink')(req),
+  deleteManualLink: (id) => requireMethod('deleteManualLink')(id),
+  searchCatalog: (query) => requireMethod('searchCatalog')(query),
+  getObjectDetail: (objectID) => requireMethod('getObjectDetail')(objectID),
+  getRoutineDetail: (routineID) => requireMethod('getRoutineDetail')(routineID),
   findReferencingRoutines: (databaseID, tableName, columnName) =>
-    (getApi().findReferencingRoutines ?? fallbackApi.findReferencingRoutines!)(databaseID, tableName, columnName),
-  queryPrincipalAccess: (principalID) =>
-    (getApi().queryPrincipalAccess ?? fallbackApi.queryPrincipalAccess!)(principalID),
+    requireMethod('findReferencingRoutines')(databaseID, tableName, columnName),
+  queryPrincipalAccess: (principalID) => requireMethod('queryPrincipalAccess')(principalID),
   queryTargetAccess: (serverID, dbName, objectName) =>
-    (getApi().queryTargetAccess ?? fallbackApi.queryTargetAccess!)(serverID, dbName, objectName),
-  upsertAnnotation: (req) => (getApi().upsertAnnotation ?? fallbackApi.upsertAnnotation!)(req),
+    requireMethod('queryTargetAccess')(serverID, dbName, objectName),
+  upsertAnnotation: (req) => requireMethod('upsertAnnotation')(req),
   listAnnotations: (targetKind, targetKeyPrefix) =>
-    (getApi().listAnnotations ?? fallbackApi.listAnnotations!)(targetKind, targetKeyPrefix),
-  importAnnotationDraftsJSON: (rawJSON) =>
-    (getApi().importAnnotationDraftsJSON ?? fallbackApi.importAnnotationDraftsJSON!)(rawJSON),
-  expandOneHopFK: (objectIDs) => (getApi().expandOneHopFK ?? fallbackApi.expandOneHopFK!)(objectIDs),
-  expandReferencingRoutines: (objectIDs) =>
-    (getApi().expandReferencingRoutines ?? fallbackApi.expandReferencingRoutines!)(objectIDs),
-  buildManualInferencePrompt: (req) =>
-    (getApi().buildManualInferencePrompt ?? fallbackApi.buildManualInferencePrompt!)(req),
-  previewAIContext: (req) => (getApi().previewAIContext ?? fallbackApi.previewAIContext!)(req),
-  saveAIContextFile: (req, targetPath) =>
-    (getApi().saveAIContextFile ?? fallbackApi.saveAIContextFile!)(req, targetPath),
-  listPresets: () => (getApi().listPresets ?? fallbackApi.listPresets!)(),
-  savePreset: (preset) => (getApi().savePreset ?? fallbackApi.savePreset!)(preset),
-  deletePreset: (id) => (getApi().deletePreset ?? fallbackApi.deletePreset!)(id),
-  inferDescriptionsWithAI: (req) =>
-    (getApi().inferDescriptionsWithAI ?? fallbackApi.inferDescriptionsWithAI!)(req),
+    requireMethod('listAnnotations')(targetKind, targetKeyPrefix),
+  importAnnotationDraftsJSON: (rawJSON) => requireMethod('importAnnotationDraftsJSON')(rawJSON),
+  expandOneHopFK: (objectIDs) => requireMethod('expandOneHopFK')(objectIDs),
+  expandReferencingRoutines: (objectIDs) => requireMethod('expandReferencingRoutines')(objectIDs),
+  buildManualInferencePrompt: (req) => requireMethod('buildManualInferencePrompt')(req),
+  previewAIContext: (req) => requireMethod('previewAIContext')(req),
+  saveAIContextFile: (req, targetPath) => requireMethod('saveAIContextFile')(req, targetPath),
+  listPresets: () => requireMethod('listPresets')(),
+  savePreset: (preset) => requireMethod('savePreset')(preset),
+  deletePreset: (id) => requireMethod('deletePreset')(id),
+  inferDescriptionsWithAI: (req) => requireMethod('inferDescriptionsWithAI')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }
