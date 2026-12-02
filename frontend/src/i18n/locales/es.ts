@@ -123,6 +123,47 @@ export const es = {
   'servers.deleteCascadeWarn':
     'Esta acción eliminará en cascada su catálogo local (bases de datos, tablas, rutinas, enlaces y enlaces manuales) y borrará cualquier contraseña guardada en el llavero del sistema.',
   'servers.deleting': 'Eliminando...',
+  'servers.filterAll': 'Todos ({count})',
+  'servers.filterGreen': 'Verde ({count})',
+  'servers.filterAmber': 'Ámbar ({count})',
+  'servers.filterRed': 'Rojo ({count})',
+  'servers.filterNone': 'Sin auditar ({count})',
+  'servers.searchPlaceholder': 'Buscar servidor por nombre, host, motor o usuario...',
+  'servers.noFilterMatches': 'Ningún servidor coincide con los filtros actuales.',
+  'servers.clearFilters': 'Limpiar filtros',
+  'servers.expandAllDetails': 'Expandir detalles',
+  'servers.collapseAllDetails': 'Contraer detalles',
+  'servers.badgeApprovalRequired': 'Aprobación requerida',
+  'servers.badgeApprovedRo': 'Aprobado (Solo lectura)',
+  'servers.badgePartialAvailable': 'Escaneo parcial',
+  'servers.statusComplianceTitle': 'Cumplimiento: Solo lectura verificada',
+  'servers.statusPendingTitle': 'Auditoría pendiente',
+  'servers.statusPendingDesc':
+    'Ejecuta "Auditar (RO)" para validar permisos de solo lectura antes de escanear.',
+  'servers.statusApprovalTitle': 'Aprobación requerida para escanear',
+  'servers.statusApprovalDesc':
+    'Esta cuenta tiene privilegios elevados ({issues} hallazgo(s)). Aprueba la excepción abajo para escanear en solo lectura o usa el script tejonmap_ro.',
+  'servers.statusApprovedTitle': 'Excepción aprobada · Escudo Solo Lectura activo',
+  'servers.statusRedTitle':
+    'Permisos incompletos — escaneo parcial disponible — algunos bloques quedarán incompletos',
+  'servers.statusWarningsTitle': 'Advertencias ({count})',
+  'servers.statusErrorTitle': 'Error en el servidor',
+  'servers.dismissError': 'Ocultar',
+  'servers.openScriptBtn': 'Ver script tejonmap_ro',
+  'servers.detailsSummary': 'Detalle de auditoría y script tejonmap_ro',
+  'servers.detailsSummaryMeta': '{groups} categoría(s) · {raw} hallazgo(s)',
+  'servers.detailsSummaryClean': 'Sin hallazgos de permisos',
+  'servers.noticeAuditDone': 'Auditoría actualizada ({status}).',
+  'servers.noticeOverrideOn':
+    'Excepción aprobada: ya puedes escanear este servidor en modo solo lectura.',
+  'servers.noticeOverrideOff':
+    'Excepción revocada: el bloqueo de seguridad ámbar vuelve a estar activo.',
+  'servers.noticeScriptRefreshed': 'Script tejonmap_ro actualizado.',
+  'servers.scanWarningsTitle': 'Advertencias del escaneo ({count})',
+  'servers.scanStatusCompleted': 'Escaneo completado',
+  'servers.scanStatusPartial': 'Completado con advertencias',
+  'servers.scanStatusFailed': 'Escaneo fallido',
+  'servers.scanStatusCancelled': 'Escaneo cancelado',
 
   // Server form modal
   'serverForm.editTitle': 'Editar Servidor',
@@ -173,6 +214,7 @@ export const es = {
   'audit.overrideLabel':
     'Autorizo explícitamente escanear metadatos de catálogo con esta cuenta privilegiada (TejonMap mantiene el bloqueo de solo lectura en ejecución).',
   'audit.scriptTitle': 'Script SQL mínimo recomendado (Solo Lectura):',
+  'audit.scriptDetailsSummary': 'Script SQL mínimo recomendado (tejonmap_ro)',
   'audit.scriptPurpose':
     'Este script SQL crea un usuario dedicado llamado tejonmap_ro con permisos mínimos de solo lectura (sin escritura), para pasar a Verde y escanear sin riesgo.',
   'audit.copyScriptBtn': 'Copiar script SQL',

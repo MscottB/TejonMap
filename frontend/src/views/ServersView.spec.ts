@@ -761,4 +761,97 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('filters multi-server list by status/search, shows approval badge, and toggles Expand All disclosure', async () => {
+    const srvGreen = makeServer({
+      id: 'srv-green',
+      name: 'PG-Prod',
+      engine: 'postgres',
+      host: '10.0.1.10',
+      last_audit_status: 'green',
+      last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: 'GRANT pg_read_all_stats TO tejonmap_ro;' }),
+    })
+    const srvAmber = makeServer({
+      id: 'srv-amber',
+      name: 'SQL-Admin',
+      engine: 'mssql',
+      host: '10.0.1.20',
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+    })
+    const srvRed = makeServer({
+      id: 'srv-red',
+      name: 'PG-Limited',
+      engine: 'postgres',
+      host: '10.0.1.30',
+      last_audit_status: 'red',
+      last_audit_json: JSON.stringify({ status: 'red', issues: [], warnings: [], recommended_ro_script: '' }),
+    })
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srvGreen, srvAmber, srvRed]),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="servers-toolbar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="servers-filter-all"]').text()).toContain('(3)')
+    expect(wrapper.find('[data-testid="servers-filter-amber"]').text()).toContain('(1)')
+    expect(wrapper.find('[data-testid="approval-required-badge-srv-amber"]').exists()).toBe(true)
+
+    // Filter by amber -> only SQL-Admin visible
+    await wrapper.find('[data-testid="servers-filter-amber"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="server-card-srv-amber"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="server-card-srv-green"]').exists()).toBe(false)
+
+    // Clear back to all and search by host/name
+    await wrapper.find('[data-testid="servers-filter-all"]').trigger('click')
+    await wrapper.find('[data-testid="servers-search-input"]').setValue('PG-Limited')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="server-card-srv-red"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="server-card-srv-amber"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="servers-search-input"]').setValue('')
+    await flushPromises()
+
+    // Expand / Collapse all toggles details disclosures cleanly
+    const toggleAllBtn = wrapper.find('[data-testid="servers-toggle-all-btn"]')
+    expect(toggleAllBtn.attributes('aria-expanded')).toBe('false')
+    await toggleAllBtn.trigger('click')
+    await flushPromises()
+    expect(toggleAllBtn.attributes('aria-expanded')).toBe('true')
+    expect((wrapper.find('[data-testid="server-details-srv-amber"]').element as HTMLDetailsElement).open).toBe(true)
+  })
+
+  it('renders per-server error callout cleanly and expands tejonmap_ro script on 1-click button', async () => {
+    const srv1 = makeServer({ id: 'srv-1', name: 'SQL-Amber', last_audit_status: 'amber', ro_override_allowed: false })
+    const srv2 = makeServer({ id: 'srv-2', name: 'PG-Broken', engine: 'postgres', last_audit_status: 'green', last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' }) })
+    const startScan = vi.fn().mockRejectedValue(new Error('timeout conectando a PG-Broken'))
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv1, srv2]),
+        startScan,
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="scan-btn-srv-2"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="server-error-srv-2"]').text()).toContain('timeout conectando a PG-Broken')
+    expect(wrapper.find('[data-testid="server-error-srv-1"]').exists()).toBe(false)
+
+    // Clicking "Ver script tejonmap_ro" opens srv-1 details & SQL script block
+    await wrapper.find('[data-testid="open-script-btn-srv-1"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="server-details-srv-1"]').element as HTMLDetailsElement).open).toBe(true)
+    expect((wrapper.find('[data-testid="audit-script-details-srv-1"]').element as HTMLDetailsElement).open).toBe(true)
+  })
 })

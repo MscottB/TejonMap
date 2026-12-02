@@ -125,6 +125,47 @@ export const en: Record<MessageKey, string> = {
   'servers.deleteCascadeWarn':
     'This action cascades to delete its local catalog (databases, tables, routines, external links, and manual links) and removes any password stored in the system keyring.',
   'servers.deleting': 'Deleting...',
+  'servers.filterAll': 'All ({count})',
+  'servers.filterGreen': 'Green ({count})',
+  'servers.filterAmber': 'Amber ({count})',
+  'servers.filterRed': 'Red ({count})',
+  'servers.filterNone': 'Unaudited ({count})',
+  'servers.searchPlaceholder': 'Search server by name, host, engine, or user...',
+  'servers.noFilterMatches': 'No servers match the current filters.',
+  'servers.clearFilters': 'Clear filters',
+  'servers.expandAllDetails': 'Expand details',
+  'servers.collapseAllDetails': 'Collapse details',
+  'servers.badgeApprovalRequired': 'Approval required',
+  'servers.badgeApprovedRo': 'Approved (Read-only)',
+  'servers.badgePartialAvailable': 'Partial scan',
+  'servers.statusComplianceTitle': 'Compliance: Read-only verified',
+  'servers.statusPendingTitle': 'Audit pending',
+  'servers.statusPendingDesc':
+    'Run "Audit (RO)" to verify read-only permissions before scanning.',
+  'servers.statusApprovalTitle': 'Approval required to scan',
+  'servers.statusApprovalDesc':
+    'This account has elevated privileges ({issues} finding(s)). Approve the override below for read-only scanning or use the tejonmap_ro script.',
+  'servers.statusApprovedTitle': 'Override approved · Read-Only Shield active',
+  'servers.statusRedTitle':
+    'Incomplete permissions — partial scan available — some sections will be incomplete',
+  'servers.statusWarningsTitle': 'Warnings ({count})',
+  'servers.statusErrorTitle': 'Server error',
+  'servers.dismissError': 'Dismiss',
+  'servers.openScriptBtn': 'View tejonmap_ro script',
+  'servers.detailsSummary': 'Audit details & tejonmap_ro script',
+  'servers.detailsSummaryMeta': '{groups} category(ies) · {raw} finding(s)',
+  'servers.detailsSummaryClean': 'No privilege findings',
+  'servers.noticeAuditDone': 'Audit updated ({status}).',
+  'servers.noticeOverrideOn':
+    'Override approved: you can now scan this server in read-only mode.',
+  'servers.noticeOverrideOff':
+    'Override revoked: amber safety lock is active again.',
+  'servers.noticeScriptRefreshed': 'tejonmap_ro script refreshed.',
+  'servers.scanWarningsTitle': 'Scan warnings ({count})',
+  'servers.scanStatusCompleted': 'Scan completed',
+  'servers.scanStatusPartial': 'Completed with warnings',
+  'servers.scanStatusFailed': 'Scan failed',
+  'servers.scanStatusCancelled': 'Scan cancelled',
 
   // Server form modal
   'serverForm.editTitle': 'Edit Server',
@@ -175,6 +216,7 @@ export const en: Record<MessageKey, string> = {
   'audit.overrideLabel':
     'I explicitly authorize scanning catalog metadata with this privileged account (TejonMap keeps the runtime read-only lock active).',
   'audit.scriptTitle': 'Recommended minimal SQL script (Read-Only):',
+  'audit.scriptDetailsSummary': 'Recommended minimal SQL script (tejonmap_ro)',
   'audit.scriptPurpose':
     'This SQL script creates a dedicated read-only login named tejonmap_ro with minimal catalog privileges (no writes) so the server passes GREEN safely.',
   'audit.copyScriptBtn': 'Copy SQL script',
