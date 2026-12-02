@@ -1,0 +1,533 @@
+package bundle
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zalando/go-keyring"
+	"tejonmap/internal/secrets"
+	"tejonmap/internal/storage"
+)
+
+type testKeyring struct {
+	data map[string]string
+}
+
+func newTestKeyring() *testKeyring {
+	return &testKeyring{data: make(map[string]string)}
+}
+
+func (k *testKeyring) Set(service, user, secret string) error {
+	k.data[service+"\x00"+user] = secret
+	return nil
+}
+
+func (k *testKeyring) Get(service, user string) (string, error) {
+	v, ok := k.data[service+"\x00"+user]
+	if !ok {
+		return "", keyring.ErrNotFound
+	}
+	return v, nil
+}
+
+func (k *testKeyring) Delete(service, user string) error {
+	key := service + "\x00" + user
+	if _, ok := k.data[key]; !ok {
+		return keyring.ErrNotFound
+	}
+	delete(k.data, key)
+	return nil
+}
+
+type testProtector struct{}
+
+func (testProtector) Protect(plain []byte) ([]byte, error) {
+	out := make([]byte, len(plain))
+	for i, b := range plain {
+		out[i] = b ^ 0xA5
+	}
+	return out, nil
+}
+
+func (testProtector) Unprotect(cipher []byte) ([]byte, error) {
+	return testProtector{}.Protect(cipher)
+}
+
+func openTestStore(t *testing.T) *storage.Store {
+	t.Helper()
+	dir := t.TempDir()
+	vault, err := secrets.NewVault(filepath.Join(dir, "vault"), newTestKeyring(), testProtector{})
+	if err != nil {
+		t.Fatalf("NewVault failed: %v", err)
+	}
+	store, err := storage.Open(filepath.Join(dir, "tejonmap.db"), vault)
+	if err != nil {
+		t.Fatalf("Open store failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = store.Close()
+	})
+	return store
+}
+
+func sampleDataset() BundleDataset {
+	return BundleDataset{
+		ExportedAt: "2026-12-01T12:00:00Z",
+		Servers: []storage.ServerRecord{
+			{
+				ID:            "srv-1",
+				Name:          "prod-sql-01",
+				Engine:        storage.EngineMSSQL,
+				Host:          "10.20.30.40",
+				Port:          1433,
+				AuthMode:      storage.AuthSQL,
+				Username:      "sa_reader",
+				TLSMode:       storage.TLSStrict,
+				SavePassword:  true,
+				LastAuditJSON: `{"connection":"Server=10.20.30.40;Password=SuperSecretDBPass!;api_key=sk-live-secret-999"}`,
+				LastScannedAt: "2026-12-01T11:00:00Z",
+			},
+		},
+		Databases: []storage.DatabaseRecord{
+			{
+				ID:         "db-1",
+				ServerID:   "srv-1",
+				Name:       "OrdersDB",
+				State:      "ONLINE",
+				Accessible: true,
+			},
+		},
+		Objects: []storage.DBObjectRecord{
+			{
+				ID:          "obj-orders",
+				DatabaseID:  "db-1",
+				SchemaName:  "dbo",
+				Name:        "Orders",
+				ObjectType:  "TABLE",
+				RowEstimate: 1200,
+				Description: "Customer orders",
+			},
+		},
+		Columns: []storage.ColumnRecord{
+			{
+				ID:         "col-orders-id",
+				ObjectID:   "obj-orders",
+				OrdinalPos: 1,
+				Name:       "OrderID",
+				DataType:   "INT",
+				IsPK:       true,
+			},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID:          "rt-1",
+				DatabaseID:  "db-1",
+				SchemaName:  "dbo",
+				Name:        "sp_CloseOrder",
+				RoutineType: "PROCEDURE",
+				Definition:  "CREATE PROCEDURE dbo.sp_CloseOrder AS UPDATE o SET Status='CLOSED' FROM dbo.Orders o; -- pwd=HiddenRoutinePwd! api_key=sk-routine-secret",
+			},
+		},
+		Links: []storage.ExternalLinkRecord{
+			{
+				ID:             "lnk-1",
+				SourceServerID: "srv-1",
+				LinkType:       "linked_server",
+				Name:           "FINANCE_LINK",
+				TargetHost:     "10.20.30.50",
+				TargetDB:       "FinanceDB",
+				TargetRaw:      "Server=10.20.30.50;Password=LinkSecretPass!;api_key=sk-link-secret",
+			},
+		},
+		ManualLinks: []storage.ManualLinkRecord{
+			{
+				ID:             "ml-1",
+				SourceServerID: "srv-1",
+				TargetServerID: "srv-1",
+				Label:          "self-ref",
+				Notes:          "Internal flow",
+			},
+		},
+		Presets: []storage.ContextPresetRecord{
+			{
+				ID:            "preset-1",
+				Name:          "Orders core",
+				SelectionJSON: `{"object_ids":["obj-orders"]}`,
+				Format:        "markdown",
+			},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{
+				ID:         "ann-1",
+				TargetKind: "object",
+				TargetKey:  "OrdersDB/dbo/Orders",
+				Notes:      "Primary order ledger",
+				Source:     "human",
+				Revision:   2,
+				UpdatedAt:  "2026-12-01T11:30:00Z",
+			},
+		},
+		ScanTimestamps: map[string]string{
+			"srv-1": "2026-12-01T11:00:00Z",
+		},
+	}
+}
+
+func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("ExportBundle with passphrase encrypts payload and strips secrets", func(t *testing.T) {
+		ds := sampleDataset()
+		rawEnc, err := ExportBundle(ds, ExportOptions{
+			ExportedBy: "alice",
+			Passphrase: "team-secret-passphrase",
+		})
+		if err != nil {
+			t.Fatalf("ExportBundle encrypted failed: %v", err)
+		}
+
+		// Raw encrypted bytes must never expose DB passwords, api_key, or plaintext schema names.
+		forbidden := []string{
+			"SuperSecretDBPass!",
+			"HiddenRoutinePwd!",
+			"LinkSecretPass!",
+			"sk-live-secret-999",
+			"sk-routine-secret",
+			"sk-link-secret",
+			"OrdersDB",
+			"sp_CloseOrder",
+		}
+		for _, needle := range forbidden {
+			if bytes.Contains(rawEnc, []byte(needle)) {
+				t.Fatalf("encrypted bundle leaked %q in raw bytes", needle)
+			}
+		}
+
+		var env Bundle
+		if err := json.Unmarshal(rawEnc, &env); err != nil {
+			t.Fatalf("unmarshal encrypted bundle: %v", err)
+		}
+		if env.SchemaVersion != SchemaVersion || !env.Encrypted || env.Payload != nil || env.EncryptedPayload == "" {
+			t.Fatalf("unexpected encrypted bundle envelope: %+v", env)
+		}
+
+		// Wrong passphrase fails PreviewImport.
+		if _, _, err := PreviewImport(rawEnc, "wrong-passphrase", LocalState{}); err == nil {
+			t.Fatal("expected error when decrypting bundle with wrong passphrase")
+		}
+
+		// Unencrypted export also scrubs embedded DB passwords, api_key, and clears SavePassword.
+		rawPlain, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		if err != nil {
+			t.Fatalf("ExportBundle plain failed: %v", err)
+		}
+		for _, secret := range []string{"SuperSecretDBPass!", "HiddenRoutinePwd!", "LinkSecretPass!", "sk-live-secret-999", "sk-routine-secret", "sk-link-secret", "10.20.30.40", "10.20.30.50"} {
+			if bytes.Contains(rawPlain, []byte(secret)) {
+				t.Fatalf("unencrypted anonymized bundle leaked %q", secret)
+			}
+		}
+
+		var plainEnv Bundle
+		if err := json.Unmarshal(rawPlain, &plainEnv); err != nil {
+			t.Fatalf("unmarshal plain bundle: %v", err)
+		}
+		if plainEnv.Payload.Servers[0].SavePassword {
+			t.Fatal("expected SavePassword to be forced false in exported bundle")
+		}
+
+		// Deterministic ContentSHA256 across encrypted vs plain export (without host anonymization).
+		rawPlainNoAnon, err := ExportBundle(ds, ExportOptions{ExportedBy: "bob"})
+		if err != nil {
+			t.Fatalf("ExportBundle plain no-anon failed: %v", err)
+		}
+		var plainNoAnonEnv Bundle
+		_ = json.Unmarshal(rawPlainNoAnon, &plainNoAnonEnv)
+		if env.ContentSHA256 == "" || env.ContentSHA256 != plainNoAnonEnv.ContentSHA256 {
+			t.Fatalf("expected deterministic ContentSHA256 across exports, got enc=%q plain=%q", env.ContentSHA256, plainNoAnonEnv.ContentSHA256)
+		}
+	})
+
+	t.Run("PreviewImport returns no_changes when ContentSHA256 already imported", func(t *testing.T) {
+		ds := sampleDataset()
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+		var env Bundle
+		_ = json.Unmarshal(raw, &env)
+
+		preview, _, err := PreviewImport(raw, "", LocalState{
+			ImportedHashes: map[string]bool{env.ContentSHA256: true},
+		})
+		if err != nil {
+			t.Fatalf("PreviewImport failed: %v", err)
+		}
+		if preview.Status != "no_changes" {
+			t.Fatalf("expected Status=no_changes, got %q", preview.Status)
+		}
+	})
+
+	t.Run("Anti-downgrade blocks older ScanTimestamp and older Annotation.UpdatedAt", func(t *testing.T) {
+		store := openTestStore(t)
+		// Seed newer local state in SQLite.
+		newerSrv := storage.ServerRecord{
+			ID:            "srv-1",
+			Name:          "prod-sql-01",
+			Engine:        storage.EngineMSSQL,
+			Host:          "10.20.30.40",
+			Port:          1433,
+			AuthMode:      storage.AuthSQL,
+			TLSMode:       storage.TLSStrict,
+			LastScannedAt: "2026-12-01T15:00:00Z",
+		}
+		if err := store.UpsertServer(ctx, newerSrv); err != nil {
+			t.Fatalf("UpsertServer failed: %v", err)
+		}
+		newerAnn, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+			TargetKind: "object",
+			TargetKey:  "OrdersDB/dbo/Orders",
+			Notes:      "Newer local business rule",
+			Source:     "human",
+			UpdatedAt:  "2026-12-01T16:00:00Z",
+		})
+		if err != nil {
+			t.Fatalf("UpsertAnnotation failed: %v", err)
+		}
+
+		// Bundle has older server scan time (11:00 < 15:00) and older annotation (11:30 < 16:00).
+		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice", Passphrase: "pw"})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+
+		local := LocalState{
+			ServerScanTimes: map[string]string{"srv-1": "2026-12-01T15:00:00Z"},
+			ExistingServers: map[string]storage.ServerRecord{"srv-1": newerSrv},
+			Annotations: map[string]storage.AnnotationRecord{
+				"object|OrdersDB/dbo/Orders": newerAnn,
+			},
+		}
+		preview, parsedBundle, err := PreviewImport(raw, "pw", local)
+		if err != nil {
+			t.Fatalf("PreviewImport failed: %v", err)
+		}
+		if preview.Status != "downgrade_blocked" {
+			t.Fatalf("expected Status=downgrade_blocked, got %q", preview.Status)
+		}
+		if len(preview.Conflicts) != 2 {
+			t.Fatalf("expected 2 downgrade conflicts (server + annotation), got %d: %+v", len(preview.Conflicts), preview.Conflicts)
+		}
+
+		// ApplyImport under reject_downgrade must error and preserve newer local state.
+		if err := ApplyImport(ctx, store, preview, parsedBundle, ConflictRejectDowngrade); err == nil {
+			t.Fatal("expected ApplyImport to refuse downgrade under reject_downgrade policy")
+		}
+
+		gotSrv, err := store.GetServer(ctx, "srv-1")
+		if err != nil {
+			t.Fatalf("GetServer failed: %v", err)
+		}
+		if gotSrv.LastScannedAt != "2026-12-01T15:00:00Z" {
+			t.Fatalf("local server LastScannedAt was overwritten: %q", gotSrv.LastScannedAt)
+		}
+		gotAnns, err := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		if err != nil || len(gotAnns) != 1 || gotAnns[0].Notes != "Newer local business rule" {
+			t.Fatalf("local annotation was overwritten or missing: %+v, err=%v", gotAnns, err)
+		}
+		imported, err := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
+		if err != nil || imported {
+			t.Fatalf("blocked bundle hash should not be recorded in bundle_imports (imported=%v, err=%v)", imported, err)
+		}
+	})
+
+	t.Run("PreviewImport and ApplyImport merge newer annotation and new table and record hash", func(t *testing.T) {
+		store := openTestStore(t)
+		// Seed older local annotation so bundle annotation is newer.
+		if _, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+			TargetKind: "object",
+			TargetKey:  "OrdersDB/dbo/Orders",
+			Notes:      "Old local note",
+			Source:     "ai_draft",
+			UpdatedAt:  "2026-12-01T08:00:00Z",
+		}); err != nil {
+			t.Fatalf("seed annotation failed: %v", err)
+		}
+
+		ds := sampleDataset()
+		// Add a brand new table + columns in the bundle.
+		ds.Objects = append(ds.Objects, storage.DBObjectRecord{
+			ID:          "obj-invoices",
+			DatabaseID:  "db-1",
+			SchemaName:  "dbo",
+			Name:        "Invoices",
+			ObjectType:  "TABLE",
+			RowEstimate: 900,
+			Description: "Billing invoices",
+		})
+		ds.Columns = append(ds.Columns, storage.ColumnRecord{
+			ID:         "col-inv-id",
+			ObjectID:   "obj-invoices",
+			OrdinalPos: 1,
+			Name:       "InvoiceID",
+			DataType:   "INT",
+			IsPK:       true,
+		})
+
+		raw, err := ExportBundle(ds, ExportOptions{
+			ExportedBy: "alice",
+			Passphrase: "shared-bundle-password",
+		})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+
+		local := LocalState{
+			Annotations: map[string]storage.AnnotationRecord{
+				"object|OrdersDB/dbo/Orders": {
+					TargetKind: "object",
+					TargetKey:  "OrdersDB/dbo/Orders",
+					Notes:      "Old local note",
+					UpdatedAt:  "2026-12-01T08:00:00Z",
+				},
+			},
+		}
+		preview, parsedBundle, err := PreviewImport(raw, "shared-bundle-password", local)
+		if err != nil {
+			t.Fatalf("PreviewImport failed: %v", err)
+		}
+		if preview.Status != "ready_to_merge" {
+			t.Fatalf("expected Status=ready_to_merge, got %q (blocked=%q, conflicts=%+v)", preview.Status, preview.BlockedReason, preview.Conflicts)
+		}
+		if preview.DiffSummary.ObjectsAdded != 2 || preview.DiffSummary.AnnotationsUpdated != 1 {
+			t.Fatalf("unexpected DiffSummary: %+v", preview.DiffSummary)
+		}
+
+		if err := ApplyImport(ctx, store, preview, parsedBundle, ConflictRejectDowngrade); err != nil {
+			t.Fatalf("ApplyImport failed: %v", err)
+		}
+
+		// Verify new table and columns exist in store.
+		objs, err := store.ListDBObjects(ctx, "db-1")
+		if err != nil {
+			t.Fatalf("ListDBObjects failed: %v", err)
+		}
+		if len(objs) != 2 {
+			t.Fatalf("expected 2 objects in db-1, got %d", len(objs))
+		}
+		cols, err := store.ListColumns(ctx, "obj-invoices")
+		if err != nil || len(cols) != 1 || cols[0].Name != "InvoiceID" {
+			t.Fatalf("expected InvoiceID column on new table, got %+v, err=%v", cols, err)
+		}
+
+		// Verify newer annotation updated.
+		anns, err := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		if err != nil || len(anns) != 1 || anns[0].Notes != "Primary order ledger" {
+			t.Fatalf("expected updated annotation, got %+v, err=%v", anns, err)
+		}
+
+		// Verify hash recorded in bundle_imports.
+		recorded, err := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
+		if err != nil || !recorded {
+			t.Fatalf("expected bundle hash %q to be recorded in bundle_imports (recorded=%v, err=%v)", preview.ContentSHA256, recorded, err)
+		}
+
+		// Re-importing the same bundle now previews as no_changes.
+		imported, _ := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
+		rePreview, _, err := PreviewImport(raw, "shared-bundle-password", LocalState{
+			ImportedHashes: map[string]bool{preview.ContentSHA256: imported},
+		})
+		if err != nil {
+			t.Fatalf("re-preview failed: %v", err)
+		}
+		if rePreview.Status != "no_changes" {
+			t.Fatalf("expected second PreviewImport Status=no_changes, got %q", rePreview.Status)
+		}
+	})
+
+	t.Run("Tampered ContentSHA256 fails PreviewImport", func(t *testing.T) {
+		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+		tampered := strings.Replace(string(raw), "Primary order ledger", "Tampered ledger", 1)
+		if _, _, err := PreviewImport([]byte(tampered), "", LocalState{}); err == nil {
+			t.Fatal("expected integrity error when bundle content does not match content_sha256")
+		}
+	})
+
+	t.Run("ConflictKeepNewer skips older conflicts while merging new items", func(t *testing.T) {
+		store := openTestStore(t)
+		newerSrv := storage.ServerRecord{
+			ID:            "srv-1",
+			Name:          "prod-sql-01",
+			Engine:        storage.EngineMSSQL,
+			Host:          "10.20.30.40",
+			Port:          1433,
+			AuthMode:      storage.AuthSQL,
+			TLSMode:       storage.TLSStrict,
+			LastScannedAt: "2026-12-01T15:00:00Z",
+		}
+		if err := store.UpsertServer(ctx, newerSrv); err != nil {
+			t.Fatalf("UpsertServer failed: %v", err)
+		}
+		newerAnn, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+			TargetKind: "object",
+			TargetKey:  "OrdersDB/dbo/Orders",
+			Notes:      "Newer local note",
+			Source:     "human",
+			UpdatedAt:  "2026-12-01T16:00:00Z",
+		})
+		if err != nil {
+			t.Fatalf("UpsertAnnotation failed: %v", err)
+		}
+
+		ds := sampleDataset()
+		ds.Annotations = append(ds.Annotations, storage.AnnotationRecord{
+			ID:         "ann-2",
+			TargetKind: "column",
+			TargetKey:  "OrdersDB/dbo/Orders/OrderID",
+			Notes:      "Brand new column note",
+			Source:     "human",
+			UpdatedAt:  "2026-12-01T11:45:00Z",
+		})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+
+		preview, parsedBundle, err := PreviewImport(raw, "", LocalState{
+			ServerScanTimes: map[string]string{"srv-1": "2026-12-01T15:00:00Z"},
+			ExistingServers: map[string]storage.ServerRecord{"srv-1": newerSrv},
+			Annotations: map[string]storage.AnnotationRecord{
+				"object|OrdersDB/dbo/Orders": newerAnn,
+			},
+		})
+		if err != nil {
+			t.Fatalf("PreviewImport failed: %v", err)
+		}
+		if preview.Status != "downgrade_blocked" {
+			t.Fatalf("expected downgrade_blocked preview, got %q", preview.Status)
+		}
+
+		if err := ApplyImport(ctx, store, preview, parsedBundle, ConflictKeepNewer); err != nil {
+			t.Fatalf("ApplyImport with ConflictKeepNewer failed: %v", err)
+		}
+
+		gotSrv, _ := store.GetServer(ctx, "srv-1")
+		if gotSrv.LastScannedAt != "2026-12-01T15:00:00Z" {
+			t.Fatalf("expected newer server scan time preserved, got %q", gotSrv.LastScannedAt)
+		}
+		objAnns, _ := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		if len(objAnns) != 1 || objAnns[0].Notes != "Newer local note" {
+			t.Fatalf("expected newer annotation preserved, got %+v", objAnns)
+		}
+		colAnns, _ := store.ListAnnotations(ctx, "column", "OrdersDB/dbo/Orders/OrderID")
+		if len(colAnns) != 1 || colAnns[0].Notes != "Brand new column note" {
+			t.Fatalf("expected non-conflicting annotation merged, got %+v", colAnns)
+		}
+	})
+}
