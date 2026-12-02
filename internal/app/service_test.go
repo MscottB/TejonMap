@@ -89,6 +89,10 @@ type fakeScanner struct {
 	queryErr      error
 	queryCalls    int
 	lastQuerySQL  string
+	streamCols    []string
+	streamRows    [][]any
+	streamDelay   time.Duration
+	streamStarted chan struct{}
 }
 
 func (f *fakeScanner) EngineType() storage.EngineKind {
@@ -173,6 +177,65 @@ func (f *fakeScanner) ExecuteReadOnlyQuery(_ context.Context, _ scanner.ServerCo
 	}
 	res.RowCount = len(res.Rows)
 	return res, nil
+}
+
+func (f *fakeScanner) StreamReadOnlyQuery(
+	ctx context.Context,
+	_ scanner.ServerConfig,
+	dbName string,
+	sqlText string,
+	onColumns func(columns []string) error,
+	onRow func(row []any) error,
+) (string, int64, error) {
+	f.mu.Lock()
+	f.queryCalls++
+	f.lastQuerySQL = sqlText
+	cols := f.streamCols
+	rows := f.streamRows
+	delay := f.streamDelay
+	startedCh := f.streamStarted
+	errRet := f.queryErr
+	if len(cols) == 0 {
+		cols = f.queryRes.Columns
+	}
+	if len(rows) == 0 {
+		rows = f.queryRes.Rows
+	}
+	f.mu.Unlock()
+
+	if errRet != nil {
+		return dbName, 0, errRet
+	}
+	if onColumns != nil {
+		if err := onColumns(cols); err != nil {
+			return dbName, 0, err
+		}
+	}
+	if startedCh != nil {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+	}
+	var count int64
+	for _, r := range rows {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return dbName, count, ctx.Err()
+			case <-time.After(delay):
+			}
+		} else if err := ctx.Err(); err != nil {
+			return dbName, count, err
+		}
+		if onRow != nil {
+			if err := onRow(r); err != nil {
+				return dbName, count, err
+			}
+		}
+		count++
+	}
+	return dbName, count, nil
 }
 
 type recordedEvent struct {
@@ -2151,5 +2214,123 @@ func TestSavedQueriesBookmarksAndSmartContextLifecycle(t *testing.T) {
 	}
 	if strings.Contains(expRes.Content, "4500") || strings.Contains(expRes.Content, "ro-secret") {
 		t.Fatalf("sensitive query row data or credential leaked into context export")
+	}
+}
+
+func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
+	rows600 := make([][]any, 600)
+	for i := range rows600 {
+		rows600[i] = []any{i + 1, fmt.Sprintf("PAT%03d", i+1), (i + 1) * 100}
+	}
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		streamCols: []string{
+			"ticket_id",
+			"patente",
+			"monto",
+		},
+		streamRows: rows600,
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "StreamingSQL",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.21",
+		Port:         1433,
+		DefaultDB:    "ParkingDB",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejonmap_ro",
+		Password:     "ro-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	// 1. Write SQL must be blocked immediately.
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "DELETE FROM dbo.Tickets",
+		Format:   "csv",
+	}); err == nil || !strings.Contains(err.Error(), "Solo Lectura") {
+		t.Fatalf("expected RO shield error on streaming export, got %v", err)
+	}
+
+	// 2. Full 600-row streaming exports across CSV, JSON, and Markdown with column filtering.
+	for _, tc := range []struct {
+		fmt      string
+		filename string
+	}{
+		{"csv", "full.csv"},
+		{"json", "full.json"},
+		{"md", "full.md"},
+	} {
+		outPath := filepath.Join(h.dir, tc.filename)
+		h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) {
+			return outPath, nil
+		})
+		res, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+			ExportID:        "exp-" + tc.fmt,
+			ServerID:        srv.ID,
+			DatabaseName:    "ParkingDB",
+			SQLText:         "SELECT ticket_id, patente, monto FROM dbo.Tickets",
+			SelectedColumns: []string{"ticket_id", "monto"},
+			Format:          tc.fmt,
+			DefaultFilename: tc.filename,
+		})
+		if err != nil {
+			t.Fatalf("ExportReadOnlyQueryToFile(%s) failed: %v", tc.fmt, err)
+		}
+		if res.RowCount != 600 || res.Cancelled || res.FilePath != filepath.Clean(outPath) {
+			t.Fatalf("unexpected export(%s) result: %+v", tc.fmt, res)
+		}
+		rawBytes, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", tc.filename, err)
+		}
+		content := string(rawBytes)
+		if !strings.Contains(content, "60000") || strings.Contains(content, "patente") || strings.Contains(content, "PAT600") {
+			t.Fatalf("export(%s) did not preserve full 600 rows & column filter properly:\n%.300s", tc.fmt, content)
+		}
+	}
+
+	// 3. Cancellation removes temp files, leaves target untouched, and returns Cancelled: true.
+	fake.mu.Lock()
+	fake.streamDelay = 5 * time.Millisecond
+	fake.streamStarted = make(chan struct{}, 1)
+	fake.mu.Unlock()
+
+	cancelTarget := filepath.Join(h.dir, "cancelled.csv")
+	h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) {
+		return cancelTarget, nil
+	})
+	doneCh := make(chan ExportReadOnlyQueryResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		r, e := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+			ExportID: "exp-cancel",
+			ServerID: srv.ID,
+			SQLText:  "SELECT ticket_id, patente, monto FROM dbo.Tickets",
+			Format:   "csv",
+		})
+		doneCh <- r
+		errCh <- e
+	}()
+
+	<-fake.streamStarted
+	if err := h.svc.CancelQueryExport("exp-cancel"); err != nil {
+		t.Fatalf("CancelQueryExport: %v", err)
+	}
+	res := <-doneCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("expected nil error on cancelled export, got %v", err)
+	}
+	if !res.Cancelled {
+		t.Fatalf("expected Cancelled=true, got %+v", res)
+	}
+	if _, statErr := os.Stat(cancelTarget); !os.IsNotExist(statErr) {
+		t.Fatalf("cancelled export must not create target file %q", cancelTarget)
 	}
 }

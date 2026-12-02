@@ -156,8 +156,26 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect(wrapper.find('[data-testid="saved-query-item-sq-27"]').exists()).toBe(true)
   })
 
-  it('opens QueryRunnerModal on Run, auto-executes RO query, exports selected columns, and adds to AI basket', async () => {
-    const saveTextExportFile = vi.fn().mockResolvedValue('C:/exports/tickets.csv')
+  it('opens QueryRunnerModal on Run, auto-executes RO query, streams full file export, and allows cancelling export', async () => {
+    let resolveExport!: (val: { export_id: string; file_path: string; format: string; row_count: number; duration_ms: number; database: string; cancelled: boolean }) => void
+    const exportReadOnlyQueryToFile = vi
+      .fn()
+      .mockResolvedValueOnce({
+        export_id: 'exp-1',
+        file_path: 'C:/exports/tickets_full.csv',
+        format: 'csv',
+        row_count: 1250,
+        duration_ms: 42,
+        database: 'GSYS_Estacionamientos',
+        cancelled: false,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveExport = r
+          })
+      )
+    const cancelQueryExport = vi.fn().mockResolvedValue(undefined)
     const executeReadOnlyQuery = vi.fn().mockResolvedValue(execResultFixture)
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
@@ -165,7 +183,7 @@ describe('QueriesView (full-width scalable library & modals)', () => {
       configurable: true,
     })
 
-    setApiOverride(makeMockApi({ saveTextExportFile, executeReadOnlyQuery }))
+    setApiOverride(makeMockApi({ exportReadOnlyQueryToFile, cancelQueryExport, executeReadOnlyQuery }))
     const basket = useContextBasketStore()
     const wrapper = mount(QueriesView)
     await flushPromises()
@@ -177,7 +195,7 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect(executeReadOnlyQuery).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="query-results-panel"]').text()).toContain('ABCD12')
 
-    // Uncheck 'patente' column -> excluded from rendered table & exported CSV/JSON
+    // Uncheck 'patente' column -> excluded from rendered table & passed to streaming export
     await wrapper.find('[data-testid="result-col-checkbox-patente"]').setValue(false)
     await flushPromises()
     const panelText = wrapper.find('[data-testid="query-results-panel"]').text()
@@ -186,10 +204,33 @@ describe('QueriesView (full-width scalable library & modals)', () => {
 
     await wrapper.find('[data-testid="results-save-csv"]').trigger('click')
     await flushPromises()
-    expect(saveTextExportFile).toHaveBeenCalledTimes(1)
-    const csvPayload = saveTextExportFile.mock.calls[0][3] as string
-    expect(csvPayload).toContain('ticket_id,monto')
-    expect(csvPayload).not.toContain('patente')
+    expect(exportReadOnlyQueryToFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server_id: 'srv-sql',
+        database_name: 'GSYS_Estacionamientos',
+        format: 'csv',
+        selected_columns: ['ticket_id', 'monto'],
+      })
+    )
+    expect(wrapper.find('[data-testid="query-results-panel"]').text()).toContain('1250 fila(s) exportadas')
+
+    // Second export starts streaming & Cancel button calls cancelQueryExport
+    await wrapper.find('[data-testid="results-save-json"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="results-export-progress"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="results-export-cancel-btn"]').trigger('click')
+    expect(cancelQueryExport).toHaveBeenCalledTimes(1)
+    resolveExport({
+      export_id: 'exp-2',
+      file_path: '',
+      format: 'json',
+      row_count: 500,
+      duration_ms: 10,
+      database: 'GSYS_Estacionamientos',
+      cancelled: true,
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-results-panel"]').text()).toContain('Exportación cancelada')
 
     await wrapper.find('[data-testid="results-copy-json"]').trigger('click')
     await flushPromises()

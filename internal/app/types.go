@@ -240,3 +240,33 @@ type ExecuteReadOnlyQueryRequest struct {
 	EphemeralPassword string `json:"ephemeral_password"`
 	MaxRows           int    `json:"max_rows"`
 }
+
+// ExportReadOnlyQueryRequest streams all rows of a read-only query directly to a local file.
+type ExportReadOnlyQueryRequest struct {
+	ExportID          string   `json:"export_id"`
+	ServerID          string   `json:"server_id"`
+	DatabaseName      string   `json:"database_name"`
+	SQLText           string   `json:"sql_text"`
+	EphemeralPassword string   `json:"ephemeral_password"`
+	SelectedColumns   []string `json:"selected_columns"`
+	Format            string   `json:"format"`
+	DefaultFilename   string   `json:"default_filename"`
+}
+
+// ExportReadOnlyQueryResult summarizes a completed or cancelled streaming query file export.
+type ExportReadOnlyQueryResult struct {
+	ExportID   string `json:"export_id"`
+	FilePath   string `json:"file_path"`
+	Format     string `json:"format"`
+	RowCount   int64  `json:"row_count"`
+	DurationMS int64  `json:"duration_ms"`
+	Database   string `json:"database"`
+	Cancelled  bool   `json:"cancelled"`
+}
+
+// QueryExportProgressEvent is emitted on "query_export:progress" during streaming exports.
+type QueryExportProgressEvent struct {
+	ExportID string `json:"export_id"`
+	RowCount int64  `json:"row_count"`
+	Done     bool   `json:"done"`
+}

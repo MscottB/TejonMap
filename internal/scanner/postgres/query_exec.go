@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,7 +12,10 @@ import (
 	"tejonmap/internal/storage"
 )
 
-var _ scanner.ReadOnlyQueryExecutor = (*Scanner)(nil)
+var (
+	_ scanner.ReadOnlyQueryExecutor = (*Scanner)(nil)
+	_ scanner.ReadOnlyQueryStreamer = (*Scanner)(nil)
+)
 
 type adHocRows interface {
 	Columns() []string
@@ -133,4 +137,111 @@ func (s *Scanner) executeReadOnlyQueryWithOpener(
 		DurationMS: time.Since(start).Milliseconds(),
 		Database:   targetDB,
 	}, nil
+}
+
+func buildStreamConnConfig(cfg scanner.ServerConfig, dbName string, stmtTimeout time.Duration) (*pgx.ConnConfig, error) {
+	connCfg, err := BuildConnConfig(cfg, dbName)
+	if err != nil {
+		return nil, err
+	}
+	eff := scanner.EffectiveStreamExportTimeout(stmtTimeout)
+	if connCfg.RuntimeParams == nil {
+		connCfg.RuntimeParams = make(map[string]string)
+	}
+	connCfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(eff.Milliseconds(), 10)
+	return connCfg, nil
+}
+
+func defaultStreamPGQuery(ctx context.Context, cfg scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error) {
+	connCfg, err := buildStreamConnConfig(cfg, dbName, scanner.DefaultStreamExportTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := pgx.ConnectConfig(ctx, connCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := conn.Query(ctx, sqlText)
+	if err != nil {
+		_ = conn.Close(context.Background())
+		return nil, nil, err
+	}
+	cleanup := func() {
+		rows.Close()
+		_ = conn.Close(context.Background())
+	}
+	return pgxAdHocRows{rows: rows}, cleanup, nil
+}
+
+// StreamReadOnlyQuery enforces the read-only SQL firewall and streams all rows without truncation.
+func (s *Scanner) StreamReadOnlyQuery(
+	ctx context.Context,
+	cfg scanner.ServerConfig,
+	dbName string,
+	sqlText string,
+	onColumns func(columns []string) error,
+	onRow func(row []any) error,
+) (string, int64, error) {
+	return s.streamReadOnlyQueryWithOpener(ctx, cfg, dbName, sqlText, onColumns, onRow, defaultStreamPGQuery)
+}
+
+func (s *Scanner) streamReadOnlyQueryWithOpener(
+	ctx context.Context,
+	cfg scanner.ServerConfig,
+	dbName string,
+	sqlText string,
+	onColumns func(columns []string) error,
+	onRow func(row []any) error,
+	opener func(ctx context.Context, cfg scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error),
+) (string, int64, error) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, sqlText); err != nil {
+		return "", 0, err
+	}
+	targetDB := effectiveDBName(dbName)
+	if strings.TrimSpace(dbName) == "" {
+		targetDB = effectiveDBName(cfg.DefaultDB)
+	}
+
+	rows, cleanup, err := opener(ctx, cfg, targetDB, strings.TrimSpace(sqlText))
+	if err != nil {
+		return "", 0, err
+	}
+	defer cleanup()
+
+	cols := rows.Columns()
+	if onColumns != nil {
+		if err := onColumns(cols); err != nil {
+			return targetDB, 0, err
+		}
+	}
+
+	var count int64
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return targetDB, count, err
+		}
+		vals, err := rows.Values()
+		if err != nil {
+			return targetDB, count, err
+		}
+		rowVals := make([]any, len(cols))
+		for i := range cols {
+			if i < len(vals) {
+				rowVals[i] = scanner.NormalizeQueryCell(vals[i])
+			}
+		}
+		if onRow != nil {
+			if err := onRow(rowVals); err != nil {
+				return targetDB, count, err
+			}
+		}
+		count++
+	}
+	if err := ctx.Err(); err != nil {
+		return targetDB, count, err
+	}
+	if err := rows.Err(); err != nil {
+		return targetDB, count, err
+	}
+	return targetDB, count, nil
 }

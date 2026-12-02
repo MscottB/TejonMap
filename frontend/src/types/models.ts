@@ -452,6 +452,33 @@ export interface ReadOnlyQueryResult {
   database: string
 }
 
+export interface ExportReadOnlyQueryRequest {
+  export_id: string
+  server_id: string
+  database_name: string
+  sql_text: string
+  ephemeral_password: string
+  selected_columns: string[]
+  format: 'csv' | 'json' | 'md' | string
+  default_filename: string
+}
+
+export interface ExportReadOnlyQueryResult {
+  export_id: string
+  file_path: string
+  format: string
+  row_count: number
+  duration_ms: number
+  database: string
+  cancelled: boolean
+}
+
+export interface QueryExportProgressEvent {
+  export_id: string
+  row_count: number
+  done: boolean
+}
+
 export interface CatalogBookmarkRecord {
   id: string
   target_kind: string

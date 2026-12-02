@@ -9,7 +9,84 @@ import (
 	"tejonmap/internal/storage"
 )
 
-var _ scanner.ReadOnlyQueryExecutor = (*Scanner)(nil)
+var (
+	_ scanner.ReadOnlyQueryExecutor = (*Scanner)(nil)
+	_ scanner.ReadOnlyQueryStreamer = (*Scanner)(nil)
+)
+
+// StreamReadOnlyQuery enforces the read-only SQL firewall and streams all rows without row limits.
+func (s *Scanner) StreamReadOnlyQuery(
+	ctx context.Context,
+	cfg scanner.ServerConfig,
+	dbName string,
+	sqlText string,
+	onColumns func(columns []string) error,
+	onRow func(row []any) error,
+) (string, int64, error) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, sqlText); err != nil {
+		return "", 0, err
+	}
+	targetDB := effectiveDBName(dbName)
+	if strings.TrimSpace(dbName) == "" {
+		targetDB = effectiveDBName(cfg.DefaultDB)
+	}
+
+	ro, err := s.openReadOnly(cfg, targetDB)
+	if err != nil {
+		return "", 0, err
+	}
+	defer ro.Close()
+
+	guardedSQL := sessionGuardrailsPrefix + strings.TrimSpace(sqlText)
+	rows, err := ro.QueryContext(ctx, guardedSQL)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		return "", 0, err
+	}
+	if onColumns != nil {
+		if err := onColumns(cols); err != nil {
+			return targetDB, 0, err
+		}
+	}
+
+	rawDest := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i := range rawDest {
+		scanPtrs[i] = &rawDest[i]
+	}
+
+	var count int64
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return targetDB, count, err
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return targetDB, count, err
+		}
+		rowVals := make([]any, len(cols))
+		for i, v := range rawDest {
+			rowVals[i] = scanner.NormalizeQueryCell(v)
+		}
+		if onRow != nil {
+			if err := onRow(rowVals); err != nil {
+				return targetDB, count, err
+			}
+		}
+		count++
+	}
+	if err := ctx.Err(); err != nil {
+		return targetDB, count, err
+	}
+	if err := rows.Err(); err != nil {
+		return targetDB, count, err
+	}
+	return targetDB, count, nil
+}
 
 // ExecuteReadOnlyQuery enforces the read-only SQL firewall and returns bounded rows for SQL Server.
 func (s *Scanner) ExecuteReadOnlyQuery(

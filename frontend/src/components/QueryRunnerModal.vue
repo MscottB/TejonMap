@@ -214,7 +214,16 @@ watch(
           {{ error }}
         </p>
 
-        <QueryResultsPanel :result="result" :title="query.title" />
+        <QueryResultsPanel
+          :result="result"
+          :title="query.title"
+          :export-context="{
+            serverId: query.server_id,
+            databaseName: query.database_name,
+            sqlText: sqlDraft,
+            ephemeralPassword,
+          }"
+        />
       </div>
     </div>
   </div>

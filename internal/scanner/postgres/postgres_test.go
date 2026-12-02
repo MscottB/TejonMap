@@ -1327,3 +1327,67 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 		t.Fatalf("expected byte slice normalized to 'T-2', got %#v", res.Rows[1][1])
 	}
 }
+
+func TestStreamReadOnlyQueryBlocksWritesAndStreamsAllRows(t *testing.T) {
+	s := New()
+	openerCalled := false
+	if _, _, err := s.streamReadOnlyQueryWithOpener(
+		context.Background(),
+		scanner.ServerConfig{DefaultDB: "erp"},
+		"erp",
+		"UPDATE tickets SET status = 'X'",
+		nil,
+		nil,
+		func(context.Context, scanner.ServerConfig, string, string) (adHocRows, func(), error) {
+			openerCalled = true
+			return nil, func() {}, nil
+		},
+	); err == nil || openerCalled {
+		t.Fatalf("expected RO firewall to reject UPDATE before opener, called=%v err=%v", openerCalled, err)
+	}
+
+	connCfg, err := buildStreamConnConfig(scanner.ServerConfig{
+		Host:     "pg.local",
+		Port:     5432,
+		Username: "tejonmap_ro",
+		TLSMode:  storage.TLSDisable,
+	}, "erp", scanner.DefaultStreamExportTimeout)
+	if err != nil {
+		t.Fatalf("buildStreamConnConfig failed: %v", err)
+	}
+	if connCfg.RuntimeParams["default_transaction_read_only"] != "on" || connCfg.RuntimeParams["statement_timeout"] != "300000" {
+		t.Fatalf("unexpected stream runtime params: %+v", connCfg.RuntimeParams)
+	}
+
+	data := make([][]any, 650)
+	for i := range data {
+		data[i] = []any{i + 1, "code"}
+	}
+	var streamed int64
+	closed := false
+	dbUsed, rowCount, err := s.streamReadOnlyQueryWithOpener(
+		context.Background(),
+		scanner.ServerConfig{DefaultDB: "postgres"},
+		"erp",
+		"SELECT id, code FROM public.tickets",
+		func(cols []string) error {
+			if len(cols) != 2 {
+				t.Fatalf("unexpected cols %v", cols)
+			}
+			return nil
+		},
+		func(row []any) error {
+			streamed++
+			return nil
+		},
+		func(context.Context, scanner.ServerConfig, string, string) (adHocRows, func(), error) {
+			return &mockAdHocRows{cols: []string{"id", "code"}, data: data}, func() { closed = true }, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("streamReadOnlyQueryWithOpener failed: %v", err)
+	}
+	if !closed || dbUsed != "erp" || rowCount != 650 || streamed != 650 {
+		t.Fatalf("expected 650 streamed rows, closed=%v db=%q rowCount=%d streamed=%d", closed, dbUsed, rowCount, streamed)
+	}
+}

@@ -370,6 +370,18 @@ export function createFallbackMockApi(): TejonApi {
     async saveTextExportFile(defaultFilename) {
       return defaultFilename
     },
+    async exportReadOnlyQueryToFile(req) {
+      return {
+        export_id: req.export_id || 'mock-export',
+        file_path: req.default_filename || 'tejonmap-consulta.csv',
+        format: req.format || 'csv',
+        row_count: 0,
+        duration_ms: 1,
+        database: req.database_name || '',
+        cancelled: false,
+      }
+    },
+    async cancelQueryExport() {},
     async listCatalogBookmarks() {
       return []
     },

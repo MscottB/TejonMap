@@ -55,6 +55,7 @@ type Service struct {
 
 	mu                 sync.Mutex
 	activeScans        map[string]*activeScan
+	activeQueryExports map[string]context.CancelFunc
 	allowedImportPaths map[string]bool
 	locale             string
 }
@@ -70,6 +71,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		registry:           registry,
 		scanThrottleDelay:  defaultScanThrottleDelay,
 		activeScans:        make(map[string]*activeScan),
+		activeQueryExports: make(map[string]context.CancelFunc),
 		allowedImportPaths: make(map[string]bool),
 	}
 }
@@ -102,6 +104,11 @@ func (s *Service) Shutdown(ctx context.Context) {
 		}
 		if active.done != nil {
 			dones = append(dones, active.done)
+		}
+	}
+	for _, expCancel := range s.activeQueryExports {
+		if expCancel != nil {
+			cancels = append(cancels, expCancel)
 		}
 	}
 	s.mu.Unlock()

@@ -13,6 +13,8 @@ import type {
   DatabaseRecord,
   ExecuteReadOnlyQueryRequest,
   ExportBundleRequest,
+  ExportReadOnlyQueryRequest,
+  ExportReadOnlyQueryResult,
   ExportRequest,
   ExportResult,
   GraphFilter,
@@ -100,6 +102,8 @@ export interface TejonApi {
   saveSavedQuery?(rec: SavedQueryRecord): Promise<SavedQueryRecord>
   deleteSavedQuery?(id: string): Promise<void>
   executeReadOnlyQuery?(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  exportReadOnlyQueryToFile?(req: ExportReadOnlyQueryRequest): Promise<ExportReadOnlyQueryResult>
+  cancelQueryExport?(exportID: string): Promise<void>
   exportSavedQueriesJSON?(ids: string[]): Promise<string>
   importSavedQueriesJSON?(rawJSON: string, defaultServerID: string): Promise<SavedQueryRecord[]>
   saveTextExportFile?(
@@ -176,6 +180,8 @@ interface WailsServiceProxy {
   SaveSavedQuery(rec: SavedQueryRecord): Promise<SavedQueryRecord>
   DeleteSavedQuery(id: string): Promise<void>
   ExecuteReadOnlyQuery(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  ExportReadOnlyQueryToFile(req: ExportReadOnlyQueryRequest): Promise<ExportReadOnlyQueryResult>
+  CancelQueryExport(exportID: string): Promise<void>
   ExportSavedQueriesJSON(ids: string[]): Promise<string>
   ImportSavedQueriesJSON(rawJSON: string, defaultServerID: string): Promise<SavedQueryRecord[]>
   SaveTextExportFile(
@@ -282,6 +288,8 @@ function wailsApi(): TejonApi | null {
     saveSavedQuery: (rec) => svc.SaveSavedQuery(rec),
     deleteSavedQuery: (id) => svc.DeleteSavedQuery(id),
     executeReadOnlyQuery: (req) => svc.ExecuteReadOnlyQuery(req),
+    exportReadOnlyQueryToFile: (req) => svc.ExportReadOnlyQueryToFile(req),
+    cancelQueryExport: (exportID) => svc.CancelQueryExport(exportID),
     exportSavedQueriesJSON: (ids) => svc.ExportSavedQueriesJSON(ids),
     importSavedQueriesJSON: (rawJSON, defaultServerID) => svc.ImportSavedQueriesJSON(rawJSON, defaultServerID),
     saveTextExportFile: (defaultFilename, filterName, filterPattern, content) =>
@@ -375,6 +383,8 @@ export const api: Required<TejonApi> = {
   saveSavedQuery: (rec) => requireMethod('saveSavedQuery')(rec),
   deleteSavedQuery: (id) => requireMethod('deleteSavedQuery')(id),
   executeReadOnlyQuery: (req) => requireMethod('executeReadOnlyQuery')(req),
+  exportReadOnlyQueryToFile: (req) => requireMethod('exportReadOnlyQueryToFile')(req),
+  cancelQueryExport: (exportID) => requireMethod('cancelQueryExport')(exportID),
   exportSavedQueriesJSON: (ids) => requireMethod('exportSavedQueriesJSON')(ids),
   importSavedQueriesJSON: (rawJSON, defaultServerID) =>
     requireMethod('importSavedQueriesJSON')(rawJSON, defaultServerID),

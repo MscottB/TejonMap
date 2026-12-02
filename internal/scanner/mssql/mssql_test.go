@@ -1293,3 +1293,62 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 		t.Fatalf("mock unmet expectations: %v", err)
 	}
 }
+
+func TestStreamReadOnlyQueryBlocksWritesAndStreamsAllRows(t *testing.T) {
+	openCalled := false
+	guarded := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		openCalled = true
+		return nil, nil
+	})
+	if _, _, err := guarded.StreamReadOnlyQuery(
+		context.Background(),
+		scanner.ServerConfig{DefaultDB: "ERP"},
+		"ERP",
+		"DELETE FROM dbo.Orders",
+		nil,
+		nil,
+	); err == nil || openCalled {
+		t.Fatalf("expected RO firewall to reject DELETE before open, openCalled=%v err=%v", openCalled, err)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	rows := sqlmock.NewRows([]string{"id", "label"})
+	for i := 1; i <= 650; i++ {
+		rows.AddRow(i, []byte("item"))
+	}
+	mock.ExpectQuery(`^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;` + `.*SELECT id, label FROM dbo\.BigTable`).WillReturnRows(rows)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+	var gotCols []string
+	var streamed int64
+	dbUsed, rowCount, err := s.StreamReadOnlyQuery(
+		context.Background(),
+		scanner.ServerConfig{DefaultDB: "master"},
+		"ERP",
+		"SELECT id, label FROM dbo.BigTable",
+		func(cols []string) error {
+			gotCols = cols
+			return nil
+		},
+		func(row []any) error {
+			streamed++
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("StreamReadOnlyQuery failed: %v", err)
+	}
+	if dbUsed != "ERP" || rowCount != 650 || streamed != 650 || len(gotCols) != 2 {
+		t.Fatalf("expected 650 streamed rows, got db=%q rowCount=%d streamed=%d cols=%v", dbUsed, rowCount, streamed, gotCols)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("mock unmet expectations: %v", err)
+	}
+}
