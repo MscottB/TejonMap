@@ -67,16 +67,26 @@ jobs:
         id: pkg
         shell: pwsh
         run: |
+          $baseVer = "1.0.0"
+          if (Test-Path "VERSION") {
+            $rawVerFile = (Get-Content "VERSION" -Raw).Trim()
+            if ($rawVerFile -match "^\d+\.\d+\.\d+$") { $baseVer = $rawVerFile }
+          }
           $ver = "${{ inputs.version_override }}"
           if (-not $ver) {
-            $ver = (git describe --tags --always).Trim()
-          }
-          if (-not $ver) {
-            $ver = "1.0.0-dev"
+            $exactTag = ((git tag --points-at HEAD 2>$null | Out-String).Trim() -split "`r?`n" | Select-Object -First 1).Trim()
+            $sha = (git rev-parse --short HEAD 2>$null | Out-String).Trim()
+            if ($exactTag -match "^v?(\d+\.\d+\.\d+.*)$") {
+              $ver = $Matches[1]
+            } elseif ($sha) {
+              $ver = "$baseVer-$sha"
+            } else {
+              $ver = "$baseVer-dev"
+            }
           } elseif ($ver -match "^v(\d+\.\d+\.\d+.*)$") {
             $ver = $Matches[1]
           } elseif ($ver -notmatch "^\d+\.\d+\.\d+") {
-            $ver = "1.0.0-$ver"
+            $ver = "$baseVer-$ver"
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $artifactName = "TejonMap-$ver-windows-amd64.exe"

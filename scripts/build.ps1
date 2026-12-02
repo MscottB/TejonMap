@@ -11,24 +11,27 @@ Push-Location $RepoRoot
 try {
     function Invoke-Git {
         param([string[]]$ArgsList)
-        $out = & git -c "safe.directory=$RepoRoot" @ArgsList 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            return ""
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $out = & git -c "safe.directory=$RepoRoot" @ArgsList 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                return ""
+            }
+            return ($out | Out-String).Trim()
+        } finally {
+            $ErrorActionPreference = $prevPref
         }
-        return ($out | Out-String).Trim()
     }
 
     # Compute Git metadata BEFORE touching wails.json temporarily.
-    $gitVersion = $VersionOverride.Trim()
-    if (-not $gitVersion) {
-        $gitVersion = Invoke-Git @("describe", "--tags", "--always", "--dirty")
-    }
-    if (-not $gitVersion) {
-        $gitVersion = "1.0.0-dev"
-    } elseif ($gitVersion -match "^v(\d+\.\d+\.\d+.*)$") {
-        $gitVersion = $Matches[1]
-    } elseif ($gitVersion -notmatch "^\d+\.\d+\.\d+") {
-        $gitVersion = "1.0.0-$gitVersion"
+    $versionFilePath = Join-Path $RepoRoot "VERSION"
+    $baseVersion = "1.0.0"
+    if (Test-Path $versionFilePath) {
+        $rawVerFile = ([System.IO.File]::ReadAllText($versionFilePath, [System.Text.Encoding]::UTF8)).Trim()
+        if ($rawVerFile -match "^\d+\.\d+\.\d+$") {
+            $baseVersion = $rawVerFile
+        }
     }
 
     $gitCommit = Invoke-Git @("rev-parse", "--short", "HEAD")
@@ -36,10 +39,39 @@ try {
         $gitCommit = "unknown"
     }
 
-    $dirtyFlag = if ($gitVersion.EndsWith("-dirty")) { "true" } else { "false" }
+    $dirtyStatus = Invoke-Git @("status", "--porcelain")
+    $isDirty = [bool]($dirtyStatus)
+
+    $gitVersion = $VersionOverride.Trim()
+    if (-not $gitVersion) {
+        $exactTag = (Invoke-Git @("tag", "--points-at", "HEAD") -split "`r?`n" | Select-Object -First 1).Trim()
+        if ($exactTag -match "^v?(\d+\.\d+\.\d+.*)$") {
+            $gitVersion = $Matches[1]
+        } else {
+            $gitVersion = $baseVersion
+        }
+        if ($gitCommit -ne "unknown") {
+            if (-not $gitVersion.Contains($gitCommit)) {
+                $gitVersion = "$gitVersion-$gitCommit"
+            }
+        } elseif ($gitVersion -match "^\d+\.\d+\.\d+$") {
+            $gitVersion = "$gitVersion-dev"
+        }
+        if ($isDirty -and -not $gitVersion.EndsWith("-dirty")) {
+            $gitVersion = "$gitVersion-dirty"
+        }
+    } else {
+        if ($gitVersion -match "^v(\d+\.\d+\.\d+.*)$") {
+            $gitVersion = $Matches[1]
+        } elseif ($gitVersion -notmatch "^\d+\.\d+\.\d+") {
+            $gitVersion = "$baseVersion-$gitVersion"
+        }
+    }
+
+    $dirtyFlag = if ($isDirty -or $gitVersion.EndsWith("-dirty")) { "true" } else { "false" }
     $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
-    $winVersion = "1.0.0"
+    $winVersion = $baseVersion
     if ($gitVersion -match "^v?(\d+\.\d+\.\d+)(?:[-+].*)?$") {
         $winVersion = $Matches[1]
     }
