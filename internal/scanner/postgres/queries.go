@@ -301,6 +301,10 @@ WHERE con.contype = 'f'
   AND sn.nspname <> 'information_schema'
   AND sn.nspname NOT LIKE 'pg_toast%'
   AND sn.nspname NOT LIKE 'pg_temp_%'
+  AND dn.nspname <> 'pg_catalog'
+  AND dn.nspname <> 'information_schema'
+  AND dn.nspname NOT LIKE 'pg_toast%'
+  AND dn.nspname NOT LIKE 'pg_temp_%'
 ORDER BY con.conname, k.ord`
 
 	queryDBRoutinesLegacy = `SELECT

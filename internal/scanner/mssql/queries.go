@@ -191,6 +191,9 @@ INNER JOIN sys.columns sc ON sc.object_id = fkc.parent_object_id AND sc.column_i
 INNER JOIN sys.objects dto ON dto.object_id = fkc.referenced_object_id
 INNER JOIN sys.schemas ds ON ds.schema_id = dto.schema_id
 INNER JOIN sys.columns dc ON dc.object_id = fkc.referenced_object_id AND dc.column_id = fkc.referenced_column_id
+WHERE fk.is_ms_shipped = 0
+  AND so.is_ms_shipped = 0
+  AND dto.is_ms_shipped = 0
 ORDER BY fk.name, fkc.constraint_column_id`
 
 	queryDBRoutines = sessionGuardrailsPrefix + `SELECT

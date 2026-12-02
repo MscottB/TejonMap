@@ -1227,3 +1227,15 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 		t.Fatalf("db mock unmet expectations: %v", err)
 	}
 }
+
+func TestQueryDBForeignKeysExcludesMicrosoftShippedObjects(t *testing.T) {
+	for _, needle := range []string{
+		"fk.is_ms_shipped = 0",
+		"so.is_ms_shipped = 0",
+		"dto.is_ms_shipped = 0",
+	} {
+		if !strings.Contains(queryDBForeignKeys, needle) {
+			t.Fatalf("queryDBForeignKeys must contain %q to skip internal system FKs (e.g. msdb)", needle)
+		}
+	}
+}

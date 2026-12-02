@@ -12,6 +12,7 @@ import {
   setApiOverride,
   type ImportPreview,
   type ScanProgressEvent,
+  type ScanWarningEvent,
   type ServerView,
   type TejonApi,
 } from '../types/api'
@@ -853,5 +854,42 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await flushPromises()
     expect((wrapper.find('[data-testid="server-details-srv-1"]').element as HTMLDetailsElement).open).toBe(true)
     expect((wrapper.find('[data-testid="audit-script-details-srv-1"]').element as HTMLDetailsElement).open).toBe(true)
+  })
+
+  it('keeps <=2 scan warnings open and collapses >2 scan warnings into a compact scrollable panel', async () => {
+    const srv = makeServer({
+      id: 'srv-w',
+      last_audit_status: 'green',
+      last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' }),
+    })
+    let onWarning: ((evt: ScanWarningEvent) => void) | undefined
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv]),
+        eventsOn: vi.fn().mockImplementation((eventName, cb) => {
+          if (eventName === 'scan:warning') {
+            onWarning = cb as (evt: ScanWarningEvent) => void
+          }
+          return () => {}
+        }),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    onWarning?.({ scan_run_id: 'run-w', server_id: 'srv-w', database: 'msdb', warning: 'warning 1' })
+    onWarning?.({ scan_run_id: 'run-w', server_id: 'srv-w', database: 'msdb', warning: 'warning 2' })
+    await flushPromises()
+
+    const detailsEl = wrapper.find('[data-testid="scan-warnings-details-srv-w"]').element as HTMLDetailsElement
+    expect(detailsEl.open).toBe(true)
+
+    onWarning?.({ scan_run_id: 'run-w', server_id: 'srv-w', database: 'msdb', warning: 'warning 3' })
+    await flushPromises()
+
+    expect(detailsEl.open).toBe(false)
+    expect(wrapper.find('[data-testid="scan-warnings-details-srv-w"] ul').classes()).toContain('max-h-40')
   })
 })

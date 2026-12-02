@@ -461,7 +461,7 @@ function onDetailsToggle(event: Event): void {
 
       <!-- Live scan progress / result -->
       <div
-        v-if="server.scanning || scanProgress || lastScanDone"
+        v-if="server.scanning || scanProgress || lastScanDone || scanWarnings?.length"
         class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
       >
         <template v-if="server.scanning || scanProgress">
@@ -477,17 +477,22 @@ function onDetailsToggle(event: Event): void {
           </div>
         </template>
 
-        <div
+        <details
           v-if="scanWarnings?.length"
-          class="rounded border border-amber-200 bg-amber-50/75 px-2.5 py-1.5 text-[11px] text-amber-900"
+          :open="scanWarnings.length <= 2"
+          :data-testid="`scan-warnings-details-${server.id}`"
+          class="group rounded border border-amber-200 bg-amber-50/75 px-2.5 py-1.5 text-[11px] text-amber-900"
         >
-          <p class="font-semibold">{{ t('servers.scanWarningsTitle', { count: scanWarnings.length }) }}</p>
-          <ul class="mt-0.5 space-y-0.5">
+          <summary class="flex cursor-pointer list-none items-center gap-1 font-semibold">
+            <ChevronRight class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
+            <span>{{ t('servers.scanWarningsTitle', { count: scanWarnings.length }) }}</span>
+          </summary>
+          <ul class="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto pr-1">
             <li v-for="(w, idx) in scanWarnings" :key="idx">
               ⚠ {{ w.database ? `[${w.database}] ` : '' }}{{ w.warning }}
             </li>
           </ul>
-        </div>
+        </details>
 
         <p
           v-if="lastScanDone && !server.scanning"
