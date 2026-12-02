@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { AlertTriangle, KeyRound, Lock } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 
 const props = defineProps<{
   open: boolean
@@ -15,6 +16,8 @@ const emit = defineEmits<{
   (e: 'setup', passphrase: string): void
   (e: 'close'): void
 }>()
+
+const { t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -42,16 +45,16 @@ watch(
 function handleSubmit(): void {
   localError.value = null
   if (!passphrase.value) {
-    localError.value = 'Ingresa la contraseña maestra.'
+    localError.value = t('unlock.errRequired')
     return
   }
   if (props.mode === 'setup') {
     if (passphrase.value.length < 8) {
-      localError.value = 'La contraseña maestra debe tener al menos 8 caracteres.'
+      localError.value = t('unlock.errMinLength')
       return
     }
     if (passphrase.value !== confirmPassphrase.value) {
-      localError.value = 'Las contraseñas no coinciden.'
+      localError.value = t('unlock.errMismatch')
       return
     }
     emit('setup', passphrase.value)
@@ -79,14 +82,10 @@ function handleSubmit(): void {
         <component :is="mode === 'setup' ? KeyRound : Lock" class="h-5 w-5 text-tejon-emerald" />
         <div>
           <h2 id="unlock-modal-title" class="text-base font-semibold">
-            {{ mode === 'setup' ? 'Configurar Contraseña Maestra' : 'Desbloquear Bóveda Local' }}
+            {{ mode === 'setup' ? t('unlock.setupTitle') : t('unlock.unlockTitle') }}
           </h2>
           <p class="text-xs text-slate-300">
-            {{
-              mode === 'setup'
-                ? 'Protege la clave de cifrado SQLite con Argon2id.'
-                : 'Ingresa tu contraseña maestra para acceder al catálogo cifrado.'
-            }}
+            {{ mode === 'setup' ? t('unlock.setupSubtitle') : t('unlock.unlockSubtitle') }}
           </p>
         </div>
       </div>
@@ -99,15 +98,15 @@ function handleSubmit(): void {
         >
           <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div>
-            <p class="font-semibold">Advertencia: pérdida irreversible sin respaldo automático</p>
+            <p class="font-semibold">{{ t('unlock.warningTitle') }}</p>
             <p class="mt-0.5 leading-relaxed">
-              Configurar una contraseña maestra elimina las copias de recuperación automáticas de Windows DPAPI y del Administrador de Credenciales. Si la olvidas, el catálogo cifrado local y las anotaciones existentes serán irrecuperables.
+              {{ t('unlock.warningBody') }}
             </p>
           </div>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Contraseña maestra</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('unlock.passphraseLabel') }}</label>
           <input
             v-model="passphrase"
             type="password"
@@ -119,7 +118,7 @@ function handleSubmit(): void {
         </div>
 
         <div v-if="mode === 'setup'">
-          <label class="block text-xs font-semibold text-slate-700">Confirmar contraseña</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('unlock.confirmLabel') }}</label>
           <input
             v-model="confirmPassphrase"
             type="password"
@@ -142,7 +141,7 @@ function handleSubmit(): void {
           class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           @click="emit('close')"
         >
-          Cancelar
+          {{ t('common.cancel') }}
         </button>
         <button
           type="submit"
@@ -150,7 +149,7 @@ function handleSubmit(): void {
           :disabled="loading"
           class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         >
-          {{ loading ? 'Procesando...' : mode === 'setup' ? 'Activar protección' : 'Desbloquear' }}
+          {{ loading ? t('unlock.processing') : mode === 'setup' ? t('unlock.activateBtn') : t('unlock.unlockBtn') }}
         </button>
       </div>
     </form>

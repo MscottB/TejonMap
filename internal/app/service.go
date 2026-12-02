@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"github.com/zalando/go-keyring"
 
+	"tejonmap/internal/buildinfo"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
@@ -22,6 +23,7 @@ import (
 const (
 	settingDisclaimerAccepted = "disclaimer_accepted"
 	settingAIConfig           = "ai_provider_config"
+	settingUILocale           = "ui_locale"
 	defaultScanThrottleDelay  = 50 * time.Millisecond
 	defaultAuditTimeout       = 30 * time.Second
 )
@@ -52,6 +54,7 @@ type Service struct {
 	mu                 sync.Mutex
 	activeScans        map[string]*activeScan
 	allowedImportPaths map[string]bool
+	locale             string
 }
 
 // NewService constructs a Wails-bindable application service.
@@ -179,11 +182,16 @@ func (s *Service) requireUnlocked() error {
 	return nil
 }
 
-// GetAppStatus reports disclaimer acceptance and vault lock state.
+// GetAppStatus reports disclaimer acceptance, vault lock state, build version, and UI locale.
 func (s *Service) GetAppStatus() (AppStatus, error) {
+	bi := buildinfo.Current()
 	st := AppStatus{
 		PassphraseEnabled: s.vault != nil && s.vault.IsPassphraseEnabled(),
 		VaultUnlocked:     s.vault != nil && s.vault.IsUnlocked(),
+		AppVersion:        buildinfo.FormatDisplay(bi),
+		GitCommit:         bi.Commit,
+		BuildDate:         bi.BuildDate,
+		Locale:            s.currentLocale(),
 	}
 	if s.store == nil {
 		return st, nil
@@ -200,6 +208,42 @@ func (s *Service) GetAppStatus() (AppStatus, error) {
 		}
 	}
 	return st, nil
+}
+
+// SetLocale persists and returns the normalized UI locale code (e.g. "es", "en").
+func (s *Service) SetLocale(locale string) (string, error) {
+	norm := NormalizeLocale(locale)
+	s.mu.Lock()
+	s.locale = norm
+	s.mu.Unlock()
+	if s.store != nil {
+		if err := s.store.SetAppSetting(s.baseContext(), settingUILocale, norm); err != nil {
+			return norm, err
+		}
+	}
+	return norm, nil
+}
+
+func (s *Service) currentLocale() string {
+	s.mu.Lock()
+	cached := s.locale
+	s.mu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	if s.store != nil {
+		raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingUILocale)
+		if err == nil && ok && strings.TrimSpace(raw) != "" {
+			norm := NormalizeLocale(raw)
+			s.mu.Lock()
+			if s.locale == "" {
+				s.locale = norm
+			}
+			s.mu.Unlock()
+			return norm
+		}
+	}
+	return defaultLocale
 }
 
 // AcceptDisclaimer persists the user's AS-IS disclaimer acceptance timestamp.

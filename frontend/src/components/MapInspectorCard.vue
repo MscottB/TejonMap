@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { GitBranch, Link2, Sparkles, Trash2 } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
 import { provenanceBadgeClass } from '../utils/graphLayout'
 import type { GraphEdge, GraphNode } from '../types/api'
 
@@ -22,6 +23,8 @@ const emit = defineEmits<{
   (e: 'add-database-basket', id: string, label: string): void
   (e: 'add-link-basket', id: string, label: string): void
 }>()
+
+const { t } = useI18n()
 
 function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state: string }> {
   const raw = node.data?.databases
@@ -62,9 +65,9 @@ const selectedEdgeLinkId = computed<string>(() => {
 <template>
   <aside class="flex flex-col gap-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
     <div class="border-b border-slate-200 pb-2">
-      <h3 class="text-sm font-bold text-tejon-navy">Inspector de Grafo</h3>
+      <h3 class="text-sm font-bold text-tejon-navy">{{ t('mapInspector.title') }}</h3>
       <p class="text-[11px] text-slate-500">
-        Nivel {{ level }} · {{ nodesCount }} nodos · {{ edges.length }} aristas
+        {{ t('mapInspector.stats', { level, nodes: nodesCount, edges: edges.length }) }}
       </p>
     </div>
 
@@ -78,7 +81,7 @@ const selectedEdgeLinkId = computed<string>(() => {
 
       <div v-if="selectedNode.type === 'unmapped'" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
         <p class="text-amber-900">
-          Este enlace externo aún no está asociado a un servidor catalogado.
+          {{ t('mapInspector.unmappedNotice') }}
         </p>
         <button
           type="button"
@@ -87,7 +90,7 @@ const selectedEdgeLinkId = computed<string>(() => {
           @click="emit('open-manual-link', selectedNode)"
         >
           <Link2 class="h-3.5 w-3.5" />
-          Vincular nodo externo
+          {{ t('mapInspector.linkExternalBtn') }}
         </button>
         <button
           type="button"
@@ -96,7 +99,7 @@ const selectedEdgeLinkId = computed<string>(() => {
           @click="emit('add-link-basket', unmappedLinkId(selectedNode), selectedNode.label)"
         >
           <Sparkles class="h-3.5 w-3.5" />
-          + Contexto IA
+          {{ t('common.addToContext') }}
         </button>
       </div>
 
@@ -108,12 +111,12 @@ const selectedEdgeLinkId = computed<string>(() => {
           @click="emit('add-server-basket', selectedNode.id, selectedNode.label)"
         >
           <Sparkles class="h-3.5 w-3.5" />
-          + Contexto IA
+          {{ t('common.addToContext') }}
         </button>
 
-        <p class="font-semibold text-slate-700">Bases de datos (click para Nivel 2):</p>
+        <p class="font-semibold text-slate-700">{{ t('mapInspector.dbsHint') }}</p>
         <div v-if="nodeDatabases(selectedNode).length === 0" class="text-slate-500">
-          Sin bases escaneadas en este servidor.
+          {{ t('mapInspector.noDbs') }}
         </div>
         <div
           v-for="db in nodeDatabases(selectedNode)"
@@ -127,16 +130,16 @@ const selectedEdgeLinkId = computed<string>(() => {
             @click="emit('drill-db', db.id, db.name)"
           >
             <span class="font-medium text-tejon-navy">{{ db.name }}</span>
-            <span class="text-[10px] text-slate-500">Nivel 2 →</span>
+            <span class="text-[10px] text-slate-500">{{ t('mapInspector.level2Arrow') }}</span>
           </button>
           <button
             type="button"
             :data-testid="`map-add-db-basket-${db.id}`"
-            title="Agregar base al Constructor IA"
+            :title="t('mapInspector.addDbBasketTitle')"
             class="shrink-0 rounded-lg border border-tejon-emerald-dark bg-white px-2 py-1.5 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
             @click="emit('add-database-basket', db.id, db.name)"
           >
-            + Contexto IA
+            {{ t('common.addToContext') }}
           </button>
         </div>
       </div>
@@ -149,7 +152,7 @@ const selectedEdgeLinkId = computed<string>(() => {
           @click="emit('add-database-basket', selectedNode.id, selectedNode.label)"
         >
           <Sparkles class="h-3.5 w-3.5" />
-          + Contexto IA
+          {{ t('common.addToContext') }}
         </button>
       </div>
 
@@ -164,7 +167,7 @@ const selectedEdgeLinkId = computed<string>(() => {
           @click="emit('drill-er', nodeObjectId(selectedNode))"
         >
           <GitBranch class="h-3.5 w-3.5" />
-          Abrir ER 1 salto (Nivel 3)
+          {{ t('mapInspector.openErBtn') }}
         </button>
       </div>
     </div>
@@ -193,7 +196,7 @@ const selectedEdgeLinkId = computed<string>(() => {
         @click="emit('add-link-basket', selectedEdgeLinkId, selectedEdge.label || selectedEdgeLinkId)"
       >
         <Sparkles class="h-3.5 w-3.5" />
-        + Contexto IA
+        {{ t('common.addToContext') }}
       </button>
       <button
         v-if="selectedEdge.provenance === 'manual' && typeof selectedEdge.data?.manual_link_id === 'string'"
@@ -203,12 +206,12 @@ const selectedEdgeLinkId = computed<string>(() => {
         @click="emit('delete-manual-link', selectedEdge.data.manual_link_id)"
       >
         <Trash2 class="h-3.5 w-3.5" />
-        Eliminar vínculo manual
+        {{ t('mapInspector.deleteManualLinkBtn') }}
       </button>
     </div>
 
     <div v-if="level === 2 && level2TableNodes.length > 0" class="space-y-1.5 border-t border-slate-200 pt-3 text-xs">
-      <p class="font-semibold text-slate-700">Objetos en BD (saltar a Nivel 3 ER):</p>
+      <p class="font-semibold text-slate-700">{{ t('mapInspector.level2ObjectsHint') }}</p>
       <button
         v-for="objNode in level2TableNodes"
         :key="objNode.id"
@@ -223,8 +226,8 @@ const selectedEdgeLinkId = computed<string>(() => {
     </div>
 
     <div class="space-y-1.5 border-t border-slate-200 pt-3 text-xs">
-      <p class="font-semibold text-slate-700">Procedencia de aristas:</p>
-      <p v-if="edges.length === 0" class="text-slate-400">Sin aristas visibles en este nivel.</p>
+      <p class="font-semibold text-slate-700">{{ t('mapInspector.edgeProvenanceTitle') }}</p>
+      <p v-if="edges.length === 0" class="text-slate-400">{{ t('mapInspector.noEdges') }}</p>
       <div
         v-for="edge in edges"
         :key="edge.id"

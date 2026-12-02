@@ -20,12 +20,16 @@ type OpenFileDialogFunc func(ctx context.Context, opts runtime.OpenDialogOptions
 // AIInferFunc invokes an AI provider to produce annotation drafts from a context payload.
 type AIInferFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error)
 
-// AppStatus summarizes onboarding disclaimer acceptance and vault lock state.
+// AppStatus summarizes onboarding disclaimer acceptance, vault lock state, build info, and locale.
 type AppStatus struct {
 	DisclaimerAccepted   bool   `json:"disclaimer_accepted"`
 	DisclaimerAcceptedAt string `json:"disclaimer_accepted_at"`
 	PassphraseEnabled    bool   `json:"passphrase_enabled"`
 	VaultUnlocked        bool   `json:"vault_unlocked"`
+	AppVersion           string `json:"app_version"`
+	GitCommit            string `json:"git_commit"`
+	BuildDate            string `json:"build_date"`
+	Locale               string `json:"locale"`
 }
 
 // ServerView is the Wails-safe projection of a database server (never contains passwords).

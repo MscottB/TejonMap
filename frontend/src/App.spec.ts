@@ -278,12 +278,12 @@ describe('App shell', () => {
       'facturas_pendientes'
     )
 
-    // AboutModal opens from SidebarNav, shows license/4-layer info, and closes on Escape
+    // AboutModal opens from SidebarNav, shows Git build version, license/4-layer info, and closes on Escape
     await wrapper.find('[data-testid="nav-about-btn"]').trigger('click')
     await flushPromises()
     const aboutModal = wrapper.find('[data-testid="about-modal"]')
     expect(aboutModal.exists()).toBe(true)
-    expect(aboutModal.text()).toContain('1.0.0')
+    expect(aboutModal.find('[data-testid="about-version-value"]').text()).toBe('v1.0.0-dev')
     expect(aboutModal.text()).toContain('FSL-1.1-MIT')
     expect(aboutModal.text()).toContain('Firewall de Solo Lectura en 4 Capas')
 

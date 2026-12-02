@@ -12,6 +12,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
@@ -24,6 +25,7 @@ import {
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
+const { t } = useI18n()
 
 const preview = ref<ExportResult | null>(null)
 const previewLoading = ref(false)
@@ -141,7 +143,7 @@ async function handleExpandFK(): Promise<void> {
   try {
     const ids = await api.expandOneHopFK(basket.objectIds)
     basket.addObjects(ids)
-    statusNotice.value = `Selección ampliada a ${basket.objectIds.length} tabla(s) por FK (1 salto).`
+    statusNotice.value = t('context.fkExpandedNotice', { count: basket.objectIds.length })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -153,7 +155,7 @@ async function handleExpandRoutines(): Promise<void> {
   try {
     const ids = await api.expandReferencingRoutines(basket.objectIds)
     basket.addRoutines(ids)
-    statusNotice.value = `${ids.length} rutina(s) referenciantes agregadas.`
+    statusNotice.value = t('context.routinesExpandedNotice', { count: ids.length })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -162,9 +164,9 @@ async function handleExpandRoutines(): Promise<void> {
 async function copyTextWithOptionalClear(text: string, label: string): Promise<void> {
   const autoCleared = await basket.copyWithAutoClear(text)
   if (autoCleared) {
-    statusNotice.value = `${label} copiado al portapapeles (auto-limpieza en 60s activa).`
+    statusNotice.value = t('context.copiedAutoClear', { label })
   } else {
-    statusNotice.value = `${label} copiado al portapapeles.`
+    statusNotice.value = t('context.copiedSimple', { label })
   }
 }
 
@@ -173,7 +175,7 @@ async function handleCopyContext(): Promise<void> {
   try {
     const fresh = await ensureFreshPreview()
     if (!fresh?.content) return
-    await copyTextWithOptionalClear(fresh.content, 'Contexto IA')
+    await copyTextWithOptionalClear(fresh.content, t('context.contextLabel'))
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -184,7 +186,7 @@ async function handleSaveFile(): Promise<void> {
   try {
     const path = await api.saveAIContextFile(basket.toExportRequest(), '')
     if (path) {
-      statusNotice.value = `Archivo guardado en ${path}`
+      statusNotice.value = t('context.fileSavedNotice', { path })
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -196,7 +198,7 @@ async function handleCopyInferencePrompt(): Promise<void> {
   try {
     await ensureFreshPreview()
     const prompt = await api.buildManualInferencePrompt(basket.toExportRequest())
-    await copyTextWithOptionalClear(prompt, 'Prompt para inferir reglas')
+    await copyTextWithOptionalClear(prompt, t('context.promptLabel'))
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -208,7 +210,7 @@ async function handleInferWithAI(): Promise<void> {
   error.value = null
   try {
     const drafts = await api.inferDescriptionsWithAI(basket.toExportRequest())
-    statusNotice.value = `${drafts.length} borrador(es) IA generados y guardados para revisión en el Explorador.`
+    statusNotice.value = t('context.aiDraftsGenerated', { count: drafts.length })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -234,7 +236,7 @@ async function handleSavePreset(): Promise<void> {
     presets.value = [...presets.value.filter((p) => p.id !== saved.id), saved]
     presetName.value = ''
     presetDescription.value = ''
-    statusNotice.value = `Preset "${saved.name}" guardado.`
+    statusNotice.value = t('context.presetSavedNotice', { name: saved.name })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -274,9 +276,9 @@ async function runQuickSearch(): Promise<void> {
   <section class="space-y-5">
     <header class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h2 class="text-xl font-bold text-tejon-navy">Constructor de Contexto IA</h2>
+        <h2 class="text-xl font-bold text-tejon-navy">{{ t('context.title') }}</h2>
         <p class="text-sm text-slate-600">
-          Prepara contexto de esquema y reglas SQL listo para pegar en cualquier asistente IA sin exponer datos ni credenciales.
+          {{ t('context.subtitle') }}
         </p>
       </div>
 
@@ -286,7 +288,7 @@ async function runQuickSearch(): Promise<void> {
       >
         <ShieldCheck class="h-4 w-4 text-tejon-emerald" />
         <span>
-          0 filas de datos · 0 contraseñas · Anonimización: {{ basket.redactHosts ? 'ON' : 'OFF' }}
+          {{ t('context.privacyBar', { state: basket.redactHosts ? 'ON' : 'OFF' }) }}
         </span>
       </div>
     </header>
@@ -303,7 +305,7 @@ async function runQuickSearch(): Promise<void> {
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-tejon-navy">
-              Canasta de Selección ({{ basket.totalCount }})
+              {{ t('context.basketTitle', { count: basket.totalCount }) }}
             </h3>
             <button
               v-if="basket.totalCount > 0"
@@ -311,7 +313,7 @@ async function runQuickSearch(): Promise<void> {
               class="text-xs text-slate-500 hover:text-red-600"
               @click="basket.clearBasket()"
             >
-              Vaciar
+              {{ t('context.clearBasket') }}
             </button>
           </div>
 
@@ -320,7 +322,7 @@ async function runQuickSearch(): Promise<void> {
               v-model="quickQuery"
               type="text"
               data-testid="basket-quick-search"
-              placeholder="Buscar tabla o rutina para agregar..."
+              :placeholder="t('context.quickSearchPlaceholder')"
               class="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
               @keyup.enter="runQuickSearch"
             />
@@ -330,7 +332,7 @@ async function runQuickSearch(): Promise<void> {
               @click="runQuickSearch"
             >
               <Search class="h-3.5 w-3.5" />
-              Buscar
+              {{ t('common.search') }}
             </button>
           </div>
 
@@ -342,7 +344,7 @@ async function runQuickSearch(): Promise<void> {
               class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
               @click="basket.addObject(obj.id, obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name)"
             >
-              <span>Tabla: {{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
+              <span>{{ t('context.quickTablePrefix') }} {{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
               <Plus class="h-3.5 w-3.5 text-tejon-emerald" />
             </button>
             <button
@@ -352,14 +354,14 @@ async function runQuickSearch(): Promise<void> {
               class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
               @click="basket.addRoutine(rt.id, rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name)"
             >
-              <span>Rutina: {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}</span>
+              <span>{{ t('context.quickRoutinePrefix') }} {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}</span>
               <Plus class="h-3.5 w-3.5 text-tejon-emerald" />
             </button>
           </div>
 
           <div class="space-y-2 text-xs">
             <div v-if="basket.serverIds.length > 0" data-testid="basket-chips-servers" class="space-y-1">
-              <p class="font-semibold text-slate-600">Servidores ({{ basket.serverIds.length }})</p>
+              <p class="font-semibold text-slate-600">{{ t('context.chipsServers', { count: basket.serverIds.length }) }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
                   v-for="id in basket.serverIds"
@@ -380,7 +382,7 @@ async function runQuickSearch(): Promise<void> {
             </div>
 
             <div v-if="basket.databaseIds.length > 0" data-testid="basket-chips-databases" class="space-y-1">
-              <p class="font-semibold text-slate-600">Bases de datos ({{ basket.databaseIds.length }})</p>
+              <p class="font-semibold text-slate-600">{{ t('context.chipsDatabases', { count: basket.databaseIds.length }) }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
                   v-for="id in basket.databaseIds"
@@ -401,7 +403,7 @@ async function runQuickSearch(): Promise<void> {
             </div>
 
             <div v-if="basket.objectIds.length > 0" data-testid="basket-chips-objects" class="space-y-1">
-              <p class="font-semibold text-slate-600">Tablas / Vistas ({{ basket.objectIds.length }})</p>
+              <p class="font-semibold text-slate-600">{{ t('context.chipsObjects', { count: basket.objectIds.length }) }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
                   v-for="id in basket.objectIds"
@@ -422,7 +424,7 @@ async function runQuickSearch(): Promise<void> {
             </div>
 
             <div v-if="basket.routineIds.length > 0" data-testid="basket-chips-routines" class="space-y-1">
-              <p class="font-semibold text-slate-600">SPs / Triggers ({{ basket.routineIds.length }})</p>
+              <p class="font-semibold text-slate-600">{{ t('context.chipsRoutines', { count: basket.routineIds.length }) }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
                   v-for="id in basket.routineIds"
@@ -443,7 +445,7 @@ async function runQuickSearch(): Promise<void> {
             </div>
 
             <div v-if="basket.linkIds.length > 0" data-testid="basket-chips-links" class="space-y-1">
-              <p class="font-semibold text-slate-600">Enlaces externos ({{ basket.linkIds.length }})</p>
+              <p class="font-semibold text-slate-600">{{ t('context.chipsLinks', { count: basket.linkIds.length }) }}</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
                   v-for="id in basket.linkIds"
@@ -473,7 +475,7 @@ async function runQuickSearch(): Promise<void> {
               @click="handleExpandFK"
             >
               <GitBranch class="h-3.5 w-3.5" />
-              Agregar tablas relacionadas por FK (1 salto)
+              {{ t('context.expandFkBtn') }}
             </button>
             <button
               type="button"
@@ -483,29 +485,29 @@ async function runQuickSearch(): Promise<void> {
               @click="handleExpandRoutines"
             >
               <Sparkles class="h-3.5 w-3.5" />
-              Agregar SPs/triggers que tocan estas tablas
+              {{ t('context.expandRoutinesBtn') }}
             </button>
           </div>
         </div>
 
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
-          <h3 class="text-sm font-bold text-tejon-navy">Opciones de Formato &amp; Privacidad</h3>
+          <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.optionsTitle') }}</h3>
 
           <div>
-            <label class="block font-semibold text-slate-700">Formato de salida</label>
+            <label class="block font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
             <select
               v-model="basket.format"
               data-testid="format-select"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
             >
-              <option value="markdown">Markdown / DDL</option>
-              <option value="mermaid">Mermaid (erDiagram)</option>
-              <option value="json">JSON estructurado</option>
+              <option value="markdown">{{ t('context.formatMarkdown') }}</option>
+              <option value="mermaid">{{ t('context.formatMermaid') }}</option>
+              <option value="json">{{ t('context.formatJson') }}</option>
             </select>
           </div>
 
           <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <span class="font-medium text-slate-700">Anonimizar hosts, servidores y logins</span>
+            <span class="font-medium text-slate-700">{{ t('context.redactHosts') }}</span>
             <input
               v-model="basket.redactHosts"
               type="checkbox"
@@ -515,7 +517,7 @@ async function runQuickSearch(): Promise<void> {
           </label>
 
           <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <span class="font-medium text-slate-700">Incluir matriz de permisos</span>
+            <span class="font-medium text-slate-700">{{ t('context.includePermissions') }}</span>
             <input
               v-model="basket.includePermissions"
               type="checkbox"
@@ -525,7 +527,7 @@ async function runQuickSearch(): Promise<void> {
           </label>
 
           <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <span class="font-medium text-slate-700">Auto-limpiar portapapeles en 60s</span>
+            <span class="font-medium text-slate-700">{{ t('context.autoClearClipboard') }}</span>
             <input
               v-model="basket.autoClearClipboard"
               type="checkbox"
@@ -538,14 +540,14 @@ async function runQuickSearch(): Promise<void> {
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
           <div class="flex items-center gap-2">
             <Bookmark class="h-4 w-4 text-tejon-emerald" />
-            <h3 class="text-sm font-bold text-tejon-navy">Presets Guardados</h3>
+            <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.presetsTitle') }}</h3>
           </div>
 
           <div class="flex gap-2">
             <input
               v-model="presetName"
               data-testid="preset-name-input"
-              placeholder="Nombre del preset..."
+              :placeholder="t('context.presetPlaceholder')"
               class="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs"
             />
             <button
@@ -555,7 +557,7 @@ async function runQuickSearch(): Promise<void> {
               class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
               @click="handleSavePreset"
             >
-              Guardar
+              {{ t('common.save') }}
             </button>
           </div>
 
@@ -588,10 +590,14 @@ async function runQuickSearch(): Promise<void> {
         <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div>
-              <h3 class="text-sm font-bold text-tejon-navy">Vista Previa del Contexto</h3>
+              <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
               <p data-testid="token-estimate" class="text-xs text-slate-600">
-                ~{{ preview?.estimated_tokens ?? 0 }} tokens estimados (aprox. ~4 caracteres/token) ·
-                {{ preview?.char_count ?? 0 }} caracteres
+                {{
+                  t('context.tokenEstimate', {
+                    tokens: preview?.estimated_tokens ?? 0,
+                    chars: preview?.char_count ?? 0,
+                  })
+                }}
               </p>
             </div>
 
@@ -603,7 +609,7 @@ async function runQuickSearch(): Promise<void> {
                 @click="handleCopyContext"
               >
                 <Copy class="h-3.5 w-3.5" />
-                Copiar
+                {{ t('context.copyBtn') }}
               </button>
               <button
                 type="button"
@@ -612,7 +618,7 @@ async function runQuickSearch(): Promise<void> {
                 @click="handleSaveFile"
               >
                 <Download class="h-3.5 w-3.5" />
-                Guardar .md/.json
+                {{ t('context.saveFileBtn') }}
               </button>
             </div>
           </div>
@@ -625,7 +631,7 @@ async function runQuickSearch(): Promise<void> {
               @click="handleCopyInferencePrompt"
             >
               <Copy class="h-3.5 w-3.5" />
-              Copiar prompt para inferir reglas
+              {{ t('context.copyPromptBtn') }}
             </button>
 
             <button
@@ -636,14 +642,14 @@ async function runQuickSearch(): Promise<void> {
               @click="handleInferWithAI"
             >
               <Bot class="h-3.5 w-3.5" />
-              {{ inferringAI ? 'Infiriendo...' : 'Inferir descripciones con IA' }}
+              {{ inferringAI ? t('context.inferringBtn') : t('context.inferAiBtn') }}
             </button>
           </div>
 
           <pre
             data-testid="context-preview-code"
             class="mt-3 max-h-[460px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
-          >{{ previewLoading ? 'Generando vista previa...' : preview?.content ?? '' }}</pre>
+          >{{ previewLoading ? t('context.generatingPreview') : preview?.content ?? '' }}</pre>
         </div>
       </div>
     </div>

@@ -50,7 +50,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	}
 
 	if srv.LastAuditStatus == storage.AuditAmber && !srv.ROOverrideAllowed {
-		return "", errors.New("scan blocked by pre-flight audit: excessive privileges detected (amber) without explicit override")
+		return "", errors.New(msg(s.currentLocale(), "scan.blocked_amber"))
 	}
 
 	pw, err := s.resolveServerPassword(srv, ephemeralPassword)
@@ -173,9 +173,11 @@ func (s *Service) runScan(
 		})
 	}
 
+	loc := s.currentLocale()
+
 	defer func() {
 		if r := recover(); r != nil {
-			finishRun("failed", fmt.Sprintf("error inesperado durante el escaneo: %v", r))
+			finishRun("failed", msg(loc, "scan.unexpected_error", r))
 		}
 	}()
 
@@ -185,13 +187,13 @@ func (s *Service) runScan(
 		if srv.LastAuditJSON != "" && json.Unmarshal([]byte(srv.LastAuditJSON), &auditRep) == nil {
 			for _, iss := range auditRep.Issues {
 				if iss.Severity == string(storage.AuditRed) || iss.Severity == string(storage.AuditAmber) {
-					addWarning("", fmt.Sprintf("advertencia de escaneo parcial [%s]: %s", iss.Code, iss.Message))
+					addWarning("", msg(loc, "scan.partial_warning_issue", iss.Code, iss.Message))
 					emitted = true
 				}
 			}
 		}
 		if !emitted {
-			addWarning("", "escaneo parcial: la auditoría previa está en estado rojo; algunos bloques del catálogo pueden quedar incompletos")
+			addWarning("", msg(loc, "scan.partial_warning_red"))
 		}
 	}
 
@@ -200,13 +202,13 @@ func (s *Service) runScan(
 		ServerID:  srv.ID,
 		Phase:     "server_meta",
 		Percent:   5,
-		Message:   "Inspeccionando bases de datos, roles, enlaces y sesiones activas del servidor",
+		Message:   msg(loc, "scan.phase_server_meta"),
 	})
 
 	meta, err := eng.ScanServerMeta(scanCtx, cfg)
 	if err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
-			finishRun("cancelled", "Escaneo cancelado")
+			finishRun("cancelled", msg(loc, "scan.cancelled"))
 			return
 		}
 		finishRun("failed", err.Error())
@@ -220,7 +222,7 @@ func (s *Service) runScan(
 	existingDBs, err := s.store.ListDatabases(scanCtx, srv.ID)
 	if err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
-			finishRun("cancelled", "Escaneo cancelado")
+			finishRun("cancelled", msg(loc, "scan.cancelled"))
 			return
 		}
 		finishRun("failed", err.Error())
@@ -279,7 +281,7 @@ func (s *Service) runScan(
 		PruneMissingDatabases: true,
 	}); err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
-			finishRun("cancelled", "Escaneo cancelado")
+			finishRun("cancelled", msg(loc, "scan.cancelled"))
 			return
 		}
 		finishRun("failed", err.Error())
@@ -290,14 +292,14 @@ func (s *Service) runScan(
 	total := len(accessibleDBs)
 	for i, db := range accessibleDBs {
 		if scanCtx.Err() != nil {
-			finishRun("cancelled", "Escaneo cancelado")
+			finishRun("cancelled", msg(loc, "scan.cancelled"))
 			return
 		}
 		if i > 0 && total > 30 && s.scanThrottleDelay > 0 {
 			select {
 			case <-time.After(s.scanThrottleDelay):
 			case <-scanCtx.Done():
-				finishRun("cancelled", "Escaneo cancelado")
+				finishRun("cancelled", msg(loc, "scan.cancelled"))
 				return
 			}
 		}
@@ -311,17 +313,17 @@ func (s *Service) runScan(
 			Current:   i + 1,
 			Total:     total,
 			Percent:   pct,
-			Message:   fmt.Sprintf("Auditando y escaneando base de datos %s (%d/%d)", db.Name, i+1, total),
+			Message:   msg(loc, "scan.phase_database", db.Name, i+1, total),
 		})
 
 		dbAudit, err := eng.AuditDatabase(scanCtx, cfg, db.Name)
 		if err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
-				finishRun("cancelled", "Escaneo cancelado")
+				finishRun("cancelled", msg(loc, "scan.cancelled"))
 				return
 			}
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("Error al auditar la base de datos %s: %v", db.Name, err))
+			addWarning(db.Name, msg(loc, "scan.db_audit_error", db.Name, err))
 			continue
 		}
 		hasMissingConnect := false
@@ -333,35 +335,35 @@ func (s *Service) runScan(
 		}
 		if hasMissingConnect {
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("Base de datos %s omitida: falta privilegio CONNECT (MISSING_DB_CONNECT)", db.Name))
+			addWarning(db.Name, msg(loc, "scan.db_missing_connect", db.Name))
 			continue
 		}
 		if dbAudit.Status == storage.AuditAmber && !srv.ROOverrideAllowed {
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("Base de datos %s omitida: auditoría previa en ámbar sin autorización explícita", db.Name))
+			addWarning(db.Name, msg(loc, "scan.db_amber_blocked", db.Name))
 			continue
 		}
 		if dbAudit.Status == storage.AuditRed {
 			emitted := false
 			for _, iss := range dbAudit.Issues {
 				if iss.Severity == string(storage.AuditRed) || iss.Severity == string(storage.AuditAmber) {
-					addWarning(db.Name, fmt.Sprintf("advertencia de escaneo parcial [%s]: %s", iss.Code, iss.Message))
+					addWarning(db.Name, msg(loc, "scan.partial_warning_issue", iss.Code, iss.Message))
 					emitted = true
 				}
 			}
 			if !emitted {
-				addWarning(db.Name, fmt.Sprintf("Escaneo parcial de base de datos %s: la auditoría previa está en estado rojo", db.Name))
+				addWarning(db.Name, msg(loc, "scan.db_partial_red", db.Name))
 			}
 		}
 
 		snap, err := eng.ScanDatabase(scanCtx, cfg, db.Name)
 		if err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
-				finishRun("cancelled", "Escaneo cancelado")
+				finishRun("cancelled", msg(loc, "scan.cancelled"))
 				return
 			}
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("Error al escanear la base de datos %s: %v", db.Name, err))
+			addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, err))
 			continue
 		}
 		for _, w := range snap.Warnings {
@@ -384,11 +386,11 @@ func (s *Service) runScan(
 			LinksFailed:    snap.LinksFailed,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
-				finishRun("cancelled", "Escaneo cancelado")
+				finishRun("cancelled", msg(loc, "scan.cancelled"))
 				return
 			}
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("Error al guardar snapshot de %s: %v", db.Name, err))
+			addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			continue
 		}
 
@@ -402,7 +404,7 @@ func (s *Service) runScan(
 
 	if scanCtx.Err() != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
-			finishRun("cancelled", "Escaneo cancelado")
+			finishRun("cancelled", msg(loc, "scan.cancelled"))
 		} else {
 			finishRun("failed", scanCtx.Err().Error())
 		}
@@ -410,12 +412,12 @@ func (s *Service) runScan(
 	}
 
 	if total > 0 && stats.DatabasesScanned == 0 {
-		finishRun("failed", "no se pudo escanear ninguna base de datos")
+		finishRun("failed", msg(loc, "scan.no_db_scanned"))
 		return
 	}
 
 	finalStatus := "completed"
-	doneMessage := "Escaneo completado"
+	doneMessage := msg(loc, "scan.completed")
 	if stats.DatabasesSkipped > 0 ||
 		len(warnings) > 0 ||
 		meta.PrincipalsFailed ||
@@ -424,7 +426,7 @@ func (s *Service) runScan(
 		meta.SessionsFailed ||
 		anyDBPartialFailed {
 		finalStatus = "partial"
-		doneMessage = "Escaneo completado con advertencias (parcial)"
+		doneMessage = msg(loc, "scan.completed_partial")
 	}
 
 	s.emitEvent("scan:progress", ScanProgressEvent{

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { Lock, Search } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
 import {
   api,
   getApi,
@@ -16,6 +17,8 @@ const props = defineProps<{
   defaultDbName?: string
   defaultObjectName?: string
 }>()
+
+const { t } = useI18n()
 
 const lensMode = ref<'principal' | 'target'>('principal')
 
@@ -171,7 +174,7 @@ async function runTargetQuery(): Promise<void> {
   <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
     <div class="flex items-center gap-2 border-b border-slate-200 pb-2">
       <Lock class="h-4 w-4 text-tejon-emerald" />
-      <h3 class="text-sm font-bold text-tejon-navy">Lente Dual de Permisos</h3>
+      <h3 class="text-sm font-bold text-tejon-navy">{{ t('permissions.title') }}</h3>
     </div>
 
     <div class="mt-3 flex gap-1.5">
@@ -182,7 +185,7 @@ async function runTargetQuery(): Promise<void> {
         :class="lensMode === 'principal' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700'"
         @click="lensMode = 'principal'"
       >
-        ¿A qué accede X?
+        {{ t('permissions.principalTab') }}
       </button>
       <button
         type="button"
@@ -191,7 +194,7 @@ async function runTargetQuery(): Promise<void> {
         :class="lensMode === 'target' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700'"
         @click="lensMode = 'target'"
       >
-        ¿Quién accede a Y?
+        {{ t('permissions.targetTab') }}
       </button>
     </div>
 
@@ -199,10 +202,10 @@ async function runTargetQuery(): Promise<void> {
       <select
         v-model="principalServerId"
         data-testid="principal-server-select"
-        aria-label="Servidor del principal"
+        :aria-label="t('permissions.principalServerAria')"
         class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
       >
-        <option value="">Todos los servidores</option>
+        <option value="">{{ t('permissions.allServers') }}</option>
         <option v-for="srv in servers" :key="srv.id" :value="srv.id">
           {{ srv.name }}
         </option>
@@ -214,7 +217,7 @@ async function runTargetQuery(): Promise<void> {
           v-model="principalQuery"
           type="text"
           data-testid="principal-search-input"
-          placeholder="Buscar usuario, login o rol..."
+          :placeholder="t('permissions.searchPlaceholder')"
           class="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
         />
       </div>
@@ -224,10 +227,10 @@ async function runTargetQuery(): Promise<void> {
         class="max-h-40 space-y-1 overflow-y-auto rounded border border-slate-200 bg-slate-50/70 p-1.5"
       >
         <p v-if="principalsLoading" class="px-2 py-1 text-[11px] text-slate-500">
-          Buscando principales...
+          {{ t('permissions.searchingPrincipals') }}
         </p>
         <p v-else-if="principals.length === 0" class="px-2 py-1 text-[11px] text-slate-500">
-          Sin usuarios o roles coincidentes.
+          {{ t('permissions.noPrincipals') }}
         </p>
         <button
           v-for="p in principals"
@@ -258,7 +261,7 @@ async function runTargetQuery(): Promise<void> {
           {{ principalAccess.principal.name }} ({{ principalAccess.principal.principal_type }})
         </p>
         <p v-if="principalAccess.inherited_roles.length" class="text-[11px] text-slate-600">
-          Roles heredados: {{ principalAccess.inherited_roles.map((r) => r.name).join(', ') }}
+          {{ t('permissions.inheritedRoles', { roles: principalAccess.inherited_roles.map((r) => r.name).join(', ') }) }}
         </p>
         <ul class="space-y-1">
           <li v-for="perm in principalAccess.permissions" :key="perm.id" class="font-mono text-[11px]">
@@ -272,10 +275,10 @@ async function runTargetQuery(): Promise<void> {
       <select
         v-model="targetServerId"
         data-testid="target-server-select"
-        aria-label="Servidor destino"
+        :aria-label="t('permissions.targetServerAria')"
         class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
       >
-        <option value="">Selecciona servidor...</option>
+        <option value="">{{ t('permissions.selectServer') }}</option>
         <option v-for="srv in targetServerOptions" :key="srv.id" :value="srv.id">
           {{ srv.name }}
         </option>
@@ -284,10 +287,10 @@ async function runTargetQuery(): Promise<void> {
       <select
         v-model="targetDbName"
         data-testid="target-db-select"
-        aria-label="Base de datos destino"
+        :aria-label="t('permissions.targetDbAria')"
         class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
       >
-        <option value="">Todas las bases de datos</option>
+        <option value="">{{ t('permissions.allDatabases') }}</option>
         <option v-for="db in targetDatabaseOptions" :key="db.id" :value="db.name">
           {{ db.name }}
         </option>
@@ -296,7 +299,7 @@ async function runTargetQuery(): Promise<void> {
       <input
         v-model="targetObjectName"
         data-testid="target-object-input"
-        placeholder="Objeto opcional (ej. dbo.Orders)"
+        :placeholder="t('permissions.targetObjectPlaceholder')"
         class="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
       />
       <button
@@ -306,10 +309,10 @@ async function runTargetQuery(): Promise<void> {
         class="w-full rounded bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         @click="runTargetQuery"
       >
-        Consultar quién accede
+        {{ t('permissions.queryTargetBtn') }}
       </button>
       <div v-if="targetAccess" class="space-y-1 rounded bg-slate-50 p-2.5">
-        <p v-if="targetAccess.entries.length === 0" class="text-slate-500">Sin permisos registrados.</p>
+        <p v-if="targetAccess.entries.length === 0" class="text-slate-500">{{ t('permissions.noRecordedPerms') }}</p>
         <div
           v-for="(entry, idx) in targetAccess.entries"
           :key="idx"
@@ -318,7 +321,7 @@ async function runTargetQuery(): Promise<void> {
           <span class="font-semibold text-tejon-navy">{{ entry.principal.name }}</span>
           <span class="text-[11px] text-slate-600">
             {{ entry.permission.state }} {{ entry.permission.permission_name }}
-            <em v-if="entry.via_role" class="text-indigo-700"> (vía {{ entry.via_role }})</em>
+            <em v-if="entry.via_role" class="text-indigo-700"> {{ t('permissions.viaRole', { role: entry.via_role }) }}</em>
           </span>
         </div>
       </div>

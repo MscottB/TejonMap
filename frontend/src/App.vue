@@ -7,6 +7,7 @@ import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
+import { useI18n } from './i18n'
 import { useAppStore, type NavTab } from './stores/app'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
@@ -16,6 +17,7 @@ import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
 const serversStore = useServersStore()
+const { locale, availableLocales, t } = useI18n()
 const showAboutModal = ref(false)
 
 const workspaceTabs: Record<NavTab, Component> = {
@@ -106,7 +108,11 @@ async function handleBundleImported(): Promise<void> {
       :active-tab="appStore.activeTab"
       :vault-unlocked="appStore.status.vault_unlocked"
       :passphrase-enabled="appStore.status.passphrase_enabled"
+      :app-version="appStore.status.app_version || 'v0.0.0-dev'"
+      :locale="locale"
+      :available-locales="availableLocales"
       @select-tab="appStore.setActiveTab"
+      @select-locale="appStore.setLocale"
       @open-bundle="appStore.showBundleModal = true"
       @open-ai-settings="appStore.showAISettingsModal = true"
       @open-passphrase="appStore.showPassphraseSetup = true"
@@ -129,7 +135,7 @@ async function handleBundleImported(): Promise<void> {
           data-testid="startup-error-banner"
           class="mb-4 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
         >
-          <p class="font-bold">Error al conectar con el puente nativo de TejonMap</p>
+          <p class="font-bold">{{ t('app.bridgeErrorTitle') }}</p>
           <p class="mt-1 text-xs">{{ appStore.error }}</p>
         </div>
 
@@ -148,11 +154,11 @@ async function handleBundleImported(): Promise<void> {
             {{
               !appStore.loaded
                 ? appStore.error
-                  ? 'No se pudo inicializar el motor local.'
-                  : 'Verificando estado del catálogo cifrado local...'
+                  ? t('app.initFailed')
+                  : t('app.checkingCatalog')
                 : !appStore.status.disclaimer_accepted
-                  ? 'Acepta el aviso de uso AS-IS para inicializar el entorno.'
-                  : 'Desbloquea la bóveda local para acceder a servidores y metadatos.'
+                  ? t('app.acceptDisclaimerPrompt')
+                  : t('app.unlockVaultPrompt')
             }}
           </p>
         </section>
@@ -167,6 +173,9 @@ async function handleBundleImported(): Promise<void> {
       :open="needsDisclaimer"
       :loading="appStore.loading"
       :error="appStore.error"
+      :locale="locale"
+      :available-locales="availableLocales"
+      @select-locale="appStore.setLocale"
       @accept="handleAcceptDisclaimer"
     />
 
@@ -193,6 +202,9 @@ async function handleBundleImported(): Promise<void> {
 
     <AboutModal
       :open="showAboutModal"
+      :app-version="appStore.status.app_version || 'v0.0.0-dev'"
+      :git-commit="appStore.status.git_commit || ''"
+      :build-date="appStore.status.build_date || ''"
       @close="showAboutModal = false"
     />
   </div>

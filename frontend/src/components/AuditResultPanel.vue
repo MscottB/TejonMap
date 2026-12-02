@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Check, Copy, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
 import type { AuditReport, AuditStatus } from '../types/api'
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const emit = defineEmits<{
   (e: 'refresh-script'): void
 }>()
 
+const { t } = useI18n()
 const copied = ref(false)
 
 async function copyScript(): Promise<void> {
@@ -52,12 +54,12 @@ async function copyScript(): Promise<void> {
         <span>
           {{
             status === 'green'
-              ? 'Auditoría Pre-Flight: VERDE (Permisos mínimos de solo lectura confirmados)'
+              ? t('audit.bannerGreen')
               : status === 'amber'
-                ? 'Auditoría Pre-Flight: ÁMBAR (Privilegios elevados detectados — escaneo bloqueado por defecto)'
+                ? t('audit.bannerAmber')
                 : status === 'red'
-                  ? 'Auditoría Pre-Flight: ROJO (Faltan permisos mínimos de catálogo — escaneo parcial disponible — algunos bloques quedarán incompletos)'
-                  : 'Script de cuenta mínima de solo lectura'
+                  ? t('audit.bannerRed')
+                  : t('audit.bannerDefault')
           }}
         </span>
       </div>
@@ -66,7 +68,7 @@ async function copyScript(): Promise<void> {
         class="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
         @click="emit('refresh-script')"
       >
-        Regenerar script RO
+        {{ t('audit.refreshScriptBtn') }}
       </button>
     </div>
 
@@ -105,14 +107,14 @@ async function copyScript(): Promise<void> {
           @change="emit('toggle-override', ($event.target as HTMLInputElement).checked)"
         />
         <span class="font-medium text-amber-950">
-          Autorizo explícitamente escanear metadatos de catálogo con esta cuenta privilegiada (TejonMap mantiene el bloqueo de solo lectura en ejecución).
+          {{ t('audit.overrideLabel') }}
         </span>
       </label>
     </div>
 
     <div v-if="scriptText" class="space-y-1.5">
       <div class="flex items-center justify-between">
-        <span class="font-semibold text-slate-700">Script SQL mínimo recomendado (Solo Lectura):</span>
+        <span class="font-semibold text-slate-700">{{ t('audit.scriptTitle') }}</span>
         <button
           type="button"
           :data-testid="`copy-script-${serverId}`"
@@ -121,7 +123,7 @@ async function copyScript(): Promise<void> {
         >
           <Check v-if="copied" class="h-3.5 w-3.5 text-tejon-emerald" />
           <Copy v-else class="h-3.5 w-3.5" />
-          {{ copied ? 'Copiado' : 'Copiar script SQL' }}
+          {{ copied ? t('common.copied') : t('audit.copyScriptBtn') }}
         </button>
       </div>
       <pre class="max-h-40 overflow-auto rounded-md bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-emerald-200"><code>{{ scriptText }}</code></pre>

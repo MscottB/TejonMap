@@ -10,6 +10,10 @@ export interface AppStatus {
   disclaimer_accepted_at: string
   passphrase_enabled: boolean
   vault_unlocked: boolean
+  app_version?: string
+  git_commit?: string
+  build_date?: string
+  locale?: string
 }
 
 export interface ServerView {
@@ -417,6 +421,7 @@ export type UnsubscribeFn = () => void
 
 export interface TejonApi {
   getAppStatus(): Promise<AppStatus>
+  setLocale?(locale: string): Promise<string>
   acceptDisclaimer(): Promise<void>
   unlockVault(pass: string): Promise<void>
   setMasterPassphrase(pass: string): Promise<void>
@@ -467,6 +472,7 @@ export interface TejonApi {
 
 interface WailsServiceProxy {
   GetAppStatus(): Promise<AppStatus>
+  SetLocale(locale: string): Promise<string>
   AcceptDisclaimer(): Promise<void>
   UnlockVault(pass: string): Promise<void>
   SetMasterPassphrase(pass: string): Promise<void>
@@ -540,6 +546,7 @@ function wailsApi(): TejonApi | null {
   if (!svc) return null
   return {
     getAppStatus: () => svc.GetAppStatus(),
+    setLocale: (locale) => svc.SetLocale(locale),
     acceptDisclaimer: () => svc.AcceptDisclaimer(),
     unlockVault: (pass) => svc.UnlockVault(pass),
     setMasterPassphrase: (pass) => svc.SetMasterPassphrase(pass),
@@ -611,6 +618,7 @@ function requireMethod<K extends keyof TejonApi>(name: K): NonNullable<TejonApi[
 
 export const api: Required<TejonApi> = {
   getAppStatus: () => getApi().getAppStatus(),
+  setLocale: (locale) => requireMethod('setLocale')(locale),
   acceptDisclaimer: () => getApi().acceptDisclaimer(),
   unlockVault: (pass) => getApi().unlockVault(pass),
   setMasterPassphrase: (pass) => getApi().setMasterPassphrase(pass),

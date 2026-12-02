@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Link2 } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 import type { BindManualLinkRequest, GraphNode } from '../types/api'
 
 export interface ServerOption {
@@ -22,6 +23,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', req: BindManualLinkRequest): void
 }>()
+
+const { t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -107,35 +110,35 @@ function handleSubmit(): void {
         <div class="flex items-center gap-2.5">
           <Link2 class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 id="manual-link-modal-title" class="text-base font-semibold">Vincular nodo externo</h2>
+            <h2 id="manual-link-modal-title" class="text-base font-semibold">{{ t('manualLink.title') }}</h2>
             <p class="text-xs text-slate-300">
-              Enlazar manualmente {{ unmappedNode.label }} a una instancia o base conocida
+              {{ t('manualLink.subtitle', { label: unmappedNode.label }) }}
             </p>
           </div>
         </div>
         <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
-          Cerrar
+          {{ t('common.close') }}
         </button>
       </div>
 
       <div class="space-y-4 p-6 text-sm">
         <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-          <p><span class="font-semibold">Origen detectado:</span> {{ unmappedNode.data?.target_raw || unmappedNode.label }}</p>
+          <p><span class="font-semibold">{{ t('manualLink.detectedOrigin') }}</span> {{ unmappedNode.data?.target_raw || unmappedNode.label }}</p>
           <p v-if="unmappedNode.data?.target_host">
-            <span class="font-semibold">Host destino:</span> {{ unmappedNode.data.target_host }}
-            <span v-if="unmappedNode.data?.target_db"> · BD: {{ unmappedNode.data.target_db }}</span>
+            <span class="font-semibold">{{ t('manualLink.targetHost') }}</span> {{ unmappedNode.data.target_host }}
+            <span v-if="unmappedNode.data?.target_db"> · {{ t('manualLink.dbAbbrev') }} {{ unmappedNode.data.target_db }}</span>
           </p>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Servidor destino *</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetServerLabel') }}</label>
           <select
             v-model="form.target_server_id"
             required
             data-testid="manual-link-target-server"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
           >
-            <option value="" disabled>Selecciona un servidor...</option>
+            <option value="" disabled>{{ t('manualLink.selectServerOption') }}</option>
             <option v-for="srv in servers" :key="srv.id" :value="srv.id">
               {{ srv.label }}
             </option>
@@ -143,13 +146,13 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Base de datos destino (opcional)</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetDbLabel') }}</label>
           <select
             v-model="form.target_database_id"
             data-testid="manual-link-target-db"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
           >
-            <option value="">(Solo enlace a nivel servidor)</option>
+            <option value="">{{ t('manualLink.serverOnlyOption') }}</option>
             <option v-for="db in availableDatabases" :key="db.id" :value="db.id">
               {{ db.name }}
             </option>
@@ -157,23 +160,23 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Etiqueta del enlace</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.linkLabel') }}</label>
           <input
             v-model="form.label"
             data-testid="manual-link-label"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="Ej. Linked Server Billing"
+            :placeholder="t('manualLink.linkPlaceholder')"
           />
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Notas de arquitectura</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.notesLabel') }}</label>
           <textarea
             v-model="form.notes"
             rows="2"
             data-testid="manual-link-notes"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="Ej. ETL nocturno via Linked Server"
+            :placeholder="t('manualLink.notesPlaceholder')"
           />
         </div>
 
@@ -186,7 +189,7 @@ function handleSubmit(): void {
           class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           @click="emit('close')"
         >
-          Cancelar
+          {{ t('common.cancel') }}
         </button>
         <button
           type="submit"
@@ -194,7 +197,7 @@ function handleSubmit(): void {
           :disabled="saving || !form.target_server_id"
           class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         >
-          {{ saving ? 'Vinculando...' : 'Guardar vínculo manual' }}
+          {{ saving ? t('manualLink.savingBtn') : t('manualLink.saveBtn') }}
         </button>
       </div>
     </form>

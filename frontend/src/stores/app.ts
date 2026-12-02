@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { api, type AppStatus } from '../types/api'
+import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
+import { api, getApi, type AppStatus } from '../types/api'
 
 export type NavTab = 'map' | 'explorer' | 'servers' | 'context'
 
@@ -10,6 +11,10 @@ export const useAppStore = defineStore('app', () => {
     disclaimer_accepted_at: '',
     passphrase_enabled: false,
     vault_unlocked: true,
+    app_version: 'v0.0.0-dev',
+    git_commit: '',
+    build_date: '',
+    locale: 'es',
   })
   const loaded = ref(false)
   const loading = ref(false)
@@ -23,12 +28,31 @@ export const useAppStore = defineStore('app', () => {
     loading.value = true
     error.value = null
     try {
-      status.value = await api.getAppStatus()
+      const next = await api.getAppStatus()
+      status.value = next
+      if (next.locale) {
+        setI18nLocale(next.locale)
+      }
       loaded.value = true
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       loading.value = false
+    }
+  }
+
+  async function setLocale(code: string): Promise<void> {
+    const normalized = setI18nLocale(code)
+    status.value = { ...status.value, locale: normalizeLocale(normalized) }
+    try {
+      const fn = getApi().setLocale
+      if (typeof fn === 'function') {
+        const persisted = await fn(normalized)
+        const finalCode = setI18nLocale(persisted)
+        status.value = { ...status.value, locale: finalCode }
+      }
+    } catch {
+      // Keep optimistic frontend locale if bridge or test mock omits SetLocale
     }
   }
 
@@ -89,6 +113,7 @@ export const useAppStore = defineStore('app', () => {
     showBundleModal,
     showPassphraseSetup,
     loadStatus,
+    setLocale,
     acceptDisclaimer,
     unlockVault,
     setMasterPassphrase,

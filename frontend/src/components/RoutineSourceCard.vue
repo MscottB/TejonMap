@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Sparkles } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
 import type { RoutineRecord } from '../types/api'
 
 interface SqlToken {
@@ -15,6 +16,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'add-to-basket', id: string, label: string): void
 }>()
+
+const { t } = useI18n()
 
 const isEncryptedWithoutSource = computed(
   () => props.routine.is_encrypted && !(props.routine.definition ?? '').trim()
@@ -51,14 +54,14 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
       <div>
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="text-sm font-bold text-tejon-navy">
-            Visor SQL: {{ routine.schema_name ? `${routine.schema_name}.` : '' }}{{ routine.name }}
+            {{ t('routine.sqlViewerTitle', { name: `${routine.schema_name ? `${routine.schema_name}.` : ''}${routine.name}` }) }}
           </h4>
           <span
             v-if="isEncryptedWithoutSource"
             data-testid="routine-encrypted-badge"
             class="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
           >
-            Definición encriptada en origen
+            {{ t('routine.encryptedBadge') }}
           </span>
         </div>
         <p class="text-xs text-slate-500">
@@ -72,7 +75,7 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
         @click="emit('add-to-basket', routine.id, routine.name)"
       >
         <Sparkles class="h-3.5 w-3.5" />
-        Agregar rutina al Constructor IA
+        {{ t('routine.addToBasketBtn') }}
       </button>
     </div>
 
@@ -81,9 +84,9 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
       data-testid="routine-encrypted-notice"
       class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900"
     >
-      <p class="font-semibold">Definición encriptada en origen</p>
+      <p class="font-semibold">{{ t('routine.encryptedBadge') }}</p>
       <p class="mt-1 text-amber-800">
-        El servidor no expone el código fuente SQL (definida con <code>WITH ENCRYPTION</code> o sin permiso <code>VIEW DEFINITION</code>).
+        {{ t('routine.encryptedNoticeDetail') }}
       </p>
     </div>
 

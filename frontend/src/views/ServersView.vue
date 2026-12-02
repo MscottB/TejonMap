@@ -13,12 +13,14 @@ import {
 import AuditResultPanel from '../components/AuditResultPanel.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import type { SaveServerRequest, ServerView } from '../types/api'
 
 const store = useServersStore()
 const basket = useContextBasketStore()
+const { locale, t } = useI18n()
 
 const showFormModal = ref(false)
 const editingServer = ref<ServerView | null>(null)
@@ -160,13 +162,16 @@ function formatVersionLabel(srv: ServerView): string {
 
 function formatLastScanned(ts: string): string {
   const trimmed = ts?.trim() ?? ''
-  if (!trimmed) return 'Sin escaneos'
+  if (!trimmed) return t('servers.noScans')
   const dt = new Date(trimmed)
-  if (Number.isNaN(dt.getTime())) return `Último escaneo: ${trimmed}`
-  return `Último escaneo: ${dt.toLocaleString('es-ES', {
-    dateStyle: 'short',
-    timeStyle: 'short',
-  })}`
+  if (Number.isNaN(dt.getTime())) return t('servers.lastScanned', { date: trimmed })
+  const dateLocale = locale.value.startsWith('en') ? 'en-US' : 'es-ES'
+  return t('servers.lastScanned', {
+    date: dt.toLocaleString(dateLocale, {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }),
+  })
 }
 
 function addServerToBasket(srv: ServerView): void {
@@ -186,9 +191,9 @@ function addServerToBasket(srv: ServerView): void {
   <section class="space-y-6">
     <header class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h2 class="text-xl font-bold text-tejon-navy">Servidores &amp; Seguridad</h2>
+        <h2 class="text-xl font-bold text-tejon-navy">{{ t('servers.title') }}</h2>
         <p class="text-sm text-slate-600">
-          Registra instancias SQL Server o PostgreSQL, audita permisos de solo lectura y ejecuta escaneos de catálogo.
+          {{ t('servers.subtitle') }}
         </p>
       </div>
       <button
@@ -198,7 +203,7 @@ function addServerToBasket(srv: ServerView): void {
         @click="openCreateModal"
       >
         <Plus class="h-4 w-4" />
-        Agregar servidor
+        {{ t('servers.addBtn') }}
       </button>
     </header>
 
@@ -215,9 +220,9 @@ function addServerToBasket(srv: ServerView): void {
       class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center"
     >
       <ShieldCheck class="mx-auto h-10 w-10 text-tejon-emerald" />
-      <h3 class="mt-3 text-base font-semibold text-tejon-navy">Ningún servidor registrado</h3>
+      <h3 class="mt-3 text-base font-semibold text-tejon-navy">{{ t('servers.emptyTitle') }}</h3>
       <p class="mt-1 text-sm text-slate-500">
-        Agrega un servidor para ejecutar la auditoría Pre-Flight de solo lectura y mapear tu arquitectura.
+        {{ t('servers.emptyDesc') }}
       </p>
       <button
         type="button"
@@ -225,7 +230,7 @@ function addServerToBasket(srv: ServerView): void {
         @click="openCreateModal"
       >
         <Plus class="h-4 w-4" />
-        Registrar primer servidor
+        {{ t('servers.emptyBtn') }}
       </button>
     </div>
 
@@ -271,22 +276,22 @@ function addServerToBasket(srv: ServerView): void {
               >
                 {{
                   srv.last_audit_status === 'green'
-                    ? 'Semáforo: VERDE'
+                    ? t('servers.auditGreen')
                     : srv.last_audit_status === 'amber'
-                      ? 'Semáforo: ÁMBAR'
+                      ? t('servers.auditAmber')
                       : srv.last_audit_status === 'red'
-                        ? 'Semáforo: ROJO'
-                        : 'Sin auditar'
+                        ? t('servers.auditRed')
+                        : t('servers.auditNone')
                 }}
               </span>
             </div>
 
             <p class="text-xs text-slate-600">
               <span class="font-mono">{{ srv.host }}{{ srv.port > 0 ? ':' + srv.port : '' }}</span>
-              <span v-if="srv.instance_name"> · Instancia: {{ srv.instance_name }}</span>
-              <span> · Base: {{ srv.default_db || '(predeterminada)' }}</span>
-              <span> · Usuario: {{ srv.username || srv.auth_mode }}</span>
-              <span v-if="srv.database_count > 0"> · {{ srv.database_count }} bases catalogadas</span>
+              <span v-if="srv.instance_name"> · {{ t('servers.instance') }}: {{ srv.instance_name }}</span>
+              <span> · {{ t('servers.defaultDb') }}: {{ srv.default_db || t('servers.defaultDbFallback') }}</span>
+              <span> · {{ t('servers.user') }}: {{ srv.username || srv.auth_mode }}</span>
+              <span v-if="srv.database_count > 0"> · {{ t('servers.catalogedDbs', { count: srv.database_count }) }}</span>
             </p>
             <p :data-testid="`last-scanned-${srv.id}`" class="text-[11px] text-slate-500">
               {{ formatLastScanned(srv.last_scanned_at) }}
@@ -301,7 +306,7 @@ function addServerToBasket(srv: ServerView): void {
               @click="addServerToBasket(srv)"
             >
               <Sparkles class="h-3.5 w-3.5" />
-              {{ basketFeedbackId === srv.id ? `+ Contexto IA (✓ ${basket.totalCount})` : '+ Contexto IA' }}
+              {{ basketFeedbackId === srv.id ? `${t('common.addToContext')} (✓ ${basket.totalCount})` : t('common.addToContext') }}
             </button>
 
             <button
@@ -312,7 +317,7 @@ function addServerToBasket(srv: ServerView): void {
               @click="handleAudit(srv)"
             >
               <Activity class="h-3.5 w-3.5" />
-              Auditar (RO)
+              {{ t('servers.auditBtn') }}
             </button>
 
             <button
@@ -320,12 +325,12 @@ function addServerToBasket(srv: ServerView): void {
               type="button"
               :data-testid="`scan-btn-${srv.id}`"
               :disabled="isScanDisabled(srv)"
-              :title="srv.last_audit_status === 'red' ? 'Ejecutar escaneo parcial (algunos bloques quedarán incompletos)' : undefined"
+              :title="srv.last_audit_status === 'red' ? t('servers.scanPartialTitle') : undefined"
               class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
               @click="handleScan(srv)"
             >
               <Play class="h-3.5 w-3.5" />
-              Escanear
+              {{ t('servers.scanBtn') }}
             </button>
 
             <button
@@ -336,13 +341,13 @@ function addServerToBasket(srv: ServerView): void {
               @click="handleCancelScan(srv)"
             >
               <Square class="h-3.5 w-3.5" />
-              Cancelar
+              {{ t('common.cancel') }}
             </button>
 
             <button
               type="button"
               class="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100"
-              title="Editar servidor"
+              :title="t('servers.editTitle')"
               @click="openEditModal(srv)"
             >
               <Pencil class="h-3.5 w-3.5" />
@@ -351,7 +356,7 @@ function addServerToBasket(srv: ServerView): void {
               type="button"
               :data-testid="`delete-btn-${srv.id}`"
               class="rounded-lg border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
-              title="Eliminar servidor"
+              :title="t('servers.deleteTitle')"
               @click="requestDelete(srv)"
             >
               <Trash2 class="h-3.5 w-3.5" />
@@ -364,14 +369,14 @@ function addServerToBasket(srv: ServerView): void {
           class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
         >
           <label :for="`ephemeral-${srv.id}`" class="font-medium text-slate-700">
-            Contraseña temporal (solo en memoria):
+            {{ t('servers.ephemeralLabel') }}
           </label>
           <input
             :id="`ephemeral-${srv.id}`"
             v-model="ephemeralPasswords[srv.id]"
             type="password"
             class="w-56 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
-            placeholder="Requerida para auditar / escanear"
+            :placeholder="t('servers.ephemeralPlaceholder')"
           />
         </div>
 
@@ -381,7 +386,7 @@ function addServerToBasket(srv: ServerView): void {
         >
           <template v-if="srv.scanning || store.scanProgress[srv.id]">
             <div class="flex items-center justify-between font-medium text-slate-700">
-              <span>{{ store.scanProgress[srv.id]?.message || 'Escaneando catálogo...' }}</span>
+              <span>{{ store.scanProgress[srv.id]?.message || t('servers.scanningFallback') }}</span>
               <span>{{ store.scanProgress[srv.id]?.percent ?? 0 }}%</span>
             </div>
             <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
@@ -397,10 +402,14 @@ function addServerToBasket(srv: ServerView): void {
             </li>
           </ul>
           <p v-if="store.lastScanDone[srv.id] && !srv.scanning" class="text-[11px] text-slate-600">
-            Estado: <strong>{{ store.lastScanDone[srv.id].status }}</strong> ·
-            Bases: {{ store.lastScanDone[srv.id].db_count }} ·
-            Objetos: {{ store.lastScanDone[srv.id].object_count }} ·
-            Rutinas: {{ store.lastScanDone[srv.id].routine_count }}
+            {{
+              t('servers.scanDoneSummary', {
+                status: store.lastScanDone[srv.id].status,
+                dbs: store.lastScanDone[srv.id].db_count,
+                objs: store.lastScanDone[srv.id].object_count,
+                routines: store.lastScanDone[srv.id].routine_count,
+              })
+            }}
             <span
               v-if="store.lastScanDone[srv.id].status === 'failed' && store.lastScanDone[srv.id].error_message"
               class="ml-1 font-medium text-red-700"
@@ -442,15 +451,15 @@ function addServerToBasket(srv: ServerView): void {
     >
       <div class="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div class="border-b border-slate-200 px-6 py-4">
-          <h3 id="delete-server-modal-title" class="text-base font-bold text-tejon-navy">Eliminar servidor</h3>
+          <h3 id="delete-server-modal-title" class="text-base font-bold text-tejon-navy">{{ t('servers.deleteModalTitle') }}</h3>
         </div>
         <div class="space-y-2 px-6 py-4 text-xs text-slate-700">
           <p>
-            ¿Seguro que deseas eliminar el servidor
+            {{ t('servers.deleteConfirmQuestion') }}
             <strong class="text-tejon-navy">{{ deleteTarget.name }}</strong>?
           </p>
           <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
-            Esta acción eliminará en cascada su catálogo local (bases de datos, tablas, rutinas, enlaces y enlaces manuales) y borrará cualquier contraseña guardada en el llavero del sistema.
+            {{ t('servers.deleteCascadeWarn') }}
           </p>
         </div>
         <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-3">
@@ -461,7 +470,7 @@ function addServerToBasket(srv: ServerView): void {
             class="rounded-lg border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             @click="cancelDelete"
           >
-            Cancelar
+            {{ t('common.cancel') }}
           </button>
           <button
             type="button"
@@ -470,7 +479,7 @@ function addServerToBasket(srv: ServerView): void {
             class="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
             @click="confirmDelete"
           >
-            {{ deletingServer ? 'Eliminando...' : 'Eliminar servidor' }}
+            {{ deletingServer ? t('servers.deleting') : t('servers.deleteModalTitle') }}
           </button>
         </div>
       </div>

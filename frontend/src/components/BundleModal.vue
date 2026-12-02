@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { AlertOctagon, CheckCircle2, FileArchive, ShieldAlert } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 import { api, type ConflictPolicy, type ImportPreview } from '../types/api'
 
 const props = defineProps<{
@@ -12,6 +13,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'imported'): void
 }>()
+
+const { t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -162,12 +165,12 @@ async function handleImport(): Promise<void> {
         <div class="flex items-center gap-2.5">
           <FileArchive class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 id="bundle-modal-title" class="text-base font-semibold">Paquete de Conocimiento de Equipo (.tejonbundle.json)</h2>
-            <p class="text-xs text-slate-300">Sincronización versionada sin credenciales y con protección anti-downgrade</p>
+            <h2 id="bundle-modal-title" class="text-base font-semibold">{{ t('bundle.title') }}</h2>
+            <p class="text-xs text-slate-300">{{ t('bundle.subtitle') }}</p>
           </div>
         </div>
         <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
-          Cerrar
+          {{ t('common.close') }}
         </button>
       </div>
 
@@ -183,7 +186,7 @@ async function handleImport(): Promise<void> {
           "
           @click="tab = 'export'"
         >
-          Exportar paquete
+          {{ t('bundle.exportTab') }}
         </button>
         <button
           type="button"
@@ -196,27 +199,27 @@ async function handleImport(): Promise<void> {
           "
           @click="tab = 'import'"
         >
-          Importar y previsualizar
+          {{ t('bundle.importTab') }}
         </button>
       </div>
 
       <form v-if="tab === 'export'" class="space-y-4 p-6 text-sm" @submit.prevent="handleExport">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Exportado por</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('bundle.exportedByLabel') }}</label>
             <input
               v-model="exportForm.exported_by"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-              placeholder="tu.nombre o equipo-datos"
+              :placeholder="t('bundle.exportedByPlaceholder')"
             />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Frase de cifrado (opcional)</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('bundle.passphraseExportLabel') }}</label>
             <input
               v-model="exportForm.passphrase"
               type="password"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-              placeholder="Cifrar con Argon2id + AES-GCM"
+              :placeholder="t('bundle.passphraseExportPlaceholder')"
             />
           </div>
         </div>
@@ -227,16 +230,16 @@ async function handleImport(): Promise<void> {
             type="checkbox"
             class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
           />
-          <span>Anonimizar nombres de hosts e inicios de sesión reales antes de exportar</span>
+          <span>{{ t('bundle.anonymizeCheckbox') }}</span>
         </label>
 
         <p class="text-xs text-slate-500">
-          Al exportar se abrirá el diálogo nativo del sistema para elegir el archivo <span class="font-mono">.tejonbundle.json</span> de destino.
+          {{ t('bundle.exportHintBefore') }} <span class="font-mono">.tejonbundle.json</span> {{ t('bundle.exportHintAfter') }}
         </p>
 
         <p v-if="exportError" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ exportError }}</p>
         <p v-if="exportResultPath" class="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-          Paquete exportado en: <span class="font-mono">{{ exportResultPath }}</span>
+          {{ t('bundle.exportedAt') }} <span class="font-mono">{{ exportResultPath }}</span>
         </p>
 
         <div class="flex justify-end">
@@ -246,7 +249,7 @@ async function handleImport(): Promise<void> {
             :disabled="exporting"
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
-            {{ exporting ? 'Exportando...' : 'Exportar paquete (.tejonbundle.json)' }}
+            {{ exporting ? t('bundle.exportingBtn') : t('bundle.exportBtn') }}
           </button>
         </div>
       </form>
@@ -254,7 +257,7 @@ async function handleImport(): Promise<void> {
       <div v-else class="space-y-4 p-6 text-sm">
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Archivo .tejonbundle.json</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('bundle.fileLabel') }}</label>
             <div class="mt-1 flex flex-col gap-1.5">
               <button
                 type="button"
@@ -263,7 +266,7 @@ async function handleImport(): Promise<void> {
                 class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-tejon-navy transition hover:bg-slate-100 disabled:opacity-50"
                 @click="handleSelectBundleFile"
               >
-                {{ selectingFile ? 'Abriendo selector...' : 'Seleccionar archivo (.tejonbundle.json)' }}
+                {{ selectingFile ? t('bundle.selectingFile') : t('bundle.selectFileBtn') }}
               </button>
               <p
                 data-testid="bundle-selected-file"
@@ -271,12 +274,12 @@ async function handleImport(): Promise<void> {
                 :class="selectedFileName ? 'font-mono text-slate-700' : 'text-slate-400'"
                 :title="importForm.file_path || undefined"
               >
-                {{ selectedFileName || 'Ningún archivo seleccionado' }}
+                {{ selectedFileName || t('bundle.noFileSelected') }}
               </p>
             </div>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Frase de descifrado (si aplica)</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('bundle.passphraseImportLabel') }}</label>
             <input
               v-model="importForm.passphrase"
               type="password"
@@ -295,14 +298,14 @@ async function handleImport(): Promise<void> {
             class="rounded-lg border border-tejon-navy bg-tejon-navy px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             @click="handlePreview"
           >
-            {{ previewing ? 'Analizando...' : 'Previsualizar paquete' }}
+            {{ previewing ? t('bundle.previewingBtn') : t('bundle.previewBtn') }}
           </button>
         </div>
 
         <div v-if="preview" class="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="font-semibold text-slate-800">
-              Autor: {{ preview.exported_by || 'N/D' }} · SHA-256: <code class="font-mono">{{ preview.content_sha256.slice(0, 12) }}</code>
+              {{ t('bundle.authorLabel') }} {{ preview.exported_by || t('common.none') }} · SHA-256: <code class="font-mono">{{ preview.content_sha256.slice(0, 12) }}</code>
             </span>
             <span
               class="rounded-full px-2.5 py-0.5 font-semibold"
@@ -335,13 +338,13 @@ async function handleImport(): Promise<void> {
               <p class="font-semibold">
                 {{
                   preview.status === 'downgrade_blocked'
-                    ? `Importación bloqueada (downgrade_blocked): ${preview.blocked_reason || 'El paquete contiene datos más antiguos que el catálogo local.'}`
-                    : 'Sin cambios nuevos (no_changes): Este paquete ya fue importado anteriormente con idéntico SHA-256.'
+                    ? `${t('bundle.blockedDowngradePrefix')} ${preview.blocked_reason || t('bundle.blockedDowngradeDefault')}`
+                    : t('bundle.noChangesMsg')
                 }}
               </p>
               <ul v-if="preview.conflicts?.length" class="list-disc space-y-1 pl-4">
                 <li v-for="(c, i) in preview.conflicts" :key="`${c.target_key}-${i}`">
-                  <strong>{{ c.entity_kind }}</strong> ({{ c.target_key }}): local {{ c.local_timestamp }} vs paquete {{ c.bundle_timestamp }} — {{ c.reason }}
+                  <strong>{{ c.entity_kind }}</strong> ({{ c.target_key }}): {{ t('bundle.conflictLocalVsBundle', { local: c.local_timestamp, bundle: c.bundle_timestamp }) }} — {{ c.reason }}
                 </li>
               </ul>
             </div>
@@ -349,35 +352,35 @@ async function handleImport(): Promise<void> {
 
           <div v-if="preview.status !== 'no_changes'" class="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <div class="rounded bg-white p-2 border border-slate-200">
-              Servidores: +{{ preview.diff_summary.servers_added }} / ~{{ preview.diff_summary.servers_updated }}
+              {{ t('bundle.diffServers') }}: +{{ preview.diff_summary.servers_added }} / ~{{ preview.diff_summary.servers_updated }}
             </div>
             <div class="rounded bg-white p-2 border border-slate-200">
-              Objetos: +{{ preview.diff_summary.objects_added }} / ~{{ preview.diff_summary.objects_updated }}
+              {{ t('bundle.diffObjects') }}: +{{ preview.diff_summary.objects_added }} / ~{{ preview.diff_summary.objects_updated }}
             </div>
             <div class="rounded bg-white p-2 border border-slate-200">
-              Rutinas: +{{ preview.diff_summary.routines_added }} / ~{{ preview.diff_summary.routines_updated }}
+              {{ t('bundle.diffRoutines') }}: +{{ preview.diff_summary.routines_added }} / ~{{ preview.diff_summary.routines_updated }}
             </div>
             <div class="rounded bg-white p-2 border border-slate-200">
-              Anotaciones: +{{ preview.diff_summary.annotations_added }} / ~{{ preview.diff_summary.annotations_updated }}
+              {{ t('bundle.diffAnnotations') }}: +{{ preview.diff_summary.annotations_added }} / ~{{ preview.diff_summary.annotations_updated }}
             </div>
             <div class="rounded bg-white p-2 border border-slate-200">
-              Vínculos manuales: +{{ preview.diff_summary.manual_links_added }}
+              {{ t('bundle.diffManualLinks') }}: +{{ preview.diff_summary.manual_links_added }}
             </div>
             <div class="rounded bg-white p-2 border border-slate-200">
-              Presets IA: +{{ preview.diff_summary.presets_added }}
+              {{ t('bundle.diffPresets') }}: +{{ preview.diff_summary.presets_added }}
             </div>
           </div>
 
           <div v-if="preview.status !== 'no_changes'">
-            <label class="block font-semibold text-slate-700">Política de conflictos</label>
+            <label class="block font-semibold text-slate-700">{{ t('bundle.policyLabel') }}</label>
             <select
               v-model="importForm.policy"
               data-testid="bundle-policy-select"
               class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
             >
-              <option value="reject_downgrade">reject_downgrade (Bloquear si hay datos más antiguos — recomendado)</option>
-              <option value="keep_newer">keep_newer (Conservar siempre la versión más reciente)</option>
-              <option value="force_overwrite">force_overwrite (Sobrescribir estado local)</option>
+              <option value="reject_downgrade">{{ t('bundle.policyReject') }}</option>
+              <option value="keep_newer">{{ t('bundle.policyKeepNewer') }}</option>
+              <option value="force_overwrite">{{ t('bundle.policyForce') }}</option>
             </select>
           </div>
         </div>
@@ -385,7 +388,7 @@ async function handleImport(): Promise<void> {
         <p v-if="importError" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ importError }}</p>
         <p v-if="importSuccess" class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
           <CheckCircle2 class="h-4 w-4 text-tejon-emerald" />
-          Paquete importado y combinado en el catálogo local.
+          {{ t('bundle.importSuccess') }}
         </p>
 
         <div class="flex justify-end gap-2 border-t border-slate-200 pt-4">
@@ -394,7 +397,7 @@ async function handleImport(): Promise<void> {
             class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
             @click="emit('close')"
           >
-            Cerrar
+            {{ t('common.close') }}
           </button>
           <button
             type="button"
@@ -403,7 +406,7 @@ async function handleImport(): Promise<void> {
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-xs font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleImport"
           >
-            {{ importing ? 'Importando...' : 'Aplicar importación' }}
+            {{ importing ? t('bundle.importingBtn') : t('bundle.applyImportBtn') }}
           </button>
         </div>
       </div>

@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
 import RoutineSourceCard from '../components/RoutineSourceCard.vue'
+import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { filterObjectAnnotations, findScopedColumnAnnotation } from '../utils/annotations'
 import {
@@ -23,6 +24,7 @@ import {
 } from '../types/api'
 
 const basket = useContextBasketStore()
+const { t } = useI18n()
 
 const searchQuery = ref('')
 const searching = ref(false)
@@ -236,7 +238,7 @@ async function validateAnnotation(ann: AnnotationRecord): Promise<void> {
     if (selectedAnnotationHit.value?.id === ann.id) {
       selectedAnnotationHit.value = saved
     }
-    noteStatus.value = 'Borrador validado por humano.'
+    noteStatus.value = t('explorer.noteValidated')
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -257,7 +259,7 @@ async function saveObjectNote(): Promise<void> {
       source: 'human',
     })
     replaceOrAppendAnnotation(saved)
-    noteStatus.value = 'Nota de negocio guardada.'
+    noteStatus.value = t('explorer.noteObjSaved')
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -279,7 +281,7 @@ async function saveColumnNote(): Promise<void> {
     })
     replaceOrAppendAnnotation(saved)
     colNoteDraft.value = saved.notes
-    noteStatus.value = `Nota guardada para ${colNoteTarget.value}.`
+    noteStatus.value = t('explorer.noteColSaved', { column: colNoteTarget.value })
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -310,9 +312,9 @@ async function handleImportDrafts(): Promise<void> {
   <section class="space-y-5">
     <header class="flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h2 class="text-xl font-bold text-tejon-navy">Explorador Offline &amp; Seguridad</h2>
+        <h2 class="text-xl font-bold text-tejon-navy">{{ t('explorer.title') }}</h2>
         <p class="text-sm text-slate-600">
-          Busca tablas, columnas, código SQL descifrado y notas de negocio sin conectarte a los servidores.
+          {{ t('explorer.subtitle') }}
         </p>
       </div>
       <button
@@ -322,7 +324,7 @@ async function handleImportDrafts(): Promise<void> {
         @click="showImportPanel = !showImportPanel"
       >
         <FileJson class="h-4 w-4 text-tejon-emerald" />
-        Importar borradores JSON (IA)
+        {{ t('explorer.importDraftsBtn') }}
       </button>
     </header>
 
@@ -331,7 +333,7 @@ async function handleImportDrafts(): Promise<void> {
       class="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 text-xs"
     >
       <p class="font-semibold text-tejon-navy">
-        Pegar JSON de borradores generados por un LLM externo (se guardarán marcados como [borrador IA]):
+        {{ t('explorer.importDraftsHint') }}
       </p>
       <textarea
         v-model="importDraftsRaw"
@@ -348,10 +350,10 @@ async function handleImportDrafts(): Promise<void> {
           class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           @click="handleImportDrafts"
         >
-          {{ importingDrafts ? 'Importando...' : 'Importar como borradores IA' }}
+          {{ importingDrafts ? t('explorer.importingDrafts') : t('explorer.importDraftsApply') }}
         </button>
         <span v-if="importedCount !== null" class="font-medium text-emerald-700">
-          {{ importedCount }} borrador(es) importados.
+          {{ t('explorer.importedCount', { count: importedCount }) }}
         </span>
       </div>
     </div>
@@ -361,7 +363,7 @@ async function handleImportDrafts(): Promise<void> {
         v-model="searchQuery"
         type="text"
         data-testid="explorer-search-input"
-        placeholder="Buscar tabla, columna, procedimiento, texto SQL o nota..."
+        :placeholder="t('explorer.searchPlaceholder')"
         class="min-w-[260px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
         @keyup.enter="runSearch"
       />
@@ -373,7 +375,7 @@ async function handleImportDrafts(): Promise<void> {
         @click="runSearch"
       >
         <Search class="h-4 w-4" />
-        {{ searching ? 'Buscando...' : 'Buscar' }}
+        {{ searching ? t('common.searching') : t('common.search') }}
       </button>
     </div>
 
@@ -384,16 +386,16 @@ async function handleImportDrafts(): Promise<void> {
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <div class="space-y-4 lg:col-span-4">
         <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <h3 class="text-sm font-bold text-tejon-navy">Resultados del catálogo</h3>
+          <h3 class="text-sm font-bold text-tejon-navy">{{ t('explorer.resultsTitle') }}</h3>
 
           <p v-if="!searchResults" class="mt-2 text-xs text-slate-500">
-            Ingresa un término para buscar offline en el catálogo cifrado local.
+            {{ t('explorer.resultsEmptyPrompt') }}
           </p>
 
           <div v-else class="mt-3 space-y-4 text-xs">
             <div v-if="searchResults.objects.length > 0" class="space-y-1.5">
               <p class="font-semibold uppercase tracking-wide text-slate-500">
-                Tablas / Vistas ({{ searchResults.objects.length }})
+                {{ t('explorer.tablesViews', { count: searchResults.objects.length }) }}
               </p>
               <button
                 v-for="obj in searchResults.objects"
@@ -413,7 +415,7 @@ async function handleImportDrafts(): Promise<void> {
 
             <div v-if="searchResults.columns.length > 0" class="space-y-1.5">
               <p class="font-semibold uppercase tracking-wide text-slate-500">
-                Columnas ({{ searchResults.columns.length }})
+                {{ t('explorer.columns', { count: searchResults.columns.length }) }}
               </p>
               <button
                 v-for="col in searchResults.columns"
@@ -431,7 +433,7 @@ async function handleImportDrafts(): Promise<void> {
 
             <div v-if="searchResults.routines.length > 0" class="space-y-1.5">
               <p class="font-semibold uppercase tracking-wide text-slate-500">
-                Rutinas SQL ({{ searchResults.routines.length }})
+                {{ t('explorer.sqlRoutines', { count: searchResults.routines.length }) }}
               </p>
               <button
                 v-for="rt in searchResults.routines"
@@ -454,7 +456,7 @@ async function handleImportDrafts(): Promise<void> {
 
             <div v-if="searchResults.annotations.length > 0" class="space-y-1.5">
               <p class="font-semibold uppercase tracking-wide text-slate-500">
-                Notas / Anotaciones ({{ searchResults.annotations.length }})
+                {{ t('explorer.notesAnnotations', { count: searchResults.annotations.length }) }}
               </p>
               <button
                 v-for="ann in searchResults.annotations"
@@ -472,7 +474,7 @@ async function handleImportDrafts(): Promise<void> {
                     v-if="ann.source === 'ai_draft'"
                     class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
                   >
-                    [borrador IA]
+                    {{ t('explorer.aiDraftBadge') }}
                   </span>
                 </div>
                 <p class="mt-1 text-[11px] text-slate-600">{{ ann.notes }}</p>
@@ -488,7 +490,7 @@ async function handleImportDrafts(): Promise<void> {
               "
               class="text-slate-500"
             >
-              Sin coincidencias para "{{ searchResults.query }}".
+              {{ t('explorer.noMatches', { query: searchResults.query }) }}
             </p>
           </div>
         </div>
@@ -516,7 +518,7 @@ async function handleImportDrafts(): Promise<void> {
                 v-if="selectedAnnotationHit.source === 'ai_draft'"
                 class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
               >
-                [borrador IA]
+                {{ t('explorer.aiDraftBadge') }}
               </span>
             </div>
             <p class="text-slate-700">{{ selectedAnnotationHit.notes }}</p>
@@ -529,7 +531,7 @@ async function handleImportDrafts(): Promise<void> {
             @click="validateAnnotation(selectedAnnotationHit)"
           >
             <CheckCircle2 class="h-3.5 w-3.5" />
-            Validar
+            {{ t('explorer.validateBtn') }}
           </button>
         </div>
 
@@ -537,7 +539,7 @@ async function handleImportDrafts(): Promise<void> {
           v-if="detailLoading"
           class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
         >
-          Cargando metadatos del objeto...
+          {{ t('explorer.loadingObject') }}
         </div>
 
         <div v-else-if="detail" class="space-y-4">
@@ -547,7 +549,7 @@ async function handleImportDrafts(): Promise<void> {
                 <div class="flex items-center gap-2 text-xs text-slate-500">
                   <Database class="h-3.5 w-3.5" />
                   <span>{{ detail.server.name }} / {{ detail.database.name }}</span>
-                  <span>· ~{{ detail.object.row_estimate }} filas</span>
+                  <span>· {{ t('explorer.rowsEstimate', { count: detail.object.row_estimate }) }}</span>
                 </div>
                 <h3 class="mt-1 text-lg font-bold text-tejon-navy">{{ qualifiedObjectName }}</h3>
                 <p v-if="detail.object.description" class="mt-1 text-sm text-slate-700">
@@ -561,7 +563,7 @@ async function handleImportDrafts(): Promise<void> {
                 @click="basket.addObject(detail.object.id, qualifiedObjectName)"
               >
                 <Sparkles class="h-3.5 w-3.5" />
-                Agregar al Constructor IA
+                {{ t('explorer.addToBasket') }}
               </button>
             </div>
 
@@ -569,10 +571,10 @@ async function handleImportDrafts(): Promise<void> {
               <table class="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                    <th class="py-2 pr-3">Columna</th>
-                    <th class="py-2 pr-3">Tipo</th>
-                    <th class="py-2 pr-3">Reglas / CHECK / ENUM</th>
-                    <th class="py-2">Descripción nativa</th>
+                    <th class="py-2 pr-3">{{ t('explorer.colHeader') }}</th>
+                    <th class="py-2 pr-3">{{ t('explorer.typeHeader') }}</th>
+                    <th class="py-2 pr-3">{{ t('explorer.rulesHeader') }}</th>
+                    <th class="py-2">{{ t('explorer.nativeDescHeader') }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -607,7 +609,7 @@ async function handleImportDrafts(): Promise<void> {
           <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h4 class="text-sm font-bold text-tejon-navy">
-                SPs / Triggers que tocan esta tabla/columna
+                {{ t('explorer.routinesTouchingTitle') }}
               </h4>
               <select
                 :value="columnFilter"
@@ -615,15 +617,15 @@ async function handleImportDrafts(): Promise<void> {
                 class="rounded border border-slate-300 px-2.5 py-1 text-xs"
                 @change="filterRoutinesByColumn(($event.target as HTMLSelectElement).value)"
               >
-                <option value="">Toda la tabla</option>
+                <option value="">{{ t('explorer.wholeTableOption') }}</option>
                 <option v-for="col in detail.columns" :key="col.id" :value="col.name">
-                  Columna: {{ col.name }}
+                  {{ t('explorer.columnOptionPrefix', { name: col.name }) }}
                 </option>
               </select>
             </div>
 
             <p v-if="routineHits.length === 0" class="mt-2 text-xs text-slate-500">
-              No se detectaron procedimientos o triggers referenciando este objetivo.
+              {{ t('explorer.noRoutinesFound') }}
             </p>
 
             <div v-else class="mt-3 space-y-2.5">
@@ -650,7 +652,7 @@ async function handleImportDrafts(): Promise<void> {
                       v-if="hit.has_conditional_logic"
                       class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
                     >
-                      CONDICIONAL
+                      {{ t('explorer.conditionalBadge') }}
                     </span>
                   </div>
 
@@ -661,7 +663,7 @@ async function handleImportDrafts(): Promise<void> {
                     @click="openRoutine(hit.routine_id)"
                   >
                     <Code2 class="h-3.5 w-3.5" />
-                    Ver SQL
+                    {{ t('explorer.viewSqlBtn') }}
                   </button>
                 </div>
 
@@ -679,9 +681,9 @@ async function handleImportDrafts(): Promise<void> {
           </div>
 
           <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h4 class="text-sm font-bold text-tejon-navy">Notas de Negocio &amp; Borradores IA</h4>
+            <h4 class="text-sm font-bold text-tejon-navy">{{ t('explorer.notesSectionTitle') }}</h4>
             <p class="mt-1 text-xs text-slate-500">
-              Registra reglas de negocio, valores derivados por procedimientos/triggers o lógica condicional (<code class="font-mono">CASE WHEN / IF</code>).
+              {{ t('explorer.notesSectionDescBefore') }}<code class="font-mono">CASE WHEN / IF</code>{{ t('explorer.notesSectionDescAfter') }}
             </p>
 
             <div v-if="objectAnnotations.length > 0" class="mt-3 space-y-2">
@@ -697,10 +699,10 @@ async function handleImportDrafts(): Promise<void> {
                       v-if="ann.source === 'ai_draft'"
                       class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
                     >
-                      [borrador IA]
+                      {{ t('explorer.aiDraftBadge') }}
                     </span>
                     <span v-else class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                      Validado
+                      {{ t('explorer.validatedBadge') }}
                     </span>
                   </div>
                   <p class="text-slate-700">{{ ann.notes }}</p>
@@ -715,20 +717,20 @@ async function handleImportDrafts(): Promise<void> {
                   @click="validateAnnotation(ann)"
                 >
                   <CheckCircle2 class="h-3.5 w-3.5" />
-                  Validar
+                  {{ t('explorer.validateBtn') }}
                 </button>
               </div>
             </div>
 
             <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
               <div class="space-y-2 rounded-lg border border-slate-200 p-3 text-xs">
-                <label class="block font-semibold text-slate-700">Nota de negocio para {{ qualifiedObjectName }}</label>
+                <label class="block font-semibold text-slate-700">{{ t('explorer.objNoteLabel', { name: qualifiedObjectName }) }}</label>
                 <textarea
                   v-model="objNoteDraft"
                   rows="2"
                   data-testid="obj-note-input"
                   class="w-full rounded border border-slate-300 p-2 text-xs focus:border-tejon-emerald focus:outline-none"
-                  placeholder="Describe el significado de negocio de esta tabla..."
+                  :placeholder="t('explorer.objNotePlaceholder')"
                 />
                 <button
                   type="button"
@@ -737,18 +739,18 @@ async function handleImportDrafts(): Promise<void> {
                   class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                   @click="saveObjectNote"
                 >
-                  Guardar nota de tabla
+                  {{ t('explorer.saveObjNoteBtn') }}
                 </button>
               </div>
 
               <div class="space-y-2 rounded-lg border border-slate-200 p-3 text-xs">
-                <label class="block font-semibold text-slate-700">Nota / regla condicional por columna</label>
+                <label class="block font-semibold text-slate-700">{{ t('explorer.colNoteLabel') }}</label>
                 <select
                   v-model="colNoteTarget"
                   data-testid="col-note-select"
                   class="w-full rounded border border-slate-300 px-2 py-1 text-xs"
                 >
-                  <option value="" disabled>Selecciona columna...</option>
+                  <option value="" disabled>{{ t('explorer.selectColumnOption') }}</option>
                   <option v-for="col in detail.columns" :key="col.id" :value="col.name">
                     {{ col.name }}
                   </option>
@@ -756,7 +758,7 @@ async function handleImportDrafts(): Promise<void> {
                 <input
                   v-model="colNoteDraft"
                   data-testid="col-note-input"
-                  placeholder="Ej. Si tipo='B' se calcula en sp_Recalc..."
+                  :placeholder="t('explorer.colNotePlaceholder')"
                   class="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                 />
                 <button
@@ -766,7 +768,7 @@ async function handleImportDrafts(): Promise<void> {
                   class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                   @click="saveColumnNote"
                 >
-                  Guardar nota de columna
+                  {{ t('explorer.saveColNoteBtn') }}
                 </button>
               </div>
             </div>

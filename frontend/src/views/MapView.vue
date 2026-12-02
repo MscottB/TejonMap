@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapInspectorCard from '../components/MapInspectorCard.vue'
+import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   layoutGraphWithDagre,
@@ -30,6 +31,7 @@ import {
 } from '../types/api'
 
 const basket = useContextBasketStore()
+const { t } = useI18n()
 
 const level = ref<1 | 2 | 3>(1)
 const focusId = ref('')
@@ -335,7 +337,7 @@ const basketNotice = ref<string | null>(null)
 let basketNoticeTimer: ReturnType<typeof setTimeout> | null = null
 
 function showBasketNotice(label: string): void {
-  basketNotice.value = `"${label}" agregado al Constructor IA (${basket.totalCount}).`
+  basketNotice.value = t('map.basketAddedNotice', { label, count: basket.totalCount })
   if (basketNoticeTimer !== null) {
     clearTimeout(basketNoticeTimer)
   }
@@ -375,9 +377,9 @@ function partitionCount(node: GraphNode): number {
   <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-4">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="text-xl font-bold text-tejon-navy">Mapa de Arquitectura</h2>
+        <h2 class="text-xl font-bold text-tejon-navy">{{ t('map.title') }}</h2>
         <p class="text-xs text-slate-600">
-          Exploración progresiva en 3 niveles con layout automático y procedencia explícita en cada relación.
+          {{ t('map.subtitle') }}
         </p>
       </div>
 
@@ -390,7 +392,7 @@ function partitionCount(node: GraphNode): number {
           @click="switchToLevel(1)"
         >
           <Server class="h-3.5 w-3.5" />
-          Nivel 1: Topología
+          {{ t('map.level1Btn') }}
         </button>
         <button
           type="button"
@@ -400,7 +402,7 @@ function partitionCount(node: GraphNode): number {
           @click="switchToLevel(2)"
         >
           <Database class="h-3.5 w-3.5" />
-          Nivel 2: Dependencias BD
+          {{ t('map.level2Btn') }}
         </button>
         <button
           type="button"
@@ -410,7 +412,7 @@ function partitionCount(node: GraphNode): number {
           @click="switchToLevel(3)"
         >
           <Layers class="h-3.5 w-3.5" />
-          Nivel 3: ER Enfocado
+          {{ t('map.level3Btn') }}
         </button>
         <button
           type="button"
@@ -419,14 +421,14 @@ function partitionCount(node: GraphNode): number {
           @click="loadGraph"
         >
           <RefreshCw class="h-3.5 w-3.5" />
-          Reorganizar
+          {{ t('map.refreshBtn') }}
         </button>
       </div>
     </header>
 
     <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm">
       <div class="flex flex-wrap items-center gap-3">
-        <span class="font-semibold text-slate-700">Motores:</span>
+        <span class="font-semibold text-slate-700">{{ t('map.enginesLabel') }}</span>
         <label
           v-for="eng in engineChoices"
           :key="eng.value"
@@ -441,7 +443,7 @@ function partitionCount(node: GraphNode): number {
           {{ eng.label }}
         </label>
 
-        <span class="ml-2 font-semibold text-slate-700">Procedencia:</span>
+        <span class="ml-2 font-semibold text-slate-700">{{ t('map.provenanceLabel') }}</span>
         <label
           v-for="prov in provenanceChoices"
           :key="prov"
@@ -466,7 +468,7 @@ function partitionCount(node: GraphNode): number {
             class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             @change="loadGraph"
           />
-          Nodos externos sin mapear
+          {{ t('map.unmappedToggle') }}
         </label>
 
         <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
@@ -477,7 +479,7 @@ function partitionCount(node: GraphNode): number {
             class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             @change="loadGraph"
           />
-          Puentes de sesión activos
+          {{ t('map.sessionToggle') }}
         </label>
       </div>
     </div>
@@ -486,7 +488,7 @@ function partitionCount(node: GraphNode): number {
       v-if="level === 2 && allDatabases.length > 0"
       class="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-100/70 px-3 py-2 text-xs"
     >
-      <span class="font-semibold text-slate-700">Base de datos activa:</span>
+      <span class="font-semibold text-slate-700">{{ t('map.activeDbLabel') }}</span>
       <select
         :value="focusId"
         data-testid="level2-db-select"
@@ -505,8 +507,8 @@ function partitionCount(node: GraphNode): number {
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-slate-600">
-          <span class="font-semibold text-tejon-navy">ER Enfocado:</span>
-          solo muestra tablas seleccionadas y vecinos FK a 1 salto (particiones colapsadas en su tabla padre).
+          <span class="font-semibold text-tejon-navy">{{ t('map.erFocusedPrefix') }}</span>
+          {{ t('map.erFocusedDesc') }}
         </p>
         <button
           v-if="payload.nodes.length > 0"
@@ -516,7 +518,7 @@ function partitionCount(node: GraphNode): number {
           @click="addVisibleERToBasket"
         >
           <Sparkles class="h-3.5 w-3.5" />
-          Agregar selección al Constructor IA
+          {{ t('map.addErBasketBtn') }}
         </button>
       </div>
 
@@ -525,7 +527,7 @@ function partitionCount(node: GraphNode): number {
           v-model="erSearchQuery"
           type="text"
           data-testid="er-search-input"
-          placeholder="Buscar tabla para enfocar en ER..."
+          :placeholder="t('map.erSearchPlaceholder')"
           class="w-64 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
           @keyup.enter="searchERObjects"
         />
@@ -536,7 +538,7 @@ function partitionCount(node: GraphNode): number {
           @click="searchERObjects"
         >
           <Search class="h-3.5 w-3.5" />
-          Buscar tabla
+          {{ t('map.erSearchBtn') }}
         </button>
 
         <span
@@ -584,7 +586,7 @@ function partitionCount(node: GraphNode): number {
           v-if="loading"
           class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600"
         >
-          Calculando grafo y layout automático...
+          {{ t('map.loading') }}
         </div>
 
         <VueFlow
@@ -633,14 +635,19 @@ function partitionCount(node: GraphNode): number {
                 v-if="data.node.type === 'server'"
                 class="mt-1 text-[11px] text-slate-500"
               >
-                {{ data.node.data?.database_count ?? 0 }} bases · {{ data.node.data?.engine_version || 'Sin versión' }}
+                {{
+                  t('map.serverSummary', {
+                    count: String(data.node.data?.database_count ?? 0),
+                    version: String(data.node.data?.engine_version || t('map.noVersion')),
+                  })
+                }}
               </p>
 
               <p
                 v-else-if="data.node.type === 'unmapped'"
                 class="mt-1 text-[11px] font-medium text-amber-800"
               >
-                Externo sin mapear · Vincular
+                {{ t('map.unmappedHint') }}
               </p>
 
               <div v-if="level === 3" class="mt-2 space-y-1 border-t border-slate-200 pt-1.5">
@@ -648,7 +655,7 @@ function partitionCount(node: GraphNode): number {
                   v-if="partitionCount(data.node) > 0"
                   class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
                 >
-                  {{ partitionCount(data.node) }} particiones colapsadas
+                  {{ t('map.collapsedPartitions', { count: partitionCount(data.node) }) }}
                 </p>
                 <div
                   v-for="col in nodeColumns(data.node).slice(0, 6)"

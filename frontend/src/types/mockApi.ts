@@ -16,6 +16,10 @@ export function createFallbackMockApi(): TejonApi {
     disclaimer_accepted_at: '',
     passphrase_enabled: false,
     vault_unlocked: true,
+    app_version: 'v1.0.0-dev',
+    git_commit: 'dev',
+    build_date: '',
+    locale: 'es',
   }
   let servers: ServerView[] = []
   let aiConfig: AIConfigView = {
@@ -30,6 +34,11 @@ export function createFallbackMockApi(): TejonApi {
   return {
     async getAppStatus() {
       return { ...appStatus }
+    },
+    async setLocale(locale: string) {
+      const normalized = locale.toLowerCase().startsWith('en') ? 'en' : 'es'
+      appStatus = { ...appStatus, locale: normalized }
+      return normalized
     },
     async acceptDisclaimer() {
       appStatus = {

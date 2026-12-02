@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Activity, Server, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 import {
   api,
   type AuditReport,
@@ -23,6 +24,8 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', req: SaveServerRequest): void
 }>()
+
+const { t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -96,21 +99,21 @@ watch(
 
 const authModesForEngine = computed<Array<{ value: AuthMode; label: string }>>(() => {
   if (form.engine === 'postgres') {
-    return [{ value: 'pg_password', label: 'Contraseña PostgreSQL' }]
+    return [{ value: 'pg_password', label: t('serverForm.authPgPassword') }]
   }
   return [
-    { value: 'sql', label: 'Autenticación SQL' },
-    { value: 'windows_sspi', label: 'Windows Integrada (SSPI)' },
-    { value: 'windows_ntlm', label: 'Windows NTLM (Usuario/Clave)' },
+    { value: 'sql', label: t('serverForm.authSql') },
+    { value: 'windows_sspi', label: t('serverForm.authSspi') },
+    { value: 'windows_ntlm', label: t('serverForm.authNtlm') },
   ]
 })
 
-const tlsModes: Array<{ value: TLSMode; label: string }> = [
-  { value: 'disable', label: 'disable (Sin cifrado TLS)' },
-  { value: 'true', label: 'true (TLS estándar)' },
-  { value: 'strict', label: 'strict (TLS estricto con verificación)' },
-  { value: 'legacy_tls10', label: 'legacy_tls10 (TLS 1.0 heredado — SQL Server antiguo)' },
-]
+const tlsModes = computed<Array<{ value: TLSMode; label: string }>>(() => [
+  { value: 'disable', label: t('serverForm.tlsDisable') },
+  { value: 'true', label: t('serverForm.tlsTrue') },
+  { value: 'strict', label: t('serverForm.tlsStrict') },
+  { value: 'legacy_tls10', label: t('serverForm.tlsLegacy') },
+])
 
 function onEngineChange(engine: EngineKind): void {
   form.engine = engine
@@ -173,53 +176,53 @@ function submit(): void {
         <div class="flex items-center gap-2.5">
           <Server class="h-5 w-5 text-tejon-emerald" />
           <h2 id="server-form-modal-title" class="text-base font-semibold">
-            {{ server ? 'Editar Servidor' : 'Registrar Nuevo Servidor' }}
+            {{ server ? t('serverForm.editTitle') : t('serverForm.newTitle') }}
           </h2>
         </div>
         <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
-          Cerrar
+          {{ t('common.close') }}
         </button>
       </div>
 
       <div class="grid grid-cols-1 gap-4 p-6 sm:grid-cols-2">
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Nombre visible</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.nameLabel') }}</label>
           <input
             v-model="form.name"
             required
             data-testid="server-name-input"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="Ej. ERP Producción"
+            :placeholder="t('serverForm.namePlaceholder')"
           />
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Motor</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.engineLabel') }}</label>
           <select
             :value="form.engine"
             data-testid="server-engine-select"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
             @change="onEngineChange(($event.target as HTMLSelectElement).value as EngineKind)"
           >
-            <option value="mssql">SQL Server (MSSQL 2008 R2+)</option>
-            <option value="postgres">PostgreSQL</option>
+            <option value="mssql">{{ t('serverForm.engineMssql') }}</option>
+            <option value="postgres">{{ t('serverForm.enginePostgres') }}</option>
           </select>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Host / IP</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.hostLabel') }}</label>
           <input
             v-model="form.host"
             required
             data-testid="server-host-input"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="10.0.1.20 o sql.empresa.local"
+            :placeholder="t('serverForm.hostPlaceholder')"
           />
         </div>
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Puerto</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.portLabel') }}</label>
             <input
               v-model.number="form.port"
               type="number"
@@ -232,11 +235,11 @@ function submit(): void {
               v-if="form.engine === 'mssql' && (form.instance_name.trim() || form.port === 0)"
               class="mt-1 text-[11px] text-slate-500"
             >
-              0 = descubrimiento vía SQL Browser para instancia nombrada
+              {{ t('serverForm.portBrowserHint') }}
             </p>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Base inicial</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.defaultDbLabel') }}</label>
             <input
               v-model="form.default_db"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -246,7 +249,7 @@ function submit(): void {
         </div>
 
         <div v-if="form.engine === 'mssql'">
-          <label class="block text-xs font-semibold text-slate-700">Instancia nombrada (opcional)</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.instanceLabel') }}</label>
           <input
             v-model="form.instance_name"
             data-testid="server-instance-input"
@@ -257,7 +260,7 @@ function submit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Modo de autenticación</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.authModeLabel') }}</label>
           <select
             v-model="form.auth_mode"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -270,7 +273,7 @@ function submit(): void {
 
         <template v-if="needsCredentials">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">Usuario</label>
+            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.userLabel') }}</label>
             <input
               v-model="form.username"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -280,7 +283,7 @@ function submit(): void {
 
           <div>
             <label class="block text-xs font-semibold text-slate-700">
-              Contraseña {{ server?.has_saved_password ? '(dejar vacío para conservar)' : '' }}
+              {{ t('serverForm.passwordLabel') }} {{ server?.has_saved_password ? t('serverForm.passwordKeepHint') : '' }}
             </label>
             <input
               v-model="form.password"
@@ -292,14 +295,14 @@ function submit(): void {
         </template>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">Modo TLS</label>
+          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.tlsModeLabel') }}</label>
           <select
             v-model="form.tls_mode"
             data-testid="server-tls-select"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
           >
-            <option v-for="t in tlsModes" :key="t.value" :value="t.value">
-              {{ t.label }}
+            <option v-for="tlsOpt in tlsModes" :key="tlsOpt.value" :value="tlsOpt.value">
+              {{ tlsOpt.label }}
             </option>
           </select>
         </div>
@@ -311,7 +314,7 @@ function submit(): void {
               type="checkbox"
               class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             />
-            Confiar en certificado del servidor (autofirmado/interno)
+            {{ t('serverForm.trustCert') }}
           </label>
           <label v-if="needsCredentials" class="flex items-center gap-2 text-xs text-slate-700">
             <input
@@ -319,7 +322,7 @@ function submit(): void {
               type="checkbox"
               class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             />
-            Guardar contraseña en el llavero cifrado del SO
+            {{ t('serverForm.savePassword') }}
           </label>
         </div>
 
@@ -340,15 +343,15 @@ function submit(): void {
               <TriangleAlert v-else-if="testResult.status === 'amber'" class="h-4 w-4 text-amber-600" />
               <ShieldAlert v-else class="h-4 w-4 text-red-600" />
               <span>
-                Semáforo:
+                {{ t('serverForm.trafficLightPrefix') }}
                 {{
                   testResult.status === 'green'
-                    ? 'VERDE'
+                    ? t('serverForm.trafficGreen')
                     : testResult.status === 'amber'
-                      ? 'ÁMBAR'
+                      ? t('serverForm.trafficAmber')
                       : testResult.status === 'red'
-                        ? 'ROJO'
-                        : 'SIN ESTADO'
+                        ? t('serverForm.trafficRed')
+                        : t('serverForm.trafficNone')
                 }}
               </span>
             </div>
@@ -397,7 +400,7 @@ function submit(): void {
           @click="handleTestConnection"
         >
           <Activity class="h-4 w-4" />
-          {{ testingConnection ? 'Probando conexión...' : 'Probar conexión' }}
+          {{ testingConnection ? t('serverForm.testingBtn') : t('serverForm.testBtn') }}
         </button>
 
         <div class="flex items-center gap-2">
@@ -406,7 +409,7 @@ function submit(): void {
             class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
             @click="emit('close')"
           >
-            Cancelar
+            {{ t('common.cancel') }}
           </button>
           <button
             type="submit"
@@ -414,7 +417,7 @@ function submit(): void {
             :disabled="saving"
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
-            {{ saving ? 'Guardando...' : 'Guardar servidor' }}
+            {{ saving ? t('common.saving') : t('serverForm.saveBtn') }}
           </button>
         </div>
       </div>

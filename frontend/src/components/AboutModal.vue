@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ShieldCheck } from 'lucide-vue-next'
 import logoUrl from '../assets/tejonmap-logo.png'
 import { useModalA11y } from '../composables/useModalA11y'
+import { useI18n } from '../i18n'
 
 const props = defineProps<{
   open: boolean
+  appVersion?: string
+  gitCommit?: string
+  buildDate?: string
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
 }>()
+
+const { t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -20,24 +26,14 @@ useModalA11y({
   onClose: () => emit('close'),
 })
 
-const firewallLayers = [
-  {
-    title: '1. Guarda SQL en tiempo de ejecución',
-    detail: 'Bloquea incondicionalmente escrituras, DML, DELETE y DDL sin importar los permisos de la cuenta.',
-  },
-  {
-    title: '2. Auditoría Pre-Flight de privilegios',
-    detail: 'Clasifica la cuenta en semáforo verde/ámbar/rojo antes de escanear y genera el script mínimo de solo lectura.',
-  },
-  {
-    title: '3. Bloqueo ámbar por defecto',
-    detail: 'Detiene escaneos con cuentas privilegiadas salvo autorización explícita por servidor.',
-  },
-  {
-    title: '4. Cero extracción de filas ni credenciales',
-    detail: 'Solo descubre metadatos de catálogo; secretos cifrados en llavero del SO y SQLite cifrado localmente.',
-  },
-]
+const displayVersion = computed(() => props.appVersion?.trim() || 'v0.0.0-dev')
+
+const firewallLayers = computed(() => [
+  { title: t('about.layer1Title'), detail: t('about.layer1Detail') },
+  { title: t('about.layer2Title'), detail: t('about.layer2Detail') },
+  { title: t('about.layer3Title'), detail: t('about.layer3Detail') },
+  { title: t('about.layer4Title'), detail: t('about.layer4Detail') },
+])
 </script>
 
 <template>
@@ -59,8 +55,10 @@ const firewallLayers = [
             class="h-10 w-10 rounded-lg border border-tejon-emerald/40 bg-white/5 object-contain p-0.5"
           />
           <div>
-            <h2 id="about-modal-title" class="text-base font-semibold">Acerca de TejonMap</h2>
-            <p class="text-xs text-slate-300">Versión 1.0.0 · Licencia FSL-1.1-MIT</p>
+            <h2 id="about-modal-title" class="text-base font-semibold">{{ t('about.title') }}</h2>
+            <p class="text-xs text-slate-300">
+              {{ t('about.versionPrefix') }} {{ displayVersion }} · {{ t('about.licenseLabel') }} FSL-1.1-MIT
+            </p>
           </div>
         </div>
         <button
@@ -69,7 +67,7 @@ const firewallLayers = [
           class="text-xs text-slate-300 hover:text-white"
           @click="emit('close')"
         >
-          Cerrar
+          {{ t('common.close') }}
         </button>
       </div>
 
@@ -77,7 +75,8 @@ const firewallLayers = [
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
           <div>
             <span class="font-semibold text-tejon-navy">TejonMap</span>
-            <span class="ml-1.5 text-slate-600">v1.0.0</span>
+            <span data-testid="about-version-value" class="ml-1.5 font-mono text-slate-700">{{ displayVersion }}</span>
+            <span v-if="buildDate" class="ml-2 text-slate-500">· {{ t('about.buildDateLabel') }}: {{ buildDate }}</span>
           </div>
           <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
             FSL-1.1-MIT
@@ -87,7 +86,7 @@ const firewallLayers = [
         <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">
           <div class="flex items-center gap-2 font-semibold text-emerald-950">
             <ShieldCheck class="h-4 w-4 text-tejon-emerald" />
-            <span>Firewall de Solo Lectura en 4 Capas</span>
+            <span>{{ t('about.firewallTitle') }}</span>
           </div>
           <ul class="mt-2 space-y-1.5 text-emerald-950">
             <li v-for="layer in firewallLayers" :key="layer.title">
@@ -97,9 +96,9 @@ const firewallLayers = [
         </div>
 
         <div class="rounded-lg border border-slate-200 bg-white p-3.5 leading-relaxed text-slate-600">
-          <p class="font-semibold text-tejon-navy">Aviso AS-IS</p>
+          <p class="font-semibold text-tejon-navy">{{ t('about.asisTitle') }}</p>
           <p class="mt-1">
-            Este software se entrega "TAL CUAL" ("AS-IS"), sin garantías expresas ni implícitas de comerciabilidad o idoneidad. El usuario es responsable de contar con autorización para inspeccionar los servidores registrados.
+            {{ t('about.asisBody') }}
           </p>
         </div>
       </div>
@@ -111,7 +110,7 @@ const firewallLayers = [
           class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-xs font-semibold text-white hover:bg-[#07663E]"
           @click="emit('close')"
         >
-          Entendido
+          {{ t('common.understood') }}
         </button>
       </div>
     </div>
