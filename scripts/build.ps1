@@ -1,0 +1,98 @@
+param(
+    [string]$VersionOverride = "",
+    [switch]$SkipFrontend,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $RepoRoot
+try {
+    function Invoke-Git {
+        param([string[]]$ArgsList)
+        $out = & git -c "safe.directory=$RepoRoot" @ArgsList 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            return ""
+        }
+        return ($out | Out-String).Trim()
+    }
+
+    # Compute Git metadata BEFORE touching wails.json temporarily.
+    $gitVersion = $VersionOverride.Trim()
+    if (-not $gitVersion) {
+        $gitVersion = Invoke-Git @("describe", "--tags", "--always", "--dirty")
+    }
+    if (-not $gitVersion) {
+        $gitVersion = "v0.0.0-dev"
+    }
+
+    $gitCommit = Invoke-Git @("rev-parse", "--short", "HEAD")
+    if (-not $gitCommit) {
+        $gitCommit = "unknown"
+    }
+
+    $dirtyFlag = if ($gitVersion.EndsWith("-dirty")) { "true" } else { "false" }
+    $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+
+    $winVersion = "0.1.0"
+    if ($gitVersion -match "^v?(\d+\.\d+\.\d+)(?:[-+].*)?$") {
+        $winVersion = $Matches[1]
+    }
+
+    $ldflags = "-X 'tejonmap/internal/buildinfo.Version=$gitVersion' " +
+               "-X 'tejonmap/internal/buildinfo.Commit=$gitCommit' " +
+               "-X 'tejonmap/internal/buildinfo.BuildDate=$buildDate' " +
+               "-X 'tejonmap/internal/buildinfo.Dirty=$dirtyFlag'"
+
+    Write-Host "TejonMap Build Info:"
+    Write-Host "  GitVersion : $gitVersion"
+    Write-Host "  WinVersion : $winVersion"
+    Write-Host "  GitCommit  : $gitCommit"
+    Write-Host "  BuildDate  : $buildDate"
+    Write-Host "  Dirty      : $dirtyFlag"
+
+    if ($DryRun) {
+        Write-Host "  Ldflags    : $ldflags"
+        return
+    }
+
+    $wailsBin = (Get-Command wails -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+    if (-not $wailsBin) {
+        $fallbackWails = Join-Path $env:USERPROFILE "go\bin\wails.exe"
+        if (Test-Path $fallbackWails) {
+            $wailsBin = $fallbackWails
+        }
+    }
+    if (-not $wailsBin) {
+        throw "wails executable not found in PATH or $env:USERPROFILE\go\bin\wails.exe"
+    }
+
+    $wailsJsonPath = Join-Path $RepoRoot "wails.json"
+    $originalWailsJson = [System.IO.File]::ReadAllText($wailsJsonPath, [System.Text.Encoding]::UTF8)
+
+    try {
+        $parsed = $originalWailsJson | ConvertFrom-Json
+        if ($parsed.info) {
+            $parsed.info.productVersion = $winVersion
+            $updatedJson = ($parsed | ConvertTo-Json -Depth 10)
+            [System.IO.File]::WriteAllText($wailsJsonPath, $updatedJson, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        $wailsArgs = @("build", "-ldflags", $ldflags)
+        if ($SkipFrontend) {
+            $wailsArgs += "-s"
+        }
+
+        & $wailsBin @wailsArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "wails build failed with exit code $LASTEXITCODE"
+        }
+    }
+    finally {
+        [System.IO.File]::WriteAllText($wailsJsonPath, $originalWailsJson, [System.Text.UTF8Encoding]::new($false))
+    }
+}
+finally {
+    Pop-Location
+}
