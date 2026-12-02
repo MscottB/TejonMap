@@ -783,3 +783,142 @@ func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
 		t.Fatalf("unmet mockB expectations: %v", err)
 	}
 }
+
+func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
+	// Verify nullable catalog columns in queries.go are wrapped with ISNULL.
+	for _, needle := range []string{
+		"ISNULL(d.state_desc, '')",
+		"ISNULL(d.recovery_model_desc, '')",
+		"ISNULL(sp.type_desc, '')",
+		"ISNULL(sp.is_disabled, 0)",
+		"ISNULL(sp.class_desc, '')",
+		"ISNULL(sp.permission_name, '')",
+		"ISNULL(sp.state_desc, '')",
+		"ISNULL(c.is_nullable, 1)",
+		"ISNULL(j.enabled, 0)",
+		"ISNULL(dp.type_desc, '')",
+		"ISNULL(dp.class_desc, '')",
+		"ISNULL(dp.permission_name, '')",
+		"ISNULL(dp.state_desc, '')",
+	} {
+		allJoined := ""
+		for _, q := range allCatalogQueries() {
+			allJoined += q + "\n"
+		}
+		if !strings.Contains(allJoined, needle) {
+			t.Fatalf("expected mssql/queries.go to wrap nullable column with %q", needle)
+		}
+	}
+
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+
+	// 1. ScanServerMeta handles empty/defaulted nullable values cleanly.
+	metaDB, metaMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer metaDB.Close()
+
+	metaMock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+			AddRow("NullMetaDB", "", false, "", "", 0.0, 0, ""),
+	)
+	metaMock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
+			AddRow(10, "svc", "", false, false),
+	)
+	metaMock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	metaMock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(10, "", "", "", ""),
+	)
+	metaMock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}).
+			AddRow("LS_NULL", "", "", "", "", false, false),
+	)
+	metaMock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}),
+	)
+	metaMock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(
+		sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}).
+			AddRow("job-1", "Nightly", false, 1, "Step1", "", "", ""),
+	)
+
+	sMeta := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return metaDB, nil
+	})
+	meta, err := sMeta.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-null", Host: "10.0.0.10"})
+	if err != nil {
+		t.Fatalf("ScanServerMeta with nullable columns failed: %v", err)
+	}
+	if len(meta.Databases) != 1 || len(meta.Principals) != 1 || len(meta.Permissions) != 1 {
+		t.Fatalf("unexpected ScanServerMeta counts: %+v", meta)
+	}
+
+	// 2. ScanDatabase skips orphan columns & orphan FKs with warnings, and reports pRows.Err().
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}).
+			AddRow("dbo", "Orders", "U", int64(10), "", false),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}).
+			AddRow("dbo", "Orders", 1, "Id", "int", 4, 10, 0, true, true, "", "").
+			AddRow("dbo", "MissingParent", 1, "GhostCol", "int", 4, 10, 0, true, false, "", ""),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.check_constraints`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "column_name", "constraint_name", "definition"}),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.foreign_keys`).WillReturnRows(
+		sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}).
+			AddRow("FK_Orders_Missing", "dbo", "Orders", "CustId", "dbo", "MissingTarget", "Id"),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}).
+			AddRow("dbo", "sp_Test", "@p", "int", 4, 10, 0, false).
+			RowError(0, errors.New("param stream error")),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.synonyms`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	mock.ExpectQuery(prefix + `.*FROM sys\.database_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}),
+	)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+	snap, err := s.ScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-null", Host: "10.0.0.10"}, "ERP")
+	if err != nil {
+		t.Fatalf("ScanDatabase failed: %v", err)
+	}
+	if len(snap.Columns) != 1 {
+		t.Fatalf("expected orphan column skipped leaving 1 column, got %d", len(snap.Columns))
+	}
+	if len(snap.ForeignKeys) != 0 {
+		t.Fatalf("expected orphan FK skipped leaving 0 FKs, got %d", len(snap.ForeignKeys))
+	}
+	joinedW := strings.Join(snap.Warnings, "\n")
+	if !strings.Contains(joinedW, "GhostCol") || !strings.Contains(joinedW, "FK_Orders_Missing") || !strings.Contains(joinedW, "param stream error") {
+		t.Fatalf("expected warnings for orphan column, orphan FK, and pRows.Err(), got: %v", snap.Warnings)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

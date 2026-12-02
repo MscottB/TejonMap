@@ -63,6 +63,7 @@ func TestValidateReadOnlyQueryBlocksDestructiveSQL(t *testing.T) {
 		{"quoted_lo_export", `SELECT "lo_export"(1234, '/tmp/out')`},
 		{"quoted_forbidden_keyword", `SELECT "delete" FROM t`},
 		{"comment_stacked_delete", "SELECT 1 /* ok */; DELETE FROM t"},
+		{"cr_line_comment_delete", "SELECT 1 -- ok\rDELETE FROM t"},
 		{"non_allowlisted_pragma", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1"},
 		{"only_pragma_no_select", "SET TRANSACTION READ ONLY"},
 	}

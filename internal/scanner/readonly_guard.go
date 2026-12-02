@@ -192,7 +192,7 @@ func stripCommentsAndNeutralizeLiterals(s string) (string, error) {
 		// Line comment -- ...
 		if ch == '-' && i+1 < n && s[i+1] == '-' {
 			i += 2
-			for i < n && s[i] != '\n' {
+			for i < n && s[i] != '\n' && s[i] != '\r' {
 				i++
 			}
 			b.WriteByte(' ')

@@ -1,0 +1,318 @@
+package mssql
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// ListDatabases enumerates all databases on the server, marking offline or inaccessible ones
+// with Accessible = false without failing the scan.
+func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) ([]scanner.DatabaseInfo, error) {
+	ro, err := s.openReadOnly(cfg, cfg.DefaultDB)
+	if err != nil {
+		return nil, err
+	}
+	defer ro.Close()
+	return s.listDatabasesWithDB(ctx, ro)
+}
+
+func (s *Scanner) listDatabasesWithDB(ctx context.Context, ro *scanner.ReadOnlyDB) ([]scanner.DatabaseInfo, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDatabases)
+	if err != nil {
+		return nil, fmt.Errorf("list mssql databases: %w", err)
+	}
+	defer rows.Close()
+
+	var out []scanner.DatabaseInfo
+	for rows.Next() {
+		var (
+			name, state, owner, collation, recovery string
+			accessible                              bool
+			sizeMB                                  float64
+			compatLevel                             int
+		)
+		if err := rows.Scan(&name, &state, &accessible, &owner, &collation, &sizeMB, &compatLevel, &recovery); err != nil {
+			return nil, fmt.Errorf("scan mssql database row: %w", err)
+		}
+		metaBytes, _ := json.Marshal(map[string]any{
+			"compatibility_level": compatLevel,
+			"recovery_model":      recovery,
+		})
+		out = append(out, scanner.DatabaseInfo{
+			Name:         name,
+			State:        state,
+			Accessible:   accessible,
+			Owner:        owner,
+			Collation:    collation,
+			SizeMB:       sizeMB,
+			MetadataJSON: string(metaBytes),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate mssql databases: %w", err)
+	}
+	return out, nil
+}
+
+// ScanServerMeta extracts databases, server principals/roles/permissions, linked servers,
+// active sessions, and SQL Agent job steps (degrading gracefully on msdb/DMV denials).
+func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
+	ro, err := s.openReadOnly(cfg, cfg.DefaultDB)
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	defer ro.Close()
+
+	var meta scanner.ServerMeta
+	serverKey := effectiveServerKey(cfg)
+
+	dbs, err := s.listDatabasesWithDB(ctx, ro)
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	meta.Databases = dbs
+
+	principalMap := make(map[int]string)
+	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server principals skipped: %v", err))
+	}
+	if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server memberships skipped: %v", err))
+	}
+	if err := s.scanServerPermissions(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("server permissions skipped: %v", err))
+	}
+	if err := s.scanLinkedServers(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("linked servers skipped: %v", err))
+	}
+	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("active sessions skipped: %v", err))
+	}
+	if err := s.scanAgentJobSteps(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job steps skipped: %v", err))
+	}
+
+	return meta, nil
+}
+
+func (s *Scanner) scanServerPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryServerPrincipals)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			pid                    int
+			name, typeDesc         string
+			isDisabled, isSysadmin bool
+		)
+		if err := rows.Scan(&pid, &name, &typeDesc, &isDisabled, &isSysadmin); err != nil {
+			return err
+		}
+		id := makeStableID("sprin", serverKey, strconv.Itoa(pid), name)
+		principalMap[pid] = id
+		meta.Principals = append(meta.Principals, storage.PrincipalRecord{
+			ID:                    id,
+			ServerID:              serverID,
+			Name:                  name,
+			PrincipalType:         typeDesc,
+			IsSuperuserOrSysadmin: isSysadmin,
+			IsDisabled:            isDisabled,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanServerMemberships(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryServerRoleMembers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var memberPID, rolePID int
+		if err := rows.Scan(&memberPID, &rolePID); err != nil {
+			return err
+		}
+		memberID := principalMap[memberPID]
+		roleID := principalMap[rolePID]
+		if memberID == "" || roleID == "" {
+			continue
+		}
+		meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
+			ID:                makeStableID("smem", serverKey, memberID, roleID),
+			ServerID:          serverID,
+			MemberPrincipalID: memberID,
+			RolePrincipalID:   roleID,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanServerPermissions(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryServerPermissions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			granteePID                              int
+			classDesc, objName, permName, stateDesc string
+		)
+		if err := rows.Scan(&granteePID, &classDesc, &objName, &permName, &stateDesc); err != nil {
+			return err
+		}
+		granteeID := principalMap[granteePID]
+		if granteeID == "" {
+			continue
+		}
+		meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("sperm", serverKey, granteeID, classDesc, objName, permName, stateDesc),
+			ServerID:       serverID,
+			PrincipalID:    granteeID,
+			ScopeType:      classDesc,
+			ObjectName:     objName,
+			PermissionName: permName,
+			State:          stateDesc,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanLinkedServers(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryLinkedServers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			name, product, provider, dataSource, catalog string
+			dataAccess, rpcOut                           bool
+		)
+		if err := rows.Scan(&name, &product, &provider, &dataSource, &catalog, &dataAccess, &rpcOut); err != nil {
+			return err
+		}
+		sanitizedTarget := scanner.SanitizeSecrets(dataSource)
+		metaJSON, _ := json.Marshal(map[string]any{
+			"product":             product,
+			"data_access_enabled": dataAccess,
+			"rpc_out_enabled":     rpcOut,
+		})
+		meta.ExternalLinks = append(meta.ExternalLinks, storage.ExternalLinkRecord{
+			ID:             makeStableID("lnk", serverKey, name),
+			SourceServerID: serverID,
+			LinkType:       "linked_server",
+			Name:           name,
+			Provider:       provider,
+			TargetRaw:      sanitizedTarget,
+			TargetHost:     extractHostFromDataSource(sanitizedTarget),
+			TargetDB:       catalog,
+			MetadataJSON:   string(metaJSON),
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanSessions(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, querySessions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	capturedAt := s.utcNow().Format(time.RFC3339Nano)
+	idx := 0
+	for rows.Next() {
+		var (
+			dbName, loginName, clientHost, clientIP, appName string
+			count                                            int
+		)
+		if err := rows.Scan(&dbName, &loginName, &clientHost, &clientIP, &appName, &count); err != nil {
+			return err
+		}
+		idx++
+		meta.Sessions = append(meta.Sessions, storage.SessionSnapshotRecord{
+			ID:           makeStableID("sess", serverKey, capturedAt, dbName, loginName, clientHost, clientIP, appName, strconv.Itoa(idx)),
+			ServerID:     serverID,
+			CapturedAt:   capturedAt,
+			DatabaseName: dbName,
+			LoginName:    loginName,
+			ClientHost:   clientHost,
+			ClientIP:     clientIP,
+			AppName:      appName,
+			SessionCount: count,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanAgentJobSteps(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryAgentJobSteps)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			jobID, jobName, stepName, subsystem, dbName, command string
+			enabled                                              bool
+			stepID                                               int
+		)
+		if err := rows.Scan(&jobID, &jobName, &enabled, &stepID, &stepName, &subsystem, &dbName, &command); err != nil {
+			return err
+		}
+		cleanCmd := scanner.SanitizeSecrets(command)
+		metaJSON, _ := json.Marshal(map[string]any{
+			"job_id":   jobID,
+			"job_name": jobName,
+			"step_id":  stepID,
+			"enabled":  enabled,
+		})
+		meta.ExternalLinks = append(meta.ExternalLinks, storage.ExternalLinkRecord{
+			ID:             makeStableID("jobstep", serverKey, jobID, strconv.Itoa(stepID)),
+			SourceServerID: serverID,
+			LinkType:       "job_step",
+			Name:           fmt.Sprintf("%s / %s", jobName, stepName),
+			Provider:       subsystem,
+			TargetRaw:      cleanCmd,
+			TargetDB:       dbName,
+			MetadataJSON:   string(metaJSON),
+		})
+	}
+	return rows.Err()
+}

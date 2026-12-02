@@ -1028,6 +1028,112 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 	}
 }
 
+func TestOrphanColumnFKAndFDWUserMappingErr(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{ID: "srv-pg-orphan", Host: "pg.local", Username: "ro"}
+
+	umRows := &mockRows{
+		data: [][]any{
+			{uint32(20001), "ro", []string{"user=ro"}},
+		},
+		err: errors.New("um stream failure"),
+	}
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+				rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "ro"}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_inherits") },
+				rows: [][]any{
+					{"public", "orders", "r", "", "", int64(10), "", ""},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_attribute") && strings.Contains(s, "format_type") },
+				rows: [][]any{
+					{"public", "orders", 1, "id", "bigint", false, true, "", "", uint32(20)},
+					{"public", "missing_tbl", 1, "ghost_col", "text", true, false, "", "", uint32(25)},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'c'") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'f'") },
+				rows: [][]any{
+					{"fk_orphan", "public", "orders", "cust_id", "public", "missing_target", "id"},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_proc") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") },
+				rows: [][]any{
+					{uint32(20001), "billing_srv", "postgres_fdw", "postgres", "16", []string{"host=10.0.0.9"}},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
+		},
+	}
+
+	// Custom wrapper to return umRows for pg_user_mappings.
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &umErrRunner{inner: runner, umRows: umRows}, nil
+	})
+	snap, err := sc.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase error: %v", err)
+	}
+	if len(snap.Columns) != 1 {
+		t.Fatalf("expected orphan column skipped leaving 1 column, got %d", len(snap.Columns))
+	}
+	if len(snap.ForeignKeys) != 0 {
+		t.Fatalf("expected orphan FK skipped leaving 0 FKs, got %d", len(snap.ForeignKeys))
+	}
+	joined := strings.Join(snap.Warnings, "\n")
+	if !strings.Contains(joined, "ghost_col") || !strings.Contains(joined, "fk_orphan") || !strings.Contains(joined, "um stream failure") {
+		t.Fatalf("expected warnings for orphan column, orphan FK, and umRows.Err(), got: %v", snap.Warnings)
+	}
+}
+
+type umErrRunner struct {
+	inner  *mockRunner
+	umRows pgxRows
+}
+
+func (u *umErrRunner) Query(ctx context.Context, sql string, args ...any) (pgxRows, error) {
+	if strings.Contains(sql, "pg_catalog.pg_user_mappings") {
+		return u.umRows, nil
+	}
+	return u.inner.Query(ctx, sql, args...)
+}
+
+func (u *umErrRunner) QueryRow(ctx context.Context, sql string, args ...any) pgxRow {
+	return u.inner.QueryRow(ctx, sql, args...)
+}
+
+func (u *umErrRunner) Close() { u.inner.Close() }
+
 func containsSubstring(items []string, needle string) bool {
 	for _, s := range items {
 		if strings.Contains(s, needle) {

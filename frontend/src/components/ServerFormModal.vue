@@ -96,16 +96,22 @@ function onEngineChange(engine: EngineKind): void {
     if (!form.default_db || form.default_db === 'master') form.default_db = 'postgres'
     form.auth_mode = 'pg_password'
   } else {
-    if (form.port === 5432 || !form.port) form.port = 1433
+    if (form.port === 5432 || !form.port) form.port = form.instance_name.trim() ? 0 : 1433
     if (!form.default_db || form.default_db === 'postgres') form.default_db = 'master'
     if (form.auth_mode === 'pg_password') form.auth_mode = 'sql'
+  }
+}
+
+function onInstanceNameInput(): void {
+  if (form.engine === 'mssql' && form.instance_name.trim() !== '' && form.port === 1433) {
+    form.port = 0
   }
 }
 
 const needsCredentials = computed(() => form.auth_mode !== 'windows_sspi')
 
 function submit(): void {
-  emit('save', { ...form })
+  emit('save', { ...form, port: Number(form.port) || 0 })
 }
 </script>
 
@@ -175,10 +181,17 @@ function submit(): void {
             <input
               v-model.number="form.port"
               type="number"
-              min="1"
+              min="0"
               max="65535"
+              data-testid="server-port-input"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
             />
+            <p
+              v-if="form.engine === 'mssql' && (form.instance_name.trim() || form.port === 0)"
+              class="mt-1 text-[11px] text-slate-500"
+            >
+              0 = descubrimiento vía SQL Browser para instancia nombrada
+            </p>
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700">Base inicial</label>
@@ -194,8 +207,10 @@ function submit(): void {
           <label class="block text-xs font-semibold text-slate-700">Instancia nombrada (opcional)</label>
           <input
             v-model="form.instance_name"
+            data-testid="server-instance-input"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
             placeholder="SQLEXPRESS"
+            @input="onInstanceNameInput"
           />
         </div>
 

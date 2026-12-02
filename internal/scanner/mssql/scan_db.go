@@ -1,0 +1,429 @@
+package mssql
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"tejonmap/internal/analyzer"
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// ScanDatabase extracts tables, views, synonyms, columns (with MS_Description and CHECKs),
+// foreign keys, routines, code references, and database-level principals/permissions.
+func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string) (scanner.DatabaseSnapshot, error) {
+	targetDB := effectiveDBName(dbName)
+	ro, err := s.openReadOnly(cfg, targetDB)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	defer ro.Close()
+
+	var snap scanner.DatabaseSnapshot
+	serverKey := effectiveServerKey(cfg)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	objIDs, err := s.scanDBObjects(ctx, ro, serverKey, targetDB, now, &snap)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBColumnsAndChecks(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBRoutinesAndParams(ctx, ro, serverKey, targetDB, now, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBSynonyms(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("synonyms skipped: %v", err))
+	}
+
+	dbPrincipalMap := make(map[int]string)
+	if err := s.scanDBPrincipals(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database principals skipped: %v", err))
+	}
+	if err := s.scanDBRoleMembers(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database role memberships skipped: %v", err))
+	}
+	if err := s.scanDBPermissions(ctx, ro, cfg.ID, serverKey, targetDB, &snap, dbPrincipalMap); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions skipped: %v", err))
+	}
+
+	return snap, nil
+}
+
+func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBObjects)
+	if err != nil {
+		return nil, fmt.Errorf("scan mssql objects in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	objIDs := make(map[string]string)
+	for rows.Next() {
+		var (
+			schemaName, name, typeCode, desc string
+			rowEst                           int64
+			isEncrypted                      bool
+		)
+		if err := rows.Scan(&schemaName, &name, &typeCode, &rowEst, &desc, &isEncrypted); err != nil {
+			return nil, fmt.Errorf("scan mssql object row: %w", err)
+		}
+		id := makeStableID("obj", serverKey, dbName, schemaName, name)
+		objIDs[objectMapKey(schemaName, name)] = id
+		objType := mapMSSQLObjectType(typeCode)
+		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
+			ID:          id,
+			SchemaName:  schemaName,
+			Name:        name,
+			ObjectType:  objType,
+			RowEstimate: rowEst,
+			Description: desc,
+			IsEncrypted: isEncrypted,
+			ContentHash: hashStrings(schemaName, name, objType, strconv.FormatInt(rowEst, 10), desc, strconv.FormatBool(isEncrypted)),
+			LastSeenAt:  seenAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate mssql objects: %w", err)
+	}
+	return objIDs, nil
+}
+
+func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBColumns)
+	if err != nil {
+		return fmt.Errorf("scan mssql columns in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	colIndexByKey := make(map[string]int)
+	for rows.Next() {
+		var (
+			schemaName, tableName, colName, dataType, defaultExpr, desc string
+			ordinalPos, maxLen, precision, scale                        int
+			isNullable, isPK                                            bool
+		)
+		if err := rows.Scan(&schemaName, &tableName, &ordinalPos, &colName, &dataType, &maxLen, &precision, &scale, &isNullable, &isPK, &defaultExpr, &desc); err != nil {
+			return fmt.Errorf("scan mssql column row: %w", err)
+		}
+		objID, ok := objIDs[objectMapKey(schemaName, tableName)]
+		if !ok || objID == "" {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("column %s.%s.%s skipped: parent object not found in catalog", schemaName, tableName, colName))
+			continue
+		}
+		colID := makeStableID("col", serverKey, dbName, schemaName, tableName, colName)
+		idx := len(snap.Columns)
+		snap.Columns = append(snap.Columns, storage.ColumnRecord{
+			ID:          colID,
+			ObjectID:    objID,
+			OrdinalPos:  ordinalPos,
+			Name:        colName,
+			DataType:    formatMSSQLType(dataType, maxLen, precision, scale),
+			IsNullable:  isNullable,
+			IsPK:        isPK,
+			DefaultExpr: defaultExpr,
+			Description: desc,
+		})
+		colIndexByKey[columnMapKey(schemaName, tableName, colName)] = idx
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate mssql columns: %w", err)
+	}
+
+	ccCtx, ccCancel := withQueryTimeout(ctx)
+	defer ccCancel()
+	ccRows, err := ro.QueryContext(ccCtx, queryDBCheckConstraints)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
+		return nil
+	}
+	defer ccRows.Close()
+
+	for ccRows.Next() {
+		var schemaName, tableName, colName, constraintName, def string
+		if err := ccRows.Scan(&schemaName, &tableName, &colName, &constraintName, &def); err != nil {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
+			return nil
+		}
+		if colName == "" || def == "" {
+			continue
+		}
+		if idx, ok := colIndexByKey[columnMapKey(schemaName, tableName, colName)]; ok {
+			existing := snap.Columns[idx].CheckOrEnumValues
+			if existing == "" {
+				snap.Columns[idx].CheckOrEnumValues = def
+			} else {
+				snap.Columns[idx].CheckOrEnumValues = existing + "; " + def
+			}
+		}
+	}
+	if err := ccRows.Err(); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
+	}
+	return nil
+}
+
+func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBForeignKeys)
+	if err != nil {
+		return fmt.Errorf("scan mssql foreign keys in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var constraintName, srcSchema, srcTable, srcCol, dstSchema, dstTable, dstCol string
+		if err := rows.Scan(&constraintName, &srcSchema, &srcTable, &srcCol, &dstSchema, &dstTable, &dstCol); err != nil {
+			return fmt.Errorf("scan mssql foreign key row: %w", err)
+		}
+		srcID, srcOK := objIDs[objectMapKey(srcSchema, srcTable)]
+		dstID, dstOK := objIDs[objectMapKey(dstSchema, dstTable)]
+		if !srcOK || srcID == "" || !dstOK || dstID == "" {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign key %s (%s.%s -> %s.%s) skipped: referenced object not found in catalog", constraintName, srcSchema, srcTable, dstSchema, dstTable))
+			continue
+		}
+		snap.ForeignKeys = append(snap.ForeignKeys, storage.ForeignKeyRecord{
+			ID:             makeStableID("fk", serverKey, dbName, constraintName, srcSchema, srcTable, srcCol, dstSchema, dstTable, dstCol),
+			ConstraintName: constraintName,
+			SrcObjectID:    srcID,
+			SrcColumn:      srcCol,
+			DstObjectID:    dstID,
+			DstColumn:      dstCol,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBRoutines)
+	if err != nil {
+		return fmt.Errorf("scan mssql routines in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	routineIdxByKey := make(map[string]int)
+	for rows.Next() {
+		var (
+			schemaName, name, typeCode, desc string
+			def                              sql.NullString
+		)
+		if err := rows.Scan(&schemaName, &name, &typeCode, &def, &desc); err != nil {
+			return fmt.Errorf("scan mssql routine row: %w", err)
+		}
+		rType := mapMSSQLRoutineType(typeCode)
+		isEncrypted := !def.Valid
+		cleanDef := ""
+		if def.Valid {
+			cleanDef = scanner.SanitizeSecrets(def.String)
+		}
+		rtID := makeStableID("rt", serverKey, dbName, schemaName, name, rType)
+		idx := len(snap.Routines)
+		snap.Routines = append(snap.Routines, storage.RoutineRecord{
+			ID:          rtID,
+			SchemaName:  schemaName,
+			Name:        name,
+			RoutineType: rType,
+			Description: desc,
+			Definition:  cleanDef,
+			IsEncrypted: isEncrypted,
+			ContentHash: hashStrings(schemaName, name, rType, cleanDef, desc, strconv.FormatBool(isEncrypted)),
+			LastSeenAt:  seenAt,
+		})
+		routineIdxByKey[objectMapKey(schemaName, name)] = idx
+
+		if cleanDef != "" {
+			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, cleanDef)
+			for i := range refs {
+				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
+			}
+			snap.CodeReferences = append(snap.CodeReferences, refs...)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate mssql routines: %w", err)
+	}
+
+	pCtx, pCancel := withQueryTimeout(ctx)
+	defer pCancel()
+	pRows, err := ro.QueryContext(pCtx, queryDBParameters)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameters in %q skipped: %v", dbName, err))
+		return nil
+	}
+	defer pRows.Close()
+
+	paramsByRoutine := make(map[string][]string)
+	for pRows.Next() {
+		var (
+			schemaName, routineName, paramName, dataType string
+			maxLen, precision, scale                     int
+			isOutput                                     bool
+		)
+		if err := pRows.Scan(&schemaName, &routineName, &paramName, &dataType, &maxLen, &precision, &scale, &isOutput); err != nil {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameter row in %q skipped: %v", dbName, err))
+			return nil
+		}
+		if paramName == "" {
+			continue
+		}
+		formatted := paramName + " " + formatMSSQLType(dataType, maxLen, precision, scale)
+		if isOutput {
+			formatted += " OUTPUT"
+		}
+		k := objectMapKey(schemaName, routineName)
+		paramsByRoutine[k] = append(paramsByRoutine[k], formatted)
+	}
+	if err := pRows.Err(); err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine parameters iteration in %q skipped: %v", dbName, err))
+		return nil
+	}
+	for k, params := range paramsByRoutine {
+		if idx, ok := routineIdxByKey[k]; ok {
+			snap.Routines[idx].Signature = "(" + strings.Join(params, ", ") + ")"
+		}
+	}
+	return nil
+}
+
+func (s *Scanner) scanDBSynonyms(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBSynonyms)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var schemaName, name, baseObj string
+		if err := rows.Scan(&schemaName, &name, &baseObj); err != nil {
+			return err
+		}
+		targetHost, targetDB := parseSynonymTarget(baseObj)
+		snap.ExternalLinks = append(snap.ExternalLinks, storage.ExternalLinkRecord{
+			ID:             makeStableID("syn", serverKey, dbName, schemaName, name),
+			SourceServerID: serverID,
+			LinkType:       "synonym",
+			Name:           schemaName + "." + name,
+			TargetRaw:      baseObj,
+			TargetHost:     targetHost,
+			TargetDB:       targetDB,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBPrincipals)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			pid            int
+			name, typeDesc string
+		)
+		if err := rows.Scan(&pid, &name, &typeDesc); err != nil {
+			return err
+		}
+		id := makeStableID("dprin", serverKey, dbName, strconv.Itoa(pid), name)
+		principalMap[pid] = id
+		snap.Principals = append(snap.Principals, storage.PrincipalRecord{
+			ID:                    id,
+			ServerID:              serverID,
+			Name:                  name,
+			PrincipalType:         typeDesc,
+			IsSuperuserOrSysadmin: strings.EqualFold(name, "dbo") || strings.EqualFold(name, "db_owner"),
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBRoleMembers(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBRoleMembers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var memberPID, rolePID int
+		if err := rows.Scan(&memberPID, &rolePID); err != nil {
+			return err
+		}
+		memberID := principalMap[memberPID]
+		roleID := principalMap[rolePID]
+		if memberID == "" || roleID == "" {
+			continue
+		}
+		snap.Memberships = append(snap.Memberships, storage.MembershipRecord{
+			ID:                makeStableID("dmem", serverKey, dbName, memberID, roleID),
+			ServerID:          serverID,
+			MemberPrincipalID: memberID,
+			RolePrincipalID:   roleID,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBPermissions(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBPermissions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			granteePID                              int
+			classDesc, objName, permName, stateDesc string
+		)
+		if err := rows.Scan(&granteePID, &classDesc, &objName, &permName, &stateDesc); err != nil {
+			return err
+		}
+		granteeID := principalMap[granteePID]
+		if granteeID == "" {
+			continue
+		}
+		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("dperm", serverKey, dbName, granteeID, classDesc, objName, permName, stateDesc),
+			ServerID:       serverID,
+			PrincipalID:    granteeID,
+			ScopeType:      classDesc,
+			ObjectName:     objName,
+			PermissionName: permName,
+			State:          stateDesc,
+		})
+	}
+	return rows.Err()
+}

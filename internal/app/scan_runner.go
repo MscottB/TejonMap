@@ -49,13 +49,8 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		}
 	}
 
-	switch srv.LastAuditStatus {
-	case storage.AuditRed:
-		return "", errors.New("scan blocked by pre-flight audit: missing required read-only permissions (red)")
-	case storage.AuditAmber:
-		if !srv.ROOverrideAllowed {
-			return "", errors.New("scan blocked by pre-flight audit: excessive privileges detected (amber) without explicit override")
-		}
+	if srv.LastAuditStatus == storage.AuditAmber && !srv.ROOverrideAllowed {
+		return "", errors.New("scan blocked by pre-flight audit: excessive privileges detected (amber) without explicit override")
 	}
 
 	pw, err := s.resolveServerPassword(srv, ephemeralPassword)
@@ -66,6 +61,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 
 	scanRunID := uuid.NewString()
 	scanCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 
 	s.mu.Lock()
 	if _, alreadyRunning := s.activeScans[id]; alreadyRunning {
@@ -73,7 +69,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		cancel()
 		return "", fmt.Errorf("scan already running for server %s", id)
 	}
-	s.activeScans[id] = cancel
+	s.activeScans[id] = &activeScan{cancel: cancel, done: done}
 	s.mu.Unlock()
 
 	if err := s.store.CreateScanRun(context.Background(), storage.ScanRun{
@@ -83,21 +79,22 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		Status:    "running",
 	}); err != nil {
 		s.clearActiveScan(id)
+		close(done)
 		cancel()
 		return "", err
 	}
 
-	go s.runScan(scanCtx, cancel, scanRunID, srv, cfg, eng)
+	go s.runScan(scanCtx, cancel, done, scanRunID, srv, cfg, eng)
 	return scanRunID, nil
 }
 
 // CancelScan aborts a running scan for the given server ID.
 func (s *Service) CancelScan(id string) error {
 	s.mu.Lock()
-	cancel, ok := s.activeScans[id]
+	active := s.activeScans[id]
 	s.mu.Unlock()
-	if ok && cancel != nil {
-		cancel()
+	if active != nil && active.cancel != nil {
+		active.cancel()
 	}
 	return nil
 }
@@ -111,11 +108,13 @@ func (s *Service) clearActiveScan(serverID string) {
 func (s *Service) runScan(
 	scanCtx context.Context,
 	cancel context.CancelFunc,
+	done chan struct{},
 	scanRunID string,
 	srv storage.ServerRecord,
 	cfg scanner.ServerConfig,
 	eng scanner.EngineScanner,
 ) {
+	defer close(done)
 	defer cancel()
 	defer s.clearActiveScan(srv.ID)
 
@@ -158,6 +157,22 @@ func (s *Service) runScan(
 			ObjectCount:  stats.ObjectsCount,
 			RoutineCount: stats.RoutinesCount,
 		})
+	}
+
+	if srv.LastAuditStatus == storage.AuditRed {
+		var auditRep scanner.AuditReport
+		emitted := false
+		if srv.LastAuditJSON != "" && json.Unmarshal([]byte(srv.LastAuditJSON), &auditRep) == nil {
+			for _, iss := range auditRep.Issues {
+				if iss.Severity == string(storage.AuditRed) || iss.Severity == string(storage.AuditAmber) {
+					addWarning("", fmt.Sprintf("partial scan warning [%s]: %s", iss.Code, iss.Message))
+					emitted = true
+				}
+			}
+		}
+		if !emitted {
+			addWarning("", "partial scan: pre-flight audit status is red; some catalog blocks may be incomplete")
+		}
 	}
 
 	s.emitEvent("scan:progress", ScanProgressEvent{
@@ -284,15 +299,34 @@ func (s *Service) runScan(
 			addWarning(db.Name, fmt.Sprintf("database %s audit failed: %v", db.Name, err))
 			continue
 		}
-		if dbAudit.Status == storage.AuditRed {
+		hasMissingConnect := false
+		for _, iss := range dbAudit.Issues {
+			if iss.Code == "MISSING_DB_CONNECT" {
+				hasMissingConnect = true
+				break
+			}
+		}
+		if hasMissingConnect {
 			stats.DatabasesSkipped++
-			addWarning(db.Name, fmt.Sprintf("database %s skipped: pre-flight audit status is red", db.Name))
+			addWarning(db.Name, fmt.Sprintf("database %s skipped: missing CONNECT privilege (MISSING_DB_CONNECT)", db.Name))
 			continue
 		}
 		if dbAudit.Status == storage.AuditAmber && !srv.ROOverrideAllowed {
 			stats.DatabasesSkipped++
 			addWarning(db.Name, fmt.Sprintf("database %s skipped: pre-flight audit status is amber without explicit override", db.Name))
 			continue
+		}
+		if dbAudit.Status == storage.AuditRed {
+			emitted := false
+			for _, iss := range dbAudit.Issues {
+				if iss.Severity == string(storage.AuditRed) || iss.Severity == string(storage.AuditAmber) {
+					addWarning(db.Name, fmt.Sprintf("partial scan warning [%s]: %s", iss.Code, iss.Message))
+					emitted = true
+				}
+			}
+			if !emitted {
+				addWarning(db.Name, fmt.Sprintf("database %s partial scan: pre-flight audit status is red", db.Name))
+			}
 		}
 
 		snap, err := eng.ScanDatabase(scanCtx, cfg, db.Name)

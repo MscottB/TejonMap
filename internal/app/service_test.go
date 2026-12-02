@@ -872,3 +872,271 @@ func TestScanThrottleAboveThirtyDBs(t *testing.T) {
 		t.Fatalf("expected throttled scan (>30 DBs) to take >=50ms, took %v", elapsed)
 	}
 }
+
+func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditAmber,
+			EngineVersion: "16.0.1000.6",
+			EngineEdition: "Enterprise Edition",
+			Issues: []scanner.AuditIssue{
+				{Code: "EXCESSIVE_SERVER_ROLE", Severity: "amber", Message: "sysadmin"},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-C1",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.0.0.10",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejon_ro",
+		Password:     "initial-pass",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer initial: %v", err)
+	}
+
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	// Toggling ROOverrideAllowed or editing Name preserves amber audit state.
+	updatedMeta, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-C1-RENAMED",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.10",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "tejon_ro",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer rename/override: %v", err)
+	}
+	if updatedMeta.LastAuditStatus != storage.AuditAmber || updatedMeta.LastAuditJSON == "" || updatedMeta.EngineVersion != "16.0.1000.6" || !updatedMeta.ROOverrideAllowed {
+		t.Fatalf("expected amber audit & version preserved on name/override update, got %+v", updatedMeta)
+	}
+
+	// Changing host resets audit state, version, and ROOverrideAllowed.
+	hostChanged, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-C1-RENAMED",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.99",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "tejon_ro",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer host change: %v", err)
+	}
+	if hostChanged.LastAuditStatus != storage.AuditNone || hostChanged.LastAuditJSON != "" || hostChanged.EngineVersion != "" || hostChanged.ROOverrideAllowed {
+		t.Fatalf("expected audit/version/override reset after host change, got %+v", hostChanged)
+	}
+	// StartScan auto-audits -> gets amber and blocks because ROOverrideAllowed was reset to false.
+	if _, err := h.svc.StartScan(srv.ID, ""); err == nil || !strings.Contains(err.Error(), "amber") {
+		t.Fatalf("expected StartScan to block on re-audited amber without override, got %v", err)
+	}
+
+	// Re-enable override, then verify username and password changes also reset audit state.
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-C1-RENAMED",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.99",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "tejon_ro",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	}); err != nil {
+		t.Fatalf("SaveServer re-enable override: %v", err)
+	}
+
+	userChanged, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-C1-RENAMED",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.99",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "other_user",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer username change: %v", err)
+	}
+	if userChanged.LastAuditStatus != storage.AuditNone || userChanged.ROOverrideAllowed {
+		t.Fatalf("expected reset on username change, got %+v", userChanged)
+	}
+
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer after user change: %v", err)
+	}
+	passChanged, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-C1-RENAMED",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.99",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "other_user",
+		Password:          "new-secret",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer password change: %v", err)
+	}
+	if passChanged.LastAuditStatus != storage.AuditNone || passChanged.ROOverrideAllowed {
+		t.Fatalf("expected reset on password change, got %+v", passChanged)
+	}
+}
+
+func TestRedAuditAllowsPartialScanWithWarnings(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditRed,
+			EngineVersion: "15.0.2000.5",
+			Issues: []scanner.AuditIssue{
+				{Code: "MISSING_VIEW_SERVER_STATE", Severity: "red", Message: "Missing VIEW SERVER STATE"},
+			},
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"PartialDB": {
+				Status: storage.AuditRed,
+				Issues: []scanner.AuditIssue{
+					{Code: "MISSING_VIEW_DEFINITION", Severity: "red", Message: "Missing VIEW DEFINITION"},
+				},
+			},
+			"BlockedDB": {
+				Status: storage.AuditRed,
+				Issues: []scanner.AuditIssue{
+					{Code: "MISSING_DB_CONNECT", Severity: "red", Message: "Missing CONNECT privilege"},
+				},
+			},
+		},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "PartialDB", State: "ONLINE", Accessible: true},
+				{Name: "BlockedDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"PartialDB": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-partial-1", SchemaName: "dbo", Name: "PartialTable", ObjectType: "table"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-RED",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.0.0.15",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "limited_ro",
+		Password:     "pw",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	rep, err := h.svc.TestAndAuditServer(srv.ID, "")
+	if err != nil || rep.Status != storage.AuditRed {
+		t.Fatalf("TestAndAuditServer: err=%v status=%q", err, rep.Status)
+	}
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("expected StartScan to allow partial scan on red audit, got err: %v", err)
+	}
+	done := h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed partial scan, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+	if len(fake.scannedDBs) != 1 || fake.scannedDBs[0] != "PartialDB" {
+		t.Fatalf("expected only PartialDB scanned (BlockedDB skipped on MISSING_DB_CONNECT), got %v", fake.scannedDBs)
+	}
+	joinedWarnings := strings.Join(done.Warnings, "\n")
+	if !strings.Contains(joinedWarnings, "MISSING_VIEW_SERVER_STATE") ||
+		!strings.Contains(joinedWarnings, "MISSING_VIEW_DEFINITION") ||
+		!strings.Contains(joinedWarnings, "MISSING_DB_CONNECT") {
+		t.Fatalf("expected partial scan & skip warnings in ScanDoneEvent.Warnings, got: %v", done.Warnings)
+	}
+}
+
+func TestDeleteServerWaitsForActiveScanToCancel(t *testing.T) {
+	startedCh := make(chan string, 2)
+	fake := &fakeScanner{
+		engine:        storage.EnginePostgres,
+		serverAudit:   scanner.AuditReport{Status: storage.AuditGreen},
+		startedDBScan: startedCh,
+		scanDelay:     400 * time.Millisecond,
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "erp", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"erp": {},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PG-DEL", Engine: storage.EnginePostgres, Host: "10.0.0.50", AuthMode: storage.AuthPGPassword, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for ScanDatabase to start")
+	}
+
+	if err := h.svc.DeleteServer(srv.ID); err != nil {
+		t.Fatalf("DeleteServer while scan active: %v", err)
+	}
+	h.svc.mu.Lock()
+	_, stillActive := h.svc.activeScans[srv.ID]
+	h.svc.mu.Unlock()
+	if stillActive {
+		t.Fatalf("expected activeScans entry cleared after DeleteServer")
+	}
+	servers, err := h.svc.ListServers()
+	if err != nil || len(servers) != 0 {
+		t.Fatalf("expected 0 servers after DeleteServer, err=%v len=%d", err, len(servers))
+	}
+}

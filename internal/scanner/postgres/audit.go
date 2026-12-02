@@ -264,7 +264,6 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro queryRunner, dbName 
 	if err != nil {
 		return nil, nil, fmt.Errorf("audit postgres schema privileges in %q: %w", dbName, err)
 	}
-	defer schRows.Close()
 
 	for schRows.Next() {
 		var (
@@ -272,6 +271,7 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro queryRunner, dbName 
 			userHasCreate, publicHasCreate, own  bool
 		)
 		if err := schRows.Scan(&schemaName, &userHasCreate, &publicHasCreate, &own); err != nil {
+			schRows.Close()
 			return nil, nil, fmt.Errorf("scan schema privilege row: %w", err)
 		}
 		if schemaName == "public" && versionNum > 0 && versionNum < 150000 {
@@ -298,8 +298,10 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro queryRunner, dbName 
 		}
 	}
 	if err := schRows.Err(); err != nil {
+		schRows.Close()
 		return nil, nil, fmt.Errorf("iterate schema privilege rows: %w", err)
 	}
+	schRows.Close()
 
 	tblCtx, tblCancel := withQueryTimeout(ctx)
 	defer tblCancel()

@@ -498,8 +498,8 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 	}
 	hashes := make(map[string]bool, len(imports))
 	for _, imp := range imports {
-		if imp.ContentSHA256 != "" {
-			hashes[imp.ContentSHA256] = true
+		if norm := strings.ToLower(strings.TrimSpace(imp.ContentSHA256)); norm != "" {
+			hashes[norm] = true
 		}
 	}
 

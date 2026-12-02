@@ -3,6 +3,7 @@ package analyzer
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"tejonmap/internal/storage"
 )
@@ -247,6 +248,20 @@ func TestParseCodeReferencesOpenRowsetUnicodeLiterals(t *testing.T) {
 	}
 	if strings.Contains(r.TargetServerRaw+r.TargetDBRaw+r.TargetObjectRaw, "TopSecret") {
 		t.Fatalf("secret leaked in openrowset ref: %+v", r)
+	}
+}
+
+func TestCompactSnippetUTF8SafeTruncation(t *testing.T) {
+	longUTF8 := "SELECT " + strings.Repeat("áéíóú", 60) + " FROM dbo.Orders"
+	out := compactSnippet(longUTF8)
+	if !utf8.ValidString(out) {
+		t.Fatalf("expected valid UTF-8 after compactSnippet truncation, got invalid string")
+	}
+	if !strings.HasSuffix(out, "...") {
+		t.Fatalf("expected ellipsis suffix, got %q", out)
+	}
+	if len([]rune(out)) != 200 {
+		t.Fatalf("expected 200 runes after truncation, got %d", len([]rune(out)))
 	}
 }
 

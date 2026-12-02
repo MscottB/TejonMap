@@ -305,3 +305,65 @@ func TestRedactorUnicodeByteLengthSafety(t *testing.T) {
 		t.Fatalf("expected 2 occurrences of %q, got: %s", ipAlias, got)
 	}
 }
+
+func TestEncryptedRoutinePlaceholderInMarkdownAndMermaid(t *testing.T) {
+	dataset := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL-01", Engine: storage.EngineMSSQL, Host: "10.0.0.10"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "CoreDB", State: "ONLINE"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID:          "rt-enc",
+				DatabaseID:  "db-1",
+				SchemaName:  "dbo",
+				Name:        "sp_Secreto",
+				RoutineType: "procedure",
+				Description: "Cálculo interno protegido",
+				Definition:  "",
+				IsEncrypted: true,
+			},
+			{
+				ID:          "rt-empty-unenc",
+				DatabaseID:  "db-1",
+				SchemaName:  "dbo",
+				Name:        "sp_Empty",
+				RoutineType: "procedure",
+				Definition:  "",
+				IsEncrypted: false,
+			},
+		},
+	}
+
+	mdRes, err := Render(ExportRequest{
+		RoutineIDs: []string{"rt-enc"},
+		Format:     FormatMarkdown,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render markdown failed: %v", err)
+	}
+	if !strings.Contains(mdRes.Content, "-- Definición encriptada en origen") {
+		t.Fatalf("expected encrypted placeholder in Markdown export:\n%s", mdRes.Content)
+	}
+
+	mmdRes, err := Render(ExportRequest{
+		RoutineIDs: []string{"rt-enc", "rt-empty-unenc"},
+		Format:     FormatMermaid,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render mermaid failed: %v", err)
+	}
+	if !strings.Contains(mmdRes.Content, "%% -- Definición encriptada en origen") {
+		t.Fatalf("expected encrypted placeholder in Mermaid export:\n%s", mmdRes.Content)
+	}
+	if !strings.Contains(mmdRes.Content, "%% Routine description: Cálculo interno protegido") {
+		t.Fatalf("expected routine description comment in Mermaid export:\n%s", mmdRes.Content)
+	}
+	for _, line := range strings.Split(mmdRes.Content, "\n") {
+		if line == "%% " {
+			t.Fatalf("unexpected empty trailing %% line in Mermaid export:\n%s", mmdRes.Content)
+		}
+	}
+}

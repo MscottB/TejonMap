@@ -56,7 +56,7 @@ async function copyScript(): Promise<void> {
               : status === 'amber'
                 ? 'Auditoría Pre-Flight: ÁMBAR (Privilegios elevados detectados — escaneo bloqueado por defecto)'
                 : status === 'red'
-                  ? 'Auditoría Pre-Flight: ROJO (Faltan permisos mínimos de catálogo — escaneo bloqueado)'
+                  ? 'Auditoría Pre-Flight: ROJO (Faltan permisos mínimos de catálogo — escaneo parcial disponible — algunos bloques quedarán incompletos)'
                   : 'Script de cuenta mínima de solo lectura'
           }}
         </span>

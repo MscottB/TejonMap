@@ -271,6 +271,29 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("PreviewImport returns no_changes when ContentSHA256 case differs", func(t *testing.T) {
+		ds := sampleDataset()
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+		var env Bundle
+		_ = json.Unmarshal(raw, &env)
+		upperHash := strings.ToUpper(env.ContentSHA256)
+		env.ContentSHA256 = upperHash
+		rawUpper, _ := json.Marshal(env)
+
+		preview, _, err := PreviewImport(rawUpper, "", LocalState{
+			ImportedHashes: map[string]bool{strings.ToLower(env.ContentSHA256): true},
+		})
+		if err != nil {
+			t.Fatalf("PreviewImport failed: %v", err)
+		}
+		if preview.Status != "no_changes" {
+			t.Fatalf("expected Status=no_changes on uppercase ContentSHA256, got %q", preview.Status)
+		}
+	})
+
 	t.Run("Anti-downgrade blocks older ScanTimestamp and older Annotation.UpdatedAt", func(t *testing.T) {
 		store := openTestStore(t)
 		// Seed newer local state in SQLite.

@@ -446,4 +446,39 @@ describe('Task 11: ExplorerView', () => {
     await flushPromises()
     expect((wrapper.find('[data-testid="col-note-input"]').element as HTMLInputElement).value).toBe('')
   })
+
+  it('displays explicit notice when routine definition is encrypted at source', async () => {
+    setApiOverride(
+      createMockApi({
+        getRoutineDetail: vi.fn().mockResolvedValue({
+          id: 'rt-enc',
+          database_id: 'db-1',
+          schema_name: 'dbo',
+          name: 'sp_Encriptado',
+          routine_type: 'procedure',
+          signature: '',
+          description: 'Lógica protegida',
+          definition: '',
+          is_encrypted: true,
+          content_hash: 'rh-enc',
+          last_seen_at: '2026-12-01T00:00:00Z',
+        }),
+      })
+    )
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="open-routine-rt-close-order"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="routine-encrypted-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="routine-encrypted-notice"]').text()).toContain('Definición encriptada en origen')
+  })
 })

@@ -160,9 +160,10 @@ func (s *Scanner) scanDBColumnsChecksEnums(ctx context.Context, ro queryRunner, 
 		if isSystemSchema(schemaName) {
 			continue
 		}
-		objID := objIDs[objectMapKey(schemaName, tableName)]
-		if objID == "" {
-			objID = makeStableID("obj", serverKey, dbName, schemaName, tableName)
+		objID, ok := objIDs[objectMapKey(schemaName, tableName)]
+		if !ok || objID == "" {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("column %s.%s.%s skipped: parent object not found in catalog", schemaName, tableName, colName))
+			continue
 		}
 		idx := len(snap.Columns)
 		snap.Columns = append(snap.Columns, storage.ColumnRecord{
@@ -278,13 +279,11 @@ func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro queryRunner, serverK
 		if isSystemSchema(srcSchema) || isSystemSchema(dstSchema) {
 			continue
 		}
-		srcID := objIDs[objectMapKey(srcSchema, srcTable)]
-		if srcID == "" {
-			srcID = makeStableID("obj", serverKey, dbName, srcSchema, srcTable)
-		}
-		dstID := objIDs[objectMapKey(dstSchema, dstTable)]
-		if dstID == "" {
-			dstID = makeStableID("obj", serverKey, dbName, dstSchema, dstTable)
+		srcID, srcOK := objIDs[objectMapKey(srcSchema, srcTable)]
+		dstID, dstOK := objIDs[objectMapKey(dstSchema, dstTable)]
+		if !srcOK || srcID == "" || !dstOK || dstID == "" {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign key %s (%s.%s -> %s.%s) skipped: referenced object not found in catalog", constraintName, srcSchema, srcTable, dstSchema, dstTable))
+			continue
 		}
 		snap.ForeignKeys = append(snap.ForeignKeys, storage.ForeignKeyRecord{
 			ID:             makeStableID("fk", serverKey, dbName, constraintName, srcSchema, srcTable, srcCol, dstSchema, dstTable, dstCol),

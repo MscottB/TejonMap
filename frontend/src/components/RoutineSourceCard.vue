@@ -16,6 +16,10 @@ const emit = defineEmits<{
   (e: 'add-to-basket', id: string, label: string): void
 }>()
 
+const isEncryptedWithoutSource = computed(
+  () => props.routine.is_encrypted && !(props.routine.definition ?? '').trim()
+)
+
 const highlightedSqlTokens = computed<SqlToken[]>(() => {
   const src = props.routine.definition ?? ''
   if (!src) return []
@@ -45,9 +49,18 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
   <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
       <div>
-        <h4 class="text-sm font-bold text-tejon-navy">
-          Visor SQL: {{ routine.schema_name ? `${routine.schema_name}.` : '' }}{{ routine.name }}
-        </h4>
+        <div class="flex flex-wrap items-center gap-2">
+          <h4 class="text-sm font-bold text-tejon-navy">
+            Visor SQL: {{ routine.schema_name ? `${routine.schema_name}.` : '' }}{{ routine.name }}
+          </h4>
+          <span
+            v-if="isEncryptedWithoutSource"
+            data-testid="routine-encrypted-badge"
+            class="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+          >
+            Definición encriptada en origen
+          </span>
+        </div>
         <p class="text-xs text-slate-500">
           {{ routine.signature || routine.routine_type }}
           <span v-if="routine.description"> · {{ routine.description }}</span>
@@ -63,7 +76,18 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
       </button>
     </div>
 
-    <pre class="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"><code><span
+    <div
+      v-if="isEncryptedWithoutSource"
+      data-testid="routine-encrypted-notice"
+      class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900"
+    >
+      <p class="font-semibold">Definición encriptada en origen</p>
+      <p class="mt-1 text-amber-800">
+        El servidor no expone el código fuente SQL (definida con <code>WITH ENCRYPTION</code> o sin permiso <code>VIEW DEFINITION</code>).
+      </p>
+    </div>
+
+    <pre v-else class="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"><code><span
       v-for="(tok, idx) in highlightedSqlTokens"
       :key="idx"
       :data-testid="tok.highlight ? 'sp-ext-ref-highlight' : undefined"

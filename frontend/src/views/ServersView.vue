@@ -114,7 +114,6 @@ async function handleRefreshScript(srv: ServerView): Promise<void> {
 
 function isScanDisabled(srv: ServerView): boolean {
   if (srv.scanning || store.busyServerIds[srv.id]) return true
-  if (srv.last_audit_status === 'red') return true
   if (srv.last_audit_status === 'amber' && !srv.ro_override_allowed) return true
   return false
 }
@@ -225,7 +224,7 @@ function formatVersionLabel(srv: ServerView): string {
             </div>
 
             <p class="text-xs text-slate-600">
-              <span class="font-mono">{{ srv.host }}:{{ srv.port }}</span>
+              <span class="font-mono">{{ srv.host }}{{ srv.port > 0 ? ':' + srv.port : '' }}</span>
               <span v-if="srv.instance_name"> · Instancia: {{ srv.instance_name }}</span>
               <span> · Base: {{ srv.default_db || '(predeterminada)' }}</span>
               <span> · Usuario: {{ srv.username || srv.auth_mode }}</span>
@@ -250,6 +249,7 @@ function formatVersionLabel(srv: ServerView): string {
               type="button"
               :data-testid="`scan-btn-${srv.id}`"
               :disabled="isScanDisabled(srv)"
+              :title="srv.last_audit_status === 'red' ? 'Ejecutar escaneo parcial (algunos bloques quedarán incompletos)' : undefined"
               class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-45"
               @click="handleScan(srv)"
             >

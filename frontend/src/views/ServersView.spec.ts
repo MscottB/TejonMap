@@ -498,4 +498,109 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
 
     expect(wrapper.text()).toContain('connection lost mid-scan')
   })
+
+  it('allows partial scan on red audit, submits port 0 for named MSSQL instances without :0 display, and clears stale audit cache on reset', async () => {
+    const redServer = makeServer({
+      id: 'srv-red',
+      name: 'SQL-RED',
+      host: '10.0.0.25',
+      port: 0,
+      instance_name: 'SQLEXPRESS',
+      last_audit_status: 'red',
+      last_audit_json: JSON.stringify({
+        status: 'red',
+        engine_version: 'Microsoft SQL Server 2019',
+        engine_major_version: 15,
+        engine_edition: 'Express Edition',
+        issues: [
+          {
+            code: 'MISSING_VIEW_SERVER_STATE',
+            severity: 'red',
+            message: 'Missing VIEW SERVER STATE',
+            detail: 'Required for sessions',
+          },
+        ],
+        warnings: [],
+        recommended_ro_script: 'GRANT VIEW SERVER STATE TO [tejon_ro];',
+      }),
+    })
+    const startScan = vi.fn().mockResolvedValue('run-red')
+    const saveServer = vi.fn().mockImplementation(async (req) =>
+      makeServer({
+        ...req,
+        id: req.id || 'srv-new',
+        last_audit_status: '',
+        last_audit_json: '',
+        engine_version: '',
+        engine_edition: '',
+      })
+    )
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([redServer]),
+        startScan,
+        saveServer,
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // Named instance with port 0 must not display ":0"
+    expect(wrapper.text()).toContain('10.0.0.25')
+    expect(wrapper.text()).not.toContain('10.0.0.25:0')
+    expect(wrapper.text()).toContain('Instancia: SQLEXPRESS')
+
+    // Red audit shows partial scan notice and keeps Escanear enabled
+    expect(wrapper.text()).toContain('escaneo parcial disponible — algunos bloques quedarán incompletos')
+    const scanBtn = wrapper.find('[data-testid="scan-btn-srv-red"]')
+    expect((scanBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await scanBtn.trigger('click')
+    await flushPromises()
+    expect(startScan).toHaveBeenCalledWith('srv-red', '')
+
+    // Creating a named MSSQL instance sets port=0 automatically and clears any stale cache on reset
+    await wrapper.find('[data-testid="add-server-btn"]').trigger('click')
+    await wrapper.find('[data-testid="server-name-input"]').setValue('SQL-NAMED')
+    await wrapper.find('[data-testid="server-host-input"]').setValue('10.0.0.30')
+    await wrapper.find('[data-testid="server-instance-input"]').setValue('SQLEXPRESS')
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="server-port-input"]').element as HTMLInputElement).value).toBe('0')
+    await wrapper.find('[data-testid="server-form-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'SQL-NAMED',
+        host: '10.0.0.30',
+        instance_name: 'SQLEXPRESS',
+        port: 0,
+      })
+    )
+
+    // Editing srv-red to reset its audit must clear cached audit panel
+    const { useServersStore } = await import('../stores/servers')
+    const store = useServersStore()
+    await store.saveServer({
+      id: 'srv-red',
+      name: 'SQL-RED',
+      engine: 'mssql',
+      host: '10.0.0.99',
+      port: 0,
+      instance_name: 'SQLEXPRESS',
+      default_db: 'master',
+      auth_mode: 'sql',
+      username: 'tejon_ro',
+      password: '',
+      tls_mode: 'true',
+      trust_server_cert: true,
+      save_password: true,
+      ro_override_allowed: false,
+    })
+    await flushPromises()
+    expect(store.auditReports['srv-red']).toBeUndefined()
+    expect(store.roScripts['srv-red']).toBeUndefined()
+  })
 })

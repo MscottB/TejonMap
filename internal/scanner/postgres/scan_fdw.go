@@ -20,7 +20,6 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
 	type fdwServerRow struct {
 		oid        uint32
@@ -38,6 +37,7 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 			rawOpts                         []string
 		)
 		if err := rows.Scan(&oid, &srvName, &fdwName, &srvType, &sVer, &rawOpts); err != nil {
+			rows.Close()
 			return err
 		}
 		servers = append(servers, fdwServerRow{
@@ -50,8 +50,10 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 		})
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return err
 	}
+	rows.Close()
 
 	type userMappingEntry struct {
 		UserName string            `json:"user_name"`
@@ -65,7 +67,6 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 		if umErr != nil {
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("user mappings in %q skipped: %v", dbName, umErr))
 		} else {
-			defer umRows.Close()
 			for umRows.Next() {
 				var (
 					srvOID   uint32
@@ -81,6 +82,10 @@ func (s *Scanner) scanDBForeignServers(ctx context.Context, ro queryRunner, serv
 					Options:  scanner.SanitizeFDWOptions(parseFDWOptionPairs(rawOpts)),
 				})
 			}
+			if err := umRows.Err(); err != nil {
+				snap.Warnings = append(snap.Warnings, fmt.Sprintf("user mappings iteration in %q skipped: %v", dbName, err))
+			}
+			umRows.Close()
 		}
 	}
 

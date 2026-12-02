@@ -3,7 +3,6 @@ package analyzer
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -788,8 +787,9 @@ func extractSnippetsAndConditionals(cleaned string, tableRe, colRe *regexp.Regex
 func compactSnippet(line string) string {
 	trimmed := strings.TrimSpace(strings.Join(strings.Fields(line), " "))
 	const maxLen = 200
-	if len(trimmed) > maxLen {
-		return fmt.Sprintf("%s...", trimmed[:maxLen-3])
+	runes := []rune(trimmed)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen-3]) + "..."
 	}
 	return trimmed
 }

@@ -243,7 +243,7 @@ func PreviewImport(raw []byte, passphrase string, local LocalState) (ImportPrevi
 		ContentSHA256: env.ContentSHA256,
 	}
 
-	if local.ImportedHashes[env.ContentSHA256] {
+	if local.ImportedHashes[actualHash] {
 		preview.Status = "no_changes"
 		return preview, &env, nil
 	}

@@ -31,6 +31,11 @@ type disclaimerSetting struct {
 	AcceptedAt string `json:"accepted_at"`
 }
 
+type activeScan struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // Service exposes TejonMap's local vault, server registry, scan orchestrator,
 // graph builder, catalog explorer, AI context exporter, and bundle sync to Wails.
 type Service struct {
@@ -44,7 +49,7 @@ type Service struct {
 	scanThrottleDelay time.Duration
 
 	mu          sync.Mutex
-	activeScans map[string]context.CancelFunc
+	activeScans map[string]*activeScan
 }
 
 // NewService constructs a Wails-bindable application service.
@@ -54,7 +59,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		vault:             vault,
 		registry:          registry,
 		scanThrottleDelay: defaultScanThrottleDelay,
-		activeScans:       make(map[string]context.CancelFunc),
+		activeScans:       make(map[string]*activeScan),
 	}
 }
 
@@ -69,8 +74,10 @@ func (s *Service) Startup(ctx context.Context) {
 func (s *Service) Shutdown(_ context.Context) {
 	s.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(s.activeScans))
-	for _, cancel := range s.activeScans {
-		cancels = append(cancels, cancel)
+	for _, active := range s.activeScans {
+		if active != nil && active.cancel != nil {
+			cancels = append(cancels, active.cancel)
+		}
 	}
 	s.mu.Unlock()
 
@@ -237,13 +244,31 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 
 	id := strings.TrimSpace(req.ID)
 	var existing storage.ServerRecord
+	isUpdate := false
 	if id == "" {
 		id = uuid.NewString()
 	} else if prev, err := s.store.GetServer(ctx, id); err == nil {
 		existing = prev
+		isUpdate = true
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return ServerView{}, err
 	}
+
+	instanceName := strings.TrimSpace(req.InstanceName)
+	defaultDB := strings.TrimSpace(req.DefaultDB)
+	username := strings.TrimSpace(req.Username)
+
+	connectionChanged := isUpdate && (existing.Engine != req.Engine ||
+		existing.Host != host ||
+		existing.Port != req.Port ||
+		existing.InstanceName != instanceName ||
+		existing.DefaultDB != defaultDB ||
+		existing.AuthMode != req.AuthMode ||
+		existing.Username != username ||
+		existing.TLSMode != tlsMode ||
+		existing.TrustServerCert != req.TrustServerCert ||
+		req.Password != "" ||
+		(existing.SavePassword && !req.SavePassword))
 
 	rec := storage.ServerRecord{
 		ID:                 id,
@@ -254,10 +279,10 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		EngineEdition:      existing.EngineEdition,
 		Host:               host,
 		Port:               req.Port,
-		InstanceName:       strings.TrimSpace(req.InstanceName),
-		DefaultDB:          strings.TrimSpace(req.DefaultDB),
+		InstanceName:       instanceName,
+		DefaultDB:          defaultDB,
 		AuthMode:           req.AuthMode,
-		Username:           strings.TrimSpace(req.Username),
+		Username:           username,
 		TLSMode:            tlsMode,
 		TrustServerCert:    req.TrustServerCert,
 		SavePassword:       req.SavePassword,
@@ -265,6 +290,14 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		LastAuditStatus:    existing.LastAuditStatus,
 		LastAuditJSON:      existing.LastAuditJSON,
 		LastScannedAt:      existing.LastScannedAt,
+	}
+	if connectionChanged {
+		rec.EngineVersion = ""
+		rec.EngineMajorVersion = 0
+		rec.EngineEdition = ""
+		rec.LastAuditStatus = storage.AuditNone
+		rec.LastAuditJSON = ""
+		rec.ROOverrideAllowed = false
 	}
 
 	if req.SavePassword {
@@ -289,12 +322,31 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	return s.toServerView(rec, len(dbs)), nil
 }
 
-// DeleteServer cancels any running scan, removes stored keyring credentials, and deletes the server.
+// DeleteServer cancels any running scan, waits for it to finish, removes stored keyring credentials, and deletes the server.
 func (s *Service) DeleteServer(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	_ = s.CancelScan(id)
+	s.mu.Lock()
+	active := s.activeScans[id]
+	s.mu.Unlock()
+	if active != nil {
+		if active.cancel != nil {
+			active.cancel()
+		}
+		if active.done != nil {
+			timer := time.NewTimer(5 * time.Second)
+			select {
+			case <-active.done:
+				timer.Stop()
+			case <-s.baseContext().Done():
+				timer.Stop()
+				return s.baseContext().Err()
+			case <-timer.C:
+				return fmt.Errorf("timed out waiting for active scan of server %s to stop", id)
+			}
+		}
+	}
 	if err := s.vault.DeleteServerPassword(id); err != nil {
 		return fmt.Errorf("delete server password: %w", err)
 	}

@@ -78,12 +78,19 @@ export const useServersStore = defineStore('servers', () => {
     const nextReports = { ...auditReports.value }
     const nextScripts = { ...roScripts.value }
     for (const srv of list) {
+      if (!srv.last_audit_json || srv.last_audit_status === '') {
+        delete nextReports[srv.id]
+        delete nextScripts[srv.id]
+        continue
+      }
       const parsed = parseAuditJSON(srv.last_audit_json)
       if (parsed) {
         nextReports[srv.id] = parsed
         if (parsed.recommended_ro_script && !nextScripts[srv.id]) {
           nextScripts[srv.id] = parsed.recommended_ro_script
         }
+      } else {
+        delete nextReports[srv.id]
       }
     }
     auditReports.value = nextReports
