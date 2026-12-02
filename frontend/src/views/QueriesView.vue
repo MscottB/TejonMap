@@ -1,26 +1,37 @@
 <script setup lang="ts">
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Download,
+  FolderKanban,
+  LayoutGrid,
+  List,
+  Plus,
+  Search,
+  ShieldCheck,
+  Star,
+  Upload,
+  X,
+} from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Copy, Play, Save, ShieldCheck, Sparkles, Star, Trash2 } from 'lucide-vue-next'
-import QueryLibrarySidebar from '../components/QueryLibrarySidebar.vue'
-import QueryResultsPanel from '../components/QueryResultsPanel.vue'
+import QueryFormModal from '../components/QueryFormModal.vue'
+import QueryLibraryList from '../components/QueryLibraryList.vue'
+import QueryRunnerModal from '../components/QueryRunnerModal.vue'
+import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
-import {
-  api,
-  type DatabaseRecord,
-  type ReadOnlyQueryResult,
-  type SavedQueryRecord,
-  type ServerView,
-} from '../types/api'
+import { api, type SavedQueryRecord, type ServerView } from '../types/api'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
 const { t } = useI18n()
 
 const servers = ref<ServerView[]>([])
-const databases = ref<DatabaseRecord[]>([])
 const queries = ref<SavedQueryRecord[]>([])
+const loading = ref(false)
+const error = ref<string | null>(null)
+const notice = ref<string | null>(null)
 
 const searchQuery = ref('')
 const selectedGroup = ref('')
@@ -28,110 +39,182 @@ const selectedServerFilter = ref('')
 const selectedTag = ref('')
 const onlyFavorites = ref(false)
 
-const form = reactive({
-  id: '',
-  server_id: '',
-  database_id: '',
-  database_name: '',
-  title: '',
-  description: '',
-  sql_text: '',
-  group_name: '',
-  tagsText: '',
-  is_favorite: false,
-  related_routine_id: '',
-  recommended_account: '',
-})
+const viewMode = ref<'table' | 'cards'>('table')
+const groupByFolder = ref(true)
+const expandedGroups = reactive<Record<string, boolean>>({})
+const page = ref(1)
+const pageSize = ref(25)
 
-const ephemeralPassword = ref('')
-const executing = ref(false)
-const saving = ref(false)
-const loading = ref(false)
-const error = ref<string | null>(null)
-const notice = ref<string | null>(null)
-const result = ref<ReadOnlyQueryResult | null>(null)
+const showFormModal = ref(false)
+const editingQuery = ref<SavedQueryRecord | null>(null)
+const formDraft = ref<Partial<SavedQueryRecord> | null>(null)
+const savingForm = ref(false)
+const formError = ref<string | null>(null)
+
+const showRunnerModal = ref(false)
+const runnerQuery = ref<SavedQueryRecord | null>(null)
+const runnerAutoRun = ref(false)
 
 const showImportModal = ref(false)
 const importRawJSON = ref('')
+const importTargetServerId = ref('')
 const importing = ref(false)
+const importModalRef = ref<HTMLElement | null>(null)
 
-const selectedServer = computed(() => servers.value.find((s) => s.id === form.server_id) ?? null)
-const needsEphemeralPassword = computed(
-  () => Boolean(selectedServer.value && !selectedServer.value.save_password && selectedServer.value.auth_mode !== 'windows_sspi')
+const deleteTarget = ref<SavedQueryRecord | null>(null)
+const deleting = ref(false)
+const deleteModalRef = ref<HTMLElement | null>(null)
+
+useModalA11y({
+  open: () => showImportModal.value,
+  containerRef: importModalRef,
+  dismissible: () => !importing.value,
+  onClose: () => { showImportModal.value = false },
+})
+
+useModalA11y({
+  open: () => Boolean(deleteTarget.value),
+  containerRef: deleteModalRef,
+  dismissible: () => !deleting.value,
+  onClose: () => { deleteTarget.value = null },
+})
+
+const groupCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const q of queries.value) {
+    const grp = q.group_name.trim()
+    if (!grp) continue
+    counts.set(grp, (counts.get(grp) ?? 0) + 1)
+  }
+  return Array.from(counts.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, count]) => ({ name, count }))
+})
+
+const existingGroups = computed(() => groupCounts.value.map((g) => g.name))
+
+const availableTags = computed(() => {
+  const set = new Set<string>()
+  for (const q of queries.value) {
+    for (const tag of q.tags ?? []) {
+      if (tag.trim()) set.add(tag.trim())
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+})
+
+const filteredQueries = computed(() => {
+  const needle = searchQuery.value.trim().toLowerCase()
+  return queries.value.filter((q) => {
+    if (onlyFavorites.value && !q.is_favorite) return false
+    if (selectedServerFilter.value && q.server_id !== selectedServerFilter.value) return false
+    if (selectedGroup.value && q.group_name.trim() !== selectedGroup.value) return false
+    if (selectedTag.value && !(q.tags ?? []).some((tg) => tg.toLowerCase() === selectedTag.value.toLowerCase())) {
+      return false
+    }
+    if (!needle) return true
+    return (
+      q.title.toLowerCase().includes(needle) ||
+      q.description.toLowerCase().includes(needle) ||
+      q.sql_text.toLowerCase().includes(needle) ||
+      q.database_name.toLowerCase().includes(needle) ||
+      q.group_name.toLowerCase().includes(needle) ||
+      (q.tags ?? []).some((tg) => tg.toLowerCase().includes(needle))
+    )
+  })
+})
+
+const hasActiveFilters = computed(
+  () =>
+    Boolean(searchQuery.value.trim()) ||
+    Boolean(selectedGroup.value) ||
+    Boolean(selectedServerFilter.value) ||
+    Boolean(selectedTag.value) ||
+    onlyFavorites.value
 )
 
-async function loadDatabasesForServer(srvId: string): Promise<void> {
-  if (!srvId) {
-    databases.value = []
-    return
-  }
-  try {
-    databases.value = (await api.listServerDatabases(srvId)) ?? []
-  } catch {
-    databases.value = []
-  }
-}
+const runnerServer = computed(() =>
+  runnerQuery.value ? servers.value.find((s) => s.id === runnerQuery.value?.server_id) ?? null : null
+)
+
+watch([searchQuery, selectedGroup, selectedServerFilter, selectedTag, onlyFavorites, pageSize], () => {
+  page.value = 1
+})
 
 watch(
-  () => form.server_id,
-  (srvId) => {
-    void loadDatabasesForServer(srvId)
+  () => [filteredQueries.value.length, pageSize.value] as const,
+  ([total, size]) => {
+    const maxPage = Math.max(1, Math.ceil(total / size))
+    if (page.value > maxPage) page.value = maxPage
   }
 )
 
-function parseTags(raw: string): string[] {
-  return raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
+function clearFilters(): void {
+  searchQuery.value = ''
+  selectedGroup.value = ''
+  selectedServerFilter.value = ''
+  selectedTag.value = ''
+  onlyFavorites.value = false
 }
 
-function loadFormFromRecord(rec: SavedQueryRecord): void {
-  form.id = rec.id
-  form.server_id = rec.server_id
-  form.database_id = rec.database_id
-  form.database_name = rec.database_name
-  form.title = rec.title
-  form.description = rec.description
-  form.sql_text = rec.sql_text
-  form.group_name = rec.group_name
-  form.tagsText = (rec.tags ?? []).join(', ')
-  form.is_favorite = rec.is_favorite
-  form.related_routine_id = rec.related_routine_id
-  form.recommended_account = rec.recommended_account
-  error.value = null
-  notice.value = null
+function toggleGroupExpanded(key: string): void {
+  expandedGroups[key] = expandedGroups[key] === false
 }
 
-function resetNewQuery(): void {
-  form.id = ''
-  form.server_id = form.server_id || servers.value[0]?.id || ''
-  form.database_id = ''
-  form.database_name = ''
-  form.title = ''
-  form.description = ''
-  form.sql_text = ''
-  form.group_name = ''
-  form.tagsText = ''
-  form.is_favorite = false
-  form.related_routine_id = ''
-  form.recommended_account = ''
-  result.value = null
-  error.value = null
-  notice.value = null
+function setAllGroupsExpanded(expanded: boolean): void {
+  for (const q of filteredQueries.value) {
+    const key = q.group_name.trim() || '__ungrouped__'
+    expandedGroups[key] = expanded
+  }
+}
+
+function openCreateModal(draftOverride?: Partial<SavedQueryRecord>): void {
+  editingQuery.value = null
+  formDraft.value = draftOverride ?? {
+    server_id: selectedServerFilter.value || servers.value[0]?.id || '',
+    group_name: selectedGroup.value,
+  }
+  formError.value = null
+  showFormModal.value = true
+}
+
+function openEditModal(rec: SavedQueryRecord): void {
+  showRunnerModal.value = false
+  editingQuery.value = rec
+  formDraft.value = null
+  formError.value = null
+  showFormModal.value = true
+}
+
+function openDuplicateModal(rec: SavedQueryRecord): void {
+  editingQuery.value = null
+  formDraft.value = {
+    ...rec,
+    id: '',
+    title: rec.title ? `${rec.title} (copia)` : '',
+  }
+  formError.value = null
+  showFormModal.value = true
+}
+
+function openRunnerModal(rec: SavedQueryRecord, autoRun: boolean): void {
+  runnerQuery.value = rec
+  runnerAutoRun.value = autoRun
+  showRunnerModal.value = true
 }
 
 function applyPendingDraftIfPresent(): void {
   const draft = appStore.consumePendingQueryDraft()
   if (!draft) return
-  resetNewQuery()
-  form.server_id = draft.serverId || form.server_id
-  form.database_id = draft.databaseId
-  form.database_name = draft.databaseName
-  form.title = draft.title
-  form.related_routine_id = draft.relatedRoutineId || ''
-  form.recommended_account = draft.recommendedAccount || ''
-  form.sql_text = draft.sqlText || ''
+  openCreateModal({
+    server_id: draft.serverId || servers.value[0]?.id || '',
+    database_id: draft.databaseId,
+    database_name: draft.databaseName,
+    title: draft.title,
+    related_routine_id: draft.relatedRoutineId || '',
+    recommended_account: draft.recommendedAccount || '',
+    sql_text: draft.sqlText || '',
+  })
 }
 
 async function fetchInitial(): Promise<void> {
@@ -144,14 +227,10 @@ async function fetchInitial(): Promise<void> {
     ])
     servers.value = srvList ?? []
     queries.value = qList ?? []
-    if (!form.server_id && servers.value.length > 0) {
-      form.server_id = servers.value[0].id
+    if (!importTargetServerId.value && servers.value.length > 0) {
+      importTargetServerId.value = servers.value[0].id
     }
-    if (appStore.pendingQueryDraft) {
-      applyPendingDraftIfPresent()
-    } else if (!form.id && queries.value.length > 0) {
-      loadFormFromRecord(queries.value[0])
-    }
+    applyPendingDraftIfPresent()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -170,114 +249,60 @@ watch(
   }
 )
 
-function onDatabaseSelectChange(dbId: string): void {
-  form.database_id = dbId
-  const found = databases.value.find((d) => d.id === dbId)
-  form.database_name = found ? found.name : ''
-}
-
-async function handleSaveQuery(): Promise<void> {
-  saving.value = true
-  error.value = null
+async function handleSaveForm(rec: SavedQueryRecord, runAfter: boolean): Promise<void> {
+  savingForm.value = true
+  formError.value = null
   notice.value = null
   try {
-    const saved = await api.saveSavedQuery({
-      id: form.id,
-      server_id: form.server_id,
-      database_id: form.database_id,
-      database_name: form.database_name,
-      title: form.title,
-      description: form.description,
-      sql_text: form.sql_text,
-      group_name: form.group_name,
-      tags: parseTags(form.tagsText),
-      is_favorite: form.is_favorite,
-      related_routine_id: form.related_routine_id,
-      recommended_account: form.recommended_account,
-      created_at: '',
-      updated_at: '',
-    })
-    const idx = queries.value.findIndex((q) => q.id === saved.id)
-    if (idx >= 0) {
-      queries.value = queries.value.map((q) => (q.id === saved.id ? saved : q))
-    } else {
-      queries.value = [saved, ...queries.value]
-    }
-    loadFormFromRecord(saved)
+    const saved = await api.saveSavedQuery(rec)
+    const exists = queries.value.some((q) => q.id === saved.id)
+    queries.value = exists
+      ? queries.value.map((q) => (q.id === saved.id ? saved : q))
+      : [saved, ...queries.value]
+    showFormModal.value = false
     notice.value = t('queries.savedNotice', { title: saved.title })
+    if (runAfter) {
+      openRunnerModal(saved, true)
+    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    formError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    saving.value = false
+    savingForm.value = false
   }
 }
 
 async function handleToggleFavorite(rec: SavedQueryRecord): Promise<void> {
   error.value = null
   try {
-    const updated = await api.saveSavedQuery({
-      ...rec,
-      is_favorite: !rec.is_favorite,
-    })
+    const updated = await api.saveSavedQuery({ ...rec, is_favorite: !rec.is_favorite })
     queries.value = queries.value.map((q) => (q.id === updated.id ? updated : q))
-    if (form.id === updated.id) {
-      form.is_favorite = updated.is_favorite
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleCopySQL(sql: string): Promise<void> {
+  if (!sql) return
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(sql)
     }
+    notice.value = t('queries.sqlCopiedNotice')
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
 }
 
-async function handleExecute(): Promise<void> {
-  executing.value = true
-  error.value = null
-  notice.value = null
-  try {
-    const res = await api.executeReadOnlyQuery({
-      server_id: form.server_id,
-      database_name: form.database_name,
-      sql_text: form.sql_text,
-      ephemeral_password: ephemeralPassword.value,
-      max_rows: 500,
-    })
-    result.value = res
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    executing.value = false
-  }
+function handleAddToBasket(rec: SavedQueryRecord): void {
+  basket.addSavedQuery(rec.id, rec.title || rec.id)
+  notice.value = t('map.basketAddedNotice', { label: rec.title || rec.id, count: basket.totalCount })
 }
 
-async function handleDelete(): Promise<void> {
-  if (!form.id) return
-  error.value = null
-  notice.value = null
-  try {
-    await api.deleteSavedQuery(form.id)
-    queries.value = queries.value.filter((q) => q.id !== form.id)
-    resetNewQuery()
-    notice.value = t('queries.deletedNotice')
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
-function handleDuplicate(): void {
-  form.id = ''
-  form.title = form.title ? `${form.title} (copia)` : ''
-}
-
-function handleAddToBasket(): void {
-  if (!form.id) return
-  basket.addSavedQuery(form.id, form.title || form.id)
-  notice.value = t('map.basketAddedNotice', { label: form.title || form.id, count: basket.totalCount })
-}
-
-async function handleExportLibrary(): Promise<void> {
+async function handleExportJSON(ids: string[], defaultFilename: string): Promise<void> {
   error.value = null
   try {
-    const raw = await api.exportSavedQueriesJSON([])
-    const path = await api.saveTextExportFile('tejonmap-consultas.json', 'JSON Files (*.json)', '*.json', raw)
+    const raw = await api.exportSavedQueriesJSON(ids)
+    const path = await api.saveTextExportFile(defaultFilename, 'JSON Files (*.json)', '*.json', raw)
     if (path) {
       notice.value = t('queries.exportedLibNotice', { path })
     }
@@ -291,7 +316,8 @@ async function handleImportLibrary(): Promise<void> {
   importing.value = true
   error.value = null
   try {
-    const imported = await api.importSavedQueriesJSON(importRawJSON.value, form.server_id || servers.value[0]?.id || '')
+    const defaultSrv = importTargetServerId.value || selectedServerFilter.value || servers.value[0]?.id || ''
+    const imported = await api.importSavedQueriesJSON(importRawJSON.value, defaultSrv)
     queries.value = await api.listSavedQueries('', '', '', '', false, '')
     showImportModal.value = false
     importRawJSON.value = ''
@@ -302,19 +328,69 @@ async function handleImportLibrary(): Promise<void> {
     importing.value = false
   }
 }
+
+async function confirmDelete(): Promise<void> {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  error.value = null
+  try {
+    await api.deleteSavedQuery(deleteTarget.value.id)
+    queries.value = queries.value.filter((q) => q.id !== deleteTarget.value?.id)
+    if (runnerQuery.value?.id === deleteTarget.value.id) {
+      showRunnerModal.value = false
+      runnerQuery.value = null
+    }
+    deleteTarget.value = null
+    notice.value = t('queries.deletedNotice')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deleting.value = false
+  }
+}
 </script>
 
 <template>
   <section class="space-y-4">
-    <header class="flex flex-wrap items-center justify-between gap-3">
+    <header class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('queries.title') }}</h2>
         <p class="text-xs text-slate-600">{{ t('queries.subtitle') }}</p>
       </div>
-      <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900">
-        <ShieldCheck class="h-4 w-4 text-tejon-emerald-dark" />
-        {{ t('queries.privacyBanner') }}
-      </span>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-900">
+          <ShieldCheck class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+          {{ t('queries.privacyBanner') }}
+        </span>
+        <button
+          type="button"
+          data-testid="query-import-lib-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          @click="showImportModal = true"
+        >
+          <Upload class="h-3.5 w-3.5" />
+          {{ t('queries.importBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="query-export-lib-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          @click="handleExportJSON([], 'tejonmap-consultas.json')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ t('queries.exportLibBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="query-new-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#07663E]"
+          @click="openCreateModal()"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          {{ t('queries.newBtn') }}
+        </button>
+      </div>
     </header>
 
     <div v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
@@ -324,220 +400,163 @@ async function handleImportLibrary(): Promise<void> {
       {{ notice }}
     </div>
 
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <div class="lg:col-span-4">
-        <QueryLibrarySidebar
-          :queries="queries"
-          :servers="servers"
-          :selected-id="form.id"
-          :search-query="searchQuery"
-          :selected-group="selectedGroup"
-          :selected-server-id="selectedServerFilter"
-          :selected-tag="selectedTag"
-          :only-favorites="onlyFavorites"
-          @update:search-query="searchQuery = $event"
-          @update:selected-group="selectedGroup = $event"
-          @update:selected-server-id="selectedServerFilter = $event"
-          @update:selected-tag="selectedTag = $event"
-          @update:only-favorites="onlyFavorites = $event"
-          @select-query="loadFormFromRecord"
-          @toggle-favorite="handleToggleFavorite"
-          @new-query="resetNewQuery"
-          @export-library="handleExportLibrary"
-          @open-import="showImportModal = true"
-        />
+    <div class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="relative min-w-[220px] flex-1">
+          <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            data-testid="query-search-input"
+            :placeholder="t('queries.searchPlaceholder')"
+            class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+          />
+        </div>
+
+        <select v-model="selectedServerFilter" data-testid="query-server-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="">{{ t('queries.allServers') }}</option>
+          <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }}</option>
+        </select>
+
+        <select v-model="selectedGroup" data-testid="query-group-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="">{{ t('queries.allGroups') }}</option>
+          <option v-for="grp in existingGroups" :key="grp" :value="grp">{{ grp }}</option>
+        </select>
+
+        <select v-if="availableTags.length > 0" v-model="selectedTag" data-testid="query-tag-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="">{{ t('queries.allTags') }}</option>
+          <option v-for="tg in availableTags" :key="tg" :value="tg">#{{ tg }}</option>
+        </select>
+
+        <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50">
+          <input v-model="onlyFavorites" type="checkbox" data-testid="query-favorites-filter" class="rounded border-slate-300 text-amber-500" />
+          <Star class="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+          {{ t('queries.favoritesOnly') }}
+        </label>
+
+        <div class="inline-flex overflow-hidden rounded-lg border border-slate-300">
+          <button
+            type="button"
+            data-testid="query-view-table"
+            class="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium"
+            :class="viewMode === 'table' ? 'bg-tejon-navy text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+            @click="viewMode = 'table'"
+          >
+            <List class="h-3.5 w-3.5" />
+            {{ t('queries.viewTable') }}
+          </button>
+          <button
+            type="button"
+            data-testid="query-view-cards"
+            class="inline-flex items-center gap-1 border-l border-slate-300 px-2.5 py-1.5 font-medium"
+            :class="viewMode === 'cards' ? 'bg-tejon-navy text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+            @click="viewMode = 'cards'"
+          >
+            <LayoutGrid class="h-3.5 w-3.5" />
+            {{ t('queries.viewCards') }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="query-groupby-toggle"
+          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-medium"
+          :class="groupByFolder ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark' : 'border-slate-300 bg-white text-slate-700'"
+          @click="groupByFolder = !groupByFolder"
+        >
+          <FolderKanban class="h-3.5 w-3.5" />
+          {{ t('queries.groupByFolder') }}
+        </button>
+
+        <template v-if="groupByFolder && groupCounts.length > 0">
+          <button type="button" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1.5 text-slate-600 hover:bg-slate-50" :title="t('queries.expandGroups')" @click="setAllGroupsExpanded(true)">
+            <ChevronsUpDown class="h-3.5 w-3.5" />
+          </button>
+          <button type="button" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1.5 text-slate-600 hover:bg-slate-50" :title="t('queries.collapseGroups')" @click="setAllGroupsExpanded(false)">
+            <ChevronsDownUp class="h-3.5 w-3.5" />
+          </button>
+        </template>
       </div>
 
-      <div class="space-y-4 lg:col-span-8">
-        <form
-          class="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-          @submit.prevent="handleSaveQuery"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-1 items-center gap-2">
-              <button
-                type="button"
-                data-testid="query-form-favorite-btn"
-                :aria-pressed="form.is_favorite"
-                :aria-label="t('queries.favoriteBtnAria')"
-                class="rounded-lg border border-slate-200 p-2 hover:bg-slate-50"
-                @click="form.is_favorite = !form.is_favorite"
-              >
-                <Star class="h-4 w-4" :class="form.is_favorite ? 'fill-amber-400 text-amber-500' : 'text-slate-400'" />
-              </button>
-              <input
-                v-model="form.title"
-                type="text"
-                required
-                data-testid="query-title-input"
-                :placeholder="t('queries.titlePlaceholder')"
-                class="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold text-tejon-navy focus:border-tejon-emerald focus:outline-none"
-              />
-            </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="query-pill-all"
+            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+            :class="!selectedGroup ? 'border-tejon-navy bg-tejon-navy text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
+            @click="selectedGroup = ''"
+          >
+            {{ t('queries.allGroupsPill', { count: queries.length }) }}
+          </button>
+          <button
+            v-for="grp in groupCounts"
+            :key="grp.name"
+            type="button"
+            :data-testid="`query-pill-${grp.name}`"
+            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+            :class="selectedGroup === grp.name ? 'border-tejon-emerald bg-tejon-emerald-dark text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
+            @click="selectedGroup = selectedGroup === grp.name ? '' : grp.name"
+          >
+            {{ grp.name }} ({{ grp.count }})
+          </button>
+        </div>
 
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                v-if="form.id"
-                type="button"
-                data-testid="query-add-basket-btn"
-                class="inline-flex items-center gap-1 rounded-lg border border-tejon-emerald-dark bg-white px-2.5 py-1.5 text-xs font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
-                @click="handleAddToBasket"
-              >
-                <Sparkles class="h-3.5 w-3.5" />
-                {{ t('queries.addBasketBtn') }}
-              </button>
-              <button
-                v-if="form.id"
-                type="button"
-                data-testid="query-duplicate-btn"
-                class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                @click="handleDuplicate"
-              >
-                <Copy class="h-3.5 w-3.5" />
-                {{ t('queries.duplicateBtn') }}
-              </button>
-              <button
-                v-if="form.id"
-                type="button"
-                data-testid="query-delete-btn"
-                class="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
-                @click="handleDelete"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-                {{ t('queries.deleteBtn') }}
-              </button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-            <div>
-              <label for="query-server-select" class="block font-semibold text-slate-700">{{ t('queries.serverLabel') }}</label>
-              <select
-                id="query-server-select"
-                v-model="form.server_id"
-                required
-                data-testid="query-server-select"
-                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-              >
-                <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }} ({{ srv.engine }})</option>
-              </select>
-            </div>
-
-            <div>
-              <label for="query-db-select" class="block font-semibold text-slate-700">{{ t('queries.databaseLabel') }}</label>
-              <select
-                id="query-db-select"
-                :value="form.database_id"
-                data-testid="query-db-select"
-                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-                @change="onDatabaseSelectChange(($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">{{ t('queries.databasePlaceholder') }}</option>
-                <option v-for="db in databases" :key="db.id" :value="db.id">{{ db.name }}</option>
-              </select>
-            </div>
-
-            <div>
-              <label for="query-group-input" class="block font-semibold text-slate-700">{{ t('queries.groupLabel') }}</label>
-              <input
-                id="query-group-input"
-                v-model="form.group_name"
-                type="text"
-                data-testid="query-group-input"
-                :placeholder="t('queries.groupPlaceholder')"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-            <div>
-              <label for="query-tags-input" class="block font-semibold text-slate-700">{{ t('queries.tagsLabel') }}</label>
-              <input
-                id="query-tags-input"
-                v-model="form.tagsText"
-                type="text"
-                data-testid="query-tags-input"
-                :placeholder="t('queries.tagsPlaceholder')"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-              />
-            </div>
-            <div>
-              <label for="query-account-input" class="block font-semibold text-slate-700">{{ t('queries.accountLabel') }}</label>
-              <input
-                id="query-account-input"
-                v-model="form.recommended_account"
-                type="text"
-                data-testid="query-account-input"
-                :placeholder="t('queries.accountPlaceholder')"
-                class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div class="text-xs">
-            <label for="query-desc-input" class="block font-semibold text-slate-700">{{ t('queries.descLabel') }}</label>
-            <input
-              id="query-desc-input"
-              v-model="form.description"
-              type="text"
-              data-testid="query-desc-input"
-              :placeholder="t('queries.descPlaceholder')"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-            />
-          </div>
-
-          <div class="text-xs">
-            <label for="query-sql-input" class="block font-semibold text-slate-700">{{ t('queries.sqlLabel') }}</label>
-            <textarea
-              id="query-sql-input"
-              v-model="form.sql_text"
-              rows="7"
-              required
-              data-testid="query-sql-input"
-              :placeholder="t('queries.sqlPlaceholder')"
-              class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-tejon-emerald focus:outline-none"
-            />
-          </div>
-
-          <div v-if="needsEphemeralPassword" class="text-xs">
-            <label for="query-ephemeral-pass" class="block font-semibold text-slate-700">{{ t('queries.ephemeralPassLabel') }}</label>
-            <input
-              id="query-ephemeral-pass"
-              v-model="ephemeralPassword"
-              type="password"
-              data-testid="query-ephemeral-pass"
-              :placeholder="t('queries.ephemeralPassPlaceholder')"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 focus:border-tejon-emerald focus:outline-none"
-            />
-          </div>
-
-          <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              data-testid="query-execute-btn"
-              :disabled="executing || !form.server_id || !form.sql_text.trim()"
-              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
-              @click="handleExecute"
-            >
-              <Play class="h-3.5 w-3.5" />
-              {{ executing ? t('queries.executingBtn') : t('queries.executeBtn') }}
-            </button>
-            <button
-              type="submit"
-              data-testid="query-save-btn"
-              :disabled="saving || loading"
-              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-4 py-2 text-xs font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
-            >
-              <Save class="h-3.5 w-3.5" />
-              {{ saving ? t('queries.savingBtn') : t('queries.saveBtn') }}
-            </button>
-          </div>
-        </form>
-
-        <QueryResultsPanel :result="result" :title="form.title" />
+        <div class="flex items-center gap-3 text-[11px] text-slate-500">
+          <span>{{ t('queries.showingCount', { shown: filteredQueries.length, total: queries.length }) }}</span>
+          <button v-if="hasActiveFilters" type="button" data-testid="queries-clear-filters" class="font-semibold text-tejon-emerald-dark hover:underline" @click="clearFilters">
+            {{ t('queries.clearFilters') }}
+          </button>
+        </div>
       </div>
     </div>
+
+    <QueryLibraryList
+      :queries="filteredQueries"
+      :servers="servers"
+      :view-mode="viewMode"
+      :group-by-folder="groupByFolder"
+      :expanded-groups="expandedGroups"
+      :page="page"
+      :page-size="pageSize"
+      :total-filtered="filteredQueries.length"
+      @run="openRunnerModal($event, true)"
+      @inspect="openRunnerModal($event, false)"
+      @edit="openEditModal"
+      @duplicate="openDuplicateModal"
+      @toggle-favorite="handleToggleFavorite"
+      @add-basket="handleAddToBasket"
+      @copy-sql="handleCopySQL($event.sql_text)"
+      @export-one="handleExportJSON([$event.id], 'consulta-ro.json')"
+      @request-delete="deleteTarget = $event"
+      @toggle-group="toggleGroupExpanded"
+      @update:page="page = $event"
+      @update:page-size="pageSize = $event"
+    />
+
+    <QueryFormModal
+      :open="showFormModal"
+      :editing="editingQuery"
+      :draft="formDraft"
+      :servers="servers"
+      :existing-groups="existingGroups"
+      :existing-tags="availableTags"
+      :saving="savingForm"
+      :error="formError"
+      @close="showFormModal = false"
+      @save="handleSaveForm"
+    />
+
+    <QueryRunnerModal
+      :open="showRunnerModal"
+      :query="runnerQuery"
+      :server="runnerServer"
+      :auto-run="runnerAutoRun"
+      @close="showRunnerModal = false"
+      @edit="openEditModal"
+      @add-basket="handleAddToBasket"
+      @copy-sql="handleCopySQL"
+    />
 
     <div
       v-if="showImportModal"
@@ -545,13 +564,20 @@ async function handleImportLibrary(): Promise<void> {
       aria-modal="true"
       data-testid="query-import-modal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+      @click.self="!importing && (showImportModal = false)"
     >
-      <div class="w-full max-w-lg space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
+      <div ref="importModalRef" tabindex="-1" class="w-full max-w-lg space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
         <div class="flex items-center justify-between">
           <h3 class="text-sm font-bold text-tejon-navy">{{ t('queries.importTitle') }}</h3>
-          <button type="button" class="text-xs text-slate-500 hover:text-slate-800" @click="showImportModal = false">
-            {{ t('common.close') }}
+          <button type="button" :disabled="importing" class="rounded p-1 text-slate-400 hover:text-slate-700" @click="showImportModal = false">
+            <X class="h-4 w-4" />
           </button>
+        </div>
+        <div class="text-xs">
+          <label for="import-target-srv" class="block font-semibold text-slate-700">{{ t('queries.importTargetServerLabel') }}</label>
+          <select id="import-target-srv" v-model="importTargetServerId" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
+            <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }} ({{ srv.engine }})</option>
+          </select>
         </div>
         <textarea
           v-model="importRawJSON"
@@ -561,21 +587,45 @@ async function handleImportLibrary(): Promise<void> {
           class="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-xs focus:border-tejon-emerald focus:outline-none"
         />
         <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            @click="showImportModal = false"
-          >
+          <button type="button" :disabled="importing" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="showImportModal = false">
             {{ t('common.cancel') }}
           </button>
           <button
             type="button"
             data-testid="query-import-apply-btn"
             :disabled="importing || !importRawJSON.trim()"
-            class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
+            class="rounded-lg bg-tejon-emerald-dark px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
             @click="handleImportLibrary"
           >
             {{ t('queries.importApplyBtn') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="deleteTarget"
+      role="dialog"
+      aria-modal="true"
+      data-testid="query-delete-modal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+      @click.self="!deleting && (deleteTarget = null)"
+    >
+      <div ref="deleteModalRef" tabindex="-1" class="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <h3 class="text-sm font-bold text-tejon-navy">{{ t('queries.deleteConfirmTitle') }}</h3>
+        <p class="text-xs text-slate-600">{{ t('queries.deleteConfirmBody', { title: deleteTarget.title }) }}</p>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" :disabled="deleting" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="deleteTarget = null">
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="button"
+            data-testid="query-delete-confirm-btn"
+            :disabled="deleting"
+            class="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-45"
+            @click="confirmDelete"
+          >
+            {{ t('queries.deleteConfirmBtn') }}
           </button>
         </div>
       </div>

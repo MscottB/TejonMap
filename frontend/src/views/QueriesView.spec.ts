@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import QueriesView from './QueriesView.vue'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
@@ -109,7 +110,7 @@ function makeMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
   }
 }
 
-describe('QueriesView', () => {
+describe('QueriesView (full-width scalable library & modals)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
@@ -119,7 +120,43 @@ describe('QueriesView', () => {
     vi.restoreAllMocks()
   })
 
-  it('lists saved queries, executes RO SQL, filters columns on screen & export, and adds to AI basket', async () => {
+  it('filters full-width library, switches table/cards views, and paginates > 25 queries', async () => {
+    const manyQueries: SavedQueryRecord[] = Array.from({ length: 28 }, (_, idx) => ({
+      ...savedQueryFixture,
+      id: `sq-${idx + 1}`,
+      title: `Consulta RO #${idx + 1}`,
+      group_name: idx < 5 ? 'Cobros' : 'Auditoría',
+      is_favorite: idx === 0,
+    }))
+
+    setApiOverride(makeMockApi({ listSavedQueries: vi.fn().mockResolvedValue(manyQueries) }))
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="saved-query-item-sq-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-26"]').exists()).toBe(false)
+
+    // Page 2 reveals items 26..28
+    await wrapper.find('[data-testid="queries-next-page"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="saved-query-item-sq-26"]').exists()).toBe(true)
+
+    // Filter by group pill & favorites & view switch
+    await wrapper.find('[data-testid="query-pill-Cobros"]').trigger('click')
+    expect(wrapper.find('[data-testid="saved-query-item-sq-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-26"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="query-favorites-filter"]').setValue(true)
+    expect(wrapper.text()).toContain('Mostrando 1 de 28')
+
+    await wrapper.find('[data-testid="query-view-cards"]').trigger('click')
+    await wrapper.find('[data-testid="query-view-table"]').trigger('click')
+    await wrapper.find('[data-testid="queries-clear-filters"]').trigger('click')
+    await wrapper.find('[data-testid="query-search-input"]').setValue('#27')
+    expect(wrapper.find('[data-testid="saved-query-item-sq-27"]').exists()).toBe(true)
+  })
+
+  it('opens QueryRunnerModal on Run, auto-executes RO query, exports selected columns, and adds to AI basket', async () => {
     const saveTextExportFile = vi.fn().mockResolvedValue('C:/exports/tickets.csv')
     const executeReadOnlyQuery = vi.fn().mockResolvedValue(execResultFixture)
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -133,18 +170,14 @@ describe('QueriesView', () => {
     const wrapper = mount(QueriesView)
     await flushPromises()
 
-    // Select query from sidebar
-    await wrapper.find('[data-testid="saved-query-item-sq-1"] button').trigger('click')
+    // Clicking Run opens runner modal and auto-executes
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
     await flushPromises()
-    expect((wrapper.find('[data-testid="query-title-input"]').element as HTMLInputElement).value).toBe('Tickets vigentes')
-
-    // Execute RO query
-    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
-    await flushPromises()
+    expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(true)
     expect(executeReadOnlyQuery).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="query-results-panel"]').text()).toContain('ABCD12')
 
-    // Uncheck column 'patente' -> hidden from table & excluded from exported CSV
+    // Uncheck 'patente' column -> excluded from rendered table & exported CSV/JSON
     await wrapper.find('[data-testid="result-col-checkbox-patente"]').setValue(false)
     await flushPromises()
     const panelText = wrapper.find('[data-testid="query-results-panel"]').text()
@@ -157,43 +190,37 @@ describe('QueriesView', () => {
     const csvPayload = saveTextExportFile.mock.calls[0][3] as string
     expect(csvPayload).toContain('ticket_id,monto')
     expect(csvPayload).not.toContain('patente')
-    expect(csvPayload).not.toContain('ABCD12')
 
-    // Copy JSON to clipboard respecting selected columns
     await wrapper.find('[data-testid="results-copy-json"]').trigger('click')
     await flushPromises()
-    expect(writeText).toHaveBeenCalledTimes(1)
     expect(JSON.parse(writeText.mock.calls[0][0])).toEqual([
       { ticket_id: 101, monto: 2500 },
       { ticket_id: 102, monto: 5000 },
     ])
 
-    // Add query to AI Context Builder basket
-    await wrapper.find('[data-testid="query-add-basket-btn"]').trigger('click')
+    await wrapper.find('[data-testid="runner-add-basket-btn"]').trigger('click')
     expect(basket.savedQueryIds).toEqual(['sq-1'])
   })
 
-  it('saves a new RO query and imports queries from JSON', async () => {
-    const importedRec = { ...savedQueryFixture, id: 'sq-imp', title: 'Consulta Importada' }
-    const listSavedQueries = vi
-      .fn()
-      .mockResolvedValueOnce([savedQueryFixture])
-      .mockResolvedValue([savedQueryFixture, importedRec])
+  it('creates and edits queries in QueryFormModal', async () => {
     const saveSavedQuery = vi.fn().mockImplementation(async (rec: SavedQueryRecord) => ({
       ...rec,
-      id: 'sq-created',
+      id: rec.id || 'sq-created',
     }))
-    const importSavedQueriesJSON = vi.fn().mockResolvedValue([importedRec])
-    setApiOverride(makeMockApi({ listSavedQueries, saveSavedQuery, importSavedQueriesJSON }))
+    setApiOverride(makeMockApi({ saveSavedQuery }))
     const wrapper = mount(QueriesView)
     await flushPromises()
 
+    // Create new query via modal
     await wrapper.find('[data-testid="query-new-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(true)
+
     await wrapper.find('[data-testid="query-title-input"]').setValue('Saldos diarios')
     await wrapper.find('[data-testid="query-group-input"]').setValue('Auditoría')
     await wrapper.find('[data-testid="query-tags-input"]').setValue('ejemplo, diario')
     await wrapper.find('[data-testid="query-sql-input"]').setValue('SELECT COUNT(*) AS n FROM dbo.Tickets')
-    await wrapper.find('form').trigger('submit')
+    await wrapper.find('[data-testid="query-form-modal"] form').trigger('submit')
     await flushPromises()
 
     expect(saveSavedQuery).toHaveBeenCalledWith(
@@ -203,15 +230,95 @@ describe('QueriesView', () => {
         tags: ['ejemplo', 'diario'],
       })
     )
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Saldos diarios')
 
-    // Open import modal and import JSON
+    // Edit existing query via row edit button
+    await wrapper.find('[data-testid="query-edit-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="query-title-input"]').element as HTMLInputElement).value).toBe('Tickets vigentes')
+    await wrapper.find('[data-testid="query-title-input"]').setValue('Tickets actualizados')
+    await wrapper.find('[data-testid="query-form-modal"] form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Tickets actualizados')
+  })
+
+  it('handles row popup menu actions (copy SQL, duplicate, add basket, confirmed delete) and import modal', async () => {
+    const deleteSavedQuery = vi.fn().mockResolvedValue(undefined)
+    const importedRec = { ...savedQueryFixture, id: 'sq-imp', title: 'Consulta Importada' }
+    const listSavedQueries = vi
+      .fn()
+      .mockResolvedValueOnce([savedQueryFixture])
+      .mockResolvedValue([savedQueryFixture, importedRec])
+    const importSavedQueriesJSON = vi.fn().mockResolvedValue([importedRec])
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    setApiOverride(makeMockApi({ deleteSavedQuery, listSavedQueries, importSavedQueriesJSON }))
+    const basket = useContextBasketStore()
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    // Copy SQL from popup menu
+    await wrapper.find('[data-testid="query-menu-btn-sq-1"]').trigger('click')
+    await wrapper.find('[data-testid="query-menu-copy-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(savedQueryFixture.sql_text)
+
+    // Add to basket from popup menu
+    await wrapper.find('[data-testid="query-menu-btn-sq-1"]').trigger('click')
+    await wrapper.find('[data-testid="query-add-basket-btn-sq-1"]').trigger('click')
+    expect(basket.savedQueryIds).toEqual(['sq-1'])
+
+    // Duplicate opens QueryFormModal with "(copia)"
+    await wrapper.find('[data-testid="query-menu-btn-sq-1"]').trigger('click')
+    await wrapper.find('[data-testid="query-menu-dup-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="query-title-input"]').element as HTMLInputElement).value).toContain('(copia)')
+    await wrapper.find('[data-testid="query-form-modal"] button[type="button"]').trigger('click')
+    await flushPromises()
+
+    // Delete requires confirmation modal
+    await wrapper.find('[data-testid="query-menu-btn-sq-1"]').trigger('click')
+    await wrapper.find('[data-testid="query-delete-btn-sq-1"]').trigger('click')
+    expect(wrapper.find('[data-testid="query-delete-modal"]').exists()).toBe(true)
+    expect(deleteSavedQuery).not.toHaveBeenCalled()
+    await wrapper.find('[data-testid="query-delete-confirm-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteSavedQuery).toHaveBeenCalledWith('sq-1')
+
+    // Import JSON modal refreshes list
     await wrapper.find('[data-testid="query-import-lib-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="query-import-modal"]').exists()).toBe(true)
     await wrapper.find('[data-testid="query-import-textarea"]').setValue('[{"title":"Consulta Importada","sql_text":"SELECT 1"}]')
     await wrapper.find('[data-testid="query-import-apply-btn"]').trigger('click')
     await flushPromises()
-
     expect(importSavedQueriesJSON).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="saved-query-item-sq-imp"]').text()).toContain('Consulta Importada')
+  })
+
+  it('opens QueryFormModal prefilled when pendingQueryDraft arrives from Explorer', async () => {
+    setApiOverride(makeMockApi())
+    const appStore = useAppStore()
+    appStore.openNewQueryDraft({
+      serverId: 'srv-sql',
+      databaseId: 'db-park',
+      databaseName: 'GSYS_Estacionamientos',
+      title: 'Consulta dbo.sp_Cierre',
+      relatedRoutineId: 'rt-cierre',
+      recommendedAccount: 'app_parking_ro',
+      sqlText: 'SELECT TOP 20 * FROM dbo.Cierre',
+    })
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="query-title-input"]').element as HTMLInputElement).value).toBe('Consulta dbo.sp_Cierre')
+    expect((wrapper.find('[data-testid="query-account-input"]').element as HTMLInputElement).value).toBe('app_parking_ro')
   })
 })

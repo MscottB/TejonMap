@@ -226,7 +226,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
       {{ t('queries.resultsEmpty') }}
     </div>
 
-    <div v-else class="max-h-96 overflow-auto rounded-lg border border-slate-200">
+    <div v-else class="max-h-[46vh] overflow-auto rounded-lg border border-slate-200">
       <table class="min-w-full border-collapse text-left text-xs">
         <thead class="sticky top-0 bg-slate-100 text-[11px] font-semibold text-slate-700">
           <tr>
