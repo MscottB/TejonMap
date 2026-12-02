@@ -33,6 +33,7 @@ type ExportRequest struct {
 	ObjectIDs          []string     `json:"object_ids"`
 	RoutineIDs         []string     `json:"routine_ids"`
 	LinkIDs            []string     `json:"link_ids"`
+	SavedQueryIDs      []string     `json:"saved_query_ids,omitempty"`
 	IncludePermissions bool         `json:"include_permissions"`
 	Format             ExportFormat `json:"format"`
 	RedactHosts        bool         `json:"redact_hosts"`
@@ -40,16 +41,17 @@ type ExportRequest struct {
 
 // ExportDataset provides the catalog records needed to render an AI context export.
 type ExportDataset struct {
-	Servers     []storage.ServerRecord          `json:"servers"`
-	Databases   []storage.DatabaseRecord        `json:"databases"`
-	Objects     []storage.DBObjectRecord        `json:"objects"`
-	Columns     []storage.ColumnRecord          `json:"columns"`
-	ForeignKeys []storage.ForeignKeyRecord      `json:"foreign_keys"`
-	Routines    []storage.RoutineRecord         `json:"routines"`
-	Links       []storage.ExternalLinkRecord    `json:"links"`
-	Permissions []storage.PermissionRecord      `json:"permissions"`
-	Snapshots   []storage.SessionSnapshotRecord `json:"snapshots"`
-	Annotations []storage.AnnotationRecord      `json:"annotations"`
+	Servers      []storage.ServerRecord          `json:"servers"`
+	Databases    []storage.DatabaseRecord        `json:"databases"`
+	Objects      []storage.DBObjectRecord        `json:"objects"`
+	Columns      []storage.ColumnRecord          `json:"columns"`
+	ForeignKeys  []storage.ForeignKeyRecord      `json:"foreign_keys"`
+	Routines     []storage.RoutineRecord         `json:"routines"`
+	Links        []storage.ExternalLinkRecord    `json:"links"`
+	Permissions  []storage.PermissionRecord      `json:"permissions"`
+	Snapshots    []storage.SessionSnapshotRecord `json:"snapshots"`
+	Annotations  []storage.AnnotationRecord      `json:"annotations"`
+	SavedQueries []storage.SavedQueryRecord      `json:"saved_queries,omitempty"`
 }
 
 // ExportResult contains the rendered export content, size/token estimate, and privacy metadata.
@@ -157,12 +159,13 @@ func ExpandReferencingRoutines(
 }
 
 type resolvedExport struct {
-	servers     []storage.ServerRecord
-	databases   []storage.DatabaseRecord
-	objects     []storage.DBObjectRecord
-	routines    []storage.RoutineRecord
-	links       []storage.ExternalLinkRecord
-	permissions []storage.PermissionRecord
+	servers      []storage.ServerRecord
+	databases    []storage.DatabaseRecord
+	objects      []storage.DBObjectRecord
+	routines     []storage.RoutineRecord
+	links        []storage.ExternalLinkRecord
+	savedQueries []storage.SavedQueryRecord
+	permissions  []storage.PermissionRecord
 	serverByID  map[string]storage.ServerRecord
 	dbByID      map[string]storage.DatabaseRecord
 	objByID     map[string]storage.DBObjectRecord
@@ -261,6 +264,7 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 	selObjIDs := toSet(req.ObjectIDs)
 	selRtIDs := toSet(req.RoutineIDs)
 	selLinkIDs := toSet(req.LinkIDs)
+	selSQIDs := toSet(req.SavedQueryIDs)
 	selDBIDs := toSet(req.DatabaseIDs)
 	selSrvIDs := toSet(req.ServerIDs)
 
@@ -319,6 +323,25 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 			return links[i].Name < links[j].Name
 		}
 		return links[i].ID < links[j].ID
+	})
+
+	savedQueries := make([]storage.SavedQueryRecord, 0, len(selSQIDs))
+	for _, sq := range data.SavedQueries {
+		if _, ok := selSQIDs[sq.ID]; ok {
+			savedQueries = append(savedQueries, sq)
+			if sq.DatabaseID != "" {
+				selDBIDs[sq.DatabaseID] = struct{}{}
+			}
+			if sq.ServerID != "" {
+				selSrvIDs[sq.ServerID] = struct{}{}
+			}
+		}
+	}
+	sort.Slice(savedQueries, func(i, j int) bool {
+		if savedQueries[i].Title != savedQueries[j].Title {
+			return savedQueries[i].Title < savedQueries[j].Title
+		}
+		return savedQueries[i].ID < savedQueries[j].ID
 	})
 
 	databases := make([]storage.DatabaseRecord, 0, len(selDBIDs))
@@ -400,12 +423,13 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 	}
 
 	return &resolvedExport{
-		servers:     servers,
-		databases:   databases,
-		objects:     objects,
-		routines:    routines,
-		links:       links,
-		permissions: perms,
+		servers:      servers,
+		databases:    databases,
+		objects:      objects,
+		routines:     routines,
+		links:        links,
+		savedQueries: savedQueries,
+		permissions:  perms,
 		serverByID:  serverByID,
 		dbByID:      dbByID,
 		objByID:     objByID,
@@ -546,6 +570,26 @@ func renderMarkdown(re *resolvedExport) string {
 		for _, lnk := range re.links {
 			b.WriteString(fmt.Sprintf("- **%s** (`%s`, provider: `%s`, target_host: `%s`, target_db: `%s`, target_raw: `%s`)\n",
 				re.scrubText(lnk.Name), lnk.LinkType, lnk.Provider, re.scrubHost(lnk.TargetHost), re.scrubText(lnk.TargetDB), re.scrubText(lnk.TargetRaw)))
+		}
+	}
+
+	if len(re.savedQueries) > 0 {
+		b.WriteString("\n## Saved Read-Only Queries\n")
+		for _, sq := range re.savedQueries {
+			b.WriteString(fmt.Sprintf("\n### %s", sq.Title))
+			if sq.DatabaseName != "" {
+				b.WriteString(fmt.Sprintf(" (`%s`)", sq.DatabaseName))
+			}
+			b.WriteByte('\n')
+			if sq.GroupName != "" || len(sq.Tags) > 0 {
+				b.WriteString(fmt.Sprintf("Group: `%s` | Tags: `%s`\n", sq.GroupName, strings.Join(sq.Tags, ", ")))
+			}
+			if sq.Description != "" {
+				b.WriteString(fmt.Sprintf("Description: %s\n", re.scrubText(sq.Description)))
+			}
+			b.WriteString("```sql\n")
+			b.WriteString(strings.TrimSpace(re.scrubText(sq.SQLText)))
+			b.WriteString("\n```\n")
 		}
 	}
 

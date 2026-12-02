@@ -1239,3 +1239,57 @@ func TestQueryDBForeignKeysExcludesMicrosoftShippedObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
+	openCalled := false
+	guarded := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		openCalled = true
+		return nil, nil
+	})
+	for _, badSQL := range []string{
+		"DELETE FROM dbo.Orders",
+		"EXEC dbo.sp_CloseOrder",
+		"SELECT 1; DROP TABLE dbo.Orders",
+	} {
+		if _, err := guarded.ExecuteReadOnlyQuery(context.Background(), scanner.ServerConfig{DefaultDB: "ERP"}, "ERP", badSQL, 10); err == nil {
+			t.Fatalf("expected RO firewall to reject %q", badSQL)
+		}
+	}
+	if openCalled {
+		t.Fatal("expected opener NOT to be called when RO firewall rejects query")
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;` + `.*SELECT id, name FROM dbo\.Orders`).
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "name"}).
+				AddRow(1, "alpha").
+				AddRow(2, []byte("beta")).
+				AddRow(3, "gamma"),
+		)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		if dbName != "ERP" {
+			t.Fatalf("expected dbName ERP, got %q", dbName)
+		}
+		return db, nil
+	})
+	res, err := s.ExecuteReadOnlyQuery(context.Background(), scanner.ServerConfig{DefaultDB: "master"}, "ERP", "SELECT id, name FROM dbo.Orders", 2)
+	if err != nil {
+		t.Fatalf("ExecuteReadOnlyQuery valid select failed: %v", err)
+	}
+	if res.RowCount != 2 || !res.Truncated || res.MaxRows != 2 || len(res.Columns) != 2 {
+		t.Fatalf("unexpected bounded result: %+v", res)
+	}
+	if res.Rows[1][1] != "beta" {
+		t.Fatalf("expected Normalized cell string 'beta', got %#v", res.Rows[1][1])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("mock unmet expectations: %v", err)
+	}
+}

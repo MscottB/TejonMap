@@ -1,446 +1,42 @@
-export type EngineKind = 'mssql' | 'postgres' | 'mysql' | 'mariadb' | 'oracle'
-export type AuthMode = 'sql' | 'windows_sspi' | 'windows_ntlm' | 'pg_password'
-export type TLSMode = 'disable' | 'true' | 'strict' | 'legacy_tls10'
-export type AuditStatus = '' | 'green' | 'amber' | 'red'
-export type ConflictPolicy = 'reject_downgrade' | 'keep_newer' | 'force_overwrite'
-export type ExportFormat = 'markdown' | 'mermaid' | 'json'
+import type {
+  AIConfigView,
+  AIConnectionTestResult,
+  AIProviderConfig,
+  AnnotationRecord,
+  AppStatus,
+  AuditReport,
+  BindManualLinkRequest,
+  CatalogBookmarkRecord,
+  ConflictPolicy,
+  ContextPresetRecord,
+  DatabaseCatalogView,
+  DatabaseRecord,
+  ExecuteReadOnlyQueryRequest,
+  ExportBundleRequest,
+  ExportRequest,
+  ExportResult,
+  GraphFilter,
+  GraphPayload,
+  ImportPreview,
+  ManualLinkRecord,
+  ObjectDetail,
+  PrincipalAccessView,
+  PrincipalRecord,
+  ReadOnlyQueryResult,
+  RoutineHit,
+  RoutineRecord,
+  SaveServerRequest,
+  SavedQueryRecord,
+  SearchResults,
+  ServerView,
+  SmartContextRequest,
+  SmartContextResult,
+  TargetAccessView,
+  UnsubscribeFn,
+  UpsertAnnotationRequest,
+} from './models'
 
-export interface AppStatus {
-  disclaimer_accepted: boolean
-  disclaimer_accepted_at: string
-  passphrase_enabled: boolean
-  vault_unlocked: boolean
-  app_version?: string
-  git_commit?: string
-  build_date?: string
-  locale?: string
-}
-
-export interface ServerView {
-  id: string
-  name: string
-  engine: EngineKind
-  engine_version: string
-  engine_major_version: number
-  engine_edition: string
-  host: string
-  port: number
-  instance_name: string
-  default_db: string
-  auth_mode: AuthMode
-  username: string
-  tls_mode: TLSMode
-  trust_server_cert: boolean
-  save_password: boolean
-  has_saved_password: boolean
-  ro_override_allowed: boolean
-  last_audit_status: AuditStatus
-  last_audit_json: string
-  last_scanned_at: string
-  database_count: number
-  scanning: boolean
-}
-
-export interface SaveServerRequest {
-  id: string
-  name: string
-  engine: EngineKind
-  host: string
-  port: number
-  instance_name: string
-  default_db: string
-  auth_mode: AuthMode
-  username: string
-  password: string
-  tls_mode: TLSMode
-  trust_server_cert: boolean
-  save_password: boolean
-  ro_override_allowed: boolean
-}
-
-export interface AuditIssue {
-  code: string
-  severity: string
-  message: string
-  detail: string
-}
-
-export interface AuditReport {
-  status: AuditStatus
-  engine_version: string
-  engine_major_version: number
-  engine_edition: string
-  issues: AuditIssue[]
-  warnings: string[]
-  recommended_ro_script: string
-}
-
-export interface ScanProgressEvent {
-  scan_run_id: string
-  server_id: string
-  phase: string
-  database?: string
-  current: number
-  total: number
-  percent: number
-  message: string
-}
-
-export interface ScanWarningEvent {
-  scan_run_id: string
-  server_id: string
-  database?: string
-  warning: string
-}
-
-export interface ScanDoneEvent {
-  scan_run_id: string
-  server_id: string
-  status: string
-  warnings?: string[]
-  error_message?: string
-  db_count: number
-  object_count: number
-  routine_count: number
-}
-
-export interface AIProviderConfig {
-  enabled: boolean
-  provider_id: string
-  base_url: string
-  model: string
-  timeout_seconds?: number
-  response_language?: string
-}
-
-export interface AIConfigView extends AIProviderConfig {
-  has_api_key: boolean
-  saved_key_providers?: string[]
-}
-
-export interface AIConnectionTestResult {
-  ok: boolean
-  status_code?: number
-  latency_ms: number
-  provider_id: string
-  endpoint: string
-  model: string
-  model_verified: boolean
-  available_models?: string[]
-  error_code?: string
-  message: string
-  hint?: string
-}
-
-export interface ExportBundleRequest {
-  exported_by: string
-  passphrase: string
-  anonymize_hosts: boolean
-}
-
-export interface DiffSummary {
-  servers_added: number
-  servers_updated: number
-  objects_added: number
-  objects_updated: number
-  routines_added: number
-  routines_updated: number
-  annotations_added: number
-  annotations_updated: number
-  manual_links_added: number
-  presets_added: number
-}
-
-export interface ImportConflict {
-  entity_kind: string
-  target_key: string
-  local_timestamp: string
-  bundle_timestamp: string
-  reason: string
-}
-
-export interface ImportPreview {
-  status: 'no_changes' | 'downgrade_blocked' | 'ready_to_merge' | string
-  bundle_id: string
-  exported_at: string
-  exported_by: string
-  content_sha256: string
-  diff_summary: DiffSummary
-  conflicts?: ImportConflict[]
-  blocked_reason?: string
-}
-
-export interface GraphFilter {
-  engines: EngineKind[]
-  provenances: string[]
-  show_session_bridges: boolean
-  show_unmapped_nodes: boolean
-}
-
-export interface GraphNode {
-  id: string
-  type: string
-  label: string
-  engine: string
-  provenance: string
-  data: Record<string, unknown>
-}
-
-export interface GraphEdge {
-  id: string
-  source: string
-  target: string
-  label: string
-  provenance: string
-  dashed: boolean
-  data: Record<string, unknown>
-}
-
-export interface GraphPayload {
-  level: number
-  nodes: GraphNode[]
-  edges: GraphEdge[]
-}
-
-export interface BindManualLinkRequest {
-  id: string
-  external_link_id: string
-  source_server_id: string
-  target_server_id: string
-  target_database_id: string
-  label: string
-  notes: string
-}
-
-export interface ManualLinkRecord {
-  id: string
-  external_link_id: string
-  source_server_id: string
-  target_server_id: string
-  target_database_id: string
-  label: string
-  notes: string
-}
-
-export interface DatabaseRecord {
-  id: string
-  server_id: string
-  name: string
-  state: string
-  accessible: boolean
-  owner: string
-  collation: string
-  size_mb: number
-  metadata_json: string
-  last_seen_at: string
-}
-
-export interface DBObjectRecord {
-  id: string
-  database_id: string
-  schema_name: string
-  name: string
-  object_type: string
-  parent_object_id: string
-  row_estimate: number
-  description: string
-  is_encrypted: boolean
-  metadata_json: string
-  content_hash: string
-  last_seen_at: string
-}
-
-export interface ColumnRecord {
-  id: string
-  object_id: string
-  ordinal_pos: number
-  name: string
-  data_type: string
-  is_nullable: boolean
-  is_pk: boolean
-  default_expr: string
-  description: string
-  check_or_enum_values: string
-}
-
-export interface ForeignKeyRecord {
-  id: string
-  database_id: string
-  constraint_name: string
-  src_object_id: string
-  src_column: string
-  dst_object_id: string
-  dst_column: string
-}
-
-export interface RoutineRecord {
-  id: string
-  database_id: string
-  schema_name: string
-  name: string
-  routine_type: string
-  signature: string
-  description: string
-  definition: string
-  is_encrypted: boolean
-  content_hash: string
-  last_seen_at: string
-}
-
-export interface PrincipalRecord {
-  id: string
-  server_id: string
-  database_id: string
-  name: string
-  principal_type: string
-  is_superuser_or_sysadmin: boolean
-  is_disabled: boolean
-  metadata_json: string
-}
-
-export interface PermissionRecord {
-  id: string
-  server_id: string
-  database_id: string
-  principal_id: string
-  scope_type: string
-  object_name: string
-  permission_name: string
-  state: string
-}
-
-export interface AnnotationRecord {
-  id: string
-  target_kind: string
-  target_key: string
-  notes: string
-  source: string
-  revision: number
-  updated_at: string
-}
-
-export interface SearchObjectHit extends DBObjectRecord {
-  server_id: string
-  server_name: string
-  database_name: string
-}
-
-export interface SearchColumnHit extends ColumnRecord {
-  database_id: string
-  database_name: string
-  schema_name: string
-  object_name: string
-}
-
-export interface SearchRoutineHit {
-  id: string
-  database_id: string
-  server_id: string
-  server_name: string
-  database_name: string
-  schema_name: string
-  name: string
-  routine_type: string
-  signature: string
-  description: string
-  match_snippet?: string
-}
-
-export interface SearchResults {
-  query: string
-  objects: SearchObjectHit[]
-  columns: SearchColumnHit[]
-  routines: SearchRoutineHit[]
-  annotations: AnnotationRecord[]
-}
-
-export interface ObjectDetail {
-  object: DBObjectRecord
-  database: DatabaseRecord
-  server: ServerView
-  columns: ColumnRecord[]
-  foreign_keys: ForeignKeyRecord[]
-  annotations: AnnotationRecord[]
-}
-
-export interface RoutineHit {
-  routine_id: string
-  schema_name: string
-  routine_name: string
-  routine_type: string
-  access_kind: 'WRITE' | 'READ' | string
-  has_conditional_logic: boolean
-  snippets: string[]
-}
-
-export interface PrincipalAccessView {
-  principal: PrincipalRecord
-  inherited_roles: PrincipalRecord[]
-  permissions: PermissionRecord[]
-}
-
-export interface TargetAccessEntry {
-  principal: PrincipalRecord
-  permission: PermissionRecord
-  via_role?: string
-}
-
-export interface TargetAccessView {
-  server_id: string
-  db_name: string
-  object_name: string
-  entries: TargetAccessEntry[]
-}
-
-export interface DatabaseCatalogView {
-  database: DatabaseRecord
-  objects: DBObjectRecord[]
-  routines: RoutineRecord[]
-}
-
-export interface UpsertAnnotationRequest {
-  target_kind: string
-  target_key: string
-  notes: string
-  source: string
-}
-
-export interface ExportRequest {
-  server_ids: string[]
-  database_ids: string[]
-  object_ids: string[]
-  routine_ids: string[]
-  link_ids: string[]
-  include_permissions: boolean
-  format: ExportFormat
-  redact_hosts: boolean
-}
-
-export interface PrivacySummary {
-  row_data_included: boolean
-  secrets_redacted: boolean
-  hosts_anonymized: boolean
-}
-
-export interface ExportResult {
-  content: string
-  char_count: number
-  estimated_tokens: number
-  privacy_summary: PrivacySummary
-}
-
-export interface ContextPresetRecord {
-  id: string
-  name: string
-  description: string
-  selection_json: string
-  format: string
-  redact_hosts: boolean
-  created_at: string
-  updated_at: string
-}
-
-export type UnsubscribeFn = () => void
+export * from './models'
 
 export interface TejonApi {
   getAppStatus(): Promise<AppStatus>
@@ -493,6 +89,35 @@ export interface TejonApi {
   savePreset?(preset: ContextPresetRecord): Promise<ContextPresetRecord>
   deletePreset?(id: string): Promise<void>
   inferDescriptionsWithAI?(req: ExportRequest): Promise<AnnotationRecord[]>
+  listSavedQueries?(
+    serverID: string,
+    databaseID: string,
+    groupName: string,
+    tag: string,
+    onlyFavorites: boolean,
+    search: string
+  ): Promise<SavedQueryRecord[]>
+  saveSavedQuery?(rec: SavedQueryRecord): Promise<SavedQueryRecord>
+  deleteSavedQuery?(id: string): Promise<void>
+  executeReadOnlyQuery?(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  exportSavedQueriesJSON?(ids: string[]): Promise<string>
+  importSavedQueriesJSON?(rawJSON: string, defaultServerID: string): Promise<SavedQueryRecord[]>
+  saveTextExportFile?(
+    defaultFilename: string,
+    filterName: string,
+    filterPattern: string,
+    content: string
+  ): Promise<string>
+  listCatalogBookmarks?(
+    targetKind: string,
+    groupName: string,
+    tag: string,
+    onlyFavorites: boolean,
+    search: string
+  ): Promise<CatalogBookmarkRecord[]>
+  upsertCatalogBookmark?(rec: CatalogBookmarkRecord): Promise<CatalogBookmarkRecord>
+  deleteCatalogBookmark?(targetKind: string, targetID: string): Promise<void>
+  suggestSmartContext?(req: SmartContextRequest): Promise<SmartContextResult>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -540,6 +165,35 @@ interface WailsServiceProxy {
   TestAIConnection(cfg: AIProviderConfig, apiKey: string): Promise<AIConnectionTestResult>
   ListAIModels(cfg: AIProviderConfig, apiKey: string): Promise<string[]>
   InferDescriptionsWithAI(req: ExportRequest): Promise<AnnotationRecord[]>
+  ListSavedQueries(
+    serverID: string,
+    databaseID: string,
+    groupName: string,
+    tag: string,
+    onlyFavorites: boolean,
+    search: string
+  ): Promise<SavedQueryRecord[]>
+  SaveSavedQuery(rec: SavedQueryRecord): Promise<SavedQueryRecord>
+  DeleteSavedQuery(id: string): Promise<void>
+  ExecuteReadOnlyQuery(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  ExportSavedQueriesJSON(ids: string[]): Promise<string>
+  ImportSavedQueriesJSON(rawJSON: string, defaultServerID: string): Promise<SavedQueryRecord[]>
+  SaveTextExportFile(
+    defaultFilename: string,
+    filterName: string,
+    filterPattern: string,
+    content: string
+  ): Promise<string>
+  ListCatalogBookmarks(
+    targetKind: string,
+    groupName: string,
+    tag: string,
+    onlyFavorites: boolean,
+    search: string
+  ): Promise<CatalogBookmarkRecord[]>
+  UpsertCatalogBookmark(rec: CatalogBookmarkRecord): Promise<CatalogBookmarkRecord>
+  DeleteCatalogBookmark(targetKind: string, targetID: string): Promise<void>
+  SuggestSmartContext(req: SmartContextRequest): Promise<SmartContextResult>
   SelectBundleFile(): Promise<string>
   ExportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
   PreviewTeamBundle(filePath: string, passphrase: string): Promise<ImportPreview>
@@ -623,6 +277,20 @@ function wailsApi(): TejonApi | null {
     savePreset: (preset) => svc.SavePreset(preset),
     deletePreset: (id) => svc.DeletePreset(id),
     inferDescriptionsWithAI: (req) => svc.InferDescriptionsWithAI(req),
+    listSavedQueries: (serverID, databaseID, groupName, tag, onlyFavorites, search) =>
+      svc.ListSavedQueries(serverID, databaseID, groupName, tag, onlyFavorites, search),
+    saveSavedQuery: (rec) => svc.SaveSavedQuery(rec),
+    deleteSavedQuery: (id) => svc.DeleteSavedQuery(id),
+    executeReadOnlyQuery: (req) => svc.ExecuteReadOnlyQuery(req),
+    exportSavedQueriesJSON: (ids) => svc.ExportSavedQueriesJSON(ids),
+    importSavedQueriesJSON: (rawJSON, defaultServerID) => svc.ImportSavedQueriesJSON(rawJSON, defaultServerID),
+    saveTextExportFile: (defaultFilename, filterName, filterPattern, content) =>
+      svc.SaveTextExportFile(defaultFilename, filterName, filterPattern, content),
+    listCatalogBookmarks: (targetKind, groupName, tag, onlyFavorites, search) =>
+      svc.ListCatalogBookmarks(targetKind, groupName, tag, onlyFavorites, search),
+    upsertCatalogBookmark: (rec) => svc.UpsertCatalogBookmark(rec),
+    deleteCatalogBookmark: (targetKind, targetID) => svc.DeleteCatalogBookmark(targetKind, targetID),
+    suggestSmartContext: (req) => svc.SuggestSmartContext(req),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -702,5 +370,20 @@ export const api: Required<TejonApi> = {
   savePreset: (preset) => requireMethod('savePreset')(preset),
   deletePreset: (id) => requireMethod('deletePreset')(id),
   inferDescriptionsWithAI: (req) => requireMethod('inferDescriptionsWithAI')(req),
+  listSavedQueries: (serverID, databaseID, groupName, tag, onlyFavorites, search) =>
+    requireMethod('listSavedQueries')(serverID, databaseID, groupName, tag, onlyFavorites, search),
+  saveSavedQuery: (rec) => requireMethod('saveSavedQuery')(rec),
+  deleteSavedQuery: (id) => requireMethod('deleteSavedQuery')(id),
+  executeReadOnlyQuery: (req) => requireMethod('executeReadOnlyQuery')(req),
+  exportSavedQueriesJSON: (ids) => requireMethod('exportSavedQueriesJSON')(ids),
+  importSavedQueriesJSON: (rawJSON, defaultServerID) =>
+    requireMethod('importSavedQueriesJSON')(rawJSON, defaultServerID),
+  saveTextExportFile: (defaultFilename, filterName, filterPattern, content) =>
+    requireMethod('saveTextExportFile')(defaultFilename, filterName, filterPattern, content),
+  listCatalogBookmarks: (targetKind, groupName, tag, onlyFavorites, search) =>
+    requireMethod('listCatalogBookmarks')(targetKind, groupName, tag, onlyFavorites, search),
+  upsertCatalogBookmark: (rec) => requireMethod('upsertCatalogBookmark')(rec),
+  deleteCatalogBookmark: (targetKind, targetID) => requireMethod('deleteCatalogBookmark')(targetKind, targetID),
+  suggestSmartContext: (req) => requireMethod('suggestSmartContext')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

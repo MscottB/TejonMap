@@ -372,6 +372,13 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		Databases:   allDBs,
 		Annotations: anns,
 	}
+	if len(req.SavedQueryIDs) > 0 {
+		savedQueries, err := s.store.ListSavedQueries(ctx)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.SavedQueries = savedQueries
+	}
 
 	relevantDBSet := make(map[string]struct{}, len(req.DatabaseIDs)+len(req.ObjectIDs)+len(req.RoutineIDs))
 	for _, id := range req.DatabaseIDs {

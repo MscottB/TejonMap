@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   CheckCircle2,
   Code2,
@@ -7,22 +7,29 @@ import {
   FileJson,
   Search,
   Sparkles,
-  Table2,
 } from 'lucide-vue-next'
+import CatalogBookmarkControl from '../components/CatalogBookmarkControl.vue'
+import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
+import ExplorerImportDraftsPanel from '../components/ExplorerImportDraftsPanel.vue'
+import ExplorerSearchResultsCard from '../components/ExplorerSearchResultsCard.vue'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
 import RoutineSourceCard from '../components/RoutineSourceCard.vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { filterObjectAnnotations, findScopedColumnAnnotation } from '../utils/annotations'
 import {
   api,
+  getApi,
   type AnnotationRecord,
+  type CatalogBookmarkRecord,
   type ObjectDetail,
   type RoutineHit,
   type RoutineRecord,
   type SearchResults,
 } from '../types/api'
 
+const appStore = useAppStore()
 const basket = useContextBasketStore()
 const { t } = useI18n()
 
@@ -56,6 +63,41 @@ const targetDbName = ref('')
 const targetObjectName = ref('')
 
 const qualifiedObjectName = ref('')
+const bookmarks = ref<CatalogBookmarkRecord[]>([])
+const routineContext = ref({ serverId: '', databaseId: '', databaseName: '' })
+
+const bookmarkMap = computed(() => {
+  const m = new Map<string, CatalogBookmarkRecord>()
+  for (const b of bookmarks.value) m.set(`${b.target_kind}:${b.target_id}`, b)
+  return m
+})
+
+async function loadBookmarks(): Promise<void> {
+  const client = getApi()
+  if (typeof client.listCatalogBookmarks !== 'function') return
+  try {
+    bookmarks.value = (await client.listCatalogBookmarks('', '', '', false, '')) ?? []
+  } catch {
+    // Non-fatal in Explorer views
+  }
+}
+
+function handleBookmarkSaved(rec: CatalogBookmarkRecord): void {
+  const idx = bookmarks.value.findIndex((b) => b.target_kind === rec.target_kind && b.target_id === rec.target_id)
+  if (idx >= 0) {
+    bookmarks.value = bookmarks.value.map((b, i) => (i === idx ? rec : b))
+  } else {
+    bookmarks.value = [rec, ...bookmarks.value]
+  }
+}
+
+function handleBookmarkDeleted(targetKind: string, targetId: string): void {
+  bookmarks.value = bookmarks.value.filter((b) => !(b.target_kind === targetKind && b.target_id === targetId))
+}
+
+onMounted(() => {
+  void loadBookmarks()
+})
 
 let searchSeq = 0
 let detailSeq = 0
@@ -189,17 +231,77 @@ async function filterRoutinesByColumn(colName: string): Promise<void> {
   }
 }
 
-async function openRoutine(routineId: string): Promise<void> {
+async function openRoutine(
+  routineId: string,
+  ctx?: { serverId?: string; databaseId?: string; databaseName?: string }
+): Promise<void> {
   const seq = ++routineSeq
   detailError.value = null
   try {
     const rt = await api.getRoutineDetail(routineId)
     if (seq !== routineSeq) return
     routineDetail.value = rt
+    let sId = ctx?.serverId ?? ''
+    const dId = ctx?.databaseId || rt.database_id
+    let dName = ctx?.databaseName ?? ''
+    if (detail.value && detail.value.database.id === rt.database_id) {
+      sId = sId || detail.value.server.id
+      dName = dName || detail.value.database.name
+    }
+    if ((!sId || !dName) && typeof getApi().listServers === 'function' && typeof getApi().listServerDatabases === 'function') {
+      const srvs = await getApi().listServers()
+      for (const srv of srvs ?? []) {
+        if (sId && srv.id !== sId) continue
+        const dbs = await getApi().listServerDatabases?.(srv.id)
+        const hit = (dbs ?? []).find((d) => d.id === rt.database_id)
+        if (hit) {
+          sId = srv.id
+          dName = hit.name
+          break
+        }
+      }
+    }
+    routineContext.value = { serverId: sId, databaseId: dId, databaseName: dName }
   } catch (err) {
     if (seq !== routineSeq) return
     detailError.value = err instanceof Error ? err.message : String(err)
   }
+}
+
+async function openBookmark(rec: CatalogBookmarkRecord): Promise<void> {
+  if (rec.target_kind === 'routine') {
+    await openRoutine(rec.target_id, { serverId: rec.server_id, databaseId: rec.database_id })
+    return
+  }
+  await selectObject(rec.target_id)
+}
+
+function createQueryFromRoutine(rt: RoutineRecord, recommendedAccount: string): void {
+  const qName = rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name
+  appStore.openNewQueryDraft({
+    serverId: routineContext.value.serverId || targetServerId.value,
+    databaseId: routineContext.value.databaseId || rt.database_id,
+    databaseName: routineContext.value.databaseName || targetDbName.value,
+    title: `Consulta ${qName}`,
+    relatedRoutineId: rt.id,
+    recommendedAccount,
+    sqlText: `-- Referencia SP: ${qName}\nSELECT 1 AS preview`,
+  })
+}
+
+function createQueryFromBookmark(rec: CatalogBookmarkRecord): void {
+  appStore.openNewQueryDraft({
+    serverId: rec.server_id,
+    databaseId: rec.database_id,
+    databaseName: '',
+    title: `Consulta ${rec.label || rec.target_id}`,
+    relatedRoutineId: rec.target_kind === 'routine' ? rec.target_id : '',
+    recommendedAccount: rec.recommended_account,
+    sqlText:
+      rec.target_kind === 'object' && rec.label
+        ? `SELECT * FROM ${rec.label}`
+        : `-- Referencia ${rec.label || rec.target_id}\nSELECT 1 AS preview`,
+  })
 }
 
 function replaceOrAppendAnnotation(saved: AnnotationRecord): void {
@@ -328,35 +430,13 @@ async function handleImportDrafts(): Promise<void> {
       </button>
     </header>
 
-    <div
+    <ExplorerImportDraftsPanel
       v-if="showImportPanel"
-      class="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 text-xs"
-    >
-      <p class="font-semibold text-tejon-navy">
-        {{ t('explorer.importDraftsHint') }}
-      </p>
-      <textarea
-        v-model="importDraftsRaw"
-        rows="4"
-        data-testid="import-drafts-textarea"
-        class="w-full rounded-lg border border-slate-300 bg-white p-2.5 font-mono text-xs focus:border-tejon-emerald focus:outline-none"
-        placeholder='[{"target_kind":"column","target_key":"dbo.Orders.Status","notes":"Derivado por sp_CloseOrder"}]'
-      />
-      <div class="flex items-center gap-3">
-        <button
-          type="button"
-          data-testid="import-drafts-btn"
-          :disabled="importingDrafts"
-          class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
-          @click="handleImportDrafts"
-        >
-          {{ importingDrafts ? t('explorer.importingDrafts') : t('explorer.importDraftsApply') }}
-        </button>
-        <span v-if="importedCount !== null" class="font-medium text-emerald-700">
-          {{ t('explorer.importedCount', { count: importedCount }) }}
-        </span>
-      </div>
-    </div>
+      v-model="importDraftsRaw"
+      :importing-drafts="importingDrafts"
+      :imported-count="importedCount"
+      @apply="handleImportDrafts"
+    />
 
     <div class="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <input
@@ -385,120 +465,23 @@ async function handleImportDrafts(): Promise<void> {
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <div class="space-y-4 lg:col-span-4">
-        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <h3 class="text-sm font-bold text-tejon-navy">{{ t('explorer.resultsTitle') }}</h3>
-
-          <p v-if="!searchResults" class="mt-2 text-xs text-slate-500">
-            {{ t('explorer.resultsEmptyPrompt') }}
-          </p>
-
-          <div v-else class="mt-3 space-y-4 text-xs">
-            <div v-if="searchResults.objects.length > 0" class="space-y-1.5">
-              <p class="font-semibold uppercase tracking-wide text-slate-500">
-                {{ t('explorer.tablesViews', { count: searchResults.objects.length }) }}
-              </p>
-              <button
-                v-for="obj in searchResults.objects"
-                :key="obj.id"
-                type="button"
-                :data-testid="`search-hit-obj-${obj.id}`"
-                class="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald hover:bg-emerald-50/40"
-                @click="selectObject(obj.id)"
-              >
-                <span class="flex items-center gap-2 truncate font-medium text-tejon-navy">
-                  <Table2 class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-                  <span class="truncate">{{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
-                </span>
-                <span class="shrink-0 text-[10px] text-slate-500">{{ obj.database_name }}</span>
-              </button>
-            </div>
-
-            <div v-if="searchResults.columns.length > 0" class="space-y-1.5">
-              <p class="font-semibold uppercase tracking-wide text-slate-500">
-                {{ t('explorer.columns', { count: searchResults.columns.length }) }}
-              </p>
-              <button
-                v-for="col in searchResults.columns"
-                :key="col.id"
-                type="button"
-                class="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-1.5 text-left hover:border-tejon-emerald"
-                @click="selectObject(col.object_id)"
-              >
-                <span class="truncate font-mono text-slate-800">
-                  {{ col.schema_name ? `${col.schema_name}.` : '' }}{{ col.object_name }}.<strong>{{ col.name }}</strong>
-                </span>
-                <span class="text-[10px] text-slate-500">{{ col.data_type }}</span>
-              </button>
-            </div>
-
-            <div v-if="searchResults.routines.length > 0" class="space-y-1.5">
-              <p class="font-semibold uppercase tracking-wide text-slate-500">
-                {{ t('explorer.sqlRoutines', { count: searchResults.routines.length }) }}
-              </p>
-              <button
-                v-for="rt in searchResults.routines"
-                :key="rt.id"
-                type="button"
-                class="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald"
-                @click="openRoutine(rt.id)"
-              >
-                <div class="flex items-center justify-between">
-                  <span class="font-semibold text-tejon-navy">
-                    {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}
-                  </span>
-                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{{ rt.routine_type }}</span>
-                </div>
-                <p v-if="rt.match_snippet" class="mt-1 truncate font-mono text-[10px] text-slate-500">
-                  {{ rt.match_snippet }}
-                </p>
-              </button>
-            </div>
-
-            <div v-if="searchResults.annotations.length > 0" class="space-y-1.5">
-              <p class="font-semibold uppercase tracking-wide text-slate-500">
-                {{ t('explorer.notesAnnotations', { count: searchResults.annotations.length }) }}
-              </p>
-              <button
-                v-for="ann in searchResults.annotations"
-                :key="ann.id"
-                type="button"
-                :data-testid="`search-hit-ann-${ann.id}`"
-                class="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald"
-                @click="openAnnotationHit(ann)"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="truncate font-mono font-semibold text-tejon-navy">
-                    {{ ann.target_kind }}: {{ ann.target_key }}
-                  </span>
-                  <span
-                    v-if="ann.source === 'ai_draft'"
-                    class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
-                  >
-                    {{ t('explorer.aiDraftBadge') }}
-                  </span>
-                </div>
-                <p class="mt-1 text-[11px] text-slate-600">{{ ann.notes }}</p>
-              </button>
-            </div>
-
-            <p
-              v-if="
-                searchResults.objects.length === 0 &&
-                searchResults.columns.length === 0 &&
-                searchResults.routines.length === 0 &&
-                searchResults.annotations.length === 0
-              "
-              class="text-slate-500"
-            >
-              {{ t('explorer.noMatches', { query: searchResults.query }) }}
-            </p>
-          </div>
-        </div>
+        <ExplorerSearchResultsCard
+          :results="searchResults"
+          @select-object="selectObject"
+          @open-routine="openRoutine"
+          @open-annotation="openAnnotationHit"
+        />
 
         <PermissionLensPanel
           :default-server-id="targetServerId"
           :default-db-name="targetDbName"
           :default-object-name="targetObjectName"
+        />
+
+        <ExplorerBookmarksPanel
+          :bookmarks="bookmarks"
+          @select="openBookmark"
+          @create-query="createQueryFromBookmark"
         />
       </div>
 
@@ -566,6 +549,18 @@ async function handleImportDrafts(): Promise<void> {
                 {{ t('explorer.addToBasket') }}
               </button>
             </div>
+
+            <CatalogBookmarkControl
+              class="mt-3"
+              target-kind="object"
+              :target-id="detail.object.id"
+              :server-id="detail.server.id"
+              :database-id="detail.database.id"
+              :label="qualifiedObjectName"
+              :bookmark="bookmarkMap.get(`object:${detail.object.id}`) ?? null"
+              @saved="handleBookmarkSaved"
+              @deleted="handleBookmarkDeleted"
+            />
 
             <div class="mt-4 overflow-x-auto">
               <table class="w-full border-collapse text-left text-xs">
@@ -780,7 +775,14 @@ async function handleImportDrafts(): Promise<void> {
         <RoutineSourceCard
           v-if="routineDetail"
           :routine="routineDetail"
+          :server-id="routineContext.serverId"
+          :database-id="routineContext.databaseId"
+          :database-name="routineContext.databaseName"
+          :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
           @add-to-basket="(id, label) => basket.addRoutine(id, label)"
+          @bookmark-saved="handleBookmarkSaved"
+          @bookmark-deleted="handleBookmarkDeleted"
+          @create-query="createQueryFromRoutine"
         />
       </div>
     </div>

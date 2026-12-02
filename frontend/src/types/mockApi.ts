@@ -343,6 +343,55 @@ export function createFallbackMockApi(): TejonApi {
     async inferDescriptionsWithAI() {
       return []
     },
+    async listSavedQueries() {
+      return []
+    },
+    async saveSavedQuery(rec) {
+      return { ...rec, id: rec.id || `sq-${Date.now()}` }
+    },
+    async deleteSavedQuery() {},
+    async executeReadOnlyQuery(req) {
+      return {
+        columns: ['id', 'resultado'],
+        rows: [[1, 'ok']],
+        row_count: 1,
+        truncated: false,
+        max_rows: req.max_rows || 500,
+        duration_ms: 12,
+        database: req.database_name || 'master',
+      }
+    },
+    async exportSavedQueriesJSON() {
+      return '{"version":"tejonmap-queries-v1","queries":[]}'
+    },
+    async importSavedQueriesJSON() {
+      return []
+    },
+    async saveTextExportFile(defaultFilename) {
+      return defaultFilename
+    },
+    async listCatalogBookmarks() {
+      return []
+    },
+    async upsertCatalogBookmark(rec) {
+      return { ...rec, id: rec.id || `bm-${Date.now()}` }
+    },
+    async deleteCatalogBookmark() {},
+    async suggestSmartContext(req) {
+      return {
+        query: req.query,
+        server_ids: [],
+        database_ids: [],
+        object_ids: [],
+        routine_ids: [],
+        saved_query_ids: [],
+        labels: {},
+        items: [],
+        estimated_tokens: 0,
+        token_budget: req.token_budget || 6000,
+        omitted_count: 0,
+      }
+    },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {

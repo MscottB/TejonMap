@@ -531,4 +531,85 @@ describe('Task 11: ContextBuilderView', () => {
     await wrapper.find('[data-testid="open-ai-settings-shortcut"]').trigger('click')
     expect(appStore.showAISettingsModal).toBe(true)
   })
+
+  it('suggests Smart Context via FTS5 Graph-RAG and populates objects, routines, and saved queries in basket', async () => {
+    const suggestSmartContext = vi.fn().mockResolvedValue({
+      query: 'cobros tickets',
+      server_ids: [],
+      database_ids: [],
+      object_ids: ['obj-tickets', 'obj-tarifas'],
+      routine_ids: ['rt-cierre'],
+      saved_query_ids: ['sq-tickets'],
+      labels: {
+        'obj-tickets': 'dbo.Tickets',
+        'obj-tarifas': 'dbo.Tarifas',
+        'rt-cierre': 'dbo.sp_CerrarTicket',
+        'sq-tickets': 'Tickets vigentes',
+      },
+      items: [
+        {
+          kind: 'object',
+          id: 'obj-tickets',
+          label: 'dbo.Tickets',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          database_name: 'Parking',
+          reason: 'bm25_match',
+          score: 10,
+          estimated_tokens: 180,
+        },
+        {
+          kind: 'object',
+          id: 'obj-tarifas',
+          label: 'dbo.Tarifas',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          database_name: 'Parking',
+          reason: 'fk_neighbor',
+          score: 6,
+          estimated_tokens: 140,
+        },
+        {
+          kind: 'saved_query',
+          id: 'sq-tickets',
+          label: 'Tickets vigentes',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          database_name: 'Parking',
+          reason: 'saved_query',
+          score: 5,
+          estimated_tokens: 90,
+        },
+      ],
+      estimated_tokens: 410,
+      token_budget: 8000,
+      omitted_count: 0,
+    })
+
+    setApiOverride(createMockApi({ suggestSmartContext }))
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="smart-context-query"]').setValue('cobros tickets')
+    await wrapper.find('[data-testid="smart-context-search-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(suggestSmartContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'cobros tickets',
+        token_budget: 8000,
+      })
+    )
+    expect(wrapper.find('[data-testid="smart-context-panel"]').text()).toContain('dbo.Tickets')
+    expect(wrapper.find('[data-testid="smart-context-panel"]').text()).toContain('FK 1-salto')
+
+    await wrapper.find('[data-testid="smart-context-replace-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(basket.objectIds).toEqual(['obj-tickets', 'obj-tarifas'])
+    expect(basket.routineIds).toEqual(['rt-cierre'])
+    expect(basket.savedQueryIds).toEqual(['sq-tickets'])
+    expect(wrapper.find('[data-testid="basket-chips-queries"]').text()).toContain('Tickets vigentes')
+  })
 })

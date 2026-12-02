@@ -15,6 +15,7 @@ import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
 import MapView from './views/MapView.vue'
+import QueriesView from './views/QueriesView.vue'
 import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
@@ -26,6 +27,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   servers: ServersView,
   map: MapView,
   explorer: ExplorerView,
+  queries: QueriesView,
   context: ContextBuilderView,
 }
 const activeWorkspaceComponent = computed(() => workspaceTabs[appStore.activeTab])

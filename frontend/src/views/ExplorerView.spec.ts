@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ExplorerView from './ExplorerView.vue'
+import { useAppStore } from '../stores/app'
 import {
   resetApiOverride,
   setApiOverride,
@@ -621,5 +622,95 @@ describe('Task 11: ExplorerView', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('StaleTable')
     expect(wrapper.text()).toContain('new_term')
+  })
+
+  it('bookmarks SPs, shows direct access accounts inline, and opens RO query drafts from SPs', async () => {
+    const queryTargetAccess = vi.fn().mockResolvedValue({
+      server_id: 'srv-1',
+      db_name: 'CoreERP',
+      object_name: 'dbo.sp_CloseOrder',
+      entries: [
+        {
+          principal: {
+            id: 'prin-exec',
+            server_id: 'srv-1',
+            database_id: 'db-1',
+            name: 'app_orders_svc',
+            principal_type: 'SQL_USER',
+            is_superuser_or_sysadmin: false,
+            is_disabled: false,
+            metadata_json: '{}',
+          },
+          permission: {
+            id: 'perm-exec',
+            server_id: 'srv-1',
+            database_id: 'db-1',
+            principal_id: 'prin-exec',
+            scope_type: 'OBJECT_OR_COLUMN',
+            object_name: 'dbo.sp_CloseOrder',
+            permission_name: 'EXECUTE',
+            state: 'GRANT',
+          },
+          via_role: 'db_executor',
+        },
+      ],
+    })
+    const upsertCatalogBookmark = vi.fn().mockImplementation(async (rec) => ({
+      ...rec,
+      id: 'bm-rt-1',
+    }))
+    const listCatalogBookmarks = vi.fn().mockResolvedValue([])
+
+    setApiOverride(
+      createMockApi({
+        queryTargetAccess,
+        upsertCatalogBookmark,
+        listCatalogBookmarks,
+      })
+    )
+
+    const appStore = useAppStore()
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="open-routine-rt-close-order"]').trigger('click')
+    await flushPromises()
+
+    // Inline access permissions for the SP must be displayed
+    expect(queryTargetAccess).toHaveBeenCalledWith('srv-1', 'CoreERP', 'dbo.sp_CloseOrder')
+    const accessText = wrapper.find('[data-testid="routine-access-panel"]').text()
+    expect(accessText).toContain('app_orders_svc')
+    expect(accessText).toContain('EXECUTE')
+    expect(accessText).toContain('db_executor')
+
+    // Favorite / bookmark toggle updates ExplorerBookmarksPanel
+    await wrapper.find('[data-testid="bookmark-fav-routine"]').trigger('click')
+    await flushPromises()
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target_kind: 'routine',
+        target_id: 'rt-close-order',
+        is_favorite: true,
+      })
+    )
+    expect(wrapper.find('[data-testid="explorer-bookmarks-panel"]').text()).toContain('dbo.sp_CloseOrder')
+
+    // Clicking "Crear consulta RO" navigates to queries with prefilled draft & recommended account
+    await wrapper.find('[data-testid="routine-create-query-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('queries')
+    expect(appStore.pendingQueryDraft).toEqual(
+      expect.objectContaining({
+        serverId: 'srv-1',
+        databaseId: 'db-1',
+        databaseName: 'CoreERP',
+        relatedRoutineId: 'rt-close-order',
+        recommendedAccount: 'app_orders_svc',
+      })
+    )
   })
 })

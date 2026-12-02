@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -1195,5 +1196,156 @@ func TestDuplicatePermissionAndMembershipIDsDoNotFailSnapshot(t *testing.T) {
 	perms, err := store.ListPermissions(ctx, "srv-dup")
 	if err != nil || len(perms) != 2 {
 		t.Fatalf("ListPermissions expected 2 deduplicated rows (1 server + 1 db), got %d err=%v", len(perms), err)
+	}
+}
+
+func TestSavedQueriesAndCatalogBookmarksLifecycle(t *testing.T) {
+	store, dbPath, _ := openTestStore(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID:     "srv-q",
+		Name:   "ProdSQL",
+		Engine: EngineMSSQL,
+		Host:   "10.0.0.5",
+		Port:   1433,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-q", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{{ID: "db-q", Name: "ERP", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	// 1. SavedQuery encrypts sql_text at rest, normalizes tags, sorts favorites first, preserves created_at.
+	q1, err := store.SaveSavedQuery(ctx, SavedQueryRecord{
+		ServerID:           "srv-q",
+		DatabaseID:         "db-q",
+		DatabaseName:       "ERP",
+		Title:              "Ordenes abiertas",
+		Description:        "Consulta de pendientes",
+		SQLText:            "SELECT TOP 50 id, status FROM dbo.Orders WHERE status = 'OPEN'",
+		GroupName:          "Cobros",
+		Tags:               []string{"ejemplo", "Cobros", "EJEMPLO"},
+		IsFavorite:         false,
+		RelatedRoutineID:   "rt-1",
+		RecommendedAccount: "tejonmap_ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveSavedQuery q1: %v", err)
+	}
+	if q1.ID == "" || len(q1.Tags) != 2 {
+		t.Fatalf("unexpected q1 normalized fields: %+v", q1)
+	}
+
+	q2, err := store.SaveSavedQuery(ctx, SavedQueryRecord{
+		ServerID:     "srv-q",
+		DatabaseID:   "db-q",
+		DatabaseName: "ERP",
+		Title:        "Resumen diario",
+		SQLText:      "SELECT COUNT(*) AS total FROM dbo.Orders",
+		GroupName:    "Reportes",
+		IsFavorite:   true,
+	})
+	if err != nil {
+		t.Fatalf("SaveSavedQuery q2: %v", err)
+	}
+
+	// Raw SQLite inspection confirms sql_text is encrypted with enc: prefix and never plaintext SELECT.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer rawDB.Close()
+	var rawSQL string
+	if err := rawDB.QueryRow(`SELECT sql_text FROM saved_queries WHERE id = ?`, q1.ID).Scan(&rawSQL); err != nil {
+		t.Fatalf("scan raw sql_text: %v", err)
+	}
+	if !strings.HasPrefix(rawSQL, "enc:") || strings.Contains(rawSQL, "SELECT TOP 50") {
+		t.Fatalf("expected encrypted sql_text at rest, got %q", rawSQL)
+	}
+
+	gotQ1, err := store.GetSavedQuery(ctx, q1.ID)
+	if err != nil || gotQ1.SQLText != q1.SQLText {
+		t.Fatalf("GetSavedQuery mismatch: got=%+v err=%v", gotQ1, err)
+	}
+
+	// Update q1 and check created_at preserved.
+	q1Updated, err := store.SaveSavedQuery(ctx, SavedQueryRecord{
+		ID:           q1.ID,
+		ServerID:     "srv-q",
+		DatabaseID:   "db-q",
+		DatabaseName: "ERP",
+		Title:        "Ordenes abiertas v2",
+		SQLText:      "SELECT id FROM dbo.Orders",
+		IsFavorite:   false,
+	})
+	if err != nil || q1Updated.CreatedAt != q1.CreatedAt {
+		t.Fatalf("expected created_at %q preserved, got %+v err=%v", q1.CreatedAt, q1Updated, err)
+	}
+
+	listQ, err := store.ListSavedQueries(ctx)
+	if err != nil || len(listQ) != 2 || listQ[0].ID != q2.ID {
+		t.Fatalf("expected favorite q2 first in ListSavedQueries, got %+v err=%v", listQ, err)
+	}
+
+	if err := store.DeleteSavedQuery(ctx, q1.ID); err != nil {
+		t.Fatalf("DeleteSavedQuery: %v", err)
+	}
+	if _, err := store.GetSavedQuery(ctx, q1.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows after DeleteSavedQuery, got %v", err)
+	}
+
+	// 2. CatalogBookmark upserts uniquely by (target_kind, target_id) and encrypts notes at rest.
+	bm1, err := store.UpsertCatalogBookmark(ctx, CatalogBookmarkRecord{
+		TargetKind:         "ROUTINE",
+		TargetID:           "rt-close",
+		ServerID:           "srv-q",
+		DatabaseID:         "db-q",
+		Label:              "dbo.sp_CloseOrder",
+		GroupName:          "Ejemplos SP",
+		Tags:               []string{"ejemplo", "EJEMPLO", "cierre"},
+		IsFavorite:         true,
+		RecommendedAccount: "app_writer",
+		Notes:              "Ejecutar al cierre de turno con @CajaId",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCatalogBookmark insert: %v", err)
+	}
+
+	var rawNotes string
+	if err := rawDB.QueryRow(`SELECT notes FROM catalog_bookmarks WHERE id = ?`, bm1.ID).Scan(&rawNotes); err != nil {
+		t.Fatalf("scan raw bookmark notes: %v", err)
+	}
+	if !strings.HasPrefix(rawNotes, "enc:") || strings.Contains(rawNotes, "CajaId") {
+		t.Fatalf("expected encrypted bookmark notes at rest, got %q", rawNotes)
+	}
+
+	bmUpdated, err := store.UpsertCatalogBookmark(ctx, CatalogBookmarkRecord{
+		TargetKind:         "routine",
+		TargetID:           "rt-close",
+		ServerID:           "srv-q",
+		DatabaseID:         "db-q",
+		Label:              "dbo.sp_CloseOrder",
+		GroupName:          "Cierre",
+		Tags:               []string{"critico"},
+		IsFavorite:         false,
+		RecommendedAccount: "tejonmap_ro",
+		Notes:              "Actualizado",
+	})
+	if err != nil || bmUpdated.ID != bm1.ID {
+		t.Fatalf("expected upsert same ID %q, got %+v err=%v", bm1.ID, bmUpdated, err)
+	}
+	bms, err := store.ListCatalogBookmarks(ctx)
+	if err != nil || len(bms) != 1 || bms[0].Notes != "Actualizado" {
+		t.Fatalf("unexpected ListCatalogBookmarks: %+v err=%v", bms, err)
+	}
+	if err := store.DeleteCatalogBookmark(ctx, "routine", "rt-close"); err != nil {
+		t.Fatalf("DeleteCatalogBookmark: %v", err)
+	}
+	if afterDel, err := store.ListCatalogBookmarks(ctx); err != nil || len(afterDel) != 0 {
+		t.Fatalf("expected 0 bookmarks after delete, got %+v err=%v", afterDel, err)
 	}
 }

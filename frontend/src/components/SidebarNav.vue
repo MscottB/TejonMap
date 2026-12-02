@@ -4,6 +4,7 @@ import {
   Bot,
   Database,
   FileArchive,
+  FileCode2,
   Globe,
   HelpCircle,
   Info,
@@ -42,6 +43,7 @@ const { locale: activeLocale, availableLocales: registryLocales, setLocale: appl
 const navItems = computed<Array<{ id: NavTab; label: string; icon: typeof Server }>>(() => [
   { id: 'map', label: t('nav.map'), icon: Network },
   { id: 'explorer', label: t('nav.explorer'), icon: Search },
+  { id: 'queries', label: t('nav.queries'), icon: FileCode2 },
   { id: 'servers', label: t('nav.servers'), icon: Server },
   { id: 'context', label: t('nav.context'), icon: Sparkles },
 ])

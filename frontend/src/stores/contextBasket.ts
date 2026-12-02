@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { ContextPresetRecord, ExportFormat, ExportRequest } from '../types/api'
+import type { ContextPresetRecord, ExportFormat, ExportRequest, SmartContextResult } from '../types/api'
 
 interface SelectionSnapshot {
   server_ids?: string[]
@@ -8,6 +8,7 @@ interface SelectionSnapshot {
   object_ids?: string[]
   routine_ids?: string[]
   link_ids?: string[]
+  saved_query_ids?: string[]
   include_permissions?: boolean
 }
 
@@ -32,6 +33,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const objectIds = ref<string[]>([])
   const routineIds = ref<string[]>([])
   const linkIds = ref<string[]>([])
+  const savedQueryIds = ref<string[]>([])
   const labels = ref<Record<string, string>>({})
   const includePermissions = ref(false)
   const format = ref<ExportFormat>('markdown')
@@ -69,7 +71,8 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
       databaseIds.value.length +
       objectIds.value.length +
       routineIds.value.length +
-      linkIds.value.length
+      linkIds.value.length +
+      savedQueryIds.value.length
   )
 
   function setLabel(id: string, label?: string): void {
@@ -162,12 +165,41 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     linkIds.value = linkIds.value.filter((item) => item !== id)
   }
 
+  function addSavedQuery(id: string, label?: string): void {
+    savedQueryIds.value = addUnique(savedQueryIds.value, id)
+    setLabel(id, label)
+  }
+
+  function addSavedQueries(ids: string[], labelMap?: Record<string, string>): void {
+    savedQueryIds.value = mergeUnique(savedQueryIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
+  }
+
+  function removeSavedQuery(id: string): void {
+    savedQueryIds.value = savedQueryIds.value.filter((item) => item !== id)
+  }
+
   function clearBasket(): void {
     serverIds.value = []
     databaseIds.value = []
     objectIds.value = []
     routineIds.value = []
     linkIds.value = []
+    savedQueryIds.value = []
+  }
+
+  function applySmartSelection(res: SmartContextResult, mode: 'replace' | 'merge'): void {
+    if (mode === 'replace') {
+      clearBasket()
+    }
+    if (res.labels) {
+      labels.value = { ...labels.value, ...res.labels }
+    }
+    objectIds.value = mergeUnique(objectIds.value, res.object_ids ?? [])
+    routineIds.value = mergeUnique(routineIds.value, res.routine_ids ?? [])
+    savedQueryIds.value = mergeUnique(savedQueryIds.value, res.saved_query_ids ?? [])
   }
 
   function toExportRequest(): ExportRequest {
@@ -177,6 +209,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
       object_ids: [...objectIds.value],
       routine_ids: [...routineIds.value],
       link_ids: [...linkIds.value],
+      saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
       format: format.value,
       redact_hosts: redactHosts.value,
@@ -190,6 +223,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
       object_ids: [...objectIds.value],
       routine_ids: [...routineIds.value],
       link_ids: [...linkIds.value],
+      saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
     }
     return JSON.stringify(payload)
@@ -210,6 +244,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     objectIds.value = Array.isArray(parsed.object_ids) ? [...parsed.object_ids] : []
     routineIds.value = Array.isArray(parsed.routine_ids) ? [...parsed.routine_ids] : []
     linkIds.value = Array.isArray(parsed.link_ids) ? [...parsed.link_ids] : []
+    savedQueryIds.value = Array.isArray(parsed.saved_query_ids) ? [...parsed.saved_query_ids] : []
     includePermissions.value = Boolean(parsed.include_permissions)
     if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
       format.value = preset.format
@@ -224,6 +259,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     objectIds,
     routineIds,
     linkIds,
+    savedQueryIds,
     labels,
     includePermissions,
     format,
@@ -248,7 +284,11 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     addLink,
     addLinks,
     removeLink,
+    addSavedQuery,
+    addSavedQueries,
+    removeSavedQuery,
     clearBasket,
+    applySmartSelection,
     toExportRequest,
     serializeSelection,
     applyPreset,

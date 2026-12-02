@@ -231,3 +231,12 @@ type DatabaseCatalogView struct {
 	Objects  []storage.DBObjectRecord `json:"objects"`
 	Routines []storage.RoutineRecord  `json:"routines"`
 }
+
+// ExecuteReadOnlyQueryRequest runs an ad-hoc bounded SELECT/WITH/SHOW query against a cataloged server.
+type ExecuteReadOnlyQueryRequest struct {
+	ServerID          string `json:"server_id"`
+	DatabaseName      string `json:"database_name"`
+	SQLText           string `json:"sql_text"`
+	EphemeralPassword string `json:"ephemeral_password"`
+	MaxRows           int    `json:"max_rows"`
+}

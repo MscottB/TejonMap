@@ -1,0 +1,557 @@
+package rag
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"unicode"
+
+	_ "modernc.org/sqlite"
+
+	"tejonmap/internal/exporter"
+	"tejonmap/internal/storage"
+)
+
+const (
+	defaultTokenBudget = 6000
+	minTokenBudget     = 1000
+	maxTokenBudget     = 32000
+	maxSeedHits        = 12
+)
+
+// SmartContextRequest configures an in-memory FTS5 + Graph-RAG context retrieval query.
+type SmartContextRequest struct {
+	Query               string `json:"query"`
+	ServerID            string `json:"server_id"`
+	DatabaseID          string `json:"database_id"`
+	TokenBudget         int    `json:"token_budget"`
+	IncludeFKNeighbors  bool   `json:"include_fk_neighbors"`
+	IncludeRoutines     bool   `json:"include_routines"`
+	IncludeSavedQueries bool   `json:"include_saved_queries"`
+}
+
+// SmartContextHit describes one item recommended by FTS5 BM25 or graph expansion.
+type SmartContextHit struct {
+	Kind            string  `json:"kind"` // "object" | "routine" | "saved_query"
+	ID              string  `json:"id"`
+	Label           string  `json:"label"`
+	ServerID        string  `json:"server_id"`
+	DatabaseID      string  `json:"database_id"`
+	DatabaseName    string  `json:"database_name"`
+	Reason          string  `json:"reason"` // "bm25_match" | "fk_neighbor" | "referencing_routine" | "saved_query"
+	Score           float64 `json:"score"`
+	EstimatedTokens int     `json:"estimated_tokens"`
+}
+
+// SmartContextResult returns selected IDs, labels, transparent provenance reasons, and token estimates.
+type SmartContextResult struct {
+	Query           string            `json:"query"`
+	ServerIDs       []string          `json:"server_ids"`
+	DatabaseIDs     []string          `json:"database_ids"`
+	ObjectIDs       []string          `json:"object_ids"`
+	RoutineIDs      []string          `json:"routine_ids"`
+	SavedQueryIDs   []string          `json:"saved_query_ids"`
+	Labels          map[string]string `json:"labels"`
+	Items           []SmartContextHit `json:"items"`
+	EstimatedTokens int               `json:"estimated_tokens"`
+	TokenBudget     int               `json:"token_budget"`
+	OmittedCount    int               `json:"omitted_count"`
+}
+
+// Dataset holds decrypted catalog, annotation, bookmark, and saved-query slices in memory.
+type Dataset struct {
+	Servers      []storage.ServerRecord
+	Databases    []storage.DatabaseRecord
+	Objects      []storage.DBObjectRecord
+	Columns      []storage.ColumnRecord
+	ForeignKeys  []storage.ForeignKeyRecord
+	Routines     []storage.RoutineRecord
+	Annotations  []storage.AnnotationRecord
+	SavedQueries []storage.SavedQueryRecord
+	Bookmarks    []storage.CatalogBookmarkRecord
+}
+
+var stopWords = map[string]struct{}{
+	"a": {}, "al": {}, "algo": {}, "and": {}, "are": {}, "como": {}, "con": {}, "cual": {},
+	"cuales": {}, "de": {}, "del": {}, "desde": {}, "donde": {}, "el": {}, "ella": {}, "en": {},
+	"entre": {}, "es": {}, "esa": {}, "ese": {}, "esta": {}, "este": {}, "esto": {}, "for": {},
+	"from": {}, "how": {}, "in": {}, "into": {}, "is": {}, "la": {}, "las": {}, "le": {},
+	"lo": {}, "los": {}, "me": {}, "mi": {}, "of": {}, "on": {}, "or": {}, "para": {},
+	"por": {}, "que": {}, "quien": {}, "se": {}, "si": {}, "sin": {}, "sobre": {}, "su": {},
+	"sus": {}, "the": {}, "to": {}, "un": {}, "una": {}, "unas": {}, "uno": {}, "unos": {},
+	"what": {}, "where": {}, "which": {}, "with": {}, "y": {}, "o": {},
+}
+
+func clampTokenBudget(budget int) int {
+	if budget <= 0 {
+		return defaultTokenBudget
+	}
+	if budget < minTokenBudget {
+		return minTokenBudget
+	}
+	if budget > maxTokenBudget {
+		return maxTokenBudget
+	}
+	return budget
+}
+
+func estimateTokens(charCount int) int {
+	if charCount <= 0 {
+		return 20
+	}
+	tokens := (charCount + 3) / 4
+	if tokens < 20 {
+		return 20
+	}
+	return tokens
+}
+
+// BuildSafeFTSQuery converts arbitrary user prose into a syntax-safe FTS5 prefix OR query.
+func BuildSafeFTSQuery(raw string) string {
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		tok := strings.ToLower(cur.String())
+		cur.Reset()
+		if len([]rune(tok)) < 2 {
+			return
+		}
+		if _, skip := stopWords[tok]; skip {
+			return
+		}
+		tokens = append(tokens, tok)
+	}
+	for _, r := range raw {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+
+	if len(tokens) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(tokens))
+	parts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		seen[tok] = struct{}{}
+		parts = append(parts, `"`+tok+`"*`)
+		if len(parts) >= 16 {
+			break
+		}
+	}
+	return strings.Join(parts, " OR ")
+}
+
+type indexedDoc struct {
+	id           string
+	kind         string
+	label        string
+	serverID     string
+	databaseID   string
+	databaseName string
+	title        string
+	tags         string
+	body         string
+	tokens       int
+	tableName    string
+}
+
+// Retrieve builds an ephemeral in-memory SQLite FTS5 index, ranks relevant entities via BM25,
+// expands 1-hop FKs / referencing routines / matching saved queries, and packs into TokenBudget.
+func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartContextResult, error) {
+	budget := clampTokenBudget(req.TokenBudget)
+	res := SmartContextResult{
+		Query:         strings.TrimSpace(req.Query),
+		ServerIDs:     []string{},
+		DatabaseIDs:   []string{},
+		ObjectIDs:     []string{},
+		RoutineIDs:    []string{},
+		SavedQueryIDs: []string{},
+		Labels:        map[string]string{},
+		Items:         []SmartContextHit{},
+		TokenBudget:   budget,
+	}
+
+	ftsExpr := BuildSafeFTSQuery(req.Query)
+	if ftsExpr == "" {
+		return res, nil
+	}
+
+	dbByID := make(map[string]storage.DatabaseRecord, len(ds.Databases))
+	for _, d := range ds.Databases {
+		dbByID[d.ID] = d
+	}
+
+	colsByObj := make(map[string][]storage.ColumnRecord)
+	for _, c := range ds.Columns {
+		colsByObj[c.ObjectID] = append(colsByObj[c.ObjectID], c)
+	}
+
+	bmByTarget := make(map[string]storage.CatalogBookmarkRecord)
+	for _, bm := range ds.Bookmarks {
+		bmByTarget[strings.ToLower(bm.TargetKind)+"|"+bm.TargetID] = bm
+	}
+
+	annByKey := make(map[string][]string)
+	for _, ann := range ds.Annotations {
+		if strings.TrimSpace(ann.Notes) != "" {
+			k := strings.ToLower(ann.TargetKey)
+			annByKey[k] = append(annByKey[k], ann.Notes)
+		}
+	}
+
+	docs := make(map[string]indexedDoc)
+	scopeDB := strings.TrimSpace(req.DatabaseID)
+	scopeSrv := strings.TrimSpace(req.ServerID)
+	inScope := func(srvID, dbID string) bool {
+		if scopeDB != "" && dbID != scopeDB {
+			return false
+		}
+		if scopeSrv != "" && srvID != scopeSrv {
+			return false
+		}
+		return true
+	}
+
+	for _, obj := range ds.Objects {
+		if obj.ParentObjectID != "" {
+			continue
+		}
+		db := dbByID[obj.DatabaseID]
+		if !inScope(db.ServerID, obj.DatabaseID) {
+			continue
+		}
+		qName := qualifiedName(obj.SchemaName, obj.Name)
+		keyFull := strings.ToLower(fmt.Sprintf("%s/%s/%s", db.ServerID, db.Name, qName))
+		var bodyParts []string
+		if obj.Description != "" {
+			bodyParts = append(bodyParts, obj.Description)
+		}
+		bodyParts = append(bodyParts, annByKey[keyFull]...)
+		for _, col := range colsByObj[obj.ID] {
+			colLine := col.Name + " " + col.DataType
+			if col.Description != "" {
+				colLine += " " + col.Description
+			}
+			bodyParts = append(bodyParts, colLine)
+			bodyParts = append(bodyParts, annByKey[keyFull+"."+strings.ToLower(col.Name)]...)
+		}
+		bm := bmByTarget["object|"+obj.ID]
+		if bm.Notes != "" {
+			bodyParts = append(bodyParts, bm.Notes)
+		}
+		tags := strings.Join(append([]string{bm.GroupName, obj.ObjectType}, bm.Tags...), " ")
+		body := strings.Join(bodyParts, "\n")
+		docID := "object|" + obj.ID
+		docs[docID] = indexedDoc{
+			id:           obj.ID,
+			kind:         "object",
+			label:        qName,
+			serverID:     db.ServerID,
+			databaseID:   obj.DatabaseID,
+			databaseName: db.Name,
+			title:        qName + " " + obj.Name,
+			tags:         tags,
+			body:         body,
+			tokens:       estimateTokens(len(qName) + len(body) + 80),
+			tableName:    strings.ToLower(obj.Name),
+		}
+	}
+
+	for _, rt := range ds.Routines {
+		db := dbByID[rt.DatabaseID]
+		if !inScope(db.ServerID, rt.DatabaseID) {
+			continue
+		}
+		qName := qualifiedName(rt.SchemaName, rt.Name)
+		keyFull := strings.ToLower(fmt.Sprintf("%s/%s/%s", db.ServerID, db.Name, qName))
+		var bodyParts []string
+		if rt.Signature != "" {
+			bodyParts = append(bodyParts, rt.Signature)
+		}
+		if rt.Description != "" {
+			bodyParts = append(bodyParts, rt.Description)
+		}
+		bodyParts = append(bodyParts, annByKey[keyFull]...)
+		bm := bmByTarget["routine|"+rt.ID]
+		if bm.Notes != "" {
+			bodyParts = append(bodyParts, bm.Notes)
+		}
+		if rt.Definition != "" {
+			def := rt.Definition
+			if len(def) > 6000 {
+				def = def[:6000]
+			}
+			bodyParts = append(bodyParts, def)
+		}
+		tags := strings.Join(append([]string{bm.GroupName, rt.RoutineType, bm.RecommendedAccount}, bm.Tags...), " ")
+		body := strings.Join(bodyParts, "\n")
+		docID := "routine|" + rt.ID
+		docs[docID] = indexedDoc{
+			id:           rt.ID,
+			kind:         "routine",
+			label:        qName,
+			serverID:     db.ServerID,
+			databaseID:   rt.DatabaseID,
+			databaseName: db.Name,
+			title:        qName + " " + rt.Name,
+			tags:         tags,
+			body:         body,
+			tokens:       estimateTokens(len(qName) + len(rt.Signature) + minInt(len(rt.Definition), 3000) + 60),
+		}
+	}
+
+	for _, sq := range ds.SavedQueries {
+		if !inScope(sq.ServerID, sq.DatabaseID) {
+			continue
+		}
+		dbName := sq.DatabaseName
+		if dbName == "" && sq.DatabaseID != "" {
+			dbName = dbByID[sq.DatabaseID].Name
+		}
+		tags := strings.Join(append([]string{sq.GroupName, sq.RecommendedAccount}, sq.Tags...), " ")
+		body := strings.TrimSpace(sq.Description + "\n" + sq.SQLText)
+		docID := "saved_query|" + sq.ID
+		docs[docID] = indexedDoc{
+			id:           sq.ID,
+			kind:         "saved_query",
+			label:        sq.Title,
+			serverID:     sq.ServerID,
+			databaseID:   sq.DatabaseID,
+			databaseName: dbName,
+			title:        sq.Title,
+			tags:         tags,
+			body:         body,
+			tokens:       estimateTokens(len(sq.Title) + len(body) + 60),
+		}
+	}
+
+	if len(docs) == 0 {
+		return res, nil
+	}
+
+	memDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return res, fmt.Errorf("open fts5 memory db: %w", err)
+	}
+	defer memDB.Close()
+
+	if _, err := memDB.ExecContext(ctx, `
+		CREATE VIRTUAL TABLE docs USING fts5(
+			doc_id UNINDEXED,
+			kind UNINDEXED,
+			server_id UNINDEXED,
+			database_id UNINDEXED,
+			title,
+			tags,
+			body,
+			tokenize = 'unicode61 remove_diacritics 2'
+		)
+	`); err != nil {
+		return res, fmt.Errorf("create fts5 table: %w", err)
+	}
+
+	insertStmt, err := memDB.PrepareContext(ctx, `INSERT INTO docs(doc_id, kind, server_id, database_id, title, tags, body) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return res, fmt.Errorf("prepare fts5 insert: %w", err)
+	}
+	for docID, doc := range docs {
+		if _, err := insertStmt.ExecContext(ctx, docID, doc.kind, doc.serverID, doc.databaseID, doc.title, doc.tags, doc.body); err != nil {
+			_ = insertStmt.Close()
+			return res, fmt.Errorf("insert fts5 doc %s: %w", docID, err)
+		}
+	}
+	_ = insertStmt.Close()
+
+	rows, err := memDB.QueryContext(ctx, `
+		SELECT doc_id, bm25(docs, 8.0, 4.0, 1.5) AS rank
+		FROM docs
+		WHERE docs MATCH ?
+		ORDER BY rank ASC
+		LIMIT ?
+	`, ftsExpr, maxSeedHits)
+	if err != nil {
+		return res, fmt.Errorf("query fts5: %w", err)
+	}
+	defer rows.Close()
+
+	type rankedHit struct {
+		doc    indexedDoc
+		reason string
+		score  float64
+	}
+	candidates := make([]rankedHit, 0)
+	seenDoc := make(map[string]bool)
+	seedObjIDs := make([]string, 0)
+
+	for rows.Next() {
+		var docID string
+		var rank float64
+		if err := rows.Scan(&docID, &rank); err != nil {
+			return res, fmt.Errorf("scan fts5 hit: %w", err)
+		}
+		doc, ok := docs[docID]
+		if !ok || seenDoc[docID] {
+			continue
+		}
+		seenDoc[docID] = true
+		reason := "bm25_match"
+		if doc.kind == "saved_query" {
+			reason = "saved_query"
+		}
+		score := math.Round((-rank)*100) / 100
+		if score <= 0 {
+			score = 0.01
+		}
+		candidates = append(candidates, rankedHit{doc: doc, reason: reason, score: score})
+		if doc.kind == "object" {
+			seedObjIDs = append(seedObjIDs, doc.id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+
+	if req.IncludeFKNeighbors && len(seedObjIDs) > 0 {
+		for _, objID := range exporter.ExpandOneHopFK(seedObjIDs, ds.ForeignKeys) {
+			docID := "object|" + objID
+			if seenDoc[docID] {
+				continue
+			}
+			if doc, ok := docs[docID]; ok && inScope(doc.serverID, doc.databaseID) {
+				seenDoc[docID] = true
+				candidates = append(candidates, rankedHit{doc: doc, reason: "fk_neighbor", score: 0.5})
+			}
+		}
+	}
+
+	if req.IncludeRoutines && len(seedObjIDs) > 0 {
+		for _, rtID := range exporter.ExpandReferencingRoutines(seedObjIDs, ds.Objects, ds.Routines) {
+			docID := "routine|" + rtID
+			if seenDoc[docID] {
+				continue
+			}
+			if doc, ok := docs[docID]; ok && inScope(doc.serverID, doc.databaseID) {
+				seenDoc[docID] = true
+				candidates = append(candidates, rankedHit{doc: doc, reason: "referencing_routine", score: 0.4})
+			}
+		}
+	}
+
+	if req.IncludeSavedQueries && len(seedObjIDs) > 0 {
+		seedNames := make([]string, 0, len(seedObjIDs))
+		for _, id := range seedObjIDs {
+			if doc, ok := docs["object|"+id]; ok && doc.tableName != "" {
+				seedNames = append(seedNames, doc.tableName)
+			}
+		}
+		for _, sq := range ds.SavedQueries {
+			docID := "saved_query|" + sq.ID
+			if seenDoc[docID] {
+				continue
+			}
+			doc, ok := docs[docID]
+			if !ok {
+				continue
+			}
+			lowerSQL := strings.ToLower(sq.SQLText)
+			for _, tbl := range seedNames {
+				if strings.Contains(lowerSQL, tbl) {
+					seenDoc[docID] = true
+					candidates = append(candidates, rankedHit{doc: doc, reason: "saved_query", score: 0.35})
+					break
+				}
+			}
+		}
+	}
+
+	objSet := make(map[string]struct{})
+	rtSet := make(map[string]struct{})
+	sqSet := make(map[string]struct{})
+	dbSet := make(map[string]struct{})
+	srvSet := make(map[string]struct{})
+
+	for _, c := range candidates {
+		if len(res.Items) > 0 && res.EstimatedTokens+c.doc.tokens > budget {
+			res.OmittedCount++
+			continue
+		}
+		res.EstimatedTokens += c.doc.tokens
+		res.Items = append(res.Items, SmartContextHit{
+			Kind:            c.doc.kind,
+			ID:              c.doc.id,
+			Label:           c.doc.label,
+			ServerID:        c.doc.serverID,
+			DatabaseID:      c.doc.databaseID,
+			DatabaseName:    c.doc.databaseName,
+			Reason:          c.reason,
+			Score:           c.score,
+			EstimatedTokens: c.doc.tokens,
+		})
+		if c.doc.label != "" {
+			res.Labels[c.doc.id] = c.doc.label
+		}
+		if c.doc.databaseID != "" {
+			dbSet[c.doc.databaseID] = struct{}{}
+			if c.doc.databaseName != "" {
+				res.Labels[c.doc.databaseID] = c.doc.databaseName
+			}
+		}
+		if c.doc.serverID != "" {
+			srvSet[c.doc.serverID] = struct{}{}
+		}
+		switch c.doc.kind {
+		case "object":
+			objSet[c.doc.id] = struct{}{}
+		case "routine":
+			rtSet[c.doc.id] = struct{}{}
+		case "saved_query":
+			sqSet[c.doc.id] = struct{}{}
+		}
+	}
+
+	res.ObjectIDs = sortedKeys(objSet)
+	res.RoutineIDs = sortedKeys(rtSet)
+	res.SavedQueryIDs = sortedKeys(sqSet)
+	res.DatabaseIDs = sortedKeys(dbSet)
+	res.ServerIDs = sortedKeys(srvSet)
+	return res, nil
+}
+
+func qualifiedName(schema, name string) string {
+	if schema == "" {
+		return name
+	}
+	if name == "" {
+		return schema
+	}
+	return schema + "." + name
+}
+
+func sortedKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

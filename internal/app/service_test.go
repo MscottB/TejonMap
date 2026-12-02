@@ -15,6 +15,7 @@ import (
 	"tejonmap/internal/ai"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/graph"
+	"tejonmap/internal/rag"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
@@ -84,6 +85,10 @@ type fakeScanner struct {
 	lastTestCfg   scanner.ServerConfig
 	scanDelay     time.Duration
 	startedDBScan chan string
+	queryRes      scanner.ReadOnlyQueryResult
+	queryErr      error
+	queryCalls    int
+	lastQuerySQL  string
 }
 
 func (f *fakeScanner) EngineType() storage.EngineKind {
@@ -149,6 +154,25 @@ func (f *fakeScanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig
 	snap := f.dbSnaps[dbName]
 	f.mu.Unlock()
 	return snap, nil
+}
+
+func (f *fakeScanner) ExecuteReadOnlyQuery(_ context.Context, _ scanner.ServerConfig, dbName, sqlText string, maxRows int) (scanner.ReadOnlyQueryResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queryCalls++
+	f.lastQuerySQL = sqlText
+	if f.queryErr != nil {
+		return scanner.ReadOnlyQueryResult{}, f.queryErr
+	}
+	res := f.queryRes
+	if res.Database == "" {
+		res.Database = dbName
+	}
+	if res.MaxRows == 0 {
+		res.MaxRows = scanner.ClampQueryMaxRows(maxRows)
+	}
+	res.RowCount = len(res.Rows)
+	return res, nil
 }
 
 type recordedEvent struct {
@@ -1949,5 +1973,183 @@ func TestAIConnectionModelsKeyDeletionAndValidation(t *testing.T) {
 	}
 	if viewAfter.HasAPIKey || len(viewAfter.SavedKeyProviders) != 0 {
 		t.Fatalf("expected key cleared after delete, got %+v", viewAfter)
+	}
+}
+
+func TestSavedQueriesBookmarksAndSmartContextLifecycle(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.0.1000.6",
+		},
+		queryRes: scanner.ReadOnlyQueryResult{
+			Columns: []string{"ticket_id", "amount"},
+			Rows:    [][]any{{101, 4500}},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "Estacionamiento-SQL",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.20",
+		Port:         1433,
+		DefaultDB:    "ParkingDB",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejonmap_ro",
+		Password:     "ro-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-park", Name: "ParkingDB", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-park", storage.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-tickets", SchemaName: "dbo", Name: "Tickets", ObjectType: "table", Description: "Cobro de estacionamiento"},
+			{ID: "obj-tarifas", SchemaName: "dbo", Name: "Tarifas", ObjectType: "table", Description: "Tarifas vigentes"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "obj-tickets", OrdinalPos: 1, Name: "id", DataType: "int", IsPK: true},
+			{ID: "c2", ObjectID: "obj-tickets", OrdinalPos: 2, Name: "tarifa_id", DataType: "int"},
+			{ID: "c3", ObjectID: "obj-tarifas", OrdinalPos: 1, Name: "id", DataType: "int", IsPK: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-1", ConstraintName: "FK_Tickets_Tarifas", SrcObjectID: "obj-tickets", SrcColumn: "tarifa_id", DstObjectID: "obj-tarifas", DstColumn: "id"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-close", SchemaName: "dbo", Name: "sp_CerrarTicket", RoutineType: "procedure", Definition: "CREATE PROCEDURE dbo.sp_CerrarTicket AS SELECT * FROM dbo.Tickets"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	// 1. SaveSavedQuery blocks writes and saves valid SELECT queries.
+	if _, err := h.svc.SaveSavedQuery(storage.SavedQueryRecord{
+		ServerID: srv.ID,
+		Title:    "Bad Write",
+		SQLText:  "DELETE FROM dbo.Tickets",
+	}); err == nil || !strings.Contains(err.Error(), "Solo Lectura") {
+		t.Fatalf("expected SaveSavedQuery write block in Spanish, got %v", err)
+	}
+
+	savedQ, err := h.svc.SaveSavedQuery(storage.SavedQueryRecord{
+		ServerID:           srv.ID,
+		DatabaseID:         "db-park",
+		DatabaseName:       "ParkingDB",
+		Title:              "Boletas del dia",
+		Description:        "Consulta ejemplo de tickets de estacionamiento",
+		SQLText:            "SELECT TOP 20 ticket_id, amount FROM dbo.Tickets",
+		GroupName:          "Cobros",
+		Tags:               []string{"ejemplo", "tickets"},
+		IsFavorite:         true,
+		RelatedRoutineID:   "rt-close",
+		RecommendedAccount: "tejonmap_ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveSavedQuery valid: %v", err)
+	}
+
+	filtered, err := h.svc.ListSavedQueries(srv.ID, "db-park", "Cobros", "ejemplo", true, "Tickets")
+	if err != nil || len(filtered) != 1 || filtered[0].ID != savedQ.ID {
+		t.Fatalf("unexpected ListSavedQueries filtered result: %+v err=%v", filtered, err)
+	}
+
+	// 2. ExecuteReadOnlyQuery blocks writes and runs valid SELECT; row data never leaks to PreviewAIContext.
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID:     srv.ID,
+		DatabaseName: "ParkingDB",
+		SQLText:      "UPDATE dbo.Tickets SET amount = 0",
+	}); err == nil {
+		t.Fatal("expected ExecuteReadOnlyQuery to block UPDATE")
+	}
+
+	execRes, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID:     srv.ID,
+		DatabaseName: "ParkingDB",
+		SQLText:      savedQ.SQLText,
+		MaxRows:      50,
+	})
+	if err != nil || execRes.RowCount != 1 || fake.queryCalls != 1 {
+		t.Fatalf("ExecuteReadOnlyQuery failed: res=%+v calls=%d err=%v", execRes, fake.queryCalls, err)
+	}
+
+	// 3. Export / Delete / Import JSON round-trip & write-rejection.
+	exportedJSON, err := h.svc.ExportSavedQueriesJSON([]string{savedQ.ID})
+	if err != nil || !strings.Contains(exportedJSON, "Boletas del dia") {
+		t.Fatalf("ExportSavedQueriesJSON failed: %v", err)
+	}
+	if _, err := h.svc.ImportSavedQueriesJSON(`[{"title":"Bad","sql_text":"DROP TABLE dbo.Tickets"}]`, srv.ID); err == nil {
+		t.Fatal("expected ImportSavedQueriesJSON to reject write SQL")
+	}
+	if err := h.svc.DeleteSavedQuery(savedQ.ID); err != nil {
+		t.Fatalf("DeleteSavedQuery: %v", err)
+	}
+	reimported, err := h.svc.ImportSavedQueriesJSON(exportedJSON, srv.ID)
+	if err != nil || len(reimported) != 1 || reimported[0].Title != "Boletas del dia" {
+		t.Fatalf("ImportSavedQueriesJSON round-trip failed: %+v err=%v", reimported, err)
+	}
+
+	// 4. Bookmarks lifecycle on SP.
+	bm, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind:         "routine",
+		TargetID:           "rt-close",
+		ServerID:           srv.ID,
+		DatabaseID:         "db-park",
+		Label:              "dbo.sp_CerrarTicket",
+		GroupName:          "Ejemplos SP",
+		Tags:               []string{"ejemplo"},
+		IsFavorite:         true,
+		RecommendedAccount: "tejonmap_ro",
+		Notes:              "Cierre de boleta",
+	})
+	if err != nil || bm.ID == "" {
+		t.Fatalf("UpsertCatalogBookmark: %v", err)
+	}
+	bms, err := h.svc.ListCatalogBookmarks("routine", "Ejemplos SP", "ejemplo", true, "CerrarTicket")
+	if err != nil || len(bms) != 1 {
+		t.Fatalf("ListCatalogBookmarks: %+v err=%v", bms, err)
+	}
+
+	// 5. SuggestSmartContext finds matched table + 1-hop FK + SP + saved query within budget.
+	smart, err := h.svc.SuggestSmartContext(rag.SmartContextRequest{
+		Query:               "estacionamiento tickets",
+		ServerID:            srv.ID,
+		DatabaseID:          "db-park",
+		TokenBudget:         6000,
+		IncludeFKNeighbors:  true,
+		IncludeRoutines:     true,
+		IncludeSavedQueries: true,
+	})
+	if err != nil || len(smart.ObjectIDs) < 2 || len(smart.RoutineIDs) != 1 || len(smart.SavedQueryIDs) != 1 {
+		t.Fatalf("unexpected SuggestSmartContext graph expansion: %+v err=%v", smart, err)
+	}
+
+	// 6. PreviewAIContext includes SavedQueryIDs SQL without leaking row data or secrets.
+	expRes, err := h.svc.PreviewAIContext(exporter.ExportRequest{
+		ObjectIDs:     []string{"obj-tickets"},
+		SavedQueryIDs: []string{reimported[0].ID},
+		Format:        exporter.FormatMarkdown,
+		RedactHosts:   true,
+	})
+	if err != nil {
+		t.Fatalf("PreviewAIContext with SavedQueryIDs failed: %v", err)
+	}
+	if expRes.PrivacySummary.RowDataIncluded {
+		t.Fatal("RowDataIncluded must always be false")
+	}
+	if !strings.Contains(expRes.Content, "Boletas del dia") || !strings.Contains(expRes.Content, "SELECT TOP 20") {
+		t.Fatalf("expected exported markdown to contain saved query definition, got:\n%s", expRes.Content)
+	}
+	if strings.Contains(expRes.Content, "4500") || strings.Contains(expRes.Content, "ro-secret") {
+		t.Fatalf("sensitive query row data or credential leaked into context export")
 	}
 }

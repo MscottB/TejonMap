@@ -3,7 +3,17 @@ import { ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
 import { api, getApi, type AppStatus } from '../types/api'
 
-export type NavTab = 'map' | 'explorer' | 'servers' | 'context'
+export type NavTab = 'map' | 'explorer' | 'queries' | 'servers' | 'context'
+
+export interface QueryDraftIntent {
+  serverId: string
+  databaseId: string
+  databaseName: string
+  title: string
+  relatedRoutineId?: string
+  recommendedAccount?: string
+  sqlText?: string
+}
 
 export const useAppStore = defineStore('app', () => {
   const status = ref<AppStatus>({
@@ -24,6 +34,7 @@ export const useAppStore = defineStore('app', () => {
   const showBundleModal = ref(false)
   const showPassphraseSetup = ref(false)
   const showHelpModal = ref(false)
+  const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
 
   async function loadStatus(): Promise<void> {
     loading.value = true
@@ -104,6 +115,17 @@ export const useAppStore = defineStore('app', () => {
     activeTab.value = tab
   }
 
+  function openNewQueryDraft(draft: QueryDraftIntent): void {
+    pendingQueryDraft.value = draft
+    activeTab.value = 'queries'
+  }
+
+  function consumePendingQueryDraft(): QueryDraftIntent | null {
+    const d = pendingQueryDraft.value
+    pendingQueryDraft.value = null
+    return d
+  }
+
   return {
     status,
     loaded,
@@ -114,11 +136,14 @@ export const useAppStore = defineStore('app', () => {
     showBundleModal,
     showPassphraseSetup,
     showHelpModal,
+    pendingQueryDraft,
     loadStatus,
     setLocale,
     acceptDisclaimer,
     unlockVault,
     setMasterPassphrase,
     setActiveTab,
+    openNewQueryDraft,
+    consumePendingQueryDraft,
   }
 })

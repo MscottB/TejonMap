@@ -75,6 +75,9 @@ var backendMessages = map[string]map[string]string{
 		"ai.hint_server_error":         "Intenta nuevamente más tarde o prueba con otro modelo/endpoint.",
 		"ai.err_bad_response":          "El proveedor devolvió una respuesta inesperada.",
 		"ai.hint_bad_response":         "Verifica que el endpoint sea compatible con OpenAI, Anthropic o Azure OpenAI.",
+		"query.blocked_write":          "Consulta bloqueada por el Escudo Solo Lectura: solo se permiten SELECT, WITH o SHOW.",
+		"query.unsupported_engine":     "El motor %q no soporta ejecución directa de consultas solo lectura.",
+		"dialog.export_file_title":     "Guardar archivo exportado",
 	},
 	"en": {
 		"scan.unexpected_error":        "unexpected error during scan: %v",
@@ -120,6 +123,9 @@ var backendMessages = map[string]map[string]string{
 		"ai.hint_server_error":         "Retry shortly or switch to another model/endpoint.",
 		"ai.err_bad_response":          "AI provider returned an unexpected response.",
 		"ai.hint_bad_response":         "Verify the endpoint speaks OpenAI, Anthropic, or Azure OpenAI format.",
+		"query.blocked_write":          "Query blocked by Read-Only Shield: only SELECT, WITH, or SHOW statements are allowed.",
+		"query.unsupported_engine":     "Engine %q does not support direct read-only query execution.",
+		"dialog.export_file_title":     "Save exported file",
 	},
 }
 

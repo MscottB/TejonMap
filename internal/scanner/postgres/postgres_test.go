@@ -1257,3 +1257,73 @@ func containsSubstring(items []string, needle string) bool {
 	}
 	return false
 }
+
+type mockAdHocRows struct {
+	cols []string
+	data [][]any
+	idx  int
+}
+
+func (r *mockAdHocRows) Columns() []string     { return r.cols }
+func (r *mockAdHocRows) Next() bool            { r.idx++; return r.idx <= len(r.data) }
+func (r *mockAdHocRows) Values() ([]any, error) { return r.data[r.idx-1], nil }
+func (r *mockAdHocRows) Err() error            { return nil }
+func (r *mockAdHocRows) Close()                {}
+
+func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
+	s := New()
+	openerCalled := false
+	for _, badSQL := range []string{
+		"UPDATE users SET active = false",
+		"COPY users TO '/tmp/out.csv'",
+		"SELECT 1; DELETE FROM users",
+	} {
+		if _, err := s.executeReadOnlyQueryWithOpener(
+			context.Background(),
+			scanner.ServerConfig{DefaultDB: "erp"},
+			"erp",
+			badSQL,
+			10,
+			func(context.Context, scanner.ServerConfig, string, string) (adHocRows, func(), error) {
+				openerCalled = true
+				return nil, func() {}, nil
+			},
+		); err == nil {
+			t.Fatalf("expected RO firewall to block %q", badSQL)
+		}
+	}
+	if openerCalled {
+		t.Fatal("expected opener not to run on blocked SQL")
+	}
+
+	closed := false
+	res, err := s.executeReadOnlyQueryWithOpener(
+		context.Background(),
+		scanner.ServerConfig{DefaultDB: "postgres"},
+		"erp",
+		"SELECT id, code FROM public.tickets",
+		2,
+		func(_ context.Context, _ scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error) {
+			if dbName != "erp" || !strings.Contains(sqlText, "FROM public.tickets") {
+				t.Fatalf("unexpected db/sql passed to opener: %q / %q", dbName, sqlText)
+			}
+			return &mockAdHocRows{
+				cols: []string{"id", "code"},
+				data: [][]any{
+					{1, "T-1"},
+					{2, []byte("T-2")},
+					{3, "T-3"},
+				},
+			}, func() { closed = true }, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("executeReadOnlyQueryWithOpener failed: %v", err)
+	}
+	if !closed || res.RowCount != 2 || !res.Truncated || res.MaxRows != 2 || res.Database != "erp" {
+		t.Fatalf("unexpected bounded result: closed=%v res=%+v", closed, res)
+	}
+	if res.Rows[1][1] != "T-2" {
+		t.Fatalf("expected byte slice normalized to 'T-2', got %#v", res.Rows[1][1])
+	}
+}

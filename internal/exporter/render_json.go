@@ -93,6 +93,16 @@ type jsonPermission struct {
 	State          string `json:"state"`
 }
 
+type jsonSavedQuery struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Database     string   `json:"database,omitempty"`
+	GroupName    string   `json:"group_name,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Description  string   `json:"description,omitempty"`
+	SQLText      string   `json:"sql_text"`
+}
+
 type jsonExportPayload struct {
 	PrivacySummary PrivacySummary   `json:"privacy_summary"`
 	Servers        []jsonServer     `json:"servers"`
@@ -100,6 +110,7 @@ type jsonExportPayload struct {
 	Objects        []jsonObject     `json:"objects"`
 	Routines       []jsonRoutine    `json:"routines"`
 	Links          []jsonLink       `json:"links"`
+	SavedQueries   []jsonSavedQuery `json:"saved_queries,omitempty"`
 	Permissions    []jsonPermission `json:"permissions"`
 }
 
@@ -114,8 +125,9 @@ func renderJSON(re *resolvedExport) (string, error) {
 		Databases:   make([]jsonDatabase, 0, len(re.databases)),
 		Objects:     make([]jsonObject, 0, len(re.objects)),
 		Routines:    make([]jsonRoutine, 0, len(re.routines)),
-		Links:       make([]jsonLink, 0, len(re.links)),
-		Permissions: make([]jsonPermission, 0, len(re.permissions)),
+		Links:        make([]jsonLink, 0, len(re.links)),
+		SavedQueries: make([]jsonSavedQuery, 0, len(re.savedQueries)),
+		Permissions:  make([]jsonPermission, 0, len(re.permissions)),
 	}
 
 	for _, srv := range re.servers {
@@ -209,6 +221,18 @@ func renderJSON(re *resolvedExport) (string, error) {
 			TargetHost: re.scrubHost(lnk.TargetHost),
 			TargetDB:   re.scrubText(lnk.TargetDB),
 			TargetRaw:  re.scrubText(lnk.TargetRaw),
+		})
+	}
+
+	for _, sq := range re.savedQueries {
+		payload.SavedQueries = append(payload.SavedQueries, jsonSavedQuery{
+			ID:          sq.ID,
+			Title:       sq.Title,
+			Database:    sq.DatabaseName,
+			GroupName:   sq.GroupName,
+			Tags:        sq.Tags,
+			Description: re.scrubText(sq.Description),
+			SQLText:     re.scrubText(sq.SQLText),
 		})
 	}
 

@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   Bot,
-  Bookmark,
   Copy,
   Download,
   GitBranch,
@@ -11,9 +10,10 @@ import {
   Settings2,
   ShieldCheck,
   Sparkles,
-  Trash2,
 } from 'lucide-vue-next'
 import ContextCatalogBrowser from '../components/ContextCatalogBrowser.vue'
+import ContextPresetsCard from '../components/ContextPresetsCard.vue'
+import SmartContextPanel from '../components/SmartContextPanel.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
@@ -24,6 +24,7 @@ import {
   type ContextPresetRecord,
   type ExportResult,
   type SearchResults,
+  type SmartContextResult,
 } from '../types/api'
 import {
   CONTEXT_BUDGET_TIERS,
@@ -45,8 +46,6 @@ const aiConfig = ref<AIConfigView | null>(null)
 const inferringAI = ref(false)
 
 const presets = ref<ContextPresetRecord[]>([])
-const presetName = ref('')
-const presetDescription = ref('')
 const savingPreset = ref(false)
 
 const quickQuery = ref('')
@@ -146,6 +145,7 @@ watch(
     basket.objectIds,
     basket.routineIds,
     basket.linkIds,
+    basket.savedQueryIds,
     basket.includePermissions,
     basket.format,
     basket.redactHosts,
@@ -155,6 +155,11 @@ watch(
   },
   { deep: true }
 )
+
+function handleApplySmartContext(res: SmartContextResult, mode: 'replace' | 'merge'): void {
+  basket.applySmartSelection(res, mode)
+  statusNotice.value = t('smartContext.appliedNotice', { count: res.items.length })
+}
 
 async function handleExpandFK(): Promise<void> {
   if (basket.objectIds.length === 0) return
@@ -270,15 +275,15 @@ async function handleInferWithAI(): Promise<void> {
   }
 }
 
-async function handleSavePreset(): Promise<void> {
-  if (!presetName.value.trim()) return
+async function handleSavePreset(name: string): Promise<void> {
+  if (!name.trim()) return
   savingPreset.value = true
   error.value = null
   try {
     const saved = await api.savePreset({
       id: '',
-      name: presetName.value.trim(),
-      description: presetDescription.value.trim(),
+      name: name.trim(),
+      description: '',
       selection_json: basket.serializeSelection(),
       format: basket.format,
       redact_hosts: basket.redactHosts,
@@ -286,8 +291,6 @@ async function handleSavePreset(): Promise<void> {
       updated_at: '',
     })
     presets.value = [...presets.value.filter((p) => p.id !== saved.id), saved]
-    presetName.value = ''
-    presetDescription.value = ''
     statusNotice.value = t('context.presetSavedNotice', { name: saved.name })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -354,6 +357,8 @@ async function runQuickSearch(): Promise<void> {
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <div class="space-y-4 lg:col-span-5">
+        <SmartContextPanel @apply="handleApplySmartContext" />
+
         <ContextCatalogBrowser
           @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
         />
@@ -529,6 +534,27 @@ async function runQuickSearch(): Promise<void> {
                 </span>
               </div>
             </div>
+
+            <div v-if="basket.savedQueryIds.length > 0" data-testid="basket-chips-queries" class="space-y-1">
+              <p class="font-semibold text-slate-600">{{ t('context.savedQueriesGroup') }} ({{ basket.savedQueryIds.length }})</p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="id in basket.savedQueryIds"
+                  :key="id"
+                  class="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 font-medium text-teal-900"
+                >
+                  {{ basket.labelFor(id) }}
+                  <button
+                    type="button"
+                    :data-testid="`remove-saved-query-${id}`"
+                    class="text-teal-600 hover:text-red-600"
+                    @click="basket.removeSavedQuery(id)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </div>
           </div>
 
           <div class="flex flex-col gap-2 border-t border-slate-200 pt-3 text-xs">
@@ -617,53 +643,13 @@ async function runQuickSearch(): Promise<void> {
           </label>
         </div>
 
-        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
-          <div class="flex items-center gap-2">
-            <Bookmark class="h-4 w-4 text-tejon-emerald" />
-            <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.presetsTitle') }}</h3>
-          </div>
-
-          <div class="flex gap-2">
-            <input
-              v-model="presetName"
-              data-testid="preset-name-input"
-              :placeholder="t('context.presetPlaceholder')"
-              class="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <button
-              type="button"
-              data-testid="save-preset-btn"
-              :disabled="savingPreset || !presetName.trim()"
-              class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
-              @click="handleSavePreset"
-            >
-              {{ t('common.save') }}
-            </button>
-          </div>
-
-          <div v-if="presets.length > 0" class="space-y-1.5">
-            <div
-              v-for="p in presets"
-              :key="p.id"
-              class="flex items-center justify-between rounded border border-slate-200 px-2.5 py-1.5"
-            >
-              <button
-                type="button"
-                class="text-left font-medium text-tejon-navy hover:text-tejon-emerald"
-                @click="basket.applyPreset(p)"
-              >
-                {{ p.name }} <span class="text-[10px] text-slate-400">({{ p.format }})</span>
-              </button>
-              <button
-                type="button"
-                class="text-slate-400 hover:text-red-600"
-                @click="handleDeletePreset(p.id)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
+        <ContextPresetsCard
+          :presets="presets"
+          :saving="savingPreset"
+          @save="handleSavePreset"
+          @apply="(p) => basket.applyPreset(p)"
+          @delete="handleDeletePreset"
+        />
       </div>
 
       <div class="space-y-4 lg:col-span-7">

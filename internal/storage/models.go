@@ -326,3 +326,40 @@ type SearchColumnRow struct {
 	SchemaName   string `json:"schema_name"`
 	ObjectName   string `json:"object_name"`
 }
+
+// SavedQueryRecord stores a reusable read-only SQL query scoped to a registered server/database.
+// SQLText is encrypted at rest in SQLite.
+type SavedQueryRecord struct {
+	ID                 string   `json:"id"`
+	ServerID           string   `json:"server_id"`
+	DatabaseID         string   `json:"database_id"`
+	DatabaseName       string   `json:"database_name"`
+	Title              string   `json:"title"`
+	Description        string   `json:"description"`
+	SQLText            string   `json:"sql_text"`
+	GroupName          string   `json:"group_name"`
+	Tags               []string `json:"tags"`
+	IsFavorite         bool     `json:"is_favorite"`
+	RelatedRoutineID   string   `json:"related_routine_id"`
+	RecommendedAccount string   `json:"recommended_account"`
+	CreatedAt          string   `json:"created_at"`
+	UpdatedAt          string   `json:"updated_at"`
+}
+
+// CatalogBookmarkRecord stores user favorites, grouping, tags, recommended account, and notes
+// for cataloged SPs, functions, tables, or views. Notes is encrypted at rest in SQLite.
+type CatalogBookmarkRecord struct {
+	ID                 string   `json:"id"`
+	TargetKind         string   `json:"target_kind"`
+	TargetID           string   `json:"target_id"`
+	ServerID           string   `json:"server_id"`
+	DatabaseID         string   `json:"database_id"`
+	Label              string   `json:"label"`
+	GroupName          string   `json:"group_name"`
+	Tags               []string `json:"tags"`
+	IsFavorite         bool     `json:"is_favorite"`
+	RecommendedAccount string   `json:"recommended_account"`
+	Notes              string   `json:"notes"`
+	CreatedAt          string   `json:"created_at"`
+	UpdatedAt          string   `json:"updated_at"`
+}
