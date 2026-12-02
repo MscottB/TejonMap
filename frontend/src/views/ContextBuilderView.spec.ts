@@ -478,4 +478,57 @@ describe('Task 11: ContextBuilderView', () => {
     expect(basket.objectIds).toEqual(['obj-orders'])
     expect(basket.routineIds).toEqual(['rt-1'])
   })
+
+  it('browses server/db catalog, adds whole DB in one click, applies prompt template, and opens AI settings shortcut', async () => {
+    const listServers = vi.fn().mockResolvedValue([
+      { id: 'srv-1', name: 'Prod PG', engine: 'postgres', last_audit_status: 'green' },
+    ])
+    const listServerDatabases = vi.fn().mockResolvedValue([
+      { id: 'db-sales', server_id: 'srv-1', name: 'sales', state: 'ONLINE', accessible: true },
+    ])
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({
+      database: { id: 'db-sales', server_id: 'srv-1', name: 'sales', state: 'ONLINE', accessible: true },
+      objects: [
+        { id: 'obj-1', database_id: 'db-sales', schema_name: 'public', name: 'orders', object_type: 'table' },
+      ],
+      routines: [
+        { id: 'rt-1', database_id: 'db-sales', schema_name: 'public', name: 'sp_close', routine_type: 'procedure' },
+      ],
+    })
+
+    setApiOverride(
+      createMockApi({
+        listServers,
+        listServerDatabases,
+        listDatabaseCatalog,
+      })
+    )
+
+    const appStore = useAppStore()
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    // Empty state onboarding guide visible initially
+    expect(wrapper.find('[data-testid="context-empty-guide"]').exists()).toBe(true)
+
+    // One-click "+ Toda la BD" populates db, objects, and routines
+    await wrapper.find('[data-testid="catalog-add-all-db"]').trigger('click')
+    await flushPromises()
+
+    expect(basket.databaseIds).toEqual(['db-sales'])
+    expect(basket.objectIds).toEqual(['obj-1'])
+    expect(basket.routineIds).toEqual(['rt-1'])
+    expect(wrapper.find('[data-testid="context-empty-guide"]').exists()).toBe(false)
+
+    // Selecting a prompt template wraps preview cleanly
+    await wrapper.find('[data-testid="prompt-template-select"]').setValue('explain_arch')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toContain('arquitecto de datos')
+    expect(wrapper.find('[data-testid="token-budget-bar"]').exists()).toBe(true)
+
+    // Shortcut opens AI Settings modal when BYOK is disabled
+    await wrapper.find('[data-testid="open-ai-settings-shortcut"]').trigger('click')
+    expect(appStore.showAISettingsModal).toBe(true)
+  })
 })

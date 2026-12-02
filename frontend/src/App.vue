@@ -6,6 +6,7 @@ import AboutModal from './components/AboutModal.vue'
 import AISettingsModal from './components/AISettingsModal.vue'
 import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
+import HelpModal from './components/HelpModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
 import { useI18n } from './i18n'
@@ -109,7 +110,7 @@ async function handleBundleImported(): Promise<void> {
       :active-tab="appStore.activeTab"
       :vault-unlocked="appStore.status.vault_unlocked"
       :passphrase-enabled="appStore.status.passphrase_enabled"
-      :app-version="appStore.status.app_version || 'v0.0.0-dev'"
+      :app-version="appStore.status.app_version || '1.0.0-dev'"
       :locale="locale"
       :available-locales="availableLocales"
       @select-tab="appStore.setActiveTab"
@@ -117,6 +118,7 @@ async function handleBundleImported(): Promise<void> {
       @open-bundle="appStore.showBundleModal = true"
       @open-ai-settings="appStore.showAISettingsModal = true"
       @open-passphrase="appStore.showPassphraseSetup = true"
+      @open-help="appStore.showHelpModal = true"
       @open-about="showAboutModal = true"
     />
 
@@ -203,10 +205,15 @@ async function handleBundleImported(): Promise<void> {
 
     <AboutModal
       :open="showAboutModal"
-      :app-version="appStore.status.app_version || 'v0.0.0-dev'"
+      :app-version="appStore.status.app_version || '1.0.0-dev'"
       :git-commit="appStore.status.git_commit || ''"
       :build-date="appStore.status.build_date || ''"
       @close="showAboutModal = false"
+    />
+
+    <HelpModal
+      :open="appStore.showHelpModal"
+      @close="appStore.showHelpModal = false"
     />
   </div>
 </template>

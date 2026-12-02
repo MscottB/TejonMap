@@ -26,7 +26,7 @@ useModalA11y({
   onClose: () => emit('close'),
 })
 
-const displayVersion = computed(() => props.appVersion?.trim() || 'v0.0.0-dev')
+const displayVersion = computed(() => props.appVersion?.trim() || '1.0.0-dev')
 
 const firewallLayers = computed(() => [
   { title: t('about.layer1Title'), detail: t('about.layer1Detail') },

@@ -60,6 +60,12 @@ const selectedEdgeLinkId = computed<string>(() => {
   }
   return edge.id
 })
+
+const selectedEdgeGroupedLabels = computed<string[]>(() => {
+  const raw = props.selectedEdge?.data?.grouped_labels
+  if (!Array.isArray(raw)) return []
+  return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+})
 </script>
 
 <template>
@@ -188,6 +194,20 @@ const selectedEdgeLinkId = computed<string>(() => {
       <p v-if="selectedEdge.data?.notes" class="rounded bg-slate-50 p-2 text-slate-700">
         {{ selectedEdge.data.notes }}
       </p>
+      <div
+        v-if="selectedEdgeGroupedLabels.length > 1"
+        data-testid="edge-grouped-labels"
+        class="space-y-1 rounded border border-slate-200 bg-slate-50 p-2"
+      >
+        <p class="font-semibold text-slate-700">
+          {{ t('mapInspector.groupedEdgesTitle', { count: selectedEdgeGroupedLabels.length }) }}
+        </p>
+        <ul class="list-disc space-y-0.5 pl-4 text-[11px] text-slate-600">
+          <li v-for="(lbl, idx) in selectedEdgeGroupedLabels" :key="`gl-${idx}`">
+            {{ lbl }}
+          </li>
+        </ul>
+      </div>
       <button
         v-if="selectedEdgeLinkId"
         type="button"

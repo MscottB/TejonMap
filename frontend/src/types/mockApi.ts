@@ -16,7 +16,7 @@ export function createFallbackMockApi(): TejonApi {
     disclaimer_accepted_at: '',
     passphrase_enabled: false,
     vault_unlocked: true,
-    app_version: 'v1.0.0-dev',
+    app_version: '1.0.0-dev',
     git_commit: 'dev',
     build_date: '',
     locale: 'es',
@@ -233,6 +233,24 @@ export function createFallbackMockApi(): TejonApi {
     },
     async listServerDatabases() {
       return []
+    },
+    async listDatabaseCatalog(databaseID) {
+      return {
+        database: {
+          id: databaseID,
+          server_id: '',
+          name: databaseID,
+          state: 'ONLINE',
+          accessible: true,
+          owner: '',
+          collation: '',
+          size_mb: 0,
+          metadata_json: '',
+          last_seen_at: '',
+        },
+        objects: [],
+        routines: [],
+      }
     },
     async queryPrincipalAccess(principalID) {
       throw new Error(`Principal ${principalID} not found in mock mode`)

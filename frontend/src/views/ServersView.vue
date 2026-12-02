@@ -14,10 +14,12 @@ import AuditResultPanel from '../components/AuditResultPanel.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import type { SaveServerRequest, ServerView } from '../types/api'
 
+const appStore = useAppStore()
 const store = useServersStore()
 const basket = useContextBasketStore()
 const { locale, t } = useI18n()
@@ -210,9 +212,16 @@ function addServerToBasket(srv: ServerView): void {
     <div
       v-if="actionError || store.error"
       role="alert"
-      class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
     >
-      {{ actionError || store.error }}
+      <span>{{ actionError || store.error }}</span>
+      <button
+        type="button"
+        class="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+        @click="appStore.showHelpModal = true"
+      >
+        {{ t('nav.help') }}
+      </button>
     </div>
 
     <div
@@ -427,6 +436,7 @@ function addServerToBasket(srv: ServerView): void {
           :ro-override-allowed="srv.ro_override_allowed"
           @toggle-override="(allowed) => handleToggleOverride(srv, allowed)"
           @refresh-script="handleRefreshScript(srv)"
+          @open-help="appStore.showHelpModal = true"
         />
       </article>
     </div>

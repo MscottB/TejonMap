@@ -488,4 +488,61 @@ describe('Task 11: MapView', () => {
     await wrapper.find('[data-testid="map-add-db-basket-db-1"]').trigger('click')
     expect(basket.databaseIds).toEqual(['db-1'])
   })
+
+  it('hides Level 2 principals by default, reveals them on toggle, and switches layout direction', async () => {
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 2) {
+        return {
+          level: 2,
+          nodes: [
+            { id: 't1', type: 'table', label: 'public.orders', engine: 'postgres', provenance: 'catalog', data: {} },
+            { id: 'p-sys', type: 'principal', label: 'pg_read_all_data', engine: 'postgres', provenance: 'catalog', data: {} },
+            { id: 'p-app', type: 'principal', label: 'app_reader', engine: 'postgres', provenance: 'catalog', data: {} },
+          ],
+          edges: [
+            { id: 'e-perm-1', source: 'p-app', target: 't1', label: 'SELECT', provenance: 'catalog', dashed: false, data: {} },
+          ],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'PG 16',
+            engine: 'postgres',
+            provenance: 'catalog',
+            data: { server_id: 'srv-1', databases: [{ id: 'db-1', name: 'sales', state: 'ONLINE', accessible: true }] },
+          },
+        ],
+        edges: [],
+      }
+    })
+    setApiOverride(createMockApi({ getGraph }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="level-btn-2"]').trigger('click')
+    await flushPromises()
+
+    // Principals hidden by default on Level 2
+    expect(wrapper.find('[data-testid="map-node-t1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="map-node-p-app"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="toggle-show-principals"]').element.parentElement?.textContent).toContain('(2)')
+
+    // Toggle showPrincipals on (hideSystemPrincipals remains checked by default -> shows app_reader, hides pg_read_all_data)
+    await wrapper.find('[data-testid="toggle-show-principals"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-node-p-app"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="map-node-p-sys"]').exists()).toBe(false)
+
+    // Switch layout direction LR -> TB
+    const dirBtn = wrapper.find('[data-testid="map-direction-toggle"]')
+    expect(dirBtn.text()).toContain('LR')
+    await dirBtn.trigger('click')
+    await flushPromises()
+    expect(dirBtn.text()).toContain('TB')
+  })
 })

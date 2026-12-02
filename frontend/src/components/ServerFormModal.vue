@@ -12,6 +12,7 @@ import {
   type ServerView,
   type TLSMode,
 } from '../types/api'
+import { summarizeAuditReport } from '../utils/auditSummary'
 
 const props = defineProps<{
   open: boolean
@@ -55,6 +56,10 @@ const form = reactive<SaveServerRequest>({
 const testingConnection = ref(false)
 const testResult = ref<AuditReport | null>(null)
 const testError = ref<string | null>(null)
+
+const testResultSummary = computed(() =>
+  testResult.value ? summarizeAuditReport(testResult.value.status, testResult.value, t) : null
+)
 
 watch(
   () => [props.open, props.server] as const,
@@ -360,16 +365,41 @@ function submit(): void {
             </span>
           </div>
 
-          <ul v-if="testResult.issues?.length" class="space-y-1">
-            <li
-              v-for="(iss, idx) in testResult.issues"
-              :key="`draft-iss-${idx}`"
-              class="rounded border border-black/10 bg-white/80 px-2 py-1"
-            >
-              <strong>[{{ iss.code }}]</strong> {{ iss.message }}
-              <span v-if="iss.detail" class="block text-slate-600">{{ iss.detail }}</span>
-            </li>
-          </ul>
+          <div v-if="testResultSummary" class="space-y-1.5 rounded border border-black/10 bg-white/85 px-2.5 py-2 text-slate-800">
+            <p class="font-medium leading-relaxed">{{ testResultSummary.headline }}</p>
+            <ul v-if="testResultSummary.groups.length > 0" class="space-y-1">
+              <li
+                v-for="group in testResultSummary.groups"
+                :key="group.category"
+                class="rounded border border-slate-200/80 bg-slate-50/70 px-2 py-1"
+              >
+                <div class="font-semibold text-slate-800">{{ group.title }}</div>
+                <div class="text-[11px] text-slate-600">{{ group.explanation }}</div>
+                <div v-if="group.examples.length > 0" class="mt-0.5 font-mono text-[10px] text-slate-500">
+                  {{ group.examples.join(' · ') }}
+                </div>
+              </li>
+            </ul>
+            <p v-if="testResultSummary.actionHint" class="text-[11px] font-medium text-slate-700">
+              {{ testResultSummary.actionHint }}
+            </p>
+          </div>
+
+          <details v-if="testResult.issues?.length" class="rounded border border-black/10 bg-white/70 px-2.5 py-1.5">
+            <summary class="cursor-pointer font-semibold text-slate-600 hover:text-slate-900">
+              {{ t('auditSummary.rawDetailsToggle', { count: testResult.issues.length }) }}
+            </summary>
+            <ul class="mt-1.5 space-y-1">
+              <li
+                v-for="(iss, idx) in testResult.issues"
+                :key="`draft-iss-${idx}`"
+                class="rounded border border-slate-200 bg-white px-2 py-1"
+              >
+                <strong>[{{ iss.code }}]</strong> {{ iss.message }}
+                <span v-if="iss.detail" class="block text-slate-600">{{ iss.detail }}</span>
+              </li>
+            </ul>
+          </details>
 
           <ul v-if="testResult.warnings?.length" class="space-y-1 text-amber-900">
             <li v-for="(w, idx) in testResult.warnings" :key="`draft-warn-${idx}`">

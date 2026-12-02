@@ -32,6 +32,7 @@ export const en: Record<MessageKey, string> = {
   'nav.aiSettings': 'AI Provider (BYOK)',
   'nav.vaultProtected': 'Vault protected',
   'nav.protectVault': 'Protect vault',
+  'nav.help': 'Help',
   'nav.about': 'About',
   'nav.languageLabel': 'Language',
   'nav.shieldTitle': 'Read-Only Shield: ACTIVE',
@@ -169,11 +170,81 @@ export const en: Record<MessageKey, string> = {
   'audit.bannerRed':
     'Pre-Flight Audit: RED (Missing minimum catalog permissions — partial scan available — some sections will be incomplete)',
   'audit.bannerDefault': 'Minimal read-only account script',
-  'audit.refreshScriptBtn': 'Regenerate RO script',
+  'audit.refreshScriptBtn': 'Refresh tejonmap_ro script',
+  'audit.helpTooltip': 'Explain audit statuses and the tejonmap_ro script',
   'audit.overrideLabel':
     'I explicitly authorize scanning catalog metadata with this privileged account (TejonMap keeps the runtime read-only lock active).',
   'audit.scriptTitle': 'Recommended minimal SQL script (Read-Only):',
+  'audit.scriptPurpose':
+    'This SQL script creates a dedicated read-only login named tejonmap_ro with minimal catalog privileges (no writes) so the server passes GREEN safely.',
   'audit.copyScriptBtn': 'Copy SQL script',
+
+  // Audit plain-language summary
+  'auditSummary.headlineGreen':
+    'Account verified: holds minimal read-only privileges to safely discover schemas and dependencies.',
+  'auditSummary.headlineAmber':
+    'Heads up: this account has elevated write or admin privileges. To protect your servers, TejonMap blocks scanning by default until you use a least-privilege role or check the override below.',
+  'auditSummary.headlineRed':
+    'Account is missing minimum catalog inspection privileges: a partial scan is available, but protected definitions or stats may be incomplete.',
+  'auditSummary.headlineNone': 'Run "Test / Audit" to inspect actual permissions on this connection.',
+  'auditSummary.actionGreen': 'Ready to scan: click "Scan" whenever you want to refresh the catalog.',
+  'auditSummary.actionAmber':
+    'Next steps: 1) Run the tejonmap_ro script once on the server (recommended for production), or 2) for local/lab environments, check the override box below and click "Scan".',
+  'auditSummary.actionRed':
+    'Run the tejonmap_ro script as DBA or grant VIEW DEFINITION / pg_monitor; you can still run a partial scan as-is.',
+  'auditSummary.rawDetailsToggle': 'Show technical details ({count})',
+  'auditSummary.group.excessive_server.title': 'Server-level administrative privileges ({count})',
+  'auditSummary.group.excessive_server.desc':
+    'The login holds superuser or global admin capabilities; mistakes outside TejonMap with this credential carry high blast radius.',
+  'auditSummary.group.excessive_db.title': 'Database, schema, or table write/create privileges ({count})',
+  'auditSummary.group.excessive_db.desc':
+    'The role can create or modify objects inside databases, schemas, or tables. TejonMap recommends revoking CREATE/WRITE and using a read-only role.',
+  'auditSummary.group.missing_metadata.title': 'Missing metadata or monitoring visibility ({count})',
+  'auditSummary.group.missing_metadata.desc':
+    'Cannot read stored procedure/view definitions or active stats; scans will be partial.',
+  'auditSummary.group.missing_connect.title': 'No CONNECT access to one or more databases ({count})',
+  'auditSummary.group.missing_connect.desc':
+    'Databases without CONNECT privilege will be skipped during the scan.',
+  'auditSummary.group.other.title': 'Other privilege findings ({count})',
+  'auditSummary.group.other.desc': 'Expand technical details below to inspect exact findings.',
+
+  // Help modal
+  'help.title': 'Help Center — TejonMap',
+  'help.subtitle': 'Quick guide for pre-flight audits, architecture maps, and AI context',
+  'help.sectionPreflightTitle': '1. Pre-Flight Audit Traffic Light (Green / Amber / Red)',
+  'help.sectionPreflightBody':
+    'Before scanning a server, TejonMap checks effective login privileges to prevent unnecessary operational risk.',
+  'help.sectionPreflightGreen':
+    'GREEN: minimal read-only privileges confirmed. You can scan immediately.',
+  'help.sectionPreflightAmber':
+    'AMBER: administrative or write privileges detected (e.g., sysadmin, SUPERUSER, CREATE). Scanning is blocked by default until you switch to a read-only role or check explicit authorization.',
+  'help.sectionPreflightRed':
+    'RED: missing definition-read privileges (e.g., VIEW ANY DEFINITION or pg_monitor). Partial scanning works, though code dependencies may be incomplete.',
+  'help.sectionRoScriptTitle': '2. What is the "tejonmap_ro" script for?',
+  'help.sectionRoScriptBody':
+    'Instead of connecting with sa or postgres in production, "Refresh tejonmap_ro script" generates ready-to-run SQL with exact least-privilege read-only grants tailored to your engine version.',
+  'help.sectionRoScriptBullet1':
+    'Run the script once as DBA, then update the server login in TejonMap to tejonmap_ro so the audit turns GREEN.',
+  'help.sectionRoScriptBullet2':
+    'In a test lab or if you intentionally authorize reading metadata with your admin account, check the override checkbox without running the script.',
+  'help.sectionShieldTitle': '3. 4-Layer Read-Only Shield',
+  'help.sectionShieldBody':
+    'Even when Amber override is enabled, TejonMap never queries business rows and unconditionally blocks INSERT, UPDATE, DELETE, and DDL via runtime query validation, read-only transaction/session flags, catalog-only collectors, and export secret redaction.',
+  'help.sectionMapTitle': '4. Architecture Map (Levels, Direction & Focus)',
+  'help.sectionMapBody':
+    'Navigate cleanly from topology overview down to table columns without visual clutter:',
+  'help.sectionMapBullet1':
+    'Level 1 (Servers): shows Linked Servers, FDWs, SQL cross-references, session bridges, and manual links.',
+  'help.sectionMapBullet2':
+    'Level 2 (Database): hides security principals by default so tables and routines stay readable; toggle "Show roles" whenever needed.',
+  'help.sectionMapBullet3':
+    'Click any node to spotlight direct neighbors, search nodes by name in the canvas toolbar, and toggle Left→Right (LR) or Top→Bottom (TB) layout.',
+  'help.sectionExplorerTitle': '5. Offline Explorer & Conditional Routine Tracing',
+  'help.sectionExplorerBody':
+    'Search tables, columns, stored procedure source code, and local annotations offline. Inspect conditional writes (IF/CASE) on any table and check effective user/role grants with the Dual Permission Lens.',
+  'help.sectionContextTitle': '6. AI Context Builder & Team Bundles',
+  'help.sectionContextBody':
+    'Pick entire databases or specific tables/routines from the catalog browser, monitor the token budget (8k/32k/128k), apply a prompt template, and share credential-free .tejonbundle.json files with your team.',
 
   // Map view & inspector & manual link modal
   'map.title': 'Architecture Map',
@@ -344,6 +415,58 @@ export const en: Record<MessageKey, string> = {
   'context.fileSavedNotice': 'File saved to {path}',
   'context.aiDraftsGenerated': '{count} AI draft(s) generated and saved for review in Explorer.',
   'context.presetSavedNotice': 'Preset "{name}" saved.',
+
+  // Map layout controls & inspector additions
+  'map.directionLR': 'LR View (↔)',
+  'map.directionTB': 'TB View (↕)',
+  'map.zoomIn': 'Zoom in',
+  'map.zoomOut': 'Zoom out',
+  'map.fitView': 'Fit view',
+  'map.clearFocus': 'Clear focus',
+  'map.searchNodePlaceholder': 'Find node in this map...',
+  'map.searchNoMatches': 'No matching nodes',
+  'map.showPrincipals': 'Show roles ({count})',
+  'map.hideSystemPrincipals': 'Hide system roles',
+  'map.hideIsolatedNodes': 'Hide isolated nodes',
+  'map.legendTitle': 'Source:',
+  'mapInspector.groupedEdgesTitle': 'Grouped relationships ({count})',
+
+  // AI Context Builder enhancements
+  'context.catalogTitle': 'Browse scanned databases & objects',
+  'context.catalogServerLabel': 'Server',
+  'context.catalogDbLabel': 'Database',
+  'context.catalogFilterPlaceholder': 'Filter tables or routines...',
+  'context.catalogAddAllDb': '+ Whole DB',
+  'context.catalogAddTablesOnly': '+ Tables only',
+  'context.catalogObjectsTab': 'Objects ({count})',
+  'context.catalogRoutinesTab': 'Routines ({count})',
+  'context.catalogEmpty': 'Scan a server first to browse its databases here.',
+  'context.catalogLoading': 'Loading database catalog...',
+  'context.catalogAddedNotice': '{count} item(s) from {db} added to basket.',
+  'context.expandDbTooltip': 'Load all tables and routines from this DB into the basket',
+  'context.tokenBudgetLabel': 'Context budget',
+  'context.tokenBudgetSafe': 'Optimal',
+  'context.tokenBudgetCaution': 'Moderate',
+  'context.tokenBudgetHigh': 'Near limit',
+  'context.templateLabel': 'Prompt template',
+  'context.templatePure': 'Technical context only (no template)',
+  'context.templateExplainArch': 'Explain architecture & data flow',
+  'context.templateConditionalRules': 'Analyze conditional rules (IF/CASE) in SPs',
+  'context.templateSafeSql': 'Generate safe read-only SQL queries',
+  'context.templateSecurityReview': 'Audit security & exposed privileges',
+  'context.promptPrefix.explain_arch':
+    'Act as a data architect. Based strictly on the following schema scanned by TejonMap, explain the core architecture, key entities, and how dependencies flow between them:\n\n',
+  'context.promptPrefix.conditional_rules':
+    'Analyze the routines and tables below. Identify which conditions (IF, CASE, dynamic branches, or triggers) control reads vs writes and highlight logic risks:\n\n',
+  'context.promptPrefix.safe_sql':
+    'Using only the tables, columns, and relationships declared in this TejonMap context, write safe read-only SELECT queries without inventing invalid joins:\n\n',
+  'context.promptPrefix.security_review':
+    'Review the security posture of the following database context: identify excessive grants, cross-database access, or sensitive surfaces, and recommend least-privilege improvements:\n\n',
+  'context.emptyGuideTitle': 'Your context basket is empty',
+  'context.emptyGuideStep1': '1. Pick a server and database in "Browse scanned databases & objects" on the left.',
+  'context.emptyGuideStep2': '2. Click "+ Whole DB" or toggle specific tables/SPs (or use "Expand FK" once a table is selected).',
+  'context.emptyGuideStep3': '3. Choose your format (Markdown/Mermaid/JSON) and prompt template before copying or saving.',
+  'context.configureAiBtn': 'Configure AI',
 
   // AI settings modal
   'ai.title': 'Optional AI Provider (BYOK)',

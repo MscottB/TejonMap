@@ -11,7 +11,7 @@ export const useAppStore = defineStore('app', () => {
     disclaimer_accepted_at: '',
     passphrase_enabled: false,
     vault_unlocked: true,
-    app_version: 'v0.0.0-dev',
+    app_version: '1.0.0-dev',
     git_commit: '',
     build_date: '',
     locale: 'es',
@@ -23,6 +23,7 @@ export const useAppStore = defineStore('app', () => {
   const showAISettingsModal = ref(false)
   const showBundleModal = ref(false)
   const showPassphraseSetup = ref(false)
+  const showHelpModal = ref(false)
 
   async function loadStatus(): Promise<void> {
     loading.value = true
@@ -112,6 +113,7 @@ export const useAppStore = defineStore('app', () => {
     showAISettingsModal,
     showBundleModal,
     showPassphraseSetup,
+    showHelpModal,
     loadStatus,
     setLocale,
     acceptDisclaimer,

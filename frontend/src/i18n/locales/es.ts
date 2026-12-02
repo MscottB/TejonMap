@@ -30,6 +30,7 @@ export const es = {
   'nav.aiSettings': 'Proveedor IA (BYOK)',
   'nav.vaultProtected': 'Bóveda protegida',
   'nav.protectVault': 'Proteger bóveda',
+  'nav.help': 'Ayuda',
   'nav.about': 'Acerca de',
   'nav.languageLabel': 'Idioma',
   'nav.shieldTitle': 'Escudo Solo Lectura: ACTIVO',
@@ -167,11 +168,81 @@ export const es = {
   'audit.bannerRed':
     'Auditoría Pre-Flight: ROJO (Faltan permisos mínimos de catálogo — escaneo parcial disponible — algunos bloques quedarán incompletos)',
   'audit.bannerDefault': 'Script de cuenta mínima de solo lectura',
-  'audit.refreshScriptBtn': 'Regenerar script RO',
+  'audit.refreshScriptBtn': 'Actualizar script tejonmap_ro',
+  'audit.helpTooltip': 'Ver explicación del semáforo y script tejonmap_ro',
   'audit.overrideLabel':
     'Autorizo explícitamente escanear metadatos de catálogo con esta cuenta privilegiada (TejonMap mantiene el bloqueo de solo lectura en ejecución).',
   'audit.scriptTitle': 'Script SQL mínimo recomendado (Solo Lectura):',
+  'audit.scriptPurpose':
+    'Este script SQL crea un usuario dedicado llamado tejonmap_ro con permisos mínimos de solo lectura (sin escritura), para pasar a Verde y escanear sin riesgo.',
   'audit.copyScriptBtn': 'Copiar script SQL',
+
+  // Audit plain-language summary
+  'auditSummary.headlineGreen':
+    'Cuenta verificada: tiene los permisos justos de solo lectura para descubrir estructura y dependencias de forma segura.',
+  'auditSummary.headlineAmber':
+    'Atención: la cuenta actual tiene permisos elevados (escritura o administración). Para proteger tus bases, TejonMap bloquea el escaneo automático hasta usar una cuenta mínima o autorizarla abajo.',
+  'auditSummary.headlineRed':
+    'Faltan permisos mínimos para leer todo el catálogo: podrás ejecutar un escaneo parcial, pero definiciones o vistas protegidas quedarán incompletas.',
+  'auditSummary.headlineNone': 'Ejecuta "Probar / Auditar" para inspeccionar los permisos reales de esta conexión.',
+  'auditSummary.actionGreen': 'Listo para escanear: haz clic en "Escanear" cuando quieras actualizar el catálogo.',
+  'auditSummary.actionAmber':
+    'Opciones: 1) Crea el usuario mínimo con el script tejonmap_ro (recomendado en producción), o 2) si es un entorno de pruebas/admin autorizado, marca la casilla de autorización abajo y pulsa "Escanear".',
+  'auditSummary.actionRed':
+    'Ejecuta el script tejonmap_ro como administrador o otorga VIEW DEFINITION / pg_monitor; también puedes iniciar un escaneo parcial tal como está.',
+  'auditSummary.rawDetailsToggle': 'Ver detalle técnico ({count})',
+  'auditSummary.group.excessive_server.title': 'Privilegios administrativos en el servidor ({count})',
+  'auditSummary.group.excessive_server.desc':
+    'El usuario tiene atributos de superusuario o administración global; un error fuera de TejonMap con esta cuenta tendría alto impacto.',
+  'auditSummary.group.excessive_db.title': 'Permisos de creación o escritura en bases/esquemas ({count})',
+  'auditSummary.group.excessive_db.desc':
+    'El rol puede crear o modificar objetos en bases de datos, esquemas o tablas. TejonMap recomienda revocar CREATE/WRITE y usar un rol de solo lectura.',
+  'auditSummary.group.missing_metadata.title': 'Falta visibilidad de metadatos o monitoreo ({count})',
+  'auditSummary.group.missing_metadata.desc':
+    'No puede leer definiciones internas de procedimientos/vistas o estadísticas activas; el escaneo será parcial.',
+  'auditSummary.group.missing_connect.title': 'Sin acceso a una o más bases de datos ({count})',
+  'auditSummary.group.missing_connect.desc':
+    'Falta privilegio CONNECT en algunas bases; esas bases se omitirán al escanear.',
+  'auditSummary.group.other.title': 'Otros hallazgos de permisos ({count})',
+  'auditSummary.group.other.desc': 'Revisa el detalle técnico para verificar los permisos exactos detectados.',
+
+  // Help modal
+  'help.title': 'Centro de Ayuda — TejonMap',
+  'help.subtitle': 'Guía rápida para auditar conexiones, leer mapas y armar contexto para IA',
+  'help.sectionPreflightTitle': '1. Semáforo de Auditoría Pre-Flight (Verde / Ámbar / Rojo)',
+  'help.sectionPreflightBody':
+    'Antes de escanear un servidor, TejonMap revisa qué privilegios reales tiene el usuario conectado para minimizar riesgos operativos.',
+  'help.sectionPreflightGreen':
+    'VERDE: la cuenta es de solo lectura mínima. Puedes escanear directamente.',
+  'help.sectionPreflightAmber':
+    'ÁMBAR: la cuenta tiene permisos administrativos o de escritura (ej. sysadmin, SUPERUSER, CREATE). TejonMap bloquea el escaneo por seguridad hasta que uses un usuario de solo lectura o marques explícitamente la casilla de autorización.',
+  'help.sectionPreflightRed':
+    'ROJO: faltan permisos de lectura de definiciones (ej. VIEW ANY DEFINITION o pg_monitor). Puedes ejecutar un escaneo parcial, pero faltarán dependencias de código.',
+  'help.sectionRoScriptTitle': '2. ¿Para qué sirve el script "tejonmap_ro"?',
+  'help.sectionRoScriptBody':
+    'En lugar de usar sa o postgres en producción, "Actualizar script tejonmap_ro" genera el SQL listo para copiar con los permisos mínimos exactos de solo lectura para tu motor y versión.',
+  'help.sectionRoScriptBullet1':
+    'Copia el script y ejecútalo una sola vez como DBA; luego registra el usuario tejonmap_ro en TejonMap para quedar en VERDE.',
+  'help.sectionRoScriptBullet2':
+    'Si estás en un laboratorio local o ya sabes que tu cuenta actual es privilegiada solo para leer metadatos, puedes activar el checkbox de autorización sin ejecutar el script.',
+  'help.sectionShieldTitle': '3. Escudo de Solo Lectura en 4 Capas',
+  'help.sectionShieldBody':
+    'Aunque autorices una cuenta Ámbar, TejonMap jamás ejecuta SELECT * sobre tablas de negocio ni sentencias INSERT, UPDATE, DELETE o DDL: valida comandos antes de enviar, usa conexiones/transacciones read-only, restringe consultas a catálogos del sistema y redactora secretos en los textos exportados.',
+  'help.sectionMapTitle': '4. Mapa de Arquitectura (Niveles, Dirección y Foco)',
+  'help.sectionMapBody':
+    'Usa los tres niveles para ir de lo macro a lo micro sin saturar la pantalla:',
+  'help.sectionMapBullet1':
+    'Nivel 1 (Servidores): muestra vínculos por Linked Servers, FDW, referencias en SQL y puentes de sesión.',
+  'help.sectionMapBullet2':
+    'Nivel 2 (Base de datos): oculta por defecto los roles/principales para priorizar tablas y rutinas; actívalos con "Mostrar roles" cuando necesites analizar seguridad.',
+  'help.sectionMapBullet3':
+    'Haz clic en cualquier nodo para resaltar sus conexiones directas, busca nodos por nombre en la barra del lienzo y cambia entre vista Izquierda→Derecha (LR) o Arriba→Abajo (TB).',
+  'help.sectionExplorerTitle': '5. Explorador Offline y Rutinas Condicionales',
+  'help.sectionExplorerBody':
+    'Busca tablas, columnas, texto dentro de procedimientos almacenados y anotaciones guardadas localmente. También puedes inspeccionar escrituras condicionales (IF/CASE) sobre una tabla y consultar qué usuario hereda acceso con la Lente de Permisos.',
+  'help.sectionContextTitle': '6. Constructor de Contexto IA y Paquetes de Equipo',
+  'help.sectionContextBody':
+    'Selecciona una base completa o tablas y rutinas puntuales desde el navegador lateral, vigila el medidor de tokens (8k/32k/128k), elige una plantilla de prompt y exporta con anonimización de hosts o sincroniza conocimiento sin contraseñas vía .tejonbundle.json.',
 
   // Map view & inspector & manual link modal
   'map.title': 'Mapa de Arquitectura',
@@ -343,6 +414,58 @@ export const es = {
   'context.fileSavedNotice': 'Archivo guardado en {path}',
   'context.aiDraftsGenerated': '{count} borrador(es) IA generados y guardados para revisión en el Explorador.',
   'context.presetSavedNotice': 'Preset "{name}" guardado.',
+
+  // Map layout controls & inspector additions
+  'map.directionLR': 'Vista LR (↔)',
+  'map.directionTB': 'Vista TB (↕)',
+  'map.zoomIn': 'Acercar',
+  'map.zoomOut': 'Alejar',
+  'map.fitView': 'Ajustar todo',
+  'map.clearFocus': 'Quitar foco',
+  'map.searchNodePlaceholder': 'Buscar nodo en este mapa...',
+  'map.searchNoMatches': 'Sin nodos coincidentes',
+  'map.showPrincipals': 'Mostrar roles ({count})',
+  'map.hideSystemPrincipals': 'Ocultar roles del sistema',
+  'map.hideIsolatedNodes': 'Ocultar nodos sueltos',
+  'map.legendTitle': 'Origen:',
+  'mapInspector.groupedEdgesTitle': 'Relaciones agrupadas ({count})',
+
+  // AI Context Builder enhancements
+  'context.catalogTitle': 'Explorar bases y objetos escaneados',
+  'context.catalogServerLabel': 'Servidor',
+  'context.catalogDbLabel': 'Base de datos',
+  'context.catalogFilterPlaceholder': 'Filtrar tablas o rutinas...',
+  'context.catalogAddAllDb': '+ Toda la BD',
+  'context.catalogAddTablesOnly': '+ Solo tablas',
+  'context.catalogObjectsTab': 'Objetos ({count})',
+  'context.catalogRoutinesTab': 'Rutinas ({count})',
+  'context.catalogEmpty': 'Escanea un servidor primero para explorar sus bases de datos aquí.',
+  'context.catalogLoading': 'Cargando catálogo de la base...',
+  'context.catalogAddedNotice': '{count} elemento(s) de {db} agregados a la cesta.',
+  'context.expandDbTooltip': 'Cargar todas las tablas y rutinas de esta BD a la cesta',
+  'context.tokenBudgetLabel': 'Presupuesto de contexto',
+  'context.tokenBudgetSafe': 'Óptimo',
+  'context.tokenBudgetCaution': 'Moderado',
+  'context.tokenBudgetHigh': 'Cerca del límite',
+  'context.templateLabel': 'Plantilla de prompt',
+  'context.templatePure': 'Solo contexto técnico (sin plantilla)',
+  'context.templateExplainArch': 'Explicar arquitectura y flujo de datos',
+  'context.templateConditionalRules': 'Analizar reglas condicionales (IF/CASE) en SPs',
+  'context.templateSafeSql': 'Generar consultas SQL seguras (solo lectura)',
+  'context.templateSecurityReview': 'Auditar seguridad y permisos expuestos',
+  'context.promptPrefix.explain_arch':
+    'Actúa como arquitecto de datos. Con base únicamente en el siguiente esquema escaneado por TejonMap, explica la arquitectura principal, las entidades clave y cómo fluyen las dependencias entre ellas:\n\n',
+  'context.promptPrefix.conditional_rules':
+    'Analiza las rutinas y tablas incluidas abajo. Identifica qué condiciones (IF, CASE, ramas dinámicas o triggers) determinan lecturas vs escrituras y señala posibles riesgos lógicos:\n\n',
+  'context.promptPrefix.safe_sql':
+    'Usando exclusivamente las tablas, columnas y relaciones declaradas en el siguiente contexto de TejonMap, redacta consultas SELECT seguras de solo lectura evitando joins inválidos:\n\n',
+  'context.promptPrefix.security_review':
+    'Evalúa la postura de seguridad del siguiente contexto de base de datos: identifica permisos excesivos, accesos cruzados entre bases o superficies sensibles y sugiere principio de mínimo privilegio:\n\n',
+  'context.emptyGuideTitle': 'Tu cesta de contexto está vacía',
+  'context.emptyGuideStep1': '1. Elige un servidor y base de datos en "Explorar bases y objetos escaneados" a la izquierda.',
+  'context.emptyGuideStep2': '2. Pulsa "+ Toda la BD" o selecciona tablas y SPs puntuales (también puedes usar "Expandir FK" tras agregar una tabla).',
+  'context.emptyGuideStep3': '3. Ajusta el formato (Markdown/Mermaid/JSON) y la plantilla de prompt antes de copiar o guardar.',
+  'context.configureAiBtn': 'Configurar IA',
 
   // AI settings modal
   'ai.title': 'Proveedor IA Opcional (BYOK)',

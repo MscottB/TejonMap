@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { Check, Copy, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Check, Copy, HelpCircle, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import type { AuditReport, AuditStatus } from '../types/api'
+import { summarizeAuditReport } from '../utils/auditSummary'
 
 const props = defineProps<{
   serverId: string
@@ -15,10 +16,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'toggle-override', allowed: boolean): void
   (e: 'refresh-script'): void
+  (e: 'open-help'): void
 }>()
 
 const { t } = useI18n()
 const copied = ref(false)
+
+const summary = computed(() => summarizeAuditReport(props.status, props.report, t))
 
 async function copyScript(): Promise<void> {
   if (!props.scriptText) return
@@ -63,29 +67,80 @@ async function copyScript(): Promise<void> {
           }}
         </span>
       </div>
-      <button
-        type="button"
-        class="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-        @click="emit('refresh-script')"
-      >
-        {{ t('audit.refreshScriptBtn') }}
-      </button>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          :title="t('audit.helpTooltip')"
+          data-testid="audit-help-btn"
+          class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          @click="emit('open-help')"
+        >
+          <HelpCircle class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+          {{ t('nav.help') }}
+        </button>
+        <button
+          type="button"
+          class="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          @click="emit('refresh-script')"
+        >
+          {{ t('audit.refreshScriptBtn') }}
+        </button>
+      </div>
     </div>
 
-    <ul v-if="report?.issues?.length" class="space-y-1.5">
-      <li
-        v-for="(issue, idx) in report.issues"
-        :key="`${issue.code}-${idx}`"
-        class="rounded border border-black/10 bg-white/80 px-2.5 py-1.5"
-      >
-        <div class="font-semibold text-slate-800">
-          [{{ issue.code }}] {{ issue.message }}
-        </div>
-        <div v-if="issue.detail" class="mt-0.5 text-slate-600">
-          {{ issue.detail }}
-        </div>
-      </li>
-    </ul>
+    <div
+      v-if="status"
+      data-testid="audit-plain-summary"
+      class="rounded-md border border-black/10 bg-white/85 px-3 py-2.5 text-slate-800 space-y-1.5"
+    >
+      <p class="font-medium leading-relaxed">{{ summary.headline }}</p>
+
+      <ul v-if="summary.groups.length > 0" class="space-y-1 pt-0.5">
+        <li
+          v-for="group in summary.groups"
+          :key="group.category"
+          class="rounded border border-slate-200/90 bg-slate-50/70 px-2.5 py-1.5"
+        >
+          <div class="font-semibold text-slate-800">
+            {{ group.title }}
+          </div>
+          <p class="mt-0.5 text-[11px] text-slate-600">
+            {{ group.explanation }}
+          </p>
+          <p v-if="group.examples.length > 0" class="mt-1 font-mono text-[10px] text-slate-500">
+            {{ group.examples.join(' · ') }}
+          </p>
+        </li>
+      </ul>
+
+      <p v-if="summary.actionHint" class="pt-0.5 text-[11px] font-medium text-slate-700">
+        {{ summary.actionHint }}
+      </p>
+    </div>
+
+    <details
+      v-if="summary.rawCount > 0"
+      data-testid="audit-raw-details"
+      class="rounded border border-black/10 bg-white/70 px-2.5 py-1.5"
+    >
+      <summary class="cursor-pointer font-semibold text-slate-600 hover:text-slate-900">
+        {{ t('auditSummary.rawDetailsToggle', { count: summary.rawCount }) }}
+      </summary>
+      <ul class="mt-2 space-y-1.5">
+        <li
+          v-for="(issue, idx) in summary.rawIssues"
+          :key="`${issue.code}-${idx}`"
+          class="rounded border border-slate-200 bg-white px-2.5 py-1.5"
+        >
+          <div class="font-semibold text-slate-800">
+            [{{ issue.code }}] {{ issue.message }}
+          </div>
+          <div v-if="issue.detail" class="mt-0.5 text-slate-600">
+            {{ issue.detail }}
+          </div>
+        </li>
+      </ul>
+    </details>
 
     <ul
       v-if="report?.warnings?.length"
@@ -113,8 +168,11 @@ async function copyScript(): Promise<void> {
     </div>
 
     <div v-if="scriptText" class="space-y-1.5">
-      <div class="flex items-center justify-between">
-        <span class="font-semibold text-slate-700">{{ t('audit.scriptTitle') }}</span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span class="font-semibold text-slate-700">{{ t('audit.scriptTitle') }}</span>
+          <p class="text-[11px] text-slate-500">{{ t('audit.scriptPurpose') }}</p>
+        </div>
         <button
           type="button"
           :data-testid="`copy-script-${serverId}`"

@@ -5,6 +5,7 @@ import {
   Database,
   FileArchive,
   Globe,
+  HelpCircle,
   Info,
   Lock,
   Network,
@@ -32,6 +33,7 @@ const emit = defineEmits<{
   (e: 'open-bundle'): void
   (e: 'open-ai-settings'): void
   (e: 'open-passphrase'): void
+  (e: 'open-help'): void
   (e: 'open-about'): void
 }>()
 
@@ -116,6 +118,15 @@ function onLocaleChange(code: string): void {
           <span class="truncate">
             {{ passphraseEnabled ? t('nav.vaultProtected') : t('nav.protectVault') }}
           </span>
+        </button>
+        <button
+          type="button"
+          data-testid="nav-help-btn"
+          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-help')"
+        >
+          <HelpCircle class="h-4 w-4 shrink-0 text-tejon-emerald" />
+          <span class="truncate">{{ t('nav.help') }}</span>
         </button>
         <button
           type="button"

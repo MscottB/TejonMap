@@ -375,6 +375,12 @@ export interface TargetAccessView {
   entries: TargetAccessEntry[]
 }
 
+export interface DatabaseCatalogView {
+  database: DatabaseRecord
+  objects: DBObjectRecord[]
+  routines: RoutineRecord[]
+}
+
 export interface UpsertAnnotationRequest {
   target_kind: string
   target_key: string
@@ -452,6 +458,7 @@ export interface TejonApi {
   findReferencingRoutines?(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
   listPrincipals?(serverID: string, query: string): Promise<PrincipalRecord[]>
   listServerDatabases?(serverID: string): Promise<DatabaseRecord[]>
+  listDatabaseCatalog?(databaseID: string): Promise<DatabaseCatalogView>
   queryPrincipalAccess?(principalID: string): Promise<PrincipalAccessView>
   queryTargetAccess?(serverID: string, dbName: string, objectName: string): Promise<TargetAccessView>
   upsertAnnotation?(req: UpsertAnnotationRequest): Promise<AnnotationRecord>
@@ -493,6 +500,7 @@ interface WailsServiceProxy {
   FindReferencingRoutines(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
   ListPrincipals(serverID: string, query: string): Promise<PrincipalRecord[]>
   ListServerDatabases(serverID: string): Promise<DatabaseRecord[]>
+  ListDatabaseCatalog(databaseID: string): Promise<DatabaseCatalogView>
   QueryPrincipalAccess(principalID: string): Promise<PrincipalAccessView>
   QueryTargetAccess(serverID: string, dbName: string, objectName: string): Promise<TargetAccessView>
   UpsertAnnotation(req: UpsertAnnotationRequest): Promise<AnnotationRecord>
@@ -574,6 +582,7 @@ function wailsApi(): TejonApi | null {
       svc.FindReferencingRoutines(databaseID, tableName, columnName),
     listPrincipals: (serverID, query) => svc.ListPrincipals(serverID, query),
     listServerDatabases: (serverID) => svc.ListServerDatabases(serverID),
+    listDatabaseCatalog: (databaseID) => svc.ListDatabaseCatalog(databaseID),
     queryPrincipalAccess: (principalID) => svc.QueryPrincipalAccess(principalID),
     queryTargetAccess: (serverID, dbName, objectName) => svc.QueryTargetAccess(serverID, dbName, objectName),
     upsertAnnotation: (req) => svc.UpsertAnnotation(req),
@@ -647,6 +656,7 @@ export const api: Required<TejonApi> = {
     requireMethod('findReferencingRoutines')(databaseID, tableName, columnName),
   listPrincipals: (serverID, query) => requireMethod('listPrincipals')(serverID, query),
   listServerDatabases: (serverID) => requireMethod('listServerDatabases')(serverID),
+  listDatabaseCatalog: (databaseID) => requireMethod('listDatabaseCatalog')(databaseID),
   queryPrincipalAccess: (principalID) => requireMethod('queryPrincipalAccess')(principalID),
   queryTargetAccess: (serverID, dbName, objectName) =>
     requireMethod('queryTargetAccess')(serverID, dbName, objectName),

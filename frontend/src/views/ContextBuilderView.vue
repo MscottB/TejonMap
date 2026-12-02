@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   Bot,
   Bookmark,
@@ -8,20 +8,29 @@ import {
   GitBranch,
   Plus,
   Search,
+  Settings2,
   ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-vue-next'
+import ContextCatalogBrowser from '../components/ContextCatalogBrowser.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   api,
+  getApi,
   type AIConfigView,
   type ContextPresetRecord,
   type ExportResult,
   type SearchResults,
 } from '../types/api'
+import {
+  CONTEXT_BUDGET_TIERS,
+  computeTokenBudget,
+  formatContextWithTemplate,
+  type PromptTemplateId,
+} from '../utils/contextPrompts'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
@@ -42,6 +51,16 @@ const savingPreset = ref(false)
 
 const quickQuery = ref('')
 const quickResults = ref<SearchResults | null>(null)
+const selectedTemplate = ref<PromptTemplateId>('pure')
+const tokenBudgetLimit = ref<number>(32000)
+
+const tokenBudget = computed(() =>
+  computeTokenBudget(preview.value?.estimated_tokens ?? 0, tokenBudgetLimit.value)
+)
+
+const formattedPreviewContent = computed(() =>
+  formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
+)
 
 let inFlightPreview: Promise<void> | null = null
 let previewRequestSeq = 0
@@ -175,7 +194,37 @@ async function handleCopyContext(): Promise<void> {
   try {
     const fresh = await ensureFreshPreview()
     if (!fresh?.content) return
-    await copyTextWithOptionalClear(fresh.content, t('context.contextLabel'))
+    await copyTextWithOptionalClear(
+      formatContextWithTemplate(fresh.content, selectedTemplate.value, t),
+      t('context.contextLabel')
+    )
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function expandDatabaseInBasket(dbId: string): Promise<void> {
+  const client = getApi()
+  if (typeof client.listDatabaseCatalog !== 'function') return
+  error.value = null
+  try {
+    const c = await client.listDatabaseCatalog(dbId)
+    const objLabels: Record<string, string> = {}
+    const objIds = (c.objects ?? []).map((o) => {
+      objLabels[o.id] = o.schema_name ? `${o.schema_name}.${o.name}` : o.name
+      return o.id
+    })
+    const rtLabels: Record<string, string> = {}
+    const rtIds = (c.routines ?? []).map((r) => {
+      rtLabels[r.id] = r.schema_name ? `${r.schema_name}.${r.name}` : r.name
+      return r.id
+    })
+    if (objIds.length > 0) basket.addObjects(objIds, objLabels)
+    if (rtIds.length > 0) basket.addRoutines(rtIds, rtLabels)
+    statusNotice.value = t('context.catalogAddedNotice', {
+      count: objIds.length + rtIds.length,
+      db: c.database?.name || basket.labelFor(dbId),
+    })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
@@ -302,6 +351,10 @@ async function runQuickSearch(): Promise<void> {
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <div class="space-y-4 lg:col-span-5">
+        <ContextCatalogBrowser
+          @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
+        />
+
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-tejon-navy">
@@ -390,6 +443,15 @@ async function runQuickSearch(): Promise<void> {
                   class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-900"
                 >
                   {{ basket.labelFor(id) }}
+                  <button
+                    type="button"
+                    :data-testid="`expand-db-${id}`"
+                    :title="t('context.expandDbTooltip')"
+                    class="ml-0.5 rounded px-1 font-bold text-emerald-700 hover:bg-emerald-200"
+                    @click="expandDatabaseInBasket(id)"
+                  >
+                    +
+                  </button>
                   <button
                     type="button"
                     :data-testid="`remove-database-${id}`"
@@ -506,6 +568,21 @@ async function runQuickSearch(): Promise<void> {
             </select>
           </div>
 
+          <div>
+            <label class="block font-semibold text-slate-700">{{ t('context.templateLabel') }}</label>
+            <select
+              v-model="selectedTemplate"
+              data-testid="prompt-template-select"
+              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
+            >
+              <option value="pure">{{ t('context.templatePure') }}</option>
+              <option value="explain_arch">{{ t('context.templateExplainArch') }}</option>
+              <option value="conditional_rules">{{ t('context.templateConditionalRules') }}</option>
+              <option value="safe_sql">{{ t('context.templateSafeSql') }}</option>
+              <option value="security_review">{{ t('context.templateSecurityReview') }}</option>
+            </select>
+          </div>
+
           <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
             <span class="font-medium text-slate-700">{{ t('context.redactHosts') }}</span>
             <input
@@ -589,7 +666,7 @@ async function runQuickSearch(): Promise<void> {
       <div class="space-y-4 lg:col-span-7">
         <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div>
+            <div class="space-y-1.5">
               <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
               <p data-testid="token-estimate" class="text-xs text-slate-600">
                 {{
@@ -599,6 +676,39 @@ async function runQuickSearch(): Promise<void> {
                   })
                 }}
               </p>
+              <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                <span class="font-medium text-slate-600">{{ t('context.tokenBudgetLabel') }}:</span>
+                <select
+                  v-model.number="tokenBudgetLimit"
+                  data-testid="token-budget-select"
+                  class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+                >
+                  <option v-for="tier in CONTEXT_BUDGET_TIERS" :key="tier" :value="tier">
+                    {{ tier / 1000 }}k
+                  </option>
+                </select>
+                <div class="h-2 w-24 overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    data-testid="token-budget-bar"
+                    class="h-full transition-all"
+                    :class="{
+                      'bg-tejon-emerald': tokenBudget.level === 'safe',
+                      'bg-amber-500': tokenBudget.level === 'caution',
+                      'bg-red-600': tokenBudget.level === 'high',
+                    }"
+                    :style="{ width: `${tokenBudget.percent}%` }"
+                  />
+                </div>
+                <span class="font-semibold text-slate-600">
+                  {{
+                    tokenBudget.level === 'high'
+                      ? t('context.tokenBudgetHigh')
+                      : tokenBudget.level === 'caution'
+                        ? t('context.tokenBudgetCaution')
+                        : t('context.tokenBudgetSafe')
+                  }}
+                </span>
+              </div>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
@@ -644,12 +754,34 @@ async function runQuickSearch(): Promise<void> {
               <Bot class="h-3.5 w-3.5" />
               {{ inferringAI ? t('context.inferringBtn') : t('context.inferAiBtn') }}
             </button>
+
+            <button
+              v-if="!aiConfig?.enabled"
+              type="button"
+              data-testid="open-ai-settings-shortcut"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              @click="appStore.showAISettingsModal = true"
+            >
+              <Settings2 class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+              {{ t('context.configureAiBtn') }}
+            </button>
+          </div>
+
+          <div
+            v-if="basket.totalCount === 0"
+            data-testid="context-empty-guide"
+            class="mt-3 space-y-1.5 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/50 p-3.5 text-xs text-slate-700"
+          >
+            <p class="font-bold text-tejon-navy">{{ t('context.emptyGuideTitle') }}</p>
+            <p>{{ t('context.emptyGuideStep1') }}</p>
+            <p>{{ t('context.emptyGuideStep2') }}</p>
+            <p>{{ t('context.emptyGuideStep3') }}</p>
           </div>
 
           <pre
             data-testid="context-preview-code"
             class="mt-3 max-h-[460px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
-          >{{ previewLoading ? t('context.generatingPreview') : preview?.content ?? '' }}</pre>
+          >{{ previewLoading ? t('context.generatingPreview') : formattedPreviewContent }}</pre>
         </div>
       </div>
     </div>
