@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-vue-next'
-import logoUrl from '../assets/tejonmap-logo.png'
+import iconUrl from '../assets/tejonmap-icon.png'
 import { useI18n, type LocaleDefinition } from '../i18n'
 import type { NavTab } from '../stores/app'
 
@@ -55,9 +55,9 @@ function onLocaleChange(code: string): void {
     <div class="space-y-6">
       <div class="flex items-center gap-3 border-b border-white/10 pb-4">
         <img
-          :src="logoUrl"
+          :src="iconUrl"
           alt="TejonMap logo"
-          class="h-10 w-10 rounded-lg border border-tejon-emerald/40 object-cover"
+          class="h-10 w-10 rounded-lg border border-tejon-emerald/40 bg-white object-contain p-1"
         />
         <div class="min-w-0">
           <h1 class="truncate text-lg font-semibold tracking-tight text-white">TejonMap</h1>

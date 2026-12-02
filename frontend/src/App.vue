@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
+import iconUrl from './assets/tejonmap-icon.png'
 import logoUrl from './assets/tejonmap-logo.png'
 import AboutModal from './components/AboutModal.vue'
 import AISettingsModal from './components/AISettingsModal.vue'
@@ -145,9 +146,9 @@ async function handleBundleImported(): Promise<void> {
           class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm"
         >
           <img
-            :src="logoUrl"
+            :src="iconUrl"
             alt="TejonMap logo"
-            class="mx-auto mb-3 h-16 w-16 rounded-xl border border-slate-200 object-contain p-1"
+            class="mx-auto mb-3 h-16 w-16 rounded-xl border border-slate-200 bg-white object-contain p-1.5"
           />
           <h2 class="text-lg font-bold text-tejon-navy">TejonMap</h2>
           <p class="mt-2 text-sm text-slate-600">

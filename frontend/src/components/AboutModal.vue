@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ShieldCheck } from 'lucide-vue-next'
-import logoUrl from '../assets/tejonmap-logo.png'
+import iconUrl from '../assets/tejonmap-icon.png'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 
@@ -50,9 +50,9 @@ const firewallLayers = computed(() => [
       <div class="flex items-center justify-between border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
         <div class="flex items-center gap-3">
           <img
-            :src="logoUrl"
+            :src="iconUrl"
             alt="TejonMap logo"
-            class="h-10 w-10 rounded-lg border border-tejon-emerald/40 bg-white/5 object-contain p-0.5"
+            class="h-10 w-10 rounded-lg border border-tejon-emerald/40 bg-white object-contain p-1"
           />
           <div>
             <h2 id="about-modal-title" class="text-base font-semibold">{{ t('about.title') }}</h2>
