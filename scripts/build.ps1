@@ -96,6 +96,25 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "wails build failed with exit code $LASTEXITCODE"
         }
+
+        # Best-effort Windows Explorer icon cache refresh (including 16x16 List view).
+        try {
+            $exePath = Join-Path $RepoRoot "build\bin\TejonMap.exe"
+            Add-Type -Namespace Win32Shell -Name Native -MemberDefinition @'
+                [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+                public static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, System.IntPtr dwItem2);
+'@ -ErrorAction SilentlyContinue
+            if (Test-Path $exePath) {
+                [Win32Shell.Native]::SHChangeNotify(0x00002000, 0x0005, $exePath, [IntPtr]::Zero)
+            }
+            [Win32Shell.Native]::SHChangeNotify(0x08000000, 0x0000, $null, [IntPtr]::Zero)
+            $ie4 = Get-Command ie4uinit.exe -ErrorAction SilentlyContinue
+            if ($ie4) {
+                & $ie4.Source -show | Out-Null
+            }
+        } catch {
+            # Non-fatal outside interactive Windows shells
+        }
     }
     finally {
         [System.IO.File]::WriteAllText($wailsJsonPath, $originalWailsJson, [System.Text.UTF8Encoding]::new($false))

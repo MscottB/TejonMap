@@ -1,0 +1,89 @@
+name: tejonmap-playground
+
+networks:
+  tejonmap-lab:
+    driver: bridge
+
+volumes:
+  pg_data:
+  mssql_data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tejonmap-lab-pg
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command:
+      - postgres
+      - -c
+      - shared_buffers=32MB
+      - -c
+      - max_connections=30
+      - -c
+      - work_mem=2MB
+    environment:
+      POSTGRES_USER: lab_admin
+      POSTGRES_PASSWORD: ${TEJONLAB_ADMIN_PW:-TejonLab_Admin!2026}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init-postgres:/docker-entrypoint-initdb.d:ro
+    networks:
+      - tejonmap-lab
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab_admin -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: tejonmap-lab-mssql
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 1.0
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      MSSQL_MEMORY_LIMIT_MB: "1024"
+      MSSQL_SA_PASSWORD: ${TEJONLAB_ADMIN_PW:-TejonLab_Admin!2026}
+    ports:
+      - "127.0.0.1:14333:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    networks:
+      - tejonmap-lab
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: tejonmap-lab-mssql-init
+    restart: "no"
+    mem_limit: 128m
+    cpus: 0.25
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${TEJONLAB_ADMIN_PW:-TejonLab_Admin!2026}
+    volumes:
+      - ./init-mssql:/init:ro
+    networks:
+      - tejonmap-lab
+    entrypoint:
+      - /bin/bash
+      - -lc
+      - |
+        /opt/mssql-tools18/bin/sqlcmd -C -S mssql -U sa -P "$$MSSQL_SA_PASSWORD" -b -i /init/seed-mssql.sql
