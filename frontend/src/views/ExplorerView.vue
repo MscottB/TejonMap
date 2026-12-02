@@ -55,15 +55,26 @@ const targetObjectName = ref('')
 
 const qualifiedObjectName = ref('')
 
+let searchSeq = 0
+let detailSeq = 0
+let routineHitsSeq = 0
+let routineSeq = 0
+
 async function runSearch(): Promise<void> {
+  const seq = ++searchSeq
   searching.value = true
   searchError.value = null
   try {
-    searchResults.value = await api.searchCatalog(searchQuery.value.trim())
+    const res = await api.searchCatalog(searchQuery.value.trim())
+    if (seq !== searchSeq) return
+    searchResults.value = res
   } catch (err) {
+    if (seq !== searchSeq) return
     searchError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    searching.value = false
+    if (seq === searchSeq) {
+      searching.value = false
+    }
   }
 }
 
@@ -72,6 +83,8 @@ const objectAnnotations = computed<AnnotationRecord[]>(() =>
 )
 
 async function selectObject(objectId: string): Promise<void> {
+  const seq = ++detailSeq
+  const hitsSeq = ++routineHitsSeq
   detailLoading.value = true
   detailError.value = null
   noteStatus.value = null
@@ -80,6 +93,7 @@ async function selectObject(objectId: string): Promise<void> {
   colNoteDraft.value = ''
   try {
     const objDetail = await api.getObjectDetail(objectId)
+    if (seq !== detailSeq) return
     detail.value = objDetail
     const qName = objDetail.object.schema_name
       ? `${objDetail.object.schema_name}.${objDetail.object.name}`
@@ -94,11 +108,16 @@ async function selectObject(objectId: string): Promise<void> {
     )
     objNoteDraft.value = existingObjNote?.notes ?? ''
 
-    routineHits.value = await api.findReferencingRoutines(objDetail.database.id, qName, '')
+    const hits = await api.findReferencingRoutines(objDetail.database.id, qName, '')
+    if (seq !== detailSeq || hitsSeq !== routineHitsSeq) return
+    routineHits.value = hits
   } catch (err) {
+    if (seq !== detailSeq) return
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) {
+      detailLoading.value = false
+    }
   }
 }
 
@@ -155,22 +174,28 @@ async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
 async function filterRoutinesByColumn(colName: string): Promise<void> {
   columnFilter.value = colName
   if (!detail.value) return
+  const hitsSeq = ++routineHitsSeq
+  const dbId = detail.value.database.id
+  const qName = qualifiedObjectName.value
   try {
-    routineHits.value = await api.findReferencingRoutines(
-      detail.value.database.id,
-      qualifiedObjectName.value,
-      colName
-    )
+    const hits = await api.findReferencingRoutines(dbId, qName, colName)
+    if (hitsSeq !== routineHitsSeq) return
+    routineHits.value = hits
   } catch (err) {
+    if (hitsSeq !== routineHitsSeq) return
     detailError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
 async function openRoutine(routineId: string): Promise<void> {
+  const seq = ++routineSeq
   detailError.value = null
   try {
-    routineDetail.value = await api.getRoutineDetail(routineId)
+    const rt = await api.getRoutineDetail(routineId)
+    if (seq !== routineSeq) return
+    routineDetail.value = rt
   } catch (err) {
+    if (seq !== routineSeq) return
     detailError.value = err instanceof Error ? err.message : String(err)
   }
 }

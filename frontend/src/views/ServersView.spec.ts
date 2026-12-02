@@ -93,6 +93,7 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
       has_api_key: false,
     }),
     saveAIConfig: vi.fn().mockResolvedValue(undefined),
+    selectBundleFile: vi.fn().mockResolvedValue('C:/tmp/team.tejonbundle.json'),
     exportTeamBundle: vi.fn().mockResolvedValue('C:/tmp/team.tejonbundle.json'),
     previewTeamBundle: vi.fn().mockResolvedValue({
       status: 'ready_to_merge',
@@ -271,19 +272,29 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       },
     }
 
+    const selectBundleFile = vi.fn().mockResolvedValue('C:/tmp/old.tejonbundle.json')
+    const exportTeamBundle = vi.fn().mockResolvedValue('C:/tmp/exported.tejonbundle.json')
     const previewFn = vi
       .fn()
       .mockResolvedValueOnce(downgradePreview)
       .mockResolvedValueOnce(noChangesPreview)
 
-    setApiOverride(createMockApi({ previewTeamBundle: previewFn }))
+    setApiOverride(createMockApi({ selectBundleFile, exportTeamBundle, previewTeamBundle: previewFn }))
 
     const wrapper = mount(BundleModal, {
       props: { open: true },
     })
 
+    await wrapper.find('[data-testid="bundle-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+    expect(exportTeamBundle).toHaveBeenCalledWith(expect.any(Object), '')
+    expect(wrapper.text()).toContain('C:/tmp/exported.tejonbundle.json')
+
     await wrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
-    await wrapper.find('[data-testid="bundle-import-path"]').setValue('C:/tmp/old.tejonbundle.json')
+    await wrapper.find('[data-testid="select-bundle-file-btn"]').trigger('click')
+    await flushPromises()
+    expect(selectBundleFile).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="bundle-selected-file"]').text()).toContain('old.tejonbundle.json')
     await wrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
     await flushPromises()
 

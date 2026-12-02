@@ -188,7 +188,7 @@ func newTestHarness(t *testing.T, scanners ...scanner.EngineScanner) *testHarnes
 		dir:   dir,
 	}
 	svc := NewService(store, vault, reg)
-	svc.SetEventEmitter(func(ctx context.Context, name string, data ...any) {
+	svc.setEventEmitter(func(ctx context.Context, name string, data ...any) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.events = append(h.events, recordedEvent{name: name, data: data})
@@ -598,7 +598,7 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 	// Test optional BYOK AI inference with injected AIInferFunc (verifies Vault API key retrieval + ai_draft persistence).
 	var gotAPIKey string
 	var gotModel string
-	h1.svc.SetAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error) {
+	h1.svc.setAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error) {
 		gotAPIKey = apiKey
 		gotModel = cfg.Model
 		return []ai.AnnotationDraft{
@@ -823,7 +823,7 @@ func TestExplorerPermissionsGraphAndVaultLock(t *testing.T) {
 
 	// Test SaveAIContextFile with empty targetPath using injected SaveDialog.
 	dialogOut := filepath.Join(h.dir, "dialog-ctx.md")
-	h.svc.SetSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
+	h.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
 		return dialogOut, nil
 	})
 	chosenPath, err := h.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-cust"}}, "")
@@ -1233,7 +1233,7 @@ func TestAIDraftsDoNotOverwriteHumanAnnotationsAndScopedIsolation(t *testing.T) 
 	}
 
 	// InferDescriptionsWithAI must also skip overwriting human annotations.
-	h.svc.SetAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey, payload string) ([]ai.AnnotationDraft, error) {
+	h.svc.setAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey, payload string) ([]ai.AnnotationDraft, error) {
 		return []ai.AnnotationDraft{
 			{TargetKind: "object", TargetKey: db1ObjKey, Notes: "Infer overwrite attempt"},
 			{TargetKind: "column", TargetKey: srv.ID + "/DB2/dbo.Orders.Status", Notes: "DB2 Status AI draft"},
@@ -1433,5 +1433,264 @@ func TestScanLifecyclePartialTimestampShutdownAndInterruptedRecovery(t *testing.
 	}
 	if !foundInterrupted {
 		t.Fatal("stale-run-1 not found in scan_runs")
+	}
+}
+
+func TestSearchCatalogCapsResultsAndTargetedLookups(t *testing.T) {
+	const totalItems = 115
+	objects := make([]storage.DBObjectRecord, 0, totalItems)
+	columns := make([]storage.ColumnRecord, 0, totalItems)
+	routines := make([]storage.RoutineRecord, 0, totalItems)
+	for i := 0; i < totalItems; i++ {
+		objID := fmt.Sprintf("obj-cap-%03d", i)
+		objects = append(objects, storage.DBObjectRecord{
+			ID:         objID,
+			SchemaName: "dbo",
+			Name:       fmt.Sprintf("CapTarget_%03d", i),
+			ObjectType: "table",
+		})
+		columns = append(columns, storage.ColumnRecord{
+			ID:         fmt.Sprintf("col-cap-%03d", i),
+			ObjectID:   objID,
+			OrdinalPos: 1,
+			Name:       fmt.Sprintf("cap_col_%03d", i),
+			DataType:   "varchar(50)",
+		})
+		rtName := fmt.Sprintf("sp_other_%03d", i)
+		rtDef := fmt.Sprintf("SELECT 1 FROM dbo.CapTarget_%03d WHERE flag = 'CAP_NEEDLE';", i)
+		if i < 20 {
+			rtName = fmt.Sprintf("sp_cap_named_%03d", i)
+		}
+		routines = append(routines, storage.RoutineRecord{
+			ID:          fmt.Sprintf("rt-cap-%03d", i),
+			SchemaName:  "dbo",
+			Name:        rtName,
+			RoutineType: "procedure",
+			Definition:  rtDef,
+		})
+	}
+	fks := []storage.ForeignKeyRecord{
+		{
+			ID:             "fk-cap-0-1",
+			ConstraintName: "FK_Cap0_Cap1",
+			SrcObjectID:    "obj-cap-000",
+			SrcColumn:      "cap_col_000",
+			DstObjectID:    "obj-cap-001",
+			DstColumn:      "cap_col_001",
+		},
+		{
+			ID:             "fk-cap-2-3",
+			ConstraintName: "FK_Cap2_Cap3",
+			SrcObjectID:    "obj-cap-002",
+			SrcColumn:      "cap_col_002",
+			DstObjectID:    "obj-cap-003",
+			DstColumn:      "cap_col_003",
+		},
+	}
+
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "CapDB", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-cap", Name: "cap_reader", PrincipalType: "SQL_LOGIN"},
+			},
+			Permissions: []storage.PermissionRecord{
+				{ID: "perm-cap-1", PrincipalID: "p-cap", ScopeType: "OBJECT", ObjectName: "dbo.CapTarget_000", PermissionName: "SELECT", State: "GRANT"},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"CapDB": {
+				Objects:     objects,
+				Columns:     columns,
+				ForeignKeys: fks,
+				Routines:    routines,
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SQL-CAP", Engine: storage.EngineMSSQL, Host: "10.8.8.8", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if done := h.waitForScanDone(t, 5*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+
+	for i := 0; i < totalItems; i++ {
+		if _, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+			TargetKind: "object",
+			TargetKey:  fmt.Sprintf("%s/CapDB/dbo.CapTarget_%03d", srv.ID, i),
+			Notes:      fmt.Sprintf("Note with cap_token_%03d", i),
+			Source:     "human",
+		}); err != nil {
+			t.Fatalf("UpsertAnnotation %d: %v", i, err)
+		}
+	}
+
+	res, err := h.svc.SearchCatalog("cap")
+	if err != nil {
+		t.Fatalf("SearchCatalog: %v", err)
+	}
+	if len(res.Objects) != searchResultCap {
+		t.Fatalf("expected %d objects, got %d", searchResultCap, len(res.Objects))
+	}
+	if len(res.Columns) != searchResultCap {
+		t.Fatalf("expected %d columns, got %d", searchResultCap, len(res.Columns))
+	}
+	if len(res.Routines) != searchResultCap {
+		t.Fatalf("expected %d routines, got %d", searchResultCap, len(res.Routines))
+	}
+	if len(res.Annotations) != searchResultCap {
+		t.Fatalf("expected %d annotations, got %d", searchResultCap, len(res.Annotations))
+	}
+
+	// Verify GetObjectDetail returns scoped FKs, columns, and annotation.
+	detail, err := h.svc.GetObjectDetail("obj-cap-000")
+	if err != nil {
+		t.Fatalf("GetObjectDetail: %v", err)
+	}
+	if len(detail.Columns) != 1 || detail.Columns[0].ID != "col-cap-000" {
+		t.Fatalf("unexpected columns: %+v", detail.Columns)
+	}
+	if len(detail.ForeignKeys) != 1 || detail.ForeignKeys[0].ID != "fk-cap-0-1" {
+		t.Fatalf("expected only fk-cap-0-1 for obj-cap-000, got %+v", detail.ForeignKeys)
+	}
+	if len(detail.Annotations) != 1 || !strings.Contains(detail.Annotations[0].Notes, "cap_token_000") {
+		t.Fatalf("unexpected annotations: %+v", detail.Annotations)
+	}
+
+	// Verify GetRoutineDetail returns decrypted routine directly and errors on missing ID.
+	rt, err := h.svc.GetRoutineDetail("rt-cap-050")
+	if err != nil || !strings.Contains(rt.Definition, "CAP_NEEDLE") {
+		t.Fatalf("GetRoutineDetail: err=%v rt=%+v", err, rt)
+	}
+	if _, err := h.svc.GetRoutineDetail("rt-does-not-exist"); err == nil {
+		t.Fatal("expected error for non-existent routine")
+	}
+
+	// Verify PreviewAIContext via targeted buildExportDatasetForRequest matches full buildExportDataset render.
+	fullDS, err := h.svc.buildExportDataset(context.Background())
+	if err != nil {
+		t.Fatalf("buildExportDataset: %v", err)
+	}
+	for _, includePerms := range []bool{false, true} {
+		req := exporter.ExportRequest{
+			ObjectIDs:          []string{"obj-cap-000"},
+			RoutineIDs:         []string{"rt-cap-050"},
+			IncludePermissions: includePerms,
+			Format:             exporter.FormatMarkdown,
+			RedactHosts:        true,
+		}
+		got, err := h.svc.PreviewAIContext(req)
+		if err != nil {
+			t.Fatalf("PreviewAIContext(perms=%v): %v", includePerms, err)
+		}
+		want, err := exporter.Render(req, fullDS)
+		if err != nil {
+			t.Fatalf("exporter.Render(perms=%v): %v", includePerms, err)
+		}
+		if got.Content != want.Content {
+			t.Fatalf("PreviewAIContext(perms=%v) mismatch vs full render:\ngot:\n%s\nwant:\n%s", includePerms, got.Content, want.Content)
+		}
+		if !strings.Contains(got.Content, "dbo.CapTarget_001") {
+			t.Fatalf("expected FK target table name dbo.CapTarget_001 in PreviewAIContext output")
+		}
+	}
+}
+
+func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{{Name: "AppDB", State: "ONLINE", Accessible: true}},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-desk-1", SchemaName: "public", Name: "accounts", ObjectType: "table"},
+				},
+			},
+		},
+	}
+	h1 := newTestHarness(t, fake)
+	h2 := newTestHarness(t, fake)
+
+	srv, err := h1.svc.SaveServer(SaveServerRequest{
+		Name: "PG-DESK", Engine: storage.EnginePostgres, Host: "10.7.7.7", AuthMode: storage.AuthPGPassword, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h1.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if done := h1.waitForScanDone(t, 3*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q", done.Status)
+	}
+
+	// Simulate desktop runtime context (s.ctx != nil).
+	h1.svc.Startup(context.Background())
+	h2.svc.Startup(context.Background())
+
+	safeCtxPath := filepath.Join(h1.dir, "native-context.md")
+	arbitraryJSPath := filepath.Join(h1.dir, "ignored-arbitrary.md")
+	h1.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
+		return safeCtxPath, nil
+	})
+	savedCtx, err := h1.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-desk-1"}}, arbitraryJSPath)
+	if err != nil || savedCtx != safeCtxPath {
+		t.Fatalf("SaveAIContextFile desktop dialog: err=%v path=%q", err, savedCtx)
+	}
+	if _, err := os.Stat(arbitraryJSPath); !os.IsNotExist(err) {
+		t.Fatalf("expected JS-supplied path %q to be ignored in desktop mode", arbitraryJSPath)
+	}
+
+	safeBundlePath := filepath.Join(h1.dir, "native-team.tejonbundle.json")
+	arbitraryBundlePath := filepath.Join(h1.dir, "ignored-bundle.json")
+	h1.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
+		return safeBundlePath, nil
+	})
+	exportedBundle, err := h1.svc.ExportTeamBundle(ExportBundleRequest{ExportedBy: "alice", AnonymizeHosts: true}, arbitraryBundlePath)
+	if err != nil || exportedBundle != safeBundlePath {
+		t.Fatalf("ExportTeamBundle desktop dialog: err=%v path=%q", err, exportedBundle)
+	}
+	if _, err := os.Stat(arbitraryBundlePath); !os.IsNotExist(err) {
+		t.Fatalf("expected JS-supplied bundle path %q to be ignored in desktop mode", arbitraryBundlePath)
+	}
+
+	// Preview/Import without native SelectBundleFile must be rejected in desktop mode.
+	if _, err := h2.svc.PreviewTeamBundle(safeBundlePath, ""); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+		t.Fatalf("expected native selector error on PreviewTeamBundle, got %v", err)
+	}
+	if _, err := h2.svc.ImportTeamBundle(safeBundlePath, "", "reject_downgrade"); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+		t.Fatalf("expected native selector error on ImportTeamBundle, got %v", err)
+	}
+
+	// After selecting via SelectBundleFile, preview and import succeed.
+	h2.svc.setOpenDialog(func(ctx context.Context, opts runtime.OpenDialogOptions) (string, error) {
+		return safeBundlePath, nil
+	})
+	chosen, err := h2.svc.SelectBundleFile()
+	if err != nil || chosen != filepath.Clean(safeBundlePath) {
+		t.Fatalf("SelectBundleFile: err=%v chosen=%q", err, chosen)
+	}
+	preview, err := h2.svc.PreviewTeamBundle(chosen, "")
+	if err != nil || preview.Status != "ready_to_merge" {
+		t.Fatalf("PreviewTeamBundle after SelectBundleFile: err=%v preview=%+v", err, preview)
+	}
+	imported, err := h2.svc.ImportTeamBundle(chosen, "", "reject_downgrade")
+	if err != nil || imported.Status != "ready_to_merge" {
+		t.Fatalf("ImportTeamBundle after SelectBundleFile: err=%v imported=%+v", err, imported)
 	}
 }

@@ -14,6 +14,9 @@ type EventEmitter func(ctx context.Context, eventName string, optionalData ...an
 // SaveFileDialogFunc prompts the user for a destination file path.
 type SaveFileDialogFunc func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
 
+// OpenFileDialogFunc prompts the user to select an existing file path.
+type OpenFileDialogFunc func(ctx context.Context, opts runtime.OpenDialogOptions) (string, error)
+
 // AIInferFunc invokes an AI provider to produce annotation drafts from a context payload.
 type AIInferFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error)
 

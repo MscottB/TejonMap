@@ -18,7 +18,6 @@ const exportForm = reactive({
   exported_by: '',
   passphrase: '',
   anonymize_hosts: true,
-  target_path: '',
 })
 const exporting = ref(false)
 const exportResultPath = ref<string | null>(null)
@@ -29,11 +28,19 @@ const importForm = reactive({
   passphrase: '',
   policy: 'reject_downgrade' as ConflictPolicy,
 })
+const selectingFile = ref(false)
 const previewing = ref(false)
 const importing = ref(false)
 const preview = ref<ImportPreview | null>(null)
 const importError = ref<string | null>(null)
 const importSuccess = ref(false)
+
+const selectedFileName = computed(() => {
+  const raw = importForm.file_path.trim()
+  if (!raw) return ''
+  const parts = raw.split(/[\\/]/)
+  return parts[parts.length - 1] || raw
+})
 
 watch(
   () => props.open,
@@ -41,6 +48,7 @@ watch(
     if (!isOpen) return
     exportResultPath.value = null
     exportError.value = null
+    importForm.file_path = ''
     preview.value = null
     importError.value = null
     importSuccess.value = false
@@ -67,7 +75,7 @@ async function handleExport(): Promise<void> {
         passphrase: exportForm.passphrase,
         anonymize_hosts: exportForm.anonymize_hosts,
       },
-      exportForm.target_path.trim()
+      ''
     )
     if (outPath) {
       exportResultPath.value = outPath
@@ -76,6 +84,23 @@ async function handleExport(): Promise<void> {
     exportError.value = err instanceof Error ? err.message : String(err)
   } finally {
     exporting.value = false
+  }
+}
+
+async function handleSelectBundleFile(): Promise<void> {
+  selectingFile.value = true
+  importError.value = null
+  try {
+    const chosen = await api.selectBundleFile()
+    if (chosen) {
+      importForm.file_path = chosen
+      preview.value = null
+      importSuccess.value = false
+    }
+  } catch (err) {
+    importError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    selectingFile.value = false
   }
 }
 
@@ -185,18 +210,6 @@ async function handleImport(): Promise<void> {
           </div>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-slate-700">
-            Ruta destino (opcional — vacío abre el diálogo nativo de guardado)
-          </label>
-          <input
-            v-model="exportForm.target_path"
-            data-testid="bundle-export-path"
-            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="Dejar vacío para elegir archivo..."
-          />
-        </div>
-
         <label class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
           <input
             v-model="exportForm.anonymize_hosts"
@@ -205,6 +218,10 @@ async function handleImport(): Promise<void> {
           />
           <span>Anonimizar nombres de hosts e inicios de sesión reales antes de exportar</span>
         </label>
+
+        <p class="text-xs text-slate-500">
+          Al exportar se abrirá el diálogo nativo del sistema para elegir el archivo <span class="font-mono">.tejonbundle.json</span> de destino.
+        </p>
 
         <p v-if="exportError" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ exportError }}</p>
         <p v-if="exportResultPath" class="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
@@ -218,7 +235,7 @@ async function handleImport(): Promise<void> {
             :disabled="exporting"
             class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
           >
-            {{ exporting ? 'Exportando...' : 'Exportar .tejonbundle.json' }}
+            {{ exporting ? 'Exportando...' : 'Exportar paquete (.tejonbundle.json)' }}
           </button>
         </div>
       </form>
@@ -227,12 +244,25 @@ async function handleImport(): Promise<void> {
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label class="block text-xs font-semibold text-slate-700">Archivo .tejonbundle.json</label>
-            <input
-              v-model="importForm.file_path"
-              data-testid="bundle-import-path"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-              placeholder="C:\ruta\team.tejonbundle.json"
-            />
+            <div class="mt-1 flex flex-col gap-1.5">
+              <button
+                type="button"
+                data-testid="select-bundle-file-btn"
+                :disabled="selectingFile"
+                class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-tejon-navy transition hover:bg-slate-100 disabled:opacity-50"
+                @click="handleSelectBundleFile"
+              >
+                {{ selectingFile ? 'Abriendo selector...' : 'Seleccionar archivo (.tejonbundle.json)' }}
+              </button>
+              <p
+                data-testid="bundle-selected-file"
+                class="truncate text-xs"
+                :class="selectedFileName ? 'font-mono text-slate-700' : 'text-slate-400'"
+                :title="importForm.file_path || undefined"
+              >
+                {{ selectedFileName || 'Ningún archivo seleccionado' }}
+              </p>
+            </div>
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700">Frase de descifrado (si aplica)</label>

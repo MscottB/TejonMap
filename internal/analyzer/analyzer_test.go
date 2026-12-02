@@ -3,6 +3,7 @@ package analyzer
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"tejonmap/internal/storage"
@@ -262,6 +263,66 @@ func TestCompactSnippetUTF8SafeTruncation(t *testing.T) {
 	}
 	if len([]rune(out)) != 200 {
 		t.Fatalf("expected 200 runes after truncation, got %d", len([]rune(out)))
+	}
+}
+
+func TestParseCodeReferencesLargeRoutinePerformance(t *testing.T) {
+	stmt := "SELECT col_a, col_b, col_c, fn_calc(x, y, z) FROM dbo.LocalOrders WHERE status = 'OPEN' AND amount > 0;\n"
+	var b strings.Builder
+	b.Grow(170 * 1024)
+	for b.Len() < 160*1024 {
+		b.WriteString(stmt)
+	}
+	b.WriteString("SELECT * FROM OPENQUERY(SRV_REPORTING, 'SELECT 1');\n")
+	sqlText := b.String()
+	if len(sqlText) <= 150*1024 {
+		t.Fatalf("expected test SQL > 150 KB, got %d bytes", len(sqlText))
+	}
+
+	start := time.Now()
+	refs := ParseCodeReferences("db-erp", "dbo.usp_huge", "procedure", sqlText)
+	elapsed := time.Since(start)
+
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("ParseCodeReferences took %v on %d-byte SQL (expected < 200ms)", elapsed, len(sqlText))
+	}
+	if len(refs) != 1 || refs[0].RefKind != "openquery" || refs[0].TargetServerRaw != "SRV_REPORTING" {
+		t.Fatalf("unexpected refs from large SQL: %+v", refs)
+	}
+}
+
+func TestCorrelateSessionBridgesFiltersTejonMapAndLocalhost(t *testing.T) {
+	servers := []storage.ServerRecord{
+		{ID: "srv-1", Name: "SQL-1"},
+		{ID: "srv-2", Name: "PG-2"},
+	}
+	snapshots := []storage.SessionSnapshotRecord{
+		// TejonMap's own sessions must be ignored.
+		{ID: "t1", ServerID: "srv-1", ClientHost: "ADMIN-PC", ClientIP: "10.0.0.5", AppName: "TejonMap_RO", SessionCount: 2},
+		{ID: "t2", ServerID: "srv-2", ClientHost: "ADMIN-PC", ClientIP: "10.0.0.5", AppName: "TejonMap_RO", SessionCount: 2},
+		{ID: "t3", ServerID: "srv-1", ClientHost: "ADMIN-PC", ClientIP: "10.0.0.5", AppName: "TejonMap Scanner", SessionCount: 1},
+		{ID: "t4", ServerID: "srv-2", ClientHost: "ADMIN-PC", ClientIP: "10.0.0.5", AppName: "tejonmap", SessionCount: 1},
+		// Local machine placeholders with empty or loopback IP must be ignored.
+		{ID: "l1", ServerID: "srv-1", ClientHost: "<local machine>", ClientIP: "", AppName: "psql", SessionCount: 1},
+		{ID: "l2", ServerID: "srv-2", ClientHost: "<local machine>", ClientIP: "127.0.0.1", AppName: "psql", SessionCount: 1},
+		{ID: "l3", ServerID: "srv-1", ClientHost: "localhost", ClientIP: "::1", AppName: "sqlcmd", SessionCount: 1},
+		{ID: "l4", ServerID: "srv-2", ClientHost: "local", ClientIP: "", AppName: "sqlcmd", SessionCount: 1},
+		{ID: "l5", ServerID: "srv-1", ClientHost: "[::1]", ClientIP: "::1", AppName: "app", SessionCount: 1},
+		{ID: "l6", ServerID: "srv-2", ClientHost: "127.0.0.1", ClientIP: "127.0.0.1", AppName: "app", SessionCount: 1},
+		// Loopback IP alone with empty host must be ignored.
+		{ID: "ip1", ServerID: "srv-1", ClientHost: "", ClientIP: "127.0.0.1", AppName: "worker", SessionCount: 1},
+		{ID: "ip2", ServerID: "srv-2", ClientHost: "", ClientIP: "::1", AppName: "worker", SessionCount: 1},
+		// Placeholder host with a real non-loopback IP should still correlate by IP.
+		{ID: "r1", ServerID: "srv-1", ClientHost: "<local machine>", ClientIP: "10.1.2.50", AppName: "BillingSvc", SessionCount: 3},
+		{ID: "r2", ServerID: "srv-2", ClientHost: "<local machine>", ClientIP: "10.1.2.50", AppName: "BillingSvc", SessionCount: 2},
+	}
+
+	bridges := CorrelateSessionBridges(servers, snapshots)
+	if len(bridges) != 1 {
+		t.Fatalf("expected exactly 1 real bridge, got %d: %+v", len(bridges), bridges)
+	}
+	if bridges[0].AppName != "BillingSvc" || bridges[0].ClientIP != "10.1.2.50" || bridges[0].TotalSessions != 5 {
+		t.Fatalf("unexpected bridge: %+v", bridges[0])
 	}
 }
 

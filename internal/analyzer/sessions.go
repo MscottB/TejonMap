@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"net"
 	"sort"
 	"strings"
 
@@ -46,6 +47,17 @@ func CorrelateSessionBridges(servers []storage.ServerRecord, snapshots []storage
 		host := strings.TrimSpace(snap.ClientHost)
 		ip := strings.TrimSpace(snap.ClientIP)
 		app := strings.TrimSpace(snap.AppName)
+
+		if strings.EqualFold(app, "TejonMap_RO") || strings.HasPrefix(strings.ToLower(app), "tejonmap") {
+			continue
+		}
+		hostLower := strings.ToLower(host)
+		if isLocalHostPlaceholder(hostLower) && (ip == "" || isLoopbackIP(ip)) {
+			continue
+		}
+		if host == "" && isLoopbackIP(ip) {
+			continue
+		}
 
 		var machineKey string
 		switch {
@@ -117,4 +129,21 @@ func CorrelateSessionBridges(servers []storage.ServerRecord, snapshots []storage
 	})
 
 	return bridges
+}
+
+func isLocalHostPlaceholder(hostLower string) bool {
+	switch hostLower {
+	case "<local machine>", "local", "localhost", "127.0.0.1", "::1", "[::1]":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLoopbackIP(raw string) bool {
+	clean := strings.TrimSpace(raw)
+	clean = strings.TrimPrefix(clean, "[")
+	clean = strings.TrimSuffix(clean, "]")
+	parsed := net.ParseIP(clean)
+	return parsed != nil && parsed.IsLoopback()
 }

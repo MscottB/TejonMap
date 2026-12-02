@@ -2,6 +2,8 @@ package main
 
 import (
 	"embed"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,6 +20,8 @@ import (
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
 )
+
+const maxDiagnosticLogBytes = 2 << 20 // 2 MiB
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -37,24 +41,53 @@ func resolveAppDataDir() (string, error) {
 	return appDir, nil
 }
 
+func initDiagnosticLog(appDir string) (*os.File, error) {
+	logPath := filepath.Join(appDir, "tejonmap.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Stat(logPath); err == nil && info.Size() > maxDiagnosticLogBytes {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
+	f, err := os.OpenFile(logPath, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	return f, nil
+}
+
+func fatalStartup(title, message string) {
+	safe := scanner.SanitizeSecrets(message)
+	showFatalErrorDialog(title, safe)
+	log.Fatalf("%s: %s", title, safe)
+}
+
 func main() {
 	appDir, err := resolveAppDataDir()
 	if err != nil {
-		log.Fatalf("initialize data directory: %v", err)
+		fatalStartup("TejonMap Startup Error", fmt.Sprintf("initialize data directory: %v", err))
+	}
+
+	if logFile, logErr := initDiagnosticLog(appDir); logErr != nil {
+		log.Printf("warning: open diagnostic log: %s", scanner.SanitizeSecrets(logErr.Error()))
+	} else {
+		defer func() {
+			_ = logFile.Close()
+		}()
 	}
 
 	vault, err := secrets.NewVault(appDir, secrets.NewOSKeyring(), secrets.NewWindowsDPAPI())
 	if err != nil {
-		log.Fatalf("initialize secrets vault: %v", err)
+		fatalStartup("TejonMap Startup Error", fmt.Sprintf("initialize secrets vault: %v", err))
 	}
 
 	store, err := storage.Open(filepath.Join(appDir, "tejonmap.db"), vault)
 	if err != nil {
-		log.Fatalf("open local catalog store: %v", err)
+		fatalStartup("TejonMap Startup Error", fmt.Sprintf("open local catalog store: %v", err))
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
-			log.Printf("close local catalog store: %v", closeErr)
+			log.Printf("close local catalog store: %s", scanner.SanitizeSecrets(closeErr.Error()))
 		}
 	}()
 
@@ -84,6 +117,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatal(err)
+		_ = store.Close()
+		fatalStartup("TejonMap Error", fmt.Sprintf("run application: %v", err))
 	}
 }

@@ -3,10 +3,27 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 
 	"tejonmap/internal/secrets"
 )
+
+// GetDatabase retrieves a single database record by ID.
+func (s *Store) GetDatabase(ctx context.Context, id string) (DatabaseRecord, error) {
+	row := s.exec().QueryRowContext(ctx, `
+		SELECT id, server_id, name, state, accessible, owner, collation, size_mb, metadata_json, last_seen_at
+		FROM databases WHERE id = ?`, id)
+	d, err := scanDatabase(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DatabaseRecord{}, err
+		}
+		return DatabaseRecord{}, fmt.Errorf("get database: %w", err)
+	}
+	return d, nil
+}
 
 // ListDatabases returns all databases belonging to serverID.
 func (s *Store) ListDatabases(ctx context.Context, serverID string) ([]DatabaseRecord, error) {
@@ -31,15 +48,29 @@ func (s *Store) queryDatabases(ctx context.Context, query string, args ...any) (
 
 	out := make([]DatabaseRecord, 0)
 	for rows.Next() {
-		var d DatabaseRecord
-		var acc int
-		if err := rows.Scan(&d.ID, &d.ServerID, &d.Name, &d.State, &acc, &d.Owner, &d.Collation, &d.SizeMB, &d.MetadataJSON, &d.LastSeenAt); err != nil {
+		d, err := scanDatabase(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan database: %w", err)
 		}
-		d.Accessible = acc != 0
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// GetDBObjectByID retrieves a single database object record by ID.
+func (s *Store) GetDBObjectByID(ctx context.Context, id string) (DBObjectRecord, error) {
+	row := s.exec().QueryRowContext(ctx, `
+		SELECT id, database_id, schema_name, name, object_type, parent_object_id,
+		       row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
+		FROM db_objects WHERE id = ?`, id)
+	o, err := scanDBObject(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DBObjectRecord{}, err
+		}
+		return DBObjectRecord{}, fmt.Errorf("get db object: %w", err)
+	}
+	return o, nil
 }
 
 // ListDBObjects returns all objects belonging to databaseID.
@@ -55,16 +86,57 @@ func (s *Store) ListDBObjects(ctx context.Context, databaseID string) ([]DBObjec
 
 	out := make([]DBObjectRecord, 0)
 	for rows.Next() {
-		var o DBObjectRecord
-		var parent sql.NullString
-		var enc int
-		if err := rows.Scan(&o.ID, &o.DatabaseID, &o.SchemaName, &o.Name, &o.ObjectType, &parent,
-			&o.RowEstimate, &o.Description, &enc, &o.MetadataJSON, &o.ContentHash, &o.LastSeenAt); err != nil {
+		o, err := scanDBObject(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan db object: %w", err)
 		}
-		o.ParentObjectID = parent.String
-		o.IsEncrypted = enc != 0
 		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SearchDBObjects performs a case-insensitive LIKE search across object name, schema, and description.
+func (s *Store) SearchDBObjects(ctx context.Context, needle string, limit int) ([]SearchDBObjectRow, error) {
+	trimmed := strings.TrimSpace(needle)
+	if trimmed == "" {
+		return []SearchDBObjectRow{}, nil
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	pattern := escapeLikePattern(trimmed)
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT o.id, o.database_id, o.schema_name, o.name, o.object_type, o.parent_object_id,
+		       o.row_estimate, o.description, o.is_encrypted, o.metadata_json, o.content_hash, o.last_seen_at,
+		       d.server_id, s.name, d.name
+		FROM db_objects o
+		JOIN databases d ON d.id = o.database_id
+		JOIN servers s ON s.id = d.server_id
+		WHERE (LOWER(o.name) LIKE ? ESCAPE '\'
+		    OR LOWER(o.schema_name) LIKE ? ESCAPE '\'
+		    OR LOWER(o.description) LIKE ? ESCAPE '\')
+		ORDER BY s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, o.id ASC
+		LIMIT ?`, pattern, pattern, pattern, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search db objects: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SearchDBObjectRow, 0)
+	for rows.Next() {
+		var r SearchDBObjectRow
+		var parent sql.NullString
+		var enc int
+		if err := rows.Scan(
+			&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.ObjectType, &parent,
+			&r.RowEstimate, &r.Description, &enc, &r.MetadataJSON, &r.ContentHash, &r.LastSeenAt,
+			&r.ServerID, &r.ServerName, &r.DatabaseName,
+		); err != nil {
+			return nil, fmt.Errorf("scan search db object: %w", err)
+		}
+		r.ParentObjectID = parent.String
+		r.IsEncrypted = enc != 0
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
@@ -82,15 +154,57 @@ func (s *Store) ListColumns(ctx context.Context, objectID string) ([]ColumnRecor
 
 	out := make([]ColumnRecord, 0)
 	for rows.Next() {
-		var c ColumnRecord
-		var nullable, pk int
-		if err := rows.Scan(&c.ID, &c.ObjectID, &c.OrdinalPos, &c.Name, &c.DataType,
-			&nullable, &pk, &c.DefaultExpr, &c.Description, &c.CheckOrEnumValues); err != nil {
+		c, err := scanColumn(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan column: %w", err)
 		}
-		c.IsNullable = nullable != 0
-		c.IsPK = pk != 0
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// SearchColumns performs a case-insensitive LIKE search across column name, data type, description, and check values.
+func (s *Store) SearchColumns(ctx context.Context, needle string, limit int) ([]SearchColumnRow, error) {
+	trimmed := strings.TrimSpace(needle)
+	if trimmed == "" {
+		return []SearchColumnRow{}, nil
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	pattern := escapeLikePattern(trimmed)
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT c.id, c.object_id, c.ordinal_pos, c.name, c.data_type, c.is_nullable,
+		       c.is_pk, c.default_expr, c.description, c.check_or_enum_values,
+		       o.database_id, d.name, o.schema_name, o.name
+		FROM columns c
+		JOIN db_objects o ON o.id = c.object_id
+		JOIN databases d ON d.id = o.database_id
+		WHERE (LOWER(c.name) LIKE ? ESCAPE '\'
+		    OR LOWER(c.data_type) LIKE ? ESCAPE '\'
+		    OR LOWER(c.description) LIKE ? ESCAPE '\'
+		    OR LOWER(c.check_or_enum_values) LIKE ? ESCAPE '\')
+		ORDER BY d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC
+		LIMIT ?`, pattern, pattern, pattern, pattern, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search columns: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SearchColumnRow, 0)
+	for rows.Next() {
+		var r SearchColumnRow
+		var nullable, pk int
+		if err := rows.Scan(
+			&r.ID, &r.ObjectID, &r.OrdinalPos, &r.Name, &r.DataType,
+			&nullable, &pk, &r.DefaultExpr, &r.Description, &r.CheckOrEnumValues,
+			&r.DatabaseID, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
+		); err != nil {
+			return nil, fmt.Errorf("scan search column: %w", err)
+		}
+		r.IsNullable = nullable != 0
+		r.IsPK = pk != 0
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
@@ -107,13 +221,29 @@ func (s *Store) ListForeignKeys(ctx context.Context, databaseID string) ([]Forei
 
 	out := make([]ForeignKeyRecord, 0)
 	for rows.Next() {
-		var f ForeignKeyRecord
-		if err := rows.Scan(&f.ID, &f.DatabaseID, &f.ConstraintName, &f.SrcObjectID, &f.SrcColumn, &f.DstObjectID, &f.DstColumn); err != nil {
+		f, err := scanForeignKey(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan foreign key: %w", err)
 		}
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// GetRoutineByID retrieves and decrypts a single routine record by ID.
+func (s *Store) GetRoutineByID(ctx context.Context, id string) (RoutineRecord, error) {
+	row := s.exec().QueryRowContext(ctx, `
+		SELECT id, database_id, schema_name, name, routine_type, signature,
+		       description, definition, is_encrypted, content_hash, last_seen_at
+		FROM routines WHERE id = ?`, id)
+	r, err := s.scanRoutine(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return RoutineRecord{}, err
+		}
+		return RoutineRecord{}, fmt.Errorf("get routine: %w", err)
+	}
+	return r, nil
 }
 
 // ListRoutines returns all routines belonging to databaseID with definitions decrypted.
@@ -129,16 +259,36 @@ func (s *Store) ListRoutines(ctx context.Context, databaseID string) ([]RoutineR
 
 	out := make([]RoutineRecord, 0)
 	for rows.Next() {
+		r, err := s.scanRoutine(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListRoutinesMetadata returns routine metadata for databaseID without decrypting definitions.
+func (s *Store) ListRoutinesMetadata(ctx context.Context, databaseID string) ([]RoutineRecord, error) {
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT id, database_id, schema_name, name, routine_type, signature,
+		       description, is_encrypted, content_hash, last_seen_at
+		FROM routines WHERE database_id = ? ORDER BY schema_name ASC, name ASC, id ASC`, databaseID)
+	if err != nil {
+		return nil, fmt.Errorf("list routines metadata: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RoutineRecord, 0)
+	for rows.Next() {
 		var r RoutineRecord
 		var enc int
 		if err := rows.Scan(&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.RoutineType, &r.Signature,
-			&r.Description, &r.Definition, &enc, &r.ContentHash, &r.LastSeenAt); err != nil {
-			return nil, fmt.Errorf("scan routine: %w", err)
+			&r.Description, &enc, &r.ContentHash, &r.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("scan routine metadata: %w", err)
 		}
 		r.IsEncrypted = enc != 0
-		if err := decryptStrings(s.vault, &r.Definition); err != nil {
-			return nil, fmt.Errorf("decrypt routine %s: %w", r.ID, err)
-		}
+		r.Definition = ""
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -323,4 +473,66 @@ func decryptStrings(vault *secrets.Vault, ptrs ...*string) error {
 		*p = dec
 	}
 	return nil
+}
+
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.ToLower(s)) + "%"
+}
+
+func scanDatabase(row rowScanner) (DatabaseRecord, error) {
+	var d DatabaseRecord
+	var acc int
+	if err := row.Scan(&d.ID, &d.ServerID, &d.Name, &d.State, &acc, &d.Owner, &d.Collation, &d.SizeMB, &d.MetadataJSON, &d.LastSeenAt); err != nil {
+		return DatabaseRecord{}, err
+	}
+	d.Accessible = acc != 0
+	return d, nil
+}
+
+func scanDBObject(row rowScanner) (DBObjectRecord, error) {
+	var o DBObjectRecord
+	var parent sql.NullString
+	var enc int
+	if err := row.Scan(&o.ID, &o.DatabaseID, &o.SchemaName, &o.Name, &o.ObjectType, &parent,
+		&o.RowEstimate, &o.Description, &enc, &o.MetadataJSON, &o.ContentHash, &o.LastSeenAt); err != nil {
+		return DBObjectRecord{}, err
+	}
+	o.ParentObjectID = parent.String
+	o.IsEncrypted = enc != 0
+	return o, nil
+}
+
+func scanColumn(row rowScanner) (ColumnRecord, error) {
+	var c ColumnRecord
+	var nullable, pk int
+	if err := row.Scan(&c.ID, &c.ObjectID, &c.OrdinalPos, &c.Name, &c.DataType,
+		&nullable, &pk, &c.DefaultExpr, &c.Description, &c.CheckOrEnumValues); err != nil {
+		return ColumnRecord{}, err
+	}
+	c.IsNullable = nullable != 0
+	c.IsPK = pk != 0
+	return c, nil
+}
+
+func scanForeignKey(row rowScanner) (ForeignKeyRecord, error) {
+	var f ForeignKeyRecord
+	if err := row.Scan(&f.ID, &f.DatabaseID, &f.ConstraintName, &f.SrcObjectID, &f.SrcColumn, &f.DstObjectID, &f.DstColumn); err != nil {
+		return ForeignKeyRecord{}, err
+	}
+	return f, nil
+}
+
+func (s *Store) scanRoutine(row rowScanner) (RoutineRecord, error) {
+	var r RoutineRecord
+	var enc int
+	if err := row.Scan(&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.RoutineType, &r.Signature,
+		&r.Description, &r.Definition, &enc, &r.ContentHash, &r.LastSeenAt); err != nil {
+		return RoutineRecord{}, err
+	}
+	r.IsEncrypted = enc != 0
+	if err := decryptStrings(s.vault, &r.Definition); err != nil {
+		return RoutineRecord{}, fmt.Errorf("decrypt routine %s: %w", r.ID, err)
+	}
+	return r, nil
 }

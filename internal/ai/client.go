@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -88,9 +90,9 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 	if !cfg.Enabled {
 		return nil, errors.New("ai inference is disabled")
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if baseURL == "" {
-		return nil, errors.New("ai provider base_url must not be empty")
+	baseURL, err := validateBaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, err
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
@@ -130,7 +132,7 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 		req.Header.Set("Authorization", "Bearer "+trimmedKey)
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{Timeout: 180 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ai request failed: %w", err)
@@ -203,4 +205,31 @@ func stripMarkdownCodeFence(raw string) string {
 	}
 
 	return trimmed
+}
+
+func validateBaseURL(raw string) (string, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if baseURL == "" {
+		return "", errors.New("ai provider base_url must not be empty")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", errors.New("ai provider base_url must be a valid URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	switch scheme {
+	case "https":
+		return baseURL, nil
+	case "http":
+		if strings.EqualFold(host, "localhost") {
+			return baseURL, nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return baseURL, nil
+		}
+		return "", errors.New("ai provider base_url requires HTTPS for remote endpoints (http is only allowed for localhost or loopback)")
+	default:
+		return "", fmt.Errorf("ai provider base_url must use https (or http for localhost/loopback), got scheme %q", u.Scheme)
+	}
 }

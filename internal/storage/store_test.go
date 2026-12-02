@@ -3,9 +3,12 @@ package storage
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/zalando/go-keyring"
@@ -862,5 +865,282 @@ func TestStoreNonDestructiveMergeGetAnnotationLifecycleAndBundleTx(t *testing.T)
 	}
 	if srvs, err := store.ListServers(ctx); err != nil || len(srvs) != 2 {
 		t.Fatalf("expected srv-tx committed, got %+v err=%v", srvs, err)
+	}
+}
+
+func TestReplaceServerMetaReplacesLatestSessionSnapshots(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openTestStore(t)
+
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID: "srv-1", Name: "SQL-1", Engine: EngineMSSQL, Host: "10.0.0.10", AuthMode: AuthSQL, Username: "ro", TLSMode: TLSTrue,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.CreateScanRun(ctx, ScanRun{ID: "run-1", ServerID: "srv-1", Status: "completed"}); err != nil {
+		t.Fatalf("CreateScanRun run-1: %v", err)
+	}
+	if err := store.CreateScanRun(ctx, ScanRun{ID: "run-2", ServerID: "srv-1", Status: "completed"}); err != nil {
+		t.Fatalf("CreateScanRun run-2: %v", err)
+	}
+
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Sessions: []SessionSnapshotRecord{
+			{ID: "sess-old", ScanRunID: "run-1", ServerID: "srv-1", ClientHost: "HOST-OLD", ClientIP: "10.1.1.1", AppName: "OldApp", SessionCount: 2},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta 1: %v", err)
+	}
+
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Sessions: []SessionSnapshotRecord{
+			{ID: "sess-new", ScanRunID: "run-2", ServerID: "srv-1", ClientHost: "HOST-NEW", ClientIP: "10.1.1.2", AppName: "NewApp", SessionCount: 5},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta 2: %v", err)
+	}
+
+	snaps, err := store.ListSessionSnapshots(ctx, "srv-1")
+	if err != nil || len(snaps) != 1 || snaps[0].ID != "sess-new" {
+		t.Fatalf("expected only latest session snapshot sess-new, got %+v err=%v", snaps, err)
+	}
+
+	// SessionsFailed preserves existing session snapshots.
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		SessionsFailed: true,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta 3 (SessionsFailed): %v", err)
+	}
+	snaps, err = store.ListSessionSnapshots(ctx, "srv-1")
+	if err != nil || len(snaps) != 1 || snaps[0].ID != "sess-new" {
+		t.Fatalf("expected sess-new preserved on SessionsFailed, got %+v err=%v", snaps, err)
+	}
+}
+
+func TestStoreDiskPoolForeignKeysAndCascadeDelete(t *testing.T) {
+	ctx := context.Background()
+	store, _, vault := openTestStore(t)
+
+	// Hold 4 concurrent connections open simultaneously to verify DSN PRAGMAs apply to every pooled conn.
+	conns := make([]*sql.Conn, 4)
+	for i := range conns {
+		c, err := store.db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire conn %d: %v", i, err)
+		}
+		conns[i] = c
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(conns))
+	for i, c := range conns {
+		wg.Add(1)
+		go func(idx int, conn *sql.Conn) {
+			defer wg.Done()
+			var fk int
+			if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys;`).Scan(&fk); err != nil {
+				errs <- fmt.Errorf("conn %d query foreign_keys: %w", idx, err)
+				return
+			}
+			if fk != 1 {
+				errs <- fmt.Errorf("conn %d foreign_keys = %d, want 1", idx, fk)
+			}
+		}(i, c)
+	}
+	wg.Wait()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	// Verify :memory: and custom file: DSNs also enforce foreign_keys.
+	memStore, err := Open(":memory:", vault)
+	if err != nil {
+		t.Fatalf("Open :memory:: %v", err)
+	}
+	var memFK int
+	if err := memStore.db.QueryRow(`PRAGMA foreign_keys;`).Scan(&memFK); err != nil || memFK != 1 {
+		_ = memStore.Close()
+		t.Fatalf(":memory: foreign_keys = %d, err=%v", memFK, err)
+	}
+	_ = memStore.Close()
+
+	// Verify ON DELETE CASCADE from server -> databases -> db_objects -> columns.
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID: "srv-c", Name: "CascadeSrv", Engine: EnginePostgres, Host: "10.0.0.5", AuthMode: AuthPGPassword, Username: "ro", TLSMode: TLSTrue,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-c", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{{ID: "db-c", ServerID: "srv-c", Name: "DB_C", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-c", DatabaseSnapshot{
+		Objects: []DBObjectRecord{{ID: "obj-c", DatabaseID: "db-c", SchemaName: "public", Name: "items", ObjectType: "table"}},
+		Columns: []ColumnRecord{{ID: "col-c", ObjectID: "obj-c", OrdinalPos: 1, Name: "id", DataType: "int"}},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	if err := store.DeleteServer(ctx, "srv-c"); err != nil {
+		t.Fatalf("DeleteServer: %v", err)
+	}
+	if _, err := store.GetDatabase(ctx, "db-c"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected db-c cascaded out, got err=%v", err)
+	}
+	if _, err := store.GetDBObjectByID(ctx, "obj-c"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected obj-c cascaded out, got err=%v", err)
+	}
+	if cols, err := store.ListColumns(ctx, "obj-c"); err != nil || len(cols) != 0 {
+		t.Fatalf("expected columns cascaded out, got %+v err=%v", cols, err)
+	}
+}
+
+func TestStoreTargetedQueriesSearchAndBatchLoaders(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openTestStore(t)
+
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID: "srv-1", Name: "ERP-Prod", Engine: EngineMSSQL, Host: "10.0.0.10", AuthMode: AuthSQL, Username: "ro", TLSMode: TLSTrue,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-1", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "BillingDB", State: "ONLINE", Accessible: true},
+			{ID: "db-2", ServerID: "srv-1", Name: "AuditDB", State: "ONLINE", Accessible: true},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	// Build >450 objects/columns/routines across db-1 and db-2 to test batch chunking (>400).
+	const totalObjs = 460
+	objs1 := make([]DBObjectRecord, 0, totalObjs)
+	cols1 := make([]ColumnRecord, 0, totalObjs)
+	rts1 := make([]RoutineRecord, 0, totalObjs)
+	objIDs := make([]string, 0, totalObjs)
+	rtIDs := make([]string, 0, totalObjs)
+	for i := 0; i < totalObjs; i++ {
+		oid := fmt.Sprintf("obj-%03d", i)
+		oname := fmt.Sprintf("Table_%03d", i)
+		desc := ""
+		if i == 5 {
+			oname = "Invoices_100%_Match"
+			desc = "Master billing ledger"
+		}
+		objs1 = append(objs1, DBObjectRecord{
+			ID: oid, DatabaseID: "db-1", SchemaName: "dbo", Name: oname, ObjectType: "table", Description: desc,
+		})
+		cols1 = append(cols1, ColumnRecord{
+			ID: fmt.Sprintf("col-%03d", i), ObjectID: oid, OrdinalPos: 1, Name: fmt.Sprintf("col_%03d", i),
+			DataType: "varchar(50)", CheckOrEnumValues: fmt.Sprintf("val_%03d", i),
+		})
+		rid := fmt.Sprintf("rt-%03d", i)
+		rts1 = append(rts1, RoutineRecord{
+			ID: rid, DatabaseID: "db-1", SchemaName: "dbo", Name: fmt.Sprintf("usp_Proc_%03d", i),
+			RoutineType: "procedure", Definition: fmt.Sprintf("SELECT %d FROM dbo.%s", i, oname),
+		})
+		objIDs = append(objIDs, oid)
+		rtIDs = append(rtIDs, rid)
+	}
+	fks1 := []ForeignKeyRecord{
+		{ID: "fk-1", DatabaseID: "db-1", ConstraintName: "FK_1_0", SrcObjectID: "obj-001", SrcColumn: "col_001", DstObjectID: "obj-000", DstColumn: "col_000"},
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-1", DatabaseSnapshot{
+		Objects:     objs1,
+		Columns:     cols1,
+		ForeignKeys: fks1,
+		Routines:    rts1,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot db-1: %v", err)
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-2", DatabaseSnapshot{
+		Objects: []DBObjectRecord{
+			{ID: "obj-d2", DatabaseID: "db-2", SchemaName: "audit", Name: "AuditLog", ObjectType: "table"},
+			{ID: "obj-d2-ref", DatabaseID: "db-2", SchemaName: "audit", Name: "AuditBatch", ObjectType: "table"},
+		},
+		Columns: []ColumnRecord{
+			{ID: "col-d2", ObjectID: "obj-d2", OrdinalPos: 1, Name: "invoice_status", DataType: "char(1)", Description: "Invoice state code"},
+		},
+		ForeignKeys: []ForeignKeyRecord{
+			{ID: "fk-2", DatabaseID: "db-2", ConstraintName: "FK_Audit", SrcObjectID: "obj-d2", SrcColumn: "id", DstObjectID: "obj-d2-ref", DstColumn: "id"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot db-2: %v", err)
+	}
+
+	// Single-record getters.
+	dbRec, err := store.GetDatabase(ctx, "db-1")
+	if err != nil || dbRec.Name != "BillingDB" {
+		t.Fatalf("GetDatabase: %+v err=%v", dbRec, err)
+	}
+	if _, err := store.GetDatabase(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows for missing database, got %v", err)
+	}
+
+	objRec, err := store.GetDBObjectByID(ctx, "obj-005")
+	if err != nil || objRec.Name != "Invoices_100%_Match" {
+		t.Fatalf("GetDBObjectByID: %+v err=%v", objRec, err)
+	}
+	if _, err := store.GetDBObjectByID(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows for missing object, got %v", err)
+	}
+
+	rtRec, err := store.GetRoutineByID(ctx, "rt-005")
+	if err != nil || rtRec.Definition != "SELECT 5 FROM dbo.Invoices_100%_Match" {
+		t.Fatalf("GetRoutineByID: %+v err=%v", rtRec, err)
+	}
+	if _, err := store.GetRoutineByID(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected ErrNoRows for missing routine, got %v", err)
+	}
+
+	// ListRoutinesMetadata skips decrypting definitions.
+	metaRts, err := store.ListRoutinesMetadata(ctx, "db-1")
+	if err != nil || len(metaRts) != totalObjs {
+		t.Fatalf("ListRoutinesMetadata count=%d err=%v", len(metaRts), err)
+	}
+	for _, r := range metaRts {
+		if r.Definition != "" {
+			t.Fatalf("expected empty Definition from ListRoutinesMetadata, got %q", r.Definition)
+		}
+	}
+
+	// SearchDBObjects escapes % / _ and joins server/database names.
+	objHits, err := store.SearchDBObjects(ctx, "100%_match", 10)
+	if err != nil || len(objHits) != 1 || objHits[0].ID != "obj-005" || objHits[0].ServerName != "ERP-Prod" || objHits[0].DatabaseName != "BillingDB" {
+		t.Fatalf("SearchDBObjects unexpected: %+v err=%v", objHits, err)
+	}
+	limitedHits, err := store.SearchDBObjects(ctx, "Table_", 5)
+	if err != nil || len(limitedHits) != 5 {
+		t.Fatalf("SearchDBObjects limit=5 expected 5 hits, got %d err=%v", len(limitedHits), err)
+	}
+
+	// SearchColumns joins db_objects and databases.
+	colHits, err := store.SearchColumns(ctx, "invoice_status", 10)
+	if err != nil || len(colHits) != 1 || colHits[0].ObjectName != "AuditLog" || colHits[0].DatabaseName != "AuditDB" || colHits[0].SchemaName != "audit" {
+		t.Fatalf("SearchColumns unexpected: %+v err=%v", colHits, err)
+	}
+
+	// Batch loaders across >450 IDs (chunked <= 400).
+	gotObjs, err := store.ListDBObjectsByIDs(ctx, objIDs)
+	if err != nil || len(gotObjs) != totalObjs {
+		t.Fatalf("ListDBObjectsByIDs len=%d err=%v", len(gotObjs), err)
+	}
+	gotCols, err := store.ListColumnsByObjectIDs(ctx, objIDs)
+	if err != nil || len(gotCols) != totalObjs {
+		t.Fatalf("ListColumnsByObjectIDs len=%d err=%v", len(gotCols), err)
+	}
+	gotRts, err := store.ListRoutinesByIDs(ctx, rtIDs)
+	if err != nil || len(gotRts) != totalObjs || gotRts[5].Definition != "SELECT 5 FROM dbo.Invoices_100%_Match" {
+		t.Fatalf("ListRoutinesByIDs len=%d rt5=%q err=%v", len(gotRts), gotRts[5].Definition, err)
+	}
+	gotFKs, err := store.ListForeignKeysByDatabaseIDs(ctx, []string{"db-1", "db-2"})
+	if err != nil || len(gotFKs) != 2 {
+		t.Fatalf("ListForeignKeysByDatabaseIDs len=%d err=%v", len(gotFKs), err)
 	}
 }

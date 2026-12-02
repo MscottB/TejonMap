@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import {
   Activity,
   Pencil,
@@ -28,10 +28,6 @@ const ephemeralPasswords = reactive<Record<string, string>>({})
 onMounted(() => {
   store.bindScanEvents()
   void store.fetchServers()
-})
-
-onUnmounted(() => {
-  store.unbindScanEvents()
 })
 
 function openCreateModal(): void {

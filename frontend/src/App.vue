@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onUnmounted, watch } from 'vue'
 import AISettingsModal from './components/AISettingsModal.vue'
 import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
@@ -37,6 +37,20 @@ const workspaceReady = computed(
     appStore.status.disclaimer_accepted &&
     appStore.status.vault_unlocked
 )
+
+watch(
+  workspaceReady,
+  (ready) => {
+    if (ready) {
+      serversStore.bindScanEvents()
+    }
+  },
+  { immediate: true }
+)
+
+onUnmounted(() => {
+  serversStore.unbindScanEvents()
+})
 
 const unlockModalOpen = computed(() => needsUnlock.value || appStore.showPassphraseSetup)
 const unlockModalMode = computed<'unlock' | 'setup'>(() =>

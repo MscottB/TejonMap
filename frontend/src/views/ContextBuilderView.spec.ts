@@ -375,4 +375,44 @@ describe('Task 11: ContextBuilderView', () => {
     expect(writeText).toHaveBeenLastCalledWith('PROMPT:HOST_01')
     basket.clearClipboardTimer()
   })
+
+  it('ignores stale quick search responses in ContextBuilderView', async () => {
+    let resolveSlow!: (val: { query: string; objects: any[]; columns: any[]; routines: any[]; annotations: any[] }) => void
+    let resolveFast!: (val: { query: string; objects: any[]; columns: any[]; routines: any[]; annotations: any[] }) => void
+    const searchCatalog = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((r) => { resolveSlow = r }))
+      .mockReturnValueOnce(new Promise((r) => { resolveFast = r }))
+
+    setApiOverride(createMockApi({ searchCatalog }))
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    const input = wrapper.find('[data-testid="basket-quick-search"]')
+    await input.setValue('stale')
+    await input.trigger('keyup.enter')
+    await input.setValue('fresh')
+    await input.trigger('keyup.enter')
+
+    resolveFast({
+      query: 'fresh',
+      objects: [{ id: 'obj-fresh', schema_name: 'dbo', name: 'FreshTable' }],
+      columns: [],
+      routines: [],
+      annotations: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('FreshTable')
+
+    resolveSlow({
+      query: 'stale',
+      objects: [{ id: 'obj-stale', schema_name: 'dbo', name: 'StaleTable' }],
+      columns: [],
+      routines: [],
+      annotations: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('FreshTable')
+    expect(wrapper.text()).not.toContain('StaleTable')
+  })
 })

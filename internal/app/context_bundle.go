@@ -25,20 +25,25 @@ func (s *Service) ExpandOneHopFK(objectIDs []string) ([]string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
+	if len(objectIDs) == 0 {
+		return []string{}, nil
+	}
 	ctx := s.baseContext()
-	dbs, err := s.store.ListAllDatabases(ctx)
+	objs, err := s.store.ListDBObjectsByIDs(ctx, objectIDs)
 	if err != nil {
 		return nil, err
 	}
-	var allFKs []storage.ForeignKeyRecord
-	for _, db := range dbs {
-		fks, err := s.store.ListForeignKeys(ctx, db.ID)
-		if err != nil {
-			return nil, err
+	dbIDs := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		if obj.DatabaseID != "" {
+			dbIDs = append(dbIDs, obj.DatabaseID)
 		}
-		allFKs = append(allFKs, fks...)
 	}
-	return exporter.ExpandOneHopFK(objectIDs, allFKs), nil
+	fks, err := s.store.ListForeignKeysByDatabaseIDs(ctx, dbIDs)
+	if err != nil {
+		return nil, err
+	}
+	return exporter.ExpandOneHopFK(objectIDs, fks), nil
 }
 
 // ExpandReferencingRoutines returns IDs of stored procedures, functions, or triggers referencing objectIDs.
@@ -84,7 +89,7 @@ func (s *Service) PreviewAIContext(req exporter.ExportRequest) (exporter.ExportR
 	if err := s.requireUnlocked(); err != nil {
 		return exporter.ExportResult{}, err
 	}
-	ds, err := s.buildExportDataset(s.baseContext())
+	ds, err := s.buildExportDatasetForRequest(s.baseContext(), req)
 	if err != nil {
 		return exporter.ExportResult{}, err
 	}
@@ -92,13 +97,14 @@ func (s *Service) PreviewAIContext(req exporter.ExportRequest) (exporter.ExportR
 }
 
 // SaveAIContextFile renders the AI context export and writes it to targetPath (or prompts via native save dialog).
+// In desktop runtime mode (s.ctx != nil), the native save dialog is always shown and any JS-supplied path is ignored.
 func (s *Service) SaveAIContextFile(req exporter.ExportRequest, targetPath string) (string, error) {
 	res, err := s.PreviewAIContext(req)
 	if err != nil {
 		return "", err
 	}
 	path := strings.TrimSpace(targetPath)
-	if path == "" {
+	if s.hasDesktopContext() || path == "" {
 		defaultName := "tejonmap-context.md"
 		switch req.Format {
 		case exporter.FormatMermaid:
@@ -255,7 +261,35 @@ func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage
 	return s.saveAnnotationDrafts(drafts)
 }
 
+// SelectBundleFile opens the native file picker for .tejonbundle.json files and allowlists the chosen path.
+func (s *Service) SelectBundleFile() (string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return "", err
+	}
+	chosen, err := s.promptOpenPath(runtime.OpenDialogOptions{
+		Title: "Seleccionar paquete TejonMap",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "TejonMap Bundle (*.tejonbundle.json)", Pattern: "*.tejonbundle.json;*.json"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(chosen) == "" {
+		return "", nil
+	}
+	clean := filepath.Clean(chosen)
+	s.mu.Lock()
+	if s.allowedImportPaths == nil {
+		s.allowedImportPaths = make(map[string]bool)
+	}
+	s.allowedImportPaths[clean] = true
+	s.mu.Unlock()
+	return clean, nil
+}
+
 // ExportTeamBundle exports sanitized catalog, annotations, links, and presets to a .tejonbundle.json file.
+// In desktop runtime mode (s.ctx != nil), the native save dialog is always shown and any JS-supplied path is ignored.
 func (s *Service) ExportTeamBundle(req ExportBundleRequest, targetPath string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
@@ -274,7 +308,7 @@ func (s *Service) ExportTeamBundle(req ExportBundleRequest, targetPath string) (
 	}
 
 	path := strings.TrimSpace(targetPath)
-	if path == "" {
+	if s.hasDesktopContext() || path == "" {
 		chosen, err := s.promptSavePath(runtime.SaveDialogOptions{
 			Title:           "Exportar paquete de equipo TejonMap",
 			DefaultFilename: "team.tejonbundle.json",
@@ -307,7 +341,10 @@ func (s *Service) PreviewTeamBundle(filePath, passphrase string) (bundle.ImportP
 	if err := s.requireUnlocked(); err != nil {
 		return bundle.ImportPreview{}, err
 	}
-	raw, err := os.ReadFile(filePath)
+	if s.hasDesktopContext() && !s.isAllowedImportPath(filePath) {
+		return bundle.ImportPreview{}, errors.New("el archivo debe seleccionarse usando el selector nativo")
+	}
+	raw, err := os.ReadFile(filepath.Clean(strings.TrimSpace(filePath)))
 	if err != nil {
 		return bundle.ImportPreview{}, fmt.Errorf("read team bundle: %w", err)
 	}
@@ -324,8 +361,11 @@ func (s *Service) ImportTeamBundle(filePath, passphrase string, policy string) (
 	if err := s.requireUnlocked(); err != nil {
 		return bundle.ImportPreview{}, err
 	}
+	if s.hasDesktopContext() && !s.isAllowedImportPath(filePath) {
+		return bundle.ImportPreview{}, errors.New("el archivo debe seleccionarse usando el selector nativo")
+	}
 	ctx := s.baseContext()
-	raw, err := os.ReadFile(filePath)
+	raw, err := os.ReadFile(filepath.Clean(strings.TrimSpace(filePath)))
 	if err != nil {
 		return bundle.ImportPreview{}, fmt.Errorf("read team bundle: %w", err)
 	}
@@ -344,6 +384,38 @@ func (s *Service) ImportTeamBundle(filePath, passphrase string, policy string) (
 		return preview, err
 	}
 	return preview, nil
+}
+
+func (s *Service) hasDesktopContext() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctx != nil
+}
+
+func (s *Service) isAllowedImportPath(filePath string) bool {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return false
+	}
+	clean := filepath.Clean(trimmed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allowedImportPaths[clean]
+}
+
+func (s *Service) promptOpenPath(opts runtime.OpenDialogOptions) (string, error) {
+	s.mu.Lock()
+	dialogFn := s.openDialog
+	ctx := s.ctx
+	s.mu.Unlock()
+
+	if dialogFn != nil {
+		return dialogFn(ctx, opts)
+	}
+	if ctx != nil {
+		return runtime.OpenFileDialog(ctx, opts)
+	}
+	return "", errors.New("no UI dialog context is active")
 }
 
 func (s *Service) promptSavePath(opts runtime.SaveDialogOptions) (string, error) {
@@ -377,6 +449,164 @@ func (s *Service) loadAIProviderConfig() (ai.ProviderConfig, error) {
 		cfg.ProviderID = "default"
 	}
 	return cfg, nil
+}
+
+func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter.ExportRequest) (exporter.ExportDataset, error) {
+	servers, err := s.store.ListServers(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	allDBs, err := s.store.ListAllDatabases(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	anns, err := s.store.ListAnnotations(ctx, "", "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+
+	dbByID := make(map[string]storage.DatabaseRecord, len(allDBs))
+	for _, db := range allDBs {
+		dbByID[db.ID] = db
+	}
+
+	ds := exporter.ExportDataset{
+		Servers:     servers,
+		Databases:   allDBs,
+		Annotations: anns,
+	}
+
+	relevantDBSet := make(map[string]struct{}, len(req.DatabaseIDs)+len(req.ObjectIDs)+len(req.RoutineIDs))
+	for _, id := range req.DatabaseIDs {
+		if id != "" {
+			relevantDBSet[id] = struct{}{}
+		}
+	}
+	relevantSrvSet := make(map[string]struct{}, len(req.ServerIDs))
+	for _, id := range req.ServerIDs {
+		if id != "" {
+			relevantSrvSet[id] = struct{}{}
+		}
+	}
+
+	if len(req.ObjectIDs) > 0 {
+		objs, err := s.store.ListDBObjectsByIDs(ctx, req.ObjectIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Objects = objs
+
+		cols, err := s.store.ListColumnsByObjectIDs(ctx, req.ObjectIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Columns = cols
+
+		objDBSet := make(map[string]struct{}, len(objs))
+		objDBIDs := make([]string, 0, len(objs))
+		loadedObjSet := make(map[string]struct{}, len(objs))
+		selObjSet := make(map[string]struct{}, len(req.ObjectIDs))
+		for _, id := range req.ObjectIDs {
+			if id != "" {
+				selObjSet[id] = struct{}{}
+			}
+		}
+		for _, obj := range objs {
+			loadedObjSet[obj.ID] = struct{}{}
+			if obj.DatabaseID != "" {
+				relevantDBSet[obj.DatabaseID] = struct{}{}
+				if _, seen := objDBSet[obj.DatabaseID]; !seen {
+					objDBSet[obj.DatabaseID] = struct{}{}
+					objDBIDs = append(objDBIDs, obj.DatabaseID)
+				}
+			}
+		}
+
+		fks, err := s.store.ListForeignKeysByDatabaseIDs(ctx, objDBIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.ForeignKeys = fks
+
+		var missingDstIDs []string
+		for _, fk := range fks {
+			if _, isSrc := selObjSet[fk.SrcObjectID]; !isSrc || fk.DstObjectID == "" {
+				continue
+			}
+			if _, loaded := loadedObjSet[fk.DstObjectID]; !loaded {
+				loadedObjSet[fk.DstObjectID] = struct{}{}
+				missingDstIDs = append(missingDstIDs, fk.DstObjectID)
+			}
+		}
+		if len(missingDstIDs) > 0 {
+			extraObjs, err := s.store.ListDBObjectsByIDs(ctx, missingDstIDs)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Objects = append(ds.Objects, extraObjs...)
+		}
+	}
+
+	if len(req.RoutineIDs) > 0 {
+		rts, err := s.store.ListRoutinesByIDs(ctx, req.RoutineIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Routines = rts
+		for _, rt := range rts {
+			if rt.DatabaseID != "" {
+				relevantDBSet[rt.DatabaseID] = struct{}{}
+			}
+		}
+	}
+
+	if len(req.LinkIDs) > 0 {
+		linkSet := make(map[string]struct{}, len(req.LinkIDs))
+		for _, id := range req.LinkIDs {
+			if id != "" {
+				linkSet[id] = struct{}{}
+			}
+		}
+		for _, srv := range servers {
+			links, err := s.store.ListExternalLinks(ctx, srv.ID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			for _, l := range links {
+				if _, ok := linkSet[l.ID]; ok {
+					ds.Links = append(ds.Links, l)
+					if l.SourceDatabaseID != "" {
+						relevantDBSet[l.SourceDatabaseID] = struct{}{}
+					}
+					if l.SourceServerID != "" {
+						relevantSrvSet[l.SourceServerID] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
+	if req.IncludePermissions {
+		for dbID := range relevantDBSet {
+			if db, ok := dbByID[dbID]; ok && db.ServerID != "" {
+				relevantSrvSet[db.ServerID] = struct{}{}
+			}
+		}
+		for srvID := range relevantSrvSet {
+			perms, err := s.store.ListPermissions(ctx, srvID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Permissions = append(ds.Permissions, perms...)
+			snaps, err := s.store.ListSessionSnapshots(ctx, srvID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Snapshots = append(ds.Snapshots, snaps...)
+		}
+	}
+
+	return ds, nil
 }
 
 func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDataset, error) {

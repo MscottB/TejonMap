@@ -3,7 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { useAppStore } from './stores/app'
-import { resetApiOverride, setApiOverride, type TejonApi } from './types/api'
+import { useServersStore } from './stores/servers'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type ScanDoneEvent,
+  type ScanProgressEvent,
+  type TejonApi,
+} from './types/api'
 import { createFallbackMockApi } from './types/mockApi'
 
 function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
@@ -146,5 +153,103 @@ describe('App shell', () => {
     expect(appStore.error).toBe('invalid master passphrase')
     expect(wrapper.find('[data-testid="unlock-modal"]').text()).toContain('invalid master passphrase')
     expect(listServers).not.toHaveBeenCalled()
+  })
+
+  it('keeps scan event listeners active when switching away from ServersView and unbinds on App unmount', async () => {
+    const handlers: {
+      progress: ((evt: ScanProgressEvent) => void) | null
+      done: ((evt: ScanDoneEvent) => void) | null
+    } = { progress: null, done: null }
+    const unsubProgress = vi.fn()
+    const unsubWarning = vi.fn()
+    const unsubDone = vi.fn()
+
+    const baseSrv = {
+      id: 'srv-1',
+      name: 'Prod SQL 01',
+      engine: 'mssql' as const,
+      engine_version: '',
+      engine_major_version: 0,
+      engine_edition: '',
+      host: '10.0.0.10',
+      port: 1433,
+      instance_name: '',
+      default_db: 'master',
+      auth_mode: 'sql' as const,
+      username: 'ro',
+      tls_mode: 'true' as const,
+      trust_server_cert: true,
+      save_password: true,
+      has_saved_password: true,
+      ro_override_allowed: false,
+      last_audit_status: 'green' as const,
+      last_audit_json: '',
+      last_scanned_at: '',
+      database_count: 0,
+    }
+    const listServers = vi
+      .fn()
+      .mockResolvedValueOnce([{ ...baseSrv, scanning: true }])
+      .mockResolvedValue([{ ...baseSrv, scanning: false }])
+
+    setApiOverride(
+      createMockApi({
+        listServers,
+        eventsOn: vi.fn().mockImplementation((eventName, cb) => {
+          if (eventName === 'scan:progress') {
+            handlers.progress = cb as (evt: ScanProgressEvent) => void
+            return unsubProgress
+          }
+          if (eventName === 'scan:warning') return unsubWarning
+          if (eventName === 'scan:done') {
+            handlers.done = cb as (evt: ScanDoneEvent) => void
+            return unsubDone
+          }
+          return () => {}
+        }),
+      })
+    )
+
+    const wrapper = mount(App)
+    const appStore = useAppStore()
+    const serversStore = useServersStore()
+    await flushPromises()
+
+    // Navigate away from ServersView to ExplorerView (unmounts ServersView).
+    appStore.setActiveTab('explorer')
+    await flushPromises()
+    expect(unsubProgress).not.toHaveBeenCalled()
+    expect(unsubDone).not.toHaveBeenCalled()
+
+    handlers.progress?.({
+      scan_run_id: 'run-bg',
+      server_id: 'srv-1',
+      phase: 'database',
+      database: 'ERP',
+      current: 1,
+      total: 2,
+      percent: 60,
+      message: 'Escaneando ERP en segundo plano',
+    })
+    await flushPromises()
+    expect(serversStore.scanProgress['srv-1']?.percent).toBe(60)
+
+    handlers.done?.({
+      scan_run_id: 'run-bg',
+      server_id: 'srv-1',
+      status: 'completed',
+      db_count: 2,
+      object_count: 10,
+      routine_count: 3,
+    })
+    await flushPromises()
+    expect(serversStore.lastScanDone['srv-1']?.status).toBe('completed')
+    expect(serversStore.servers[0]?.scanning).toBe(false)
+
+    // Unmounting App cleans up listeners.
+    wrapper.unmount()
+    expect(unsubProgress).toHaveBeenCalledTimes(1)
+    expect(unsubWarning).toHaveBeenCalledTimes(1)
+    expect(unsubDone).toHaveBeenCalledTimes(1)
   })
 })

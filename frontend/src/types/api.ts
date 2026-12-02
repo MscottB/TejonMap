@@ -432,6 +432,7 @@ export interface TejonApi {
   getAIConfig(): Promise<AIConfigView>
   saveAIConfig(cfg: AIProviderConfig, apiKey: string): Promise<void>
 
+  selectBundleFile?(): Promise<string>
   exportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
   previewTeamBundle(filePath: string, passphrase: string): Promise<ImportPreview>
   importTeamBundle(filePath: string, passphrase: string, policy: ConflictPolicy): Promise<ImportPreview>
@@ -496,6 +497,7 @@ interface WailsServiceProxy {
   GetAIConfig(): Promise<AIConfigView>
   SaveAIConfig(cfg: AIProviderConfig, apiKey: string): Promise<void>
   InferDescriptionsWithAI(req: ExportRequest): Promise<AnnotationRecord[]>
+  SelectBundleFile(): Promise<string>
   ExportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
   PreviewTeamBundle(filePath: string, passphrase: string): Promise<ImportPreview>
   ImportTeamBundle(filePath: string, passphrase: string, policy: ConflictPolicy): Promise<ImportPreview>
@@ -544,6 +546,7 @@ function wailsApi(): TejonApi | null {
     cancelScan: (id) => svc.CancelScan(id),
     getAIConfig: () => svc.GetAIConfig(),
     saveAIConfig: (cfg, apiKey) => svc.SaveAIConfig(cfg, apiKey),
+    selectBundleFile: () => svc.SelectBundleFile(),
     exportTeamBundle: (req, targetPath) => svc.ExportTeamBundle(req, targetPath),
     previewTeamBundle: (filePath, passphrase) => svc.PreviewTeamBundle(filePath, passphrase),
     importTeamBundle: (filePath, passphrase, policy) => svc.ImportTeamBundle(filePath, passphrase, policy),
@@ -611,6 +614,7 @@ export const api: Required<TejonApi> = {
   cancelScan: (id) => getApi().cancelScan(id),
   getAIConfig: () => getApi().getAIConfig(),
   saveAIConfig: (cfg, apiKey) => getApi().saveAIConfig(cfg, apiKey),
+  selectBundleFile: () => requireMethod('selectBundleFile')(),
   exportTeamBundle: (req, targetPath) => getApi().exportTeamBundle(req, targetPath),
   previewTeamBundle: (filePath, passphrase) => getApi().previewTeamBundle(filePath, passphrase),
   importTeamBundle: (filePath, passphrase, policy) => getApi().importTeamBundle(filePath, passphrase, policy),

@@ -382,4 +382,43 @@ describe('Task 11: MapView', () => {
 
     expect(getGraph).toHaveBeenLastCalledWith(3, '', ['obj-orders', 'obj-invoices'], expect.any(Object))
   })
+
+  it('drops stale out-of-order loadGraph responses', async () => {
+    let resolveSlow!: (val: GraphPayload) => void
+    let resolveFast!: (val: GraphPayload) => void
+    const slowPromise = new Promise<GraphPayload>((r) => {
+      resolveSlow = r
+    })
+    const fastPromise = new Promise<GraphPayload>((r) => {
+      resolveFast = r
+    })
+    const getGraph = vi
+      .fn()
+      .mockReturnValueOnce(slowPromise)
+      .mockReturnValueOnce(fastPromise)
+
+    setApiOverride(createMockApi({ getGraph }))
+    const wrapper = mount(MapView)
+
+    // Trigger a second loadGraph immediately while first is still pending.
+    await wrapper.find('[data-testid="map-refresh-btn"]').trigger('click')
+
+    resolveFast({
+      level: 1,
+      nodes: [{ id: 'srv-fresh', type: 'server', label: 'Fresh Server', engine: 'postgres', provenance: 'catalog', data: {} }],
+      edges: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Fresh Server')
+
+    // Stale first response arrives later and must be ignored.
+    resolveSlow({
+      level: 1,
+      nodes: [{ id: 'srv-stale', type: 'server', label: 'Stale Server', engine: 'mssql', provenance: 'catalog', data: {} }],
+      edges: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Fresh Server')
+    expect(wrapper.text()).not.toContain('Stale Server')
+  })
 })

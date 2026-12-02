@@ -26,7 +26,7 @@ const identPart = `(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_@#][A-Za-z0-9_@#$]*)`
 var (
 	fourPartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
 	threePartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
-	callPrefixRe = regexp.MustCompile(`(?i)\b(OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\s*\(`)
+	callPrefixRe = regexp.MustCompile(`(?i)^(OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\s*\(`)
 	connKVServerRe = regexp.MustCompile(`(?i)(?:^|[;\s])(?:server|data\s+source|host|hostaddr)\s*=\s*([^;\s'"]+)`)
 	connKVDBRe     = regexp.MustCompile(`(?i)(?:^|[;\s])(?:database|initial\s+catalog|dbname)\s*=\s*([^;\s'"]+)`)
 	caseOrIfRe     = regexp.MustCompile(`(?i)\b(?:CASE\s+WHEN|IF)\b`)

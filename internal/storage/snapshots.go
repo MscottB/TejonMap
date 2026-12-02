@@ -110,6 +110,9 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 		}
 
 		if !meta.SessionsFailed {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM session_snapshots WHERE server_id = ?`, serverID); err != nil {
+				return fmt.Errorf("clear server session snapshots: %w", err)
+			}
 			if err := insertSessions(ctx, tx, s.vault, serverID, meta.Sessions); err != nil {
 				return err
 			}

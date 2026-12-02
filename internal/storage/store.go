@@ -98,17 +98,17 @@ func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	dsn, isMemory := buildSQLiteDSN(dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// Single open connection guarantees per-connection PRAGMAs stay active and
-	// serializes writes cleanly without SQLITE_BUSY contention.
-	db.SetMaxOpenConns(1)
-
-	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
+	if isMemory {
+		// In-memory SQLite databases are per-connection; keep a single pooled connection.
+		db.SetMaxOpenConns(1)
+	} else {
+		// DSN PRAGMAs apply to every pooled connection so concurrent reads do not stall behind scans.
+		db.SetMaxOpenConns(4)
 	}
 
 	s := &Store{db: db, vault: vault}
@@ -117,6 +117,34 @@ func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func buildSQLiteDSN(dbPath string) (dsn string, isMemory bool) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == ":memory:" {
+		return "file::memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", true
+	}
+	if strings.HasPrefix(trimmed, "file:") {
+		isMem := strings.Contains(trimmed, "mode=memory") || strings.HasPrefix(trimmed, "file::memory:")
+		dsn = trimmed
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		if !strings.Contains(dsn, "foreign_keys") {
+			dsn += sep + "_pragma=foreign_keys(1)"
+			sep = "&"
+		}
+		if !strings.Contains(dsn, "busy_timeout") {
+			dsn += sep + "_pragma=busy_timeout(5000)"
+		}
+		return dsn, isMem
+	}
+	absOrPath := trimmed
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		absOrPath = abs
+	}
+	return "file:" + filepath.ToSlash(absOrPath) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)", false
 }
 
 // Close closes the underlying SQLite connection.

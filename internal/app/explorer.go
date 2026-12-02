@@ -1,6 +1,8 @@
 package app
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,8 +12,13 @@ import (
 	"tejonmap/internal/storage"
 )
 
+const (
+	searchResultCap        = 100
+	routineSearchBatchSize = 50
+)
+
 // SearchCatalog performs an offline search across stored catalog metadata as well as
-// in-memory decrypted routine definitions and annotation notes.
+// lazily decrypted routine definitions and annotation notes, capped at searchResultCap per category.
 func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return SearchResults{}, err
@@ -29,6 +36,34 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	}
 
 	ctx := s.baseContext()
+
+	objRows, err := s.store.SearchDBObjects(ctx, query, searchResultCap)
+	if err != nil {
+		return SearchResults{}, err
+	}
+	for _, row := range objRows {
+		res.Objects = append(res.Objects, SearchObjectHit{
+			DBObjectRecord: row.DBObjectRecord,
+			ServerID:       row.ServerID,
+			ServerName:     row.ServerName,
+			DatabaseName:   row.DatabaseName,
+		})
+	}
+
+	colRows, err := s.store.SearchColumns(ctx, query, searchResultCap)
+	if err != nil {
+		return SearchResults{}, err
+	}
+	for _, row := range colRows {
+		res.Columns = append(res.Columns, SearchColumnHit{
+			ColumnRecord: row.ColumnRecord,
+			DatabaseID:   row.DatabaseID,
+			DatabaseName: row.DatabaseName,
+			SchemaName:   row.SchemaName,
+			ObjectName:   row.ObjectName,
+		})
+	}
+
 	servers, err := s.store.ListServers(ctx)
 	if err != nil {
 		return SearchResults{}, err
@@ -42,70 +77,90 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	if err != nil {
 		return SearchResults{}, err
 	}
-
+	dbByID := make(map[string]storage.DatabaseRecord, len(dbs))
+	var nameMatchIDs []string
+	var nonNameMatchIDs []string
 	for _, db := range dbs {
-		srvName := srvNameByID[db.ServerID]
-
-		objects, err := s.store.ListDBObjects(ctx, db.ID)
+		dbByID[db.ID] = db
+		metaList, err := s.store.ListRoutinesMetadata(ctx, db.ID)
 		if err != nil {
 			return SearchResults{}, err
 		}
-		for _, obj := range objects {
-			if containsCI(obj.Name, needle) || containsCI(obj.SchemaName, needle) || containsCI(obj.Description, needle) {
-				res.Objects = append(res.Objects, SearchObjectHit{
-					DBObjectRecord: obj,
-					ServerID:       db.ServerID,
-					ServerName:     srvName,
-					DatabaseName:   db.Name,
-				})
-			}
-
-			cols, err := s.store.ListColumns(ctx, obj.ID)
-			if err != nil {
-				return SearchResults{}, err
-			}
-			for _, col := range cols {
-				if containsCI(col.Name, needle) || containsCI(col.DataType, needle) ||
-					containsCI(col.Description, needle) || containsCI(col.CheckOrEnumValues, needle) {
-					res.Columns = append(res.Columns, SearchColumnHit{
-						ColumnRecord: col,
-						DatabaseID:   db.ID,
-						DatabaseName: db.Name,
-						SchemaName:   obj.SchemaName,
-						ObjectName:   obj.Name,
-					})
-				}
-			}
-		}
-
-		routines, err := s.store.ListRoutines(ctx, db.ID)
-		if err != nil {
-			return SearchResults{}, err
-		}
-		for _, rt := range routines {
+		for _, rt := range metaList {
 			nameMatch := containsCI(rt.Name, needle) || containsCI(rt.SchemaName, needle) ||
 				containsCI(rt.Signature, needle) || containsCI(rt.Description, needle)
-			defMatch := containsCI(rt.Definition, needle)
-			if !nameMatch && !defMatch {
+			if nameMatch {
+				if len(nameMatchIDs) < searchResultCap {
+					nameMatchIDs = append(nameMatchIDs, rt.ID)
+				}
+			} else if len(nameMatchIDs) < searchResultCap {
+				nonNameMatchIDs = append(nonNameMatchIDs, rt.ID)
+			}
+		}
+	}
+
+	appendRoutineHit := func(rt storage.RoutineRecord, snippet string) {
+		db := dbByID[rt.DatabaseID]
+		res.Routines = append(res.Routines, SearchRoutineHit{
+			ID:           rt.ID,
+			DatabaseID:   rt.DatabaseID,
+			ServerID:     db.ServerID,
+			ServerName:   srvNameByID[db.ServerID],
+			DatabaseName: db.Name,
+			SchemaName:   rt.SchemaName,
+			Name:         rt.Name,
+			RoutineType:  rt.RoutineType,
+			Signature:    rt.Signature,
+			Description:  rt.Description,
+			MatchSnippet: snippet,
+		})
+	}
+
+	if len(nameMatchIDs) > 0 {
+		rts, err := s.store.ListRoutinesByIDs(ctx, nameMatchIDs)
+		if err != nil {
+			return SearchResults{}, err
+		}
+		rtByID := make(map[string]storage.RoutineRecord, len(rts))
+		for _, rt := range rts {
+			rtByID[rt.ID] = rt
+		}
+		for _, id := range nameMatchIDs {
+			rt, ok := rtByID[id]
+			if !ok {
 				continue
 			}
 			snippet := ""
-			if defMatch {
+			if containsCI(rt.Definition, needle) {
 				snippet = extractMatchSnippet(rt.Definition, needle)
 			}
-			res.Routines = append(res.Routines, SearchRoutineHit{
-				ID:           rt.ID,
-				DatabaseID:   rt.DatabaseID,
-				ServerID:     db.ServerID,
-				ServerName:   srvName,
-				DatabaseName: db.Name,
-				SchemaName:   rt.SchemaName,
-				Name:         rt.Name,
-				RoutineType:  rt.RoutineType,
-				Signature:    rt.Signature,
-				Description:  rt.Description,
-				MatchSnippet: snippet,
-			})
+			appendRoutineHit(rt, snippet)
+		}
+	}
+
+	for start := 0; len(res.Routines) < searchResultCap && start < len(nonNameMatchIDs); start += routineSearchBatchSize {
+		end := start + routineSearchBatchSize
+		if end > len(nonNameMatchIDs) {
+			end = len(nonNameMatchIDs)
+		}
+		batch := nonNameMatchIDs[start:end]
+		rts, err := s.store.ListRoutinesByIDs(ctx, batch)
+		if err != nil {
+			return SearchResults{}, err
+		}
+		rtByID := make(map[string]storage.RoutineRecord, len(rts))
+		for _, rt := range rts {
+			rtByID[rt.ID] = rt
+		}
+		for _, id := range batch {
+			rt, ok := rtByID[id]
+			if !ok || !containsCI(rt.Definition, needle) {
+				continue
+			}
+			appendRoutineHit(rt, extractMatchSnippet(rt.Definition, needle))
+			if len(res.Routines) >= searchResultCap {
+				break
+			}
 		}
 	}
 
@@ -116,6 +171,9 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	for _, ann := range anns {
 		if containsCI(ann.TargetKind, needle) || containsCI(ann.TargetKey, needle) || containsCI(ann.Notes, needle) {
 			res.Annotations = append(res.Annotations, ann)
+			if len(res.Annotations) >= searchResultCap {
+				break
+			}
 		}
 	}
 
@@ -128,54 +186,47 @@ func (s *Service) GetObjectDetail(objectID string) (ObjectDetail, error) {
 		return ObjectDetail{}, err
 	}
 	ctx := s.baseContext()
-	dbs, err := s.store.ListAllDatabases(ctx)
+	obj, err := s.store.GetDBObjectByID(ctx, objectID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ObjectDetail{}, fmt.Errorf("object %q not found", objectID)
+		}
+		return ObjectDetail{}, err
+	}
+	db, err := s.store.GetDatabase(ctx, obj.DatabaseID)
 	if err != nil {
 		return ObjectDetail{}, err
 	}
-
-	for _, db := range dbs {
-		objects, err := s.store.ListDBObjects(ctx, db.ID)
-		if err != nil {
-			return ObjectDetail{}, err
-		}
-		for _, obj := range objects {
-			if obj.ID != objectID {
-				continue
-			}
-			srv, err := s.store.GetServer(ctx, db.ServerID)
-			if err != nil {
-				return ObjectDetail{}, err
-			}
-			cols, err := s.store.ListColumns(ctx, obj.ID)
-			if err != nil {
-				return ObjectDetail{}, err
-			}
-			allFKs, err := s.store.ListForeignKeys(ctx, db.ID)
-			if err != nil {
-				return ObjectDetail{}, err
-			}
-			fks := make([]storage.ForeignKeyRecord, 0)
-			for _, fk := range allFKs {
-				if fk.SrcObjectID == obj.ID || fk.DstObjectID == obj.ID {
-					fks = append(fks, fk)
-				}
-			}
-			anns, err := s.matchingObjectAnnotations(obj, db, srv, cols)
-			if err != nil {
-				return ObjectDetail{}, err
-			}
-			return ObjectDetail{
-				Object:      obj,
-				Database:    db,
-				Server:      s.toServerView(srv, 0),
-				Columns:     cols,
-				ForeignKeys: fks,
-				Annotations: anns,
-			}, nil
+	srv, err := s.store.GetServer(ctx, db.ServerID)
+	if err != nil {
+		return ObjectDetail{}, err
+	}
+	cols, err := s.store.ListColumns(ctx, obj.ID)
+	if err != nil {
+		return ObjectDetail{}, err
+	}
+	allFKs, err := s.store.ListForeignKeys(ctx, db.ID)
+	if err != nil {
+		return ObjectDetail{}, err
+	}
+	fks := make([]storage.ForeignKeyRecord, 0)
+	for _, fk := range allFKs {
+		if fk.SrcObjectID == obj.ID || fk.DstObjectID == obj.ID {
+			fks = append(fks, fk)
 		}
 	}
-
-	return ObjectDetail{}, fmt.Errorf("object %q not found", objectID)
+	anns, err := s.matchingObjectAnnotations(obj, db, srv, cols)
+	if err != nil {
+		return ObjectDetail{}, err
+	}
+	return ObjectDetail{
+		Object:      obj,
+		Database:    db,
+		Server:      s.toServerView(srv, 0),
+		Columns:     cols,
+		ForeignKeys: fks,
+		Annotations: anns,
+	}, nil
 }
 
 // GetRoutineDetail returns a single routine with its decrypted SQL definition.
@@ -183,23 +234,14 @@ func (s *Service) GetRoutineDetail(routineID string) (storage.RoutineRecord, err
 	if err := s.requireUnlocked(); err != nil {
 		return storage.RoutineRecord{}, err
 	}
-	ctx := s.baseContext()
-	dbs, err := s.store.ListAllDatabases(ctx)
+	rt, err := s.store.GetRoutineByID(s.baseContext(), routineID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.RoutineRecord{}, fmt.Errorf("routine %q not found", routineID)
+		}
 		return storage.RoutineRecord{}, err
 	}
-	for _, db := range dbs {
-		routines, err := s.store.ListRoutines(ctx, db.ID)
-		if err != nil {
-			return storage.RoutineRecord{}, err
-		}
-		for _, rt := range routines {
-			if rt.ID == routineID {
-				return rt, nil
-			}
-		}
-	}
-	return storage.RoutineRecord{}, fmt.Errorf("routine %q not found", routineID)
+	return rt, nil
 }
 
 // FindReferencingRoutines finds stored procedures, functions, and triggers referencing tableName/columnName.

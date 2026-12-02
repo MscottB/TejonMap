@@ -39,17 +39,19 @@ type activeScan struct {
 // Service exposes TejonMap's local vault, server registry, scan orchestrator,
 // graph builder, catalog explorer, AI context exporter, and bundle sync to Wails.
 type Service struct {
-	ctx               context.Context
-	store             *storage.Store
-	vault             *secrets.Vault
-	registry          *scanner.Registry
-	emitter           EventEmitter
-	saveDialog        SaveFileDialogFunc
-	aiInfer           AIInferFunc
-	scanThrottleDelay time.Duration
+	ctx                context.Context
+	store              *storage.Store
+	vault              *secrets.Vault
+	registry           *scanner.Registry
+	emitter            EventEmitter
+	saveDialog         SaveFileDialogFunc
+	openDialog         OpenFileDialogFunc
+	aiInfer            AIInferFunc
+	scanThrottleDelay  time.Duration
 
-	mu          sync.Mutex
-	activeScans map[string]*activeScan
+	mu                 sync.Mutex
+	activeScans        map[string]*activeScan
+	allowedImportPaths map[string]bool
 }
 
 // NewService constructs a Wails-bindable application service.
@@ -58,11 +60,12 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		_ = store.MarkInterruptedScanRuns(context.Background())
 	}
 	return &Service{
-		store:             store,
-		vault:             vault,
-		registry:          registry,
-		scanThrottleDelay: defaultScanThrottleDelay,
-		activeScans:       make(map[string]*activeScan),
+		store:              store,
+		vault:              vault,
+		registry:           registry,
+		scanThrottleDelay:  defaultScanThrottleDelay,
+		activeScans:        make(map[string]*activeScan),
+		allowedImportPaths: make(map[string]bool),
 	}
 }
 
@@ -120,22 +123,25 @@ func (s *Service) Shutdown(ctx context.Context) {
 	}
 }
 
-// SetEventEmitter overrides the event emitter (used by unit tests).
-func (s *Service) SetEventEmitter(fn EventEmitter) {
+func (s *Service) setEventEmitter(fn EventEmitter) {
 	s.mu.Lock()
 	s.emitter = fn
 	s.mu.Unlock()
 }
 
-// SetSaveDialog overrides the native save file dialog (used by unit tests).
-func (s *Service) SetSaveDialog(fn SaveFileDialogFunc) {
+func (s *Service) setSaveDialog(fn SaveFileDialogFunc) {
 	s.mu.Lock()
 	s.saveDialog = fn
 	s.mu.Unlock()
 }
 
-// SetAIInferFunc overrides the AI inference client (used by unit tests).
-func (s *Service) SetAIInferFunc(fn AIInferFunc) {
+func (s *Service) setOpenDialog(fn OpenFileDialogFunc) {
+	s.mu.Lock()
+	s.openDialog = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) setAIInferFunc(fn AIInferFunc) {
 	s.mu.Lock()
 	s.aiInfer = fn
 	s.mu.Unlock()

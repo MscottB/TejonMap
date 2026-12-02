@@ -309,3 +309,20 @@ type DatabaseSnapshot struct {
 	LinksFailed      bool
 	PreserveSecurity bool
 }
+
+// SearchDBObjectRow represents a database object search match with server and database context.
+type SearchDBObjectRow struct {
+	DBObjectRecord
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
+	DatabaseName string `json:"database_name"`
+}
+
+// SearchColumnRow represents a column search match with parent object and database context.
+type SearchColumnRow struct {
+	ColumnRecord
+	DatabaseID   string `json:"database_id"`
+	DatabaseName string `json:"database_name"`
+	SchemaName   string `json:"schema_name"`
+	ObjectName   string `json:"object_name"`
+}

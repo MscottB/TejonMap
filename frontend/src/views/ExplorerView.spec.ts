@@ -551,4 +551,38 @@ describe('Task 11: ExplorerView', () => {
     expect(wrapper.find('[data-testid="routine-encrypted-badge"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="routine-encrypted-notice"]').text()).toContain('Definición encriptada en origen')
   })
+
+  it('ignores stale out-of-order searchCatalog responses', async () => {
+    let resolveSlow!: (val: SearchResults) => void
+    let resolveFast!: (val: SearchResults) => void
+    const searchCatalog = vi
+      .fn()
+      .mockReturnValueOnce(new Promise<SearchResults>((r) => { resolveSlow = r }))
+      .mockReturnValueOnce(new Promise<SearchResults>((r) => { resolveFast = r }))
+
+    setApiOverride(createMockApi({ searchCatalog }))
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    const input = wrapper.find('[data-testid="explorer-search-input"]')
+    await input.setValue('old_term')
+    await input.trigger('keyup.enter')
+    await input.setValue('new_term')
+    await input.trigger('keyup.enter')
+
+    resolveFast({ query: 'new_term', objects: [], columns: [], routines: [], annotations: [] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('new_term')
+
+    resolveSlow({
+      query: 'old_term',
+      objects: [{ ...makeObjectDetail().object, id: 'obj-stale', name: 'StaleTable', server_id: 'srv-1', server_name: 'S', database_name: 'D' }],
+      columns: [],
+      routines: [],
+      annotations: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('StaleTable')
+    expect(wrapper.text()).toContain('new_term')
+  })
 })

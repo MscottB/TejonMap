@@ -43,6 +43,7 @@ const quickResults = ref<SearchResults | null>(null)
 
 let inFlightPreview: Promise<void> | null = null
 let previewRequestSeq = 0
+let quickSearchSeq = 0
 const lastPreviewSignature = ref('')
 
 function currentPreviewSignature(): string {
@@ -252,14 +253,18 @@ async function handleDeletePreset(id: string): Promise<void> {
 }
 
 async function runQuickSearch(): Promise<void> {
+  const seq = ++quickSearchSeq
   const q = quickQuery.value.trim()
   if (!q) {
     quickResults.value = null
     return
   }
   try {
-    quickResults.value = await api.searchCatalog(q)
+    const res = await api.searchCatalog(q)
+    if (seq !== quickSearchSeq) return
+    quickResults.value = res
   } catch (err) {
+    if (seq !== quickSearchSeq) return
     error.value = err instanceof Error ? err.message : String(err)
   }
 }
@@ -534,7 +539,7 @@ async function runQuickSearch(): Promise<void> {
                 @click="handleSaveFile"
               >
                 <Download class="h-3.5 w-3.5" />
-                Guardar .md
+                Guardar .md/.json
               </button>
             </div>
           </div>

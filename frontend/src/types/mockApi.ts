@@ -130,6 +130,9 @@ export function createFallbackMockApi(): TejonApi {
         has_api_key: Boolean(apiKey.trim()) || aiConfig.has_api_key,
       }
     },
+    async selectBundleFile() {
+      return 'team.tejonbundle.json'
+    },
     async exportTeamBundle(_req: ExportBundleRequest, targetPath: string) {
       return targetPath || 'team.tejonbundle.json'
     },

@@ -197,4 +197,80 @@ func TestAIParseAndInferWithMockServer(t *testing.T) {
 			t.Fatalf("error leaked API key: %v", err)
 		}
 	})
+
+	t.Run("InferDescriptions allows http://localhost and rejects remote http://", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"[{\"target_kind\":\"object\",\"target_key\":\"dbo.t\",\"notes\":\"ok\"}]"}}]}`))
+		}))
+		defer srv.Close()
+
+		localhostURL := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+		drafts, err := InferDescriptions(context.Background(), ProviderConfig{
+			Enabled:    true,
+			ProviderID: "ollama",
+			BaseURL:    localhostURL + "/v1",
+			Model:      "llama3.1",
+		}, "", "TABLE dbo.t (id INT)")
+		if err != nil {
+			t.Fatalf("expected http://localhost to be allowed, got: %v", err)
+		}
+		if len(drafts) != 1 || drafts[0].TargetKey != "dbo.t" {
+			t.Fatalf("unexpected drafts: %+v", drafts)
+		}
+
+		_, err = InferDescriptions(context.Background(), ProviderConfig{
+			Enabled:    true,
+			ProviderID: "openai",
+			BaseURL:    "http://api.openai.com/v1",
+			Model:      "gpt-4o-mini",
+		}, "sk-test", "TABLE dbo.t (id INT)")
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "https") {
+			t.Fatalf("expected HTTPS error for remote http://, got: %v", err)
+		}
+	})
+}
+
+func TestAIBaseURLValidation(t *testing.T) {
+	allowed := []string{
+		"https://api.openai.com/v1",
+		"https://generativelanguage.googleapis.com/v1beta/openai/",
+		"http://localhost:11434/v1",
+		"http://127.0.0.1:11434/v1",
+		"http://[::1]:11434/v1",
+	}
+	for _, raw := range allowed {
+		if _, err := validateBaseURL(raw); err != nil {
+			t.Fatalf("expected %q to be allowed, got error: %v", raw, err)
+		}
+	}
+
+	rejected := []string{
+		"",
+		"http://api.openai.com/v1",
+		"http://10.0.0.5:11434/v1",
+		"ftp://api.openai.com/v1",
+		"://bad-url",
+	}
+	for _, raw := range rejected {
+		if _, err := validateBaseURL(raw); err == nil {
+			t.Fatalf("expected %q to be rejected, got nil", raw)
+		}
+	}
+
+	_, err := InferDescriptions(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "http://api.openai.com/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-secret-do-not-leak", "TABLE dbo.t (id INT)")
+	if err == nil {
+		t.Fatal("expected InferDescriptions to reject remote http:// URL")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "https") {
+		t.Fatalf("expected error mentioning HTTPS requirement, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "sk-secret-do-not-leak") {
+		t.Fatalf("error leaked apiKey: %v", err)
+	}
 }

@@ -65,6 +65,9 @@ const erSearchQuery = ref('')
 const erSearchHits = ref<SearchObjectHit[]>([])
 const erSearching = ref(false)
 
+let loadSeq = 0
+let erSearchSeq = 0
+
 const engineChoices: Array<{ value: EngineKind; label: string }> = [
   { value: 'mssql', label: 'SQL Server' },
   { value: 'postgres', label: 'PostgreSQL' },
@@ -117,6 +120,7 @@ function captureServerOptions(graphPayload: GraphPayload): void {
 }
 
 async function loadGraph(): Promise<void> {
+  const seq = ++loadSeq
   loading.value = true
   error.value = null
   try {
@@ -131,15 +135,19 @@ async function loadGraph(): Promise<void> {
         show_unmapped_nodes: filter.show_unmapped_nodes,
       }
     )
+    if (seq !== loadSeq) return
     payload.value = next
     captureServerOptions(next)
     const laidOut = layoutGraphWithDagre(next)
     flowNodes.value = laidOut.nodes
     flowEdges.value = laidOut.edges
   } catch (err) {
+    if (seq !== loadSeq) return
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -269,19 +277,25 @@ function switchToLevel(target: 1 | 2 | 3): void {
 }
 
 async function searchERObjects(): Promise<void> {
+  const seq = ++erSearchSeq
   const q = erSearchQuery.value.trim()
   if (!q) {
     erSearchHits.value = []
+    erSearching.value = false
     return
   }
   erSearching.value = true
   try {
     const res = await api.searchCatalog(q)
+    if (seq !== erSearchSeq) return
     erSearchHits.value = res.objects ?? []
   } catch (err) {
+    if (seq !== erSearchSeq) return
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    erSearching.value = false
+    if (seq === erSearchSeq) {
+      erSearching.value = false
+    }
   }
 }
 
