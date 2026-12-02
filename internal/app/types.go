@@ -1,0 +1,210 @@
+package app
+
+import (
+	"context"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"tejonmap/internal/ai"
+	"tejonmap/internal/storage"
+)
+
+// EventEmitter emits named events with optional payloads to the UI layer.
+type EventEmitter func(ctx context.Context, eventName string, optionalData ...any)
+
+// SaveFileDialogFunc prompts the user for a destination file path.
+type SaveFileDialogFunc func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
+
+// AIInferFunc invokes an AI provider to produce annotation drafts from a context payload.
+type AIInferFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error)
+
+// AppStatus summarizes onboarding disclaimer acceptance and vault lock state.
+type AppStatus struct {
+	DisclaimerAccepted   bool   `json:"disclaimer_accepted"`
+	DisclaimerAcceptedAt string `json:"disclaimer_accepted_at"`
+	PassphraseEnabled    bool   `json:"passphrase_enabled"`
+	VaultUnlocked        bool   `json:"vault_unlocked"`
+}
+
+// ServerView is the Wails-safe projection of a database server (never contains passwords).
+type ServerView struct {
+	ID                 string              `json:"id"`
+	Name               string              `json:"name"`
+	Engine             storage.EngineKind  `json:"engine"`
+	EngineVersion      string              `json:"engine_version"`
+	EngineMajorVersion int                 `json:"engine_major_version"`
+	EngineEdition      string              `json:"engine_edition"`
+	Host               string              `json:"host"`
+	Port               int                 `json:"port"`
+	InstanceName       string              `json:"instance_name"`
+	DefaultDB          string              `json:"default_db"`
+	AuthMode           storage.AuthMode    `json:"auth_mode"`
+	Username           string              `json:"username"`
+	TLSMode            storage.TLSMode     `json:"tls_mode"`
+	TrustServerCert    bool                `json:"trust_server_cert"`
+	SavePassword       bool                `json:"save_password"`
+	HasSavedPassword   bool                `json:"has_saved_password"`
+	ROOverrideAllowed  bool                `json:"ro_override_allowed"`
+	LastAuditStatus    storage.AuditStatus `json:"last_audit_status"`
+	LastAuditJSON      string              `json:"last_audit_json"`
+	LastScannedAt      string              `json:"last_scanned_at"`
+	DatabaseCount      int                 `json:"database_count"`
+	Scanning           bool                `json:"scanning"`
+}
+
+// SaveServerRequest creates or updates a database server configuration.
+type SaveServerRequest struct {
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	Engine            storage.EngineKind `json:"engine"`
+	Host              string             `json:"host"`
+	Port              int                `json:"port"`
+	InstanceName      string             `json:"instance_name"`
+	DefaultDB         string             `json:"default_db"`
+	AuthMode          storage.AuthMode   `json:"auth_mode"`
+	Username          string             `json:"username"`
+	Password          string             `json:"password"`
+	TLSMode           storage.TLSMode    `json:"tls_mode"`
+	TrustServerCert   bool               `json:"trust_server_cert"`
+	SavePassword      bool               `json:"save_password"`
+	ROOverrideAllowed bool               `json:"ro_override_allowed"`
+}
+
+// BindManualLinkRequest creates or updates a manual topology binding.
+type BindManualLinkRequest struct {
+	ID               string `json:"id"`
+	ExternalLinkID   string `json:"external_link_id"`
+	SourceServerID   string `json:"source_server_id"`
+	TargetServerID   string `json:"target_server_id"`
+	TargetDatabaseID string `json:"target_database_id"`
+	Label            string `json:"label"`
+	Notes            string `json:"notes"`
+}
+
+// SearchObjectHit describes a matched table, view, or synonym in offline search.
+type SearchObjectHit struct {
+	storage.DBObjectRecord
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
+	DatabaseName string `json:"database_name"`
+}
+
+// SearchColumnHit describes a matched column in offline search.
+type SearchColumnHit struct {
+	storage.ColumnRecord
+	DatabaseID   string `json:"database_id"`
+	DatabaseName string `json:"database_name"`
+	SchemaName   string `json:"schema_name"`
+	ObjectName   string `json:"object_name"`
+}
+
+// SearchRoutineHit describes a matched routine (including matches inside encrypted definitions).
+type SearchRoutineHit struct {
+	ID           string `json:"id"`
+	DatabaseID   string `json:"database_id"`
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
+	DatabaseName string `json:"database_name"`
+	SchemaName   string `json:"schema_name"`
+	Name         string `json:"name"`
+	RoutineType  string `json:"routine_type"`
+	Signature    string `json:"signature"`
+	Description  string `json:"description"`
+	MatchSnippet string `json:"match_snippet,omitempty"`
+}
+
+// SearchResults groups offline catalog and decrypted text matches.
+type SearchResults struct {
+	Query       string                     `json:"query"`
+	Objects     []SearchObjectHit          `json:"objects"`
+	Columns     []SearchColumnHit          `json:"columns"`
+	Routines    []SearchRoutineHit         `json:"routines"`
+	Annotations []storage.AnnotationRecord `json:"annotations"`
+}
+
+// ObjectDetail returns full schema, FK, and annotation context for a single object.
+type ObjectDetail struct {
+	Object      storage.DBObjectRecord     `json:"object"`
+	Database    storage.DatabaseRecord     `json:"database"`
+	Server      ServerView                 `json:"server"`
+	Columns     []storage.ColumnRecord     `json:"columns"`
+	ForeignKeys []storage.ForeignKeyRecord `json:"foreign_keys"`
+	Annotations []storage.AnnotationRecord `json:"annotations"`
+}
+
+// PrincipalAccessView answers "what can principal X access?" including inherited role permissions.
+type PrincipalAccessView struct {
+	Principal      storage.PrincipalRecord    `json:"principal"`
+	InheritedRoles []storage.PrincipalRecord  `json:"inherited_roles"`
+	Permissions    []storage.PermissionRecord `json:"permissions"`
+}
+
+// TargetAccessEntry links a principal and permission (direct or inherited) to a queried target.
+type TargetAccessEntry struct {
+	Principal  storage.PrincipalRecord  `json:"principal"`
+	Permission storage.PermissionRecord `json:"permission"`
+	ViaRole    string                   `json:"via_role,omitempty"`
+}
+
+// TargetAccessView answers "who can access target Y?".
+type TargetAccessView struct {
+	ServerID   string              `json:"server_id"`
+	DBName     string              `json:"db_name"`
+	ObjectName string              `json:"object_name"`
+	Entries    []TargetAccessEntry `json:"entries"`
+}
+
+// UpsertAnnotationRequest creates or updates a persistent business annotation.
+type UpsertAnnotationRequest struct {
+	TargetKind string `json:"target_kind"`
+	TargetKey  string `json:"target_key"`
+	Notes      string `json:"notes"`
+	Source     string `json:"source"`
+}
+
+// AIConfigView exposes non-secret AI provider configuration to the frontend.
+type AIConfigView struct {
+	Enabled    bool   `json:"enabled"`
+	ProviderID string `json:"provider_id"`
+	BaseURL    string `json:"base_url"`
+	Model      string `json:"model"`
+	HasAPIKey  bool   `json:"has_api_key"`
+}
+
+// ExportBundleRequest configures team knowledge bundle export options.
+type ExportBundleRequest struct {
+	ExportedBy     string `json:"exported_by"`
+	Passphrase     string `json:"passphrase"`
+	AnonymizeHosts bool   `json:"anonymize_hosts"`
+}
+
+// ScanProgressEvent is emitted on "scan:progress" while a server scan runs.
+type ScanProgressEvent struct {
+	ScanRunID string `json:"scan_run_id"`
+	ServerID  string `json:"server_id"`
+	Phase     string `json:"phase"`
+	Database  string `json:"database,omitempty"`
+	Current   int    `json:"current"`
+	Total     int    `json:"total"`
+	Percent   int    `json:"percent"`
+	Message   string `json:"message"`
+}
+
+// ScanWarningEvent is emitted on "scan:warning" for non-fatal per-DB audit or scan issues.
+type ScanWarningEvent struct {
+	ScanRunID string `json:"scan_run_id"`
+	ServerID  string `json:"server_id"`
+	Database  string `json:"database,omitempty"`
+	Warning   string `json:"warning"`
+}
+
+// ScanDoneEvent is emitted on "scan:done" when a scan completes, is cancelled, or fails.
+type ScanDoneEvent struct {
+	ScanRunID    string   `json:"scan_run_id"`
+	ServerID     string   `json:"server_id"`
+	Status       string   `json:"status"`
+	Warnings     []string `json:"warnings,omitempty"`
+	ErrorMessage string   `json:"error_message,omitempty"`
+	DBCount      int      `json:"db_count"`
+	ObjectCount  int      `json:"object_count"`
+	RoutineCount int      `json:"routine_count"`
+}

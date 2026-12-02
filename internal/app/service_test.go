@@ -1,0 +1,874 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/zalando/go-keyring"
+	"tejonmap/internal/ai"
+	"tejonmap/internal/exporter"
+	"tejonmap/internal/graph"
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/secrets"
+	"tejonmap/internal/storage"
+)
+
+type memKeyring struct {
+	mu   sync.Mutex
+	data map[string]string
+}
+
+func newMemKeyring() *memKeyring {
+	return &memKeyring{data: make(map[string]string)}
+}
+
+func (m *memKeyring) Set(service, user, secret string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.data[service+"\x00"+user] = secret
+	return nil
+}
+
+func (m *memKeyring) Get(service, user string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[service+"\x00"+user]
+	if !ok {
+		return "", keyring.ErrNotFound
+	}
+	return v, nil
+}
+
+func (m *memKeyring) Delete(service, user string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := service + "\x00" + user
+	if _, ok := m.data[k]; !ok {
+		return keyring.ErrNotFound
+	}
+	delete(m.data, k)
+	return nil
+}
+
+type xorProtector struct{ mask byte }
+
+func (p xorProtector) Protect(plain []byte) ([]byte, error) {
+	out := make([]byte, len(plain))
+	for i, b := range plain {
+		out[i] = b ^ p.mask
+	}
+	return out, nil
+}
+
+func (p xorProtector) Unprotect(cipher []byte) ([]byte, error) {
+	return p.Protect(cipher)
+}
+
+type fakeScanner struct {
+	mu            sync.Mutex
+	engine        storage.EngineKind
+	serverAudit   scanner.AuditReport
+	dbAudits      map[string]scanner.AuditReport
+	meta          scanner.ServerMeta
+	dbSnaps       map[string]scanner.DatabaseSnapshot
+	scannedDBs    []string
+	metaCalls     int
+	scanDelay     time.Duration
+	startedDBScan chan string
+}
+
+func (f *fakeScanner) EngineType() storage.EngineKind {
+	return f.engine
+}
+
+func (f *fakeScanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (scanner.AuditReport, error) {
+	rep := f.serverAudit
+	if rep.RecommendedROScript == "" {
+		rep.RecommendedROScript = f.GenerateReadOnlyScript(cfg, rep)
+	}
+	return rep, nil
+}
+
+func (f *fakeScanner) AuditDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string) (scanner.AuditReport, error) {
+	f.mu.Lock()
+	rep, ok := f.dbAudits[dbName]
+	f.mu.Unlock()
+	if !ok {
+		return scanner.AuditReport{Status: storage.AuditGreen}, nil
+	}
+	return rep, nil
+}
+
+func (f *fakeScanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanner.AuditReport) string {
+	return "-- RO script for " + cfg.Name
+}
+
+func (f *fakeScanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) ([]scanner.DatabaseInfo, error) {
+	return f.meta.Databases, nil
+}
+
+func (f *fakeScanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
+	f.mu.Lock()
+	f.metaCalls++
+	f.mu.Unlock()
+	return f.meta, nil
+}
+
+func (f *fakeScanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string) (scanner.DatabaseSnapshot, error) {
+	if f.startedDBScan != nil {
+		select {
+		case f.startedDBScan <- dbName:
+		default:
+		}
+	}
+	if f.scanDelay > 0 {
+		select {
+		case <-time.After(f.scanDelay):
+		case <-ctx.Done():
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	f.mu.Lock()
+	f.scannedDBs = append(f.scannedDBs, dbName)
+	snap := f.dbSnaps[dbName]
+	f.mu.Unlock()
+	return snap, nil
+}
+
+type recordedEvent struct {
+	name string
+	data []any
+}
+
+type testHarness struct {
+	svc    *Service
+	store  *storage.Store
+	vault  *secrets.Vault
+	kr     *memKeyring
+	reg    *scanner.Registry
+	dir    string
+	mu     sync.Mutex
+	events []recordedEvent
+}
+
+func newTestHarness(t *testing.T, scanners ...scanner.EngineScanner) *testHarness {
+	t.Helper()
+	dir := t.TempDir()
+	kr := newMemKeyring()
+	vault, err := secrets.NewVault(filepath.Join(dir, "vault"), kr, xorProtector{mask: 0x5A})
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	store, err := storage.Open(filepath.Join(dir, "tejonmap.db"), vault)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	reg := scanner.NewRegistry()
+	for _, sc := range scanners {
+		reg.Register(sc)
+	}
+
+	h := &testHarness{
+		store: store,
+		vault: vault,
+		kr:    kr,
+		reg:   reg,
+		dir:   dir,
+	}
+	svc := NewService(store, vault, reg)
+	svc.SetEventEmitter(func(ctx context.Context, name string, data ...any) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.events = append(h.events, recordedEvent{name: name, data: data})
+	})
+	h.svc = svc
+	return h
+}
+
+func (h *testHarness) waitForScanDone(t *testing.T, timeout time.Duration) ScanDoneEvent {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		for _, ev := range h.events {
+			if ev.name == "scan:done" && len(ev.data) > 0 {
+				if done, ok := ev.data[0].(ScanDoneEvent); ok {
+					h.mu.Unlock()
+					return done
+				}
+			}
+		}
+		h.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for scan:done event")
+	return ScanDoneEvent{}
+}
+
+func TestAmberBlocksScanWithoutOverride(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditAmber,
+			EngineVersion: "16.0.1000.6",
+			EngineEdition: "Enterprise Edition",
+			Issues: []scanner.AuditIssue{
+				{Code: "EXCESSIVE_SERVER_ROLE", Severity: "amber", Message: "sysadmin"},
+			},
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"AppDB":   {Status: storage.AuditGreen},
+			"AdminDB": {Status: storage.AuditAmber},
+		},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "AppDB", State: "ONLINE", Accessible: true},
+				{Name: "AdminDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-app-1", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+				},
+			},
+			"AdminDB": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-adm-1", SchemaName: "dbo", Name: "AuditLog", ObjectType: "table"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:              "SQL-PROD",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.10",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "tejon_ro",
+		Password:          "super-secret",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: false,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if !srv.HasSavedPassword {
+		t.Fatalf("expected HasSavedPassword=true")
+	}
+
+	audit, err := h.svc.TestAndAuditServer(srv.ID, "")
+	if err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	if audit.Status != storage.AuditAmber {
+		t.Fatalf("expected amber audit, got %q", audit.Status)
+	}
+
+	// Blocked when ROOverrideAllowed == false.
+	_, err = h.svc.StartScan(srv.ID, "")
+	if err == nil || !strings.Contains(err.Error(), "scan blocked by pre-flight audit") {
+		t.Fatalf("expected scan blocked by pre-flight audit error, got %v", err)
+	}
+	if fake.metaCalls != 0 {
+		t.Fatalf("expected 0 ScanServerMeta calls when blocked, got %d", fake.metaCalls)
+	}
+
+	// Scenario 2: server default_db is green, but AdminDB is amber and ROOverrideAllowed=false -> AdminDB skipped with warning in scan_runs.warnings_json.
+	fake.serverAudit.Status = storage.AuditGreen
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer green: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan green server: %v", err)
+	}
+	done := h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+	if len(fake.scannedDBs) != 1 || fake.scannedDBs[0] != "AppDB" {
+		t.Fatalf("expected only AppDB scanned when AdminDB is amber without override, got %v", fake.scannedDBs)
+	}
+	runs, err := h.store.ListScanRuns(context.Background(), srv.ID)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("ListScanRuns: err=%v len=%d", err, len(runs))
+	}
+	if !strings.Contains(runs[0].WarningsJSON, "AdminDB") {
+		t.Fatalf("expected AdminDB warning in warnings_json, got %s", runs[0].WarningsJSON)
+	}
+
+	// Scenario 3: server amber WITH ROOverrideAllowed == true -> runs ScanServerMeta and scans both AppDB and AdminDB.
+	fake.mu.Lock()
+	fake.serverAudit.Status = storage.AuditAmber
+	fake.scannedDBs = nil
+	fake.metaCalls = 0
+	fake.mu.Unlock()
+
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              "SQL-PROD",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.0.0.10",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "tejon_ro",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	}); err != nil {
+		t.Fatalf("SaveServer enable override: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer amber: %v", err)
+	}
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan with override: %v", err)
+	}
+	done = h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed scan with override, got %q", done.Status)
+	}
+	if fake.metaCalls != 1 {
+		t.Fatalf("expected 1 ScanServerMeta call, got %d", fake.metaCalls)
+	}
+	if len(fake.scannedDBs) != 2 {
+		t.Fatalf("expected both AppDB and AdminDB scanned with override, got %v", fake.scannedDBs)
+	}
+}
+
+func TestScanCancellationOfflineSearchAndAnnotationsSurviveRescan(t *testing.T) {
+	startedCh := make(chan string, 4)
+	fake := &fakeScanner{
+		engine:        storage.EnginePostgres,
+		serverAudit:   scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.2"},
+		startedDBScan: startedCh,
+		scanDelay:     250 * time.Millisecond,
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "billing", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"billing": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-inv", SchemaName: "public", Name: "invoices", ObjectType: "table", Description: "Customer invoices"},
+					{ID: "obj-cust", SchemaName: "public", Name: "customers", ObjectType: "table"},
+				},
+				Columns: []storage.ColumnRecord{
+					{ID: "col-inv-id", ObjectID: "obj-inv", OrdinalPos: 1, Name: "id", DataType: "bigint", IsPK: true},
+					{ID: "col-inv-cid", ObjectID: "obj-inv", OrdinalPos: 2, Name: "customer_id", DataType: "bigint"},
+					{ID: "col-cust-id", ObjectID: "obj-cust", OrdinalPos: 1, Name: "id", DataType: "bigint", IsPK: true},
+				},
+				ForeignKeys: []storage.ForeignKeyRecord{
+					{ID: "fk-1", ConstraintName: "fk_inv_cust", SrcObjectID: "obj-inv", SrcColumn: "customer_id", DstObjectID: "obj-cust", DstColumn: "id"},
+				},
+				Routines: []storage.RoutineRecord{
+					{
+						ID:          "rt-recalc",
+						SchemaName:  "public",
+						Name:        "sp_recalc_invoice",
+						RoutineType: "function",
+						Definition:  "BEGIN UPDATE public.invoices SET status = 'RECONCILED_XYZZY' WHERE total > 0; END;",
+					},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "PG-BILLING",
+		Engine:       storage.EnginePostgres,
+		Host:         "10.0.0.20",
+		Port:         5432,
+		DefaultDB:    "postgres",
+		AuthMode:     storage.AuthPGPassword,
+		Username:     "tejon_ro",
+		Password:     "pg-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	// 1. Test CancelScan aborts an in-flight scan cleanly.
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for ScanDatabase to start")
+	}
+	if err := h.svc.CancelScan(srv.ID); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	done := h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "cancelled" {
+		t.Fatalf("expected cancelled status, got %q", done.Status)
+	}
+
+	// 2. Run a full scan without delay, add annotation, verify SearchCatalog, then re-scan and verify annotation survives.
+	fake.scanDelay = 0
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan full: %v", err)
+	}
+	done = h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed status, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+
+	ann, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "column",
+		TargetKey:  "public.invoices.status",
+		Notes:      "Derived from fiscal reconciliation MAGIC_NOTE_TOKEN",
+		Source:     "human",
+	})
+	if err != nil {
+		t.Fatalf("UpsertAnnotation: %v", err)
+	}
+	if ann.Revision != 1 {
+		t.Fatalf("expected revision 1, got %d", ann.Revision)
+	}
+
+	// Verify SearchCatalog finds encrypted routine definition and encrypted annotation notes.
+	resRoutine, err := h.svc.SearchCatalog("RECONCILED_XYZZY")
+	if err != nil {
+		t.Fatalf("SearchCatalog routine: %v", err)
+	}
+	if len(resRoutine.Routines) != 1 || resRoutine.Routines[0].ID != "rt-recalc" {
+		t.Fatalf("expected rt-recalc hit in SearchCatalog, got %+v", resRoutine.Routines)
+	}
+
+	resAnn, err := h.svc.SearchCatalog("MAGIC_NOTE_TOKEN")
+	if err != nil {
+		t.Fatalf("SearchCatalog annotation: %v", err)
+	}
+	if len(resAnn.Annotations) != 1 || resAnn.Annotations[0].ID != ann.ID {
+		t.Fatalf("expected annotation hit in SearchCatalog, got %+v", resAnn.Annotations)
+	}
+
+	// Re-scan the same DB and verify annotation survives intact.
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan rescan: %v", err)
+	}
+	done = h.waitForScanDone(t, 3*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed on rescan, got %q", done.Status)
+	}
+
+	annsAfter, err := h.svc.ListAnnotations("column", "public.invoices")
+	if err != nil || len(annsAfter) != 1 {
+		t.Fatalf("expected annotation to survive rescan, err=%v len=%d", err, len(annsAfter))
+	}
+	if annsAfter[0].Notes != ann.Notes {
+		t.Fatalf("annotation notes changed after rescan: %q", annsAfter[0].Notes)
+	}
+
+	// Verify graph, explorer, and context helpers work end-to-end on scanned data.
+	g1, err := h.svc.GetGraph(1, "", nil, graph.GraphFilter{})
+	if err != nil || len(g1.Nodes) != 1 {
+		t.Fatalf("GetGraph(1): err=%v nodes=%d", err, len(g1.Nodes))
+	}
+	expanded, err := h.svc.ExpandOneHopFK([]string{"obj-inv"})
+	if err != nil || len(expanded) != 2 {
+		t.Fatalf("ExpandOneHopFK: err=%v expanded=%v", err, expanded)
+	}
+	refRts, err := h.svc.ExpandReferencingRoutines([]string{"obj-inv"})
+	if err != nil || len(refRts) != 1 || refRts[0] != "rt-recalc" {
+		t.Fatalf("ExpandReferencingRoutines: err=%v refRts=%v", err, refRts)
+	}
+}
+
+func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "Sales", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"Sales": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-sales-1", SchemaName: "dbo", Name: "FactSales", ObjectType: "table"},
+				},
+				Columns: []storage.ColumnRecord{
+					{ID: "col-sales-1", ObjectID: "obj-sales-1", OrdinalPos: 1, Name: "Total", DataType: "decimal(18,2)"},
+				},
+			},
+		},
+	}
+	h1 := newTestHarness(t, fake)
+	h2 := newTestHarness(t, fake)
+
+	// Test startup status & disclaimer & passphrase lock.
+	st, err := h1.svc.GetAppStatus()
+	if err != nil || st.DisclaimerAccepted || !st.VaultUnlocked {
+		t.Fatalf("unexpected initial AppStatus: %+v err=%v", st, err)
+	}
+	if err := h1.svc.AcceptDisclaimer(); err != nil {
+		t.Fatalf("AcceptDisclaimer: %v", err)
+	}
+	st, err = h1.svc.GetAppStatus()
+	if err != nil || !st.DisclaimerAccepted || st.DisclaimerAcceptedAt == "" {
+		t.Fatalf("expected DisclaimerAccepted=true, got %+v err=%v", st, err)
+	}
+
+	srv, err := h1.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-SALES",
+		Engine:       storage.EngineMSSQL,
+		Host:         "192.168.10.5",
+		Port:         1433,
+		DefaultDB:    "Sales",
+		AuthMode:     storage.AuthSQL,
+		Username:     "ro_user",
+		Password:     "pwd123",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h1.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	if _, err := h1.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if done := h1.waitForScanDone(t, 3*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q", done.Status)
+	}
+
+	// Import AI annotation drafts from JSON -> saved as ai_draft.
+	drafts, err := h1.svc.ImportAnnotationDraftsJSON("```json\n" + `[{"target_kind":"column","target_key":"dbo.FactSales.Total","notes":"Net invoiced amount"}]` + "\n```")
+	if err != nil {
+		t.Fatalf("ImportAnnotationDraftsJSON: %v", err)
+	}
+	if len(drafts) != 1 || drafts[0].Source != "ai_draft" {
+		t.Fatalf("expected 1 ai_draft annotation, got %+v", drafts)
+	}
+
+	// Export AI context to file and test AI inference endpoint.
+	ctxOut := filepath.Join(h1.dir, "ctx.md")
+	savedPath, err := h1.svc.SaveAIContextFile(exporter.ExportRequest{
+		ObjectIDs:   []string{"obj-sales-1"},
+		Format:      exporter.FormatMarkdown,
+		RedactHosts: true,
+	}, ctxOut)
+	if err != nil || savedPath != ctxOut {
+		t.Fatalf("SaveAIContextFile: err=%v path=%q", err, savedPath)
+	}
+	if rawCtx, err := os.ReadFile(ctxOut); err != nil || !strings.Contains(string(rawCtx), "[borrador IA]") {
+		t.Fatalf("expected exported context to include [borrador IA], err=%v", err)
+	}
+
+	// Test optional BYOK AI inference with injected AIInferFunc (verifies Vault API key retrieval + ai_draft persistence).
+	var gotAPIKey string
+	var gotModel string
+	h1.svc.SetAIInferFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error) {
+		gotAPIKey = apiKey
+		gotModel = cfg.Model
+		return []ai.AnnotationDraft{
+			{TargetKind: "object", TargetKey: "dbo.FactSales", Notes: "Core sales ledger"},
+		}, nil
+	})
+
+	if err := h1.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "test-openai",
+		BaseURL:    "https://api.example.invalid/v1",
+		Model:      "gpt-test",
+	}, "sk-secret-key"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+	aiCfg, err := h1.svc.GetAIConfig()
+	if err != nil || !aiCfg.HasAPIKey || !aiCfg.Enabled {
+		t.Fatalf("GetAIConfig: %+v err=%v", aiCfg, err)
+	}
+	inferred, err := h1.svc.InferDescriptionsWithAI(exporter.ExportRequest{ObjectIDs: []string{"obj-sales-1"}})
+	if err != nil || len(inferred) != 1 || inferred[0].Source != "ai_draft" {
+		t.Fatalf("InferDescriptionsWithAI: err=%v inferred=%+v", err, inferred)
+	}
+	if gotAPIKey != "sk-secret-key" || gotModel != "gpt-test" {
+		t.Fatalf("unexpected AI provider arguments: key=%q model=%q", gotAPIKey, gotModel)
+	}
+
+	// Export team bundle, preview on second instance (ready_to_merge), import, then preview again (no_changes).
+	bundlePath := filepath.Join(h1.dir, "team.tejonbundle.json")
+	exportedPath, err := h1.svc.ExportTeamBundle(ExportBundleRequest{
+		ExportedBy:     "alice",
+		Passphrase:     "team-pass",
+		AnonymizeHosts: true,
+	}, bundlePath)
+	if err != nil || exportedPath != bundlePath {
+		t.Fatalf("ExportTeamBundle: err=%v path=%q", err, exportedPath)
+	}
+
+	preview, err := h2.svc.PreviewTeamBundle(bundlePath, "team-pass")
+	if err != nil {
+		t.Fatalf("PreviewTeamBundle: %v", err)
+	}
+	if preview.Status != "ready_to_merge" {
+		t.Fatalf("expected ready_to_merge, got %q (%s)", preview.Status, preview.BlockedReason)
+	}
+
+	imported, err := h2.svc.ImportTeamBundle(bundlePath, "team-pass", "reject_downgrade")
+	if err != nil {
+		t.Fatalf("ImportTeamBundle: %v", err)
+	}
+	if imported.Status != "ready_to_merge" {
+		t.Fatalf("expected ready_to_merge from ImportTeamBundle, got %q", imported.Status)
+	}
+
+	preview2, err := h2.svc.PreviewTeamBundle(bundlePath, "team-pass")
+	if err != nil {
+		t.Fatalf("PreviewTeamBundle 2: %v", err)
+	}
+	if preview2.Status != "no_changes" {
+		t.Fatalf("expected no_changes on repeat preview, got %q", preview2.Status)
+	}
+
+	h2Anns, err := h2.svc.ListAnnotations("", "")
+	if err != nil || len(h2Anns) != 2 {
+		t.Fatalf("expected 2 annotations imported into h2, err=%v len=%d", err, len(h2Anns))
+	}
+}
+
+func TestExplorerPermissionsGraphAndVaultLock(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "CoreDB", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-alice", Name: "alice", PrincipalType: "SQL_LOGIN"},
+				{ID: "p-role-ro", Name: "db_reader", PrincipalType: "SERVER_ROLE"},
+			},
+			Memberships: []storage.MembershipRecord{
+				{ID: "m-1", MemberPrincipalID: "p-alice", RolePrincipalID: "p-role-ro"},
+			},
+			Permissions: []storage.PermissionRecord{
+				{ID: "perm-1", PrincipalID: "p-role-ro", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Customers", PermissionName: "SELECT", State: "GRANT"},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"CoreDB": {
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-cust", SchemaName: "dbo", Name: "Customers", ObjectType: "table"},
+					{ID: "obj-ord", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+				},
+				Columns: []storage.ColumnRecord{
+					{ID: "col-c1", ObjectID: "obj-cust", OrdinalPos: 1, Name: "Id", DataType: "int", IsPK: true},
+					{ID: "col-o1", ObjectID: "obj-ord", OrdinalPos: 1, Name: "CustomerId", DataType: "int"},
+				},
+				ForeignKeys: []storage.ForeignKeyRecord{
+					{ID: "fk-o-c", ConstraintName: "FK_Orders_Customers", SrcObjectID: "obj-ord", SrcColumn: "CustomerId", DstObjectID: "obj-cust", DstColumn: "Id"},
+				},
+				Routines: []storage.RoutineRecord{
+					{ID: "rt-upd", SchemaName: "dbo", Name: "sp_TouchCustomer", RoutineType: "procedure", Definition: "UPDATE dbo.Customers SET Name = 'X';"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	// Vault passphrase lock/unlock roundtrip.
+	if err := h.svc.SetMasterPassphrase("master-pass-123"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	h.vault.Lock()
+	if _, err := h.svc.ListServers(); err == nil {
+		t.Fatalf("expected error while vault is locked")
+	}
+	if err := h.svc.UnlockVault("wrong"); err == nil {
+		t.Fatalf("expected error on wrong passphrase")
+	}
+	if err := h.svc.UnlockVault("master-pass-123"); err != nil {
+		t.Fatalf("UnlockVault: %v", err)
+	}
+
+	srv1, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SRV-1", Engine: storage.EngineMSSQL, Host: "10.1.1.1", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer 1: %v", err)
+	}
+	srv2, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SRV-2", Engine: storage.EngineMSSQL, Host: "10.1.1.2", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer 2: %v", err)
+	}
+
+	script, err := h.svc.GetReadOnlyScript(srv1.ID)
+	if err != nil || !strings.Contains(script, "SRV-1") {
+		t.Fatalf("GetReadOnlyScript: err=%v script=%q", err, script)
+	}
+
+	if _, err := h.svc.StartScan(srv1.ID, "ephemeral-pw"); err != nil {
+		t.Fatalf("StartScan (auto-audit): %v", err)
+	}
+	if done := h.waitForScanDone(t, 3*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q", done.Status)
+	}
+
+	dbs, err := h.store.ListDatabases(context.Background(), srv1.ID)
+	if err != nil || len(dbs) != 1 {
+		t.Fatalf("ListDatabases: err=%v len=%d", err, len(dbs))
+	}
+	dbID := dbs[0].ID
+
+	// Explorer & permissions queries.
+	objDetail, err := h.svc.GetObjectDetail("obj-cust")
+	if err != nil || len(objDetail.Columns) != 1 || len(objDetail.ForeignKeys) != 1 {
+		t.Fatalf("GetObjectDetail: err=%v detail=%+v", err, objDetail)
+	}
+	rtDetail, err := h.svc.GetRoutineDetail("rt-upd")
+	if err != nil || !strings.Contains(rtDetail.Definition, "UPDATE dbo.Customers") {
+		t.Fatalf("GetRoutineDetail: err=%v rt=%+v", err, rtDetail)
+	}
+	hits, err := h.svc.FindReferencingRoutines(dbID, "dbo.Customers", "")
+	if err != nil || len(hits) != 1 || hits[0].AccessKind != "WRITE" {
+		t.Fatalf("FindReferencingRoutines: err=%v hits=%+v", err, hits)
+	}
+
+	prinAccess, err := h.svc.QueryPrincipalAccess("p-alice")
+	if err != nil || len(prinAccess.InheritedRoles) != 1 || len(prinAccess.Permissions) != 1 {
+		t.Fatalf("QueryPrincipalAccess: err=%v access=%+v", err, prinAccess)
+	}
+	targetAccess, err := h.svc.QueryTargetAccess(srv1.ID, "CoreDB", "dbo.Customers")
+	if err != nil || len(targetAccess.Entries) < 2 {
+		t.Fatalf("QueryTargetAccess: err=%v entries=%+v", err, targetAccess.Entries)
+	}
+
+	// Manual links + Graphs L1/L2/L3.
+	ml, err := h.svc.BindManualLink(BindManualLinkRequest{
+		SourceServerID: srv1.ID, TargetServerID: srv2.ID, Label: "ETL Link",
+	})
+	if err != nil {
+		t.Fatalf("BindManualLink: %v", err)
+	}
+	g1, err := h.svc.GetGraph(1, "", nil, graph.GraphFilter{})
+	if err != nil || len(g1.Edges) != 1 {
+		t.Fatalf("GetGraph(1): err=%v edges=%d", err, len(g1.Edges))
+	}
+	g2, err := h.svc.GetGraph(2, dbID, nil, graph.GraphFilter{})
+	if err != nil || len(g2.Nodes) == 0 {
+		t.Fatalf("GetGraph(2): err=%v nodes=%d", err, len(g2.Nodes))
+	}
+	g3, err := h.svc.GetGraph(3, dbID, []string{"obj-ord"}, graph.GraphFilter{})
+	if err != nil || len(g3.Nodes) != 2 || len(g3.Edges) != 1 {
+		t.Fatalf("GetGraph(3): err=%v nodes=%d edges=%d", err, len(g3.Nodes), len(g3.Edges))
+	}
+	if err := h.svc.DeleteManualLink(ml.ID); err != nil {
+		t.Fatalf("DeleteManualLink: %v", err)
+	}
+
+	// Presets & manual prompt & DeleteServer.
+	preset, err := h.svc.SavePreset(storage.ContextPresetRecord{
+		Name: "Sales Core", SelectionJSON: `{"object_ids":["obj-cust"]}`, Format: "markdown",
+	})
+	if err != nil {
+		t.Fatalf("SavePreset: %v", err)
+	}
+	presets, err := h.svc.ListPresets()
+	if err != nil || len(presets) != 1 {
+		t.Fatalf("ListPresets: err=%v len=%d", err, len(presets))
+	}
+	prompt, err := h.svc.BuildManualInferencePrompt(exporter.ExportRequest{ObjectIDs: []string{"obj-cust"}})
+	if err != nil || !strings.Contains(prompt, "Customers") {
+		t.Fatalf("BuildManualInferencePrompt: err=%v", err)
+	}
+	if err := h.svc.DeletePreset(preset.ID); err != nil {
+		t.Fatalf("DeletePreset: %v", err)
+	}
+	if err := h.svc.DeleteServer(srv2.ID); err != nil {
+		t.Fatalf("DeleteServer: %v", err)
+	}
+
+	// Test SaveAIContextFile with empty targetPath using injected SaveDialog.
+	dialogOut := filepath.Join(h.dir, "dialog-ctx.md")
+	h.svc.SetSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
+		return dialogOut, nil
+	})
+	chosenPath, err := h.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-cust"}}, "")
+	if err != nil || chosenPath != dialogOut {
+		t.Fatalf("SaveAIContextFile via dialog: err=%v path=%q", err, chosenPath)
+	}
+	if _, err := os.Stat(dialogOut); err != nil {
+		t.Fatalf("expected dialog output file to exist: %v", err)
+	}
+}
+
+func TestScanThrottleAboveThirtyDBs(t *testing.T) {
+	dbs := make([]scanner.DatabaseInfo, 0, 32)
+	snaps := make(map[string]scanner.DatabaseSnapshot, 32)
+	for i := 1; i <= 32; i++ {
+		name := fmt.Sprintf("DB_%02d", i)
+		dbs = append(dbs, scanner.DatabaseInfo{Name: name, State: "ONLINE", Accessible: true})
+		snaps[name] = scanner.DatabaseSnapshot{}
+	}
+	fake := &fakeScanner{
+		engine:      storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+		meta:        scanner.ServerMeta{Databases: dbs},
+		dbSnaps:     snaps,
+	}
+	h := newTestHarness(t, fake)
+	// Keep real throttle logic (>30 DBs) while using a fast 2ms delay in unit tests.
+	h.svc.scanThrottleDelay = 2 * time.Millisecond
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PG-MANY", Engine: storage.EnginePostgres, Host: "10.9.9.9", AuthMode: storage.AuthPGPassword, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	start := time.Now()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := h.waitForScanDone(t, 5*time.Second)
+	elapsed := time.Since(start)
+	if done.Status != "completed" || done.DBCount != 32 {
+		t.Fatalf("expected 32 DBs scanned, got status=%q count=%d", done.Status, done.DBCount)
+	}
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("expected throttled scan (>30 DBs) to take >=50ms, took %v", elapsed)
+	}
+}

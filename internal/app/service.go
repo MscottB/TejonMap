@@ -1,0 +1,424 @@
+package app
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/zalando/go-keyring"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/secrets"
+	"tejonmap/internal/storage"
+)
+
+const (
+	settingDisclaimerAccepted = "disclaimer_accepted"
+	settingAIConfig           = "ai_provider_config"
+	defaultScanThrottleDelay  = 50 * time.Millisecond
+	defaultAuditTimeout       = 30 * time.Second
+)
+
+type disclaimerSetting struct {
+	Accepted   bool   `json:"accepted"`
+	AcceptedAt string `json:"accepted_at"`
+}
+
+// Service exposes TejonMap's local vault, server registry, scan orchestrator,
+// graph builder, catalog explorer, AI context exporter, and bundle sync to Wails.
+type Service struct {
+	ctx               context.Context
+	store             *storage.Store
+	vault             *secrets.Vault
+	registry          *scanner.Registry
+	emitter           EventEmitter
+	saveDialog        SaveFileDialogFunc
+	aiInfer           AIInferFunc
+	scanThrottleDelay time.Duration
+
+	mu          sync.Mutex
+	activeScans map[string]context.CancelFunc
+}
+
+// NewService constructs a Wails-bindable application service.
+func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Registry) *Service {
+	return &Service{
+		store:             store,
+		vault:             vault,
+		registry:          registry,
+		scanThrottleDelay: defaultScanThrottleDelay,
+		activeScans:       make(map[string]context.CancelFunc),
+	}
+}
+
+// Startup records the Wails runtime context.
+func (s *Service) Startup(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+}
+
+// Shutdown cancels any in-flight scans when the application exits.
+func (s *Service) Shutdown(_ context.Context) {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.activeScans))
+	for _, cancel := range s.activeScans {
+		cancels = append(cancels, cancel)
+	}
+	s.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// SetEventEmitter overrides the event emitter (used by unit tests).
+func (s *Service) SetEventEmitter(fn EventEmitter) {
+	s.mu.Lock()
+	s.emitter = fn
+	s.mu.Unlock()
+}
+
+// SetSaveDialog overrides the native save file dialog (used by unit tests).
+func (s *Service) SetSaveDialog(fn SaveFileDialogFunc) {
+	s.mu.Lock()
+	s.saveDialog = fn
+	s.mu.Unlock()
+}
+
+// SetAIInferFunc overrides the AI inference client (used by unit tests).
+func (s *Service) SetAIInferFunc(fn AIInferFunc) {
+	s.mu.Lock()
+	s.aiInfer = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) emitEvent(name string, data ...any) {
+	s.mu.Lock()
+	emitter := s.emitter
+	ctx := s.ctx
+	s.mu.Unlock()
+
+	if emitter != nil {
+		emitter(ctx, name, data...)
+		return
+	}
+	if ctx != nil {
+		runtime.EventsEmit(ctx, name, data...)
+	}
+}
+
+func (s *Service) baseContext() context.Context {
+	s.mu.Lock()
+	ctx := s.ctx
+	s.mu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func (s *Service) requireUnlocked() error {
+	if s.vault == nil || !s.vault.IsUnlocked() {
+		return secrets.ErrVaultLocked
+	}
+	return nil
+}
+
+// GetAppStatus reports disclaimer acceptance and vault lock state.
+func (s *Service) GetAppStatus() (AppStatus, error) {
+	st := AppStatus{
+		PassphraseEnabled: s.vault != nil && s.vault.IsPassphraseEnabled(),
+		VaultUnlocked:     s.vault != nil && s.vault.IsUnlocked(),
+	}
+	if s.store == nil {
+		return st, nil
+	}
+	raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingDisclaimerAccepted)
+	if err != nil {
+		return AppStatus{}, err
+	}
+	if ok && strings.TrimSpace(raw) != "" {
+		var ds disclaimerSetting
+		if err := json.Unmarshal([]byte(raw), &ds); err == nil {
+			st.DisclaimerAccepted = ds.Accepted
+			st.DisclaimerAcceptedAt = ds.AcceptedAt
+		}
+	}
+	return st, nil
+}
+
+// AcceptDisclaimer persists the user's AS-IS disclaimer acceptance timestamp.
+func (s *Service) AcceptDisclaimer() error {
+	payload, err := json.Marshal(disclaimerSetting{
+		Accepted:   true,
+		AcceptedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	return s.store.SetAppSetting(s.baseContext(), settingDisclaimerAccepted, string(payload))
+}
+
+// UnlockVault unlocks the local DEK using the configured Argon2id passphrase.
+func (s *Service) UnlockVault(pass string) error {
+	if s.vault == nil {
+		return errors.New("vault is not initialized")
+	}
+	return s.vault.Unlock(pass)
+}
+
+// SetMasterPassphrase protects the local DEK with a user-chosen Argon2id passphrase.
+func (s *Service) SetMasterPassphrase(pass string) error {
+	if s.vault == nil {
+		return errors.New("vault is not initialized")
+	}
+	return s.vault.SetMasterPassphrase(pass)
+}
+
+// ListServers returns all registered servers without exposing passwords.
+func (s *Service) ListServers() ([]ServerView, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	servers, err := s.store.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbs, err := s.store.ListAllDatabases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbCounts := make(map[string]int, len(servers))
+	for _, db := range dbs {
+		dbCounts[db.ServerID]++
+	}
+
+	out := make([]ServerView, 0, len(servers))
+	for _, srv := range servers {
+		out = append(out, s.toServerView(srv, dbCounts[srv.ID]))
+	}
+	return out, nil
+}
+
+// SaveServer creates or updates a server record, keeping passwords strictly in the OS keyring.
+func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return ServerView{}, err
+	}
+	ctx := s.baseContext()
+
+	name := strings.TrimSpace(req.Name)
+	host := strings.TrimSpace(req.Host)
+	if name == "" {
+		return ServerView{}, errors.New("server name must not be empty")
+	}
+	if host == "" {
+		return ServerView{}, errors.New("server host must not be empty")
+	}
+	if req.Engine == "" {
+		return ServerView{}, errors.New("server engine must not be empty")
+	}
+	if req.AuthMode == "" {
+		return ServerView{}, errors.New("server auth_mode must not be empty")
+	}
+	tlsMode := req.TLSMode
+	if tlsMode == "" {
+		tlsMode = storage.TLSDisable
+	}
+
+	id := strings.TrimSpace(req.ID)
+	var existing storage.ServerRecord
+	if id == "" {
+		id = uuid.NewString()
+	} else if prev, err := s.store.GetServer(ctx, id); err == nil {
+		existing = prev
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return ServerView{}, err
+	}
+
+	rec := storage.ServerRecord{
+		ID:                 id,
+		Name:               name,
+		Engine:             req.Engine,
+		EngineVersion:      existing.EngineVersion,
+		EngineMajorVersion: existing.EngineMajorVersion,
+		EngineEdition:      existing.EngineEdition,
+		Host:               host,
+		Port:               req.Port,
+		InstanceName:       strings.TrimSpace(req.InstanceName),
+		DefaultDB:          strings.TrimSpace(req.DefaultDB),
+		AuthMode:           req.AuthMode,
+		Username:           strings.TrimSpace(req.Username),
+		TLSMode:            tlsMode,
+		TrustServerCert:    req.TrustServerCert,
+		SavePassword:       req.SavePassword,
+		ROOverrideAllowed:  req.ROOverrideAllowed,
+		LastAuditStatus:    existing.LastAuditStatus,
+		LastAuditJSON:      existing.LastAuditJSON,
+		LastScannedAt:      existing.LastScannedAt,
+	}
+
+	if req.SavePassword {
+		if req.Password != "" {
+			if err := s.vault.SaveServerPassword(rec.ID, req.Password); err != nil {
+				return ServerView{}, fmt.Errorf("save server password: %w", err)
+			}
+		}
+	} else {
+		if err := s.vault.DeleteServerPassword(rec.ID); err != nil {
+			return ServerView{}, fmt.Errorf("clear server password: %w", err)
+		}
+	}
+
+	if err := s.store.UpsertServer(ctx, rec); err != nil {
+		return ServerView{}, err
+	}
+	dbs, err := s.store.ListDatabases(ctx, rec.ID)
+	if err != nil {
+		return ServerView{}, err
+	}
+	return s.toServerView(rec, len(dbs)), nil
+}
+
+// DeleteServer cancels any running scan, removes stored keyring credentials, and deletes the server.
+func (s *Service) DeleteServer(id string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	_ = s.CancelScan(id)
+	if err := s.vault.DeleteServerPassword(id); err != nil {
+		return fmt.Errorf("delete server password: %w", err)
+	}
+	return s.store.DeleteServer(s.baseContext(), id)
+}
+
+// TestAndAuditServer verifies read-only permissions and persists the resulting AuditReport.
+func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scanner.AuditReport, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return scanner.AuditReport{}, err
+	}
+	ctx := s.baseContext()
+	srv, err := s.store.GetServer(ctx, id)
+	if err != nil {
+		return scanner.AuditReport{}, err
+	}
+	eng, ok := s.registry.Get(srv.Engine)
+	if !ok {
+		return scanner.AuditReport{}, fmt.Errorf("no scanner registered for engine %q", srv.Engine)
+	}
+
+	pw, err := s.resolveServerPassword(srv, ephemeralPassword)
+	if err != nil {
+		return scanner.AuditReport{}, err
+	}
+	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
+	report, err := eng.TestAndAudit(ctx, cfg)
+	if err != nil {
+		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
+	}
+
+	reportBytes, err := json.Marshal(report)
+	if err != nil {
+		return scanner.AuditReport{}, err
+	}
+	srv.EngineVersion = report.EngineVersion
+	srv.EngineMajorVersion = report.EngineMajorVersion
+	srv.EngineEdition = report.EngineEdition
+	srv.LastAuditStatus = report.Status
+	srv.LastAuditJSON = scanner.SanitizeSecrets(string(reportBytes))
+
+	if err := s.store.UpsertServer(ctx, srv); err != nil {
+		return scanner.AuditReport{}, err
+	}
+	return report, nil
+}
+
+// GetReadOnlyScript returns a least-privilege read-only setup script tailored to the server.
+func (s *Service) GetReadOnlyScript(id string) (string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return "", err
+	}
+	srv, err := s.store.GetServer(s.baseContext(), id)
+	if err != nil {
+		return "", err
+	}
+	eng, ok := s.registry.Get(srv.Engine)
+	if !ok {
+		return "", fmt.Errorf("no scanner registered for engine %q", srv.Engine)
+	}
+
+	var report scanner.AuditReport
+	if strings.TrimSpace(srv.LastAuditJSON) != "" {
+		_ = json.Unmarshal([]byte(srv.LastAuditJSON), &report)
+	}
+	report.EngineVersion = srv.EngineVersion
+	report.EngineMajorVersion = srv.EngineMajorVersion
+	report.EngineEdition = srv.EngineEdition
+	report.Status = srv.LastAuditStatus
+
+	cfg := scanner.ServerConfigFromRecord(srv, "", defaultAuditTimeout)
+	return eng.GenerateReadOnlyScript(cfg, report), nil
+}
+
+func (s *Service) toServerView(srv storage.ServerRecord, dbCount int) ServerView {
+	hasSaved := false
+	if srv.SavePassword && s.vault != nil {
+		if pw, err := s.vault.GetServerPassword(srv.ID); err == nil && pw != "" {
+			hasSaved = true
+		}
+	}
+	s.mu.Lock()
+	_, scanning := s.activeScans[srv.ID]
+	s.mu.Unlock()
+
+	return ServerView{
+		ID:                 srv.ID,
+		Name:               srv.Name,
+		Engine:             srv.Engine,
+		EngineVersion:      srv.EngineVersion,
+		EngineMajorVersion: srv.EngineMajorVersion,
+		EngineEdition:      srv.EngineEdition,
+		Host:               srv.Host,
+		Port:               srv.Port,
+		InstanceName:       srv.InstanceName,
+		DefaultDB:          srv.DefaultDB,
+		AuthMode:           srv.AuthMode,
+		Username:           srv.Username,
+		TLSMode:            srv.TLSMode,
+		TrustServerCert:    srv.TrustServerCert,
+		SavePassword:       srv.SavePassword,
+		HasSavedPassword:   hasSaved,
+		ROOverrideAllowed:  srv.ROOverrideAllowed,
+		LastAuditStatus:    srv.LastAuditStatus,
+		LastAuditJSON:      srv.LastAuditJSON,
+		LastScannedAt:      srv.LastScannedAt,
+		DatabaseCount:      dbCount,
+		Scanning:           scanning,
+	}
+}
+
+func (s *Service) resolveServerPassword(srv storage.ServerRecord, ephemeral string) (string, error) {
+	if ephemeral != "" {
+		return ephemeral, nil
+	}
+	if !srv.SavePassword {
+		return "", nil
+	}
+	pw, err := s.vault.GetServerPassword(srv.ID)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read saved server password: %w", err)
+	}
+	return pw, nil
+}
