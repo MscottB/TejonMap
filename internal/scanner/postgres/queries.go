@@ -114,12 +114,12 @@ ORDER BY d.datname`
 FROM pg_catalog.pg_roles r
 ORDER BY r.oid`
 
-	queryRoleMemberships = `SELECT
+	queryRoleMemberships = `SELECT DISTINCT
 	m.member,
 	m.roleid
 FROM pg_catalog.pg_auth_members m`
 
-	queryDatabaseACL = `SELECT
+	queryDatabaseACL = `SELECT DISTINCT
 	d.datname,
 	a.grantee,
 	a.privilege_type,
@@ -385,7 +385,7 @@ ORDER BY fs.srvname`
 FROM pg_catalog.pg_user_mappings um
 ORDER BY um.srvid, um.usename`
 
-	queryDBTablePermissions = `SELECT
+	queryDBTablePermissions = `SELECT DISTINCT
 	n.nspname AS schema_name,
 	c.relname AS object_name,
 	c.relkind::text AS relkind,

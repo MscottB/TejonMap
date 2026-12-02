@@ -147,6 +147,7 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro queryRunner, serverID, 
 	defer permRows.Close()
 
 	hasPublic := false
+	seen := make(map[string]struct{})
 	for permRows.Next() {
 		var (
 			schemaName, objName, relkind, privType string
@@ -181,8 +182,13 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro queryRunner, serverID, 
 			state = "GRANT_WITH_GRANT_OPTION"
 		}
 		qualifiedObj := schemaName + "." + objName
+		id := makeStableID("dperm", serverKey, dbName, granteeID, mapPGObjectType(relkind), qualifiedObj, privType, state)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
-			ID:             makeStableID("dperm", serverKey, dbName, granteeID, mapPGObjectType(relkind), qualifiedObj, privType, state),
+			ID:             id,
 			ServerID:       serverID,
 			PrincipalID:    granteeID,
 			ScopeType:      strings.ToUpper(mapPGObjectType(relkind)),

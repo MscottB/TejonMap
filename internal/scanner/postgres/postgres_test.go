@@ -824,6 +824,210 @@ func TestAllCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 	}
 }
 
+func TestOverloadedRoutinesUniqueCodeReferenceIDs(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{ID: "srv-overload", Host: "pg.local", Username: "ro"}
+
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+				rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "ro"}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_inherits") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_attribute") && strings.Contains(s, "format_type") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'c'") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "con.contype = 'f'") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_proc") },
+				rows: [][]any{
+					{
+						"public",
+						"fetch_order",
+						"function",
+						"p_id integer",
+						"",
+						"CREATE OR REPLACE FUNCTION public.fetch_order(p_id integer) RETURNS void AS $function$ SELECT * FROM dblink('billing_srv', 'SELECT 1') AS t(x int); $function$ LANGUAGE sql;",
+					},
+					{
+						"public",
+						"fetch_order",
+						"function",
+						"p_code text",
+						"",
+						"CREATE OR REPLACE FUNCTION public.fetch_order(p_code text) RETURNS void AS $function$ SELECT * FROM dblink('billing_srv', 'SELECT 2') AS t(x int); $function$ LANGUAGE sql;",
+					},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
+		},
+	}
+
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return runner, nil
+	})
+	snap, err := sc.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase error: %v", err)
+	}
+	if len(snap.Routines) != 2 {
+		t.Fatalf("expected 2 overloaded routines, got %d", len(snap.Routines))
+	}
+	if len(snap.CodeReferences) != 2 {
+		t.Fatalf("expected 2 code references (one per overload), got %d", len(snap.CodeReferences))
+	}
+	if snap.CodeReferences[0].ID == snap.CodeReferences[1].ID {
+		t.Fatalf("overloaded routines produced duplicate CodeReferenceRecord.ID %q", snap.CodeReferences[0].ID)
+	}
+}
+
+func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{ID: "srv-dedup", Host: "pg.local", DefaultDB: "erp", Username: "ro"}
+
+	for _, q := range []struct {
+		name string
+		sql  string
+	}{
+		{"queryRoleMemberships", queryRoleMemberships},
+		{"queryDatabaseACL", queryDatabaseACL},
+		{"queryDBTablePermissions", queryDBTablePermissions},
+	} {
+		if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q.sql)), "SELECT DISTINCT") {
+			t.Fatalf("%s must use SELECT DISTINCT", q.name)
+		}
+	}
+
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_database_size") },
+					rows:  [][]any{{"erp", "postgres", "en_US.UTF-8", float64(10.0), false, true, true, "UTF8"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows: [][]any{
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
+						{uint32(16384), "ro", "LOGIN_ROLE", false, false, false, false, false, false},
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_auth_members") },
+					rows: [][]any{
+						{uint32(16384), uint32(10)},
+						{uint32(16384), uint32(10)}, // duplicate from second grantor in PG 16+
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode") && strings.Contains(s, "pg_database") },
+					rows: [][]any{
+						{"erp", uint32(16384), "CONNECT", false},
+						{"erp", uint32(16384), "CONNECT", false}, // duplicate from second grantor
+					},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_stat_activity") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_inherits") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_attribute") && strings.Contains(s, "format_type") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "con.contype = 'c'") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "con.contype = 'f'") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_proc") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					rows: [][]any{
+						{"public", "orders", "r", uint32(16384), "SELECT", false},
+						{"public", "orders", "r", uint32(16384), "SELECT", false}, // duplicate from second grantor
+					},
+				},
+			},
+		}, nil
+	})
+
+	meta, err := sc.ScanServerMeta(ctx, cfg)
+	if err != nil {
+		t.Fatalf("ScanServerMeta error: %v", err)
+	}
+	if len(meta.Memberships) != 1 {
+		t.Fatalf("expected 1 deduplicated server membership, got %d", len(meta.Memberships))
+	}
+	if len(meta.Permissions) != 1 {
+		t.Fatalf("expected 1 deduplicated database ACL permission, got %d", len(meta.Permissions))
+	}
+
+	snap, err := sc.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase error: %v", err)
+	}
+	if len(snap.Permissions) != 1 {
+		t.Fatalf("expected 1 deduplicated table ACL permission, got %d", len(snap.Permissions))
+	}
+}
+
 func containsSubstring(items []string, needle string) bool {
 	for _, s := range items {
 		if strings.Contains(s, needle) {

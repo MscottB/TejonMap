@@ -116,10 +116,7 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro queryRunner, versionNum 
 
 		if cleanDef := scanner.SanitizeSecrets(viewDef); cleanDef != "" {
 			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, objType, cleanDef)
-			for i := range refs {
-				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
-			}
-			snap.CodeReferences = append(snap.CodeReferences, refs...)
+			appendUniqueCodeRefs(snap, serverKey, dbName, objType, "", refs)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -342,10 +339,7 @@ func (s *Scanner) scanDBRoutines(ctx context.Context, ro queryRunner, versionNum
 		if cleanDef != "" {
 			parseText := unwrapPGRoutineBody(cleanDef)
 			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, parseText)
-			for i := range refs {
-				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
-			}
-			snap.CodeReferences = append(snap.CodeReferences, refs...)
+			appendUniqueCodeRefs(snap, serverKey, dbName, rType, formattedSig, refs)
 		}
 	}
 	return rows.Err()
@@ -383,6 +377,24 @@ func (s *Scanner) scanDBTriggers(ctx context.Context, ro queryRunner, serverKey,
 		})
 	}
 	return rows.Err()
+}
+
+func appendUniqueCodeRefs(snap *scanner.DatabaseSnapshot, serverKey, dbName, sourceType, signature string, refs []storage.CodeReferenceRecord) {
+	if len(refs) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(snap.CodeReferences)+len(refs))
+	for _, existing := range snap.CodeReferences {
+		seen[existing.ID] = struct{}{}
+	}
+	for _, ref := range refs {
+		ref.ID = makeStableID("ref", serverKey, dbName, sourceType, signature, ref.ID)
+		if _, dup := seen[ref.ID]; dup {
+			continue
+		}
+		seen[ref.ID] = struct{}{}
+		snap.CodeReferences = append(snap.CodeReferences, ref)
+	}
 }
 
 func mapPGObjectType(relkind string) string {
