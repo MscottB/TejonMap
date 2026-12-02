@@ -427,4 +427,75 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       'sk-new-secret'
     )
   })
+
+  it('normalizes default provider_id to openai in AISettingsModal', async () => {
+    setApiOverride(
+      createMockApi({
+        getAIConfig: vi.fn().mockResolvedValue({
+          enabled: false,
+          provider_id: 'default',
+          base_url: '',
+          model: '',
+          has_api_key: false,
+        }),
+      })
+    )
+
+    const wrapper = mount(AISettingsModal, {
+      props: { open: true },
+    })
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="ai-provider-select"]').element as HTMLSelectElement).value).toBe('openai')
+  })
+
+  it('refreshes servers on startScan failure and displays scan error_message when failed', async () => {
+    const initialServer = makeServer({ last_audit_status: '', ro_override_allowed: false, last_audit_json: '' })
+    const amberServer = makeServer({ last_audit_status: 'amber', ro_override_allowed: false })
+    const listServers = vi
+      .fn()
+      .mockResolvedValue([amberServer])
+      .mockResolvedValueOnce([initialServer])
+      .mockResolvedValueOnce([amberServer])
+    const startScan = vi.fn().mockRejectedValue(new Error('scan blocked by pre-flight audit: amber'))
+    const handlers: {
+      done: ((evt: { scan_run_id: string; server_id: string; status: string; error_message?: string; db_count: number; object_count: number; routine_count: number }) => void) | null
+    } = { done: null }
+
+    setApiOverride(
+      createMockApi({
+        listServers,
+        startScan,
+        eventsOn: vi.fn().mockImplementation((eventName, cb) => {
+          if (eventName === 'scan:done') {
+            handlers.done = cb as typeof handlers.done
+          }
+          return () => {}
+        }),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="scan-btn-srv-1"]').trigger('click')
+    await flushPromises()
+
+    expect(listServers).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('Semáforo: ÁMBAR')
+    expect(wrapper.text()).toContain('GRANT VIEW ANY DEFINITION')
+
+    handlers.done?.({
+      scan_run_id: 'run-err',
+      server_id: 'srv-1',
+      status: 'failed',
+      error_message: 'connection lost mid-scan',
+      db_count: 0,
+      object_count: 0,
+      routine_count: 0,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('connection lost mid-scan')
+  })
 })

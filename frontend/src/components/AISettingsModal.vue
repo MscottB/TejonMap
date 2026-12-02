@@ -41,7 +41,13 @@ watch(
     try {
       const cfg = await api.getAIConfig()
       form.enabled = cfg.enabled
-      form.provider_id = cfg.provider_id || 'openai'
+      const rawProvider = (cfg.provider_id || '').trim()
+      form.provider_id =
+        !rawProvider || rawProvider === 'default'
+          ? 'openai'
+          : rawProvider in presets
+            ? rawProvider
+            : 'custom'
       form.base_url = cfg.base_url || presets.openai.base_url
       form.model = cfg.model || presets.openai.model
       form.api_key = ''

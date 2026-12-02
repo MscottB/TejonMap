@@ -28,15 +28,42 @@ const needsUnlock = computed(
     !appStore.status.vault_unlocked
 )
 
+const workspaceReady = computed(
+  () =>
+    appStore.loaded &&
+    appStore.status.disclaimer_accepted &&
+    appStore.status.vault_unlocked
+)
+
 const unlockModalOpen = computed(() => needsUnlock.value || appStore.showPassphraseSetup)
 const unlockModalMode = computed<'unlock' | 'setup'>(() =>
   needsUnlock.value ? 'unlock' : 'setup'
 )
 
+async function handleAcceptDisclaimer(): Promise<void> {
+  try {
+    await appStore.acceptDisclaimer()
+  } catch {
+    // Error captured in appStore.error for DisclaimerModal
+  }
+}
+
 async function handleUnlock(passphrase: string): Promise<void> {
-  await appStore.unlockVault(passphrase)
-  if (appStore.status.vault_unlocked) {
-    void serversStore.fetchServers()
+  try {
+    await appStore.unlockVault(passphrase)
+    if (appStore.status.vault_unlocked && appStore.activeTab !== 'servers') {
+      void serversStore.fetchServers()
+    }
+  } catch {
+    // Error captured in appStore.error for UnlockModal
+  }
+}
+
+async function handleSetPassphrase(passphrase: string): Promise<void> {
+  try {
+    await appStore.setMasterPassphrase(passphrase)
+  } catch {
+    // Error captured in appStore.error for UnlockModal
   }
 }
 
@@ -58,7 +85,24 @@ async function handleBundleImported(): Promise<void> {
     />
 
     <main class="flex-1 overflow-y-auto p-6 lg:p-8">
-      <ServersView v-if="appStore.activeTab === 'servers'" />
+      <section
+        v-if="!workspaceReady"
+        data-testid="locked-gate-placeholder"
+        class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm"
+      >
+        <h2 class="text-lg font-bold text-tejon-navy">TejonMap</h2>
+        <p class="mt-2 text-sm text-slate-600">
+          {{
+            !appStore.loaded
+              ? 'Verificando estado del catálogo cifrado local...'
+              : !appStore.status.disclaimer_accepted
+                ? 'Acepta el aviso de uso AS-IS para inicializar el entorno.'
+                : 'Desbloquea la bóveda local para acceder a servidores y metadatos.'
+          }}
+        </p>
+      </section>
+
+      <ServersView v-else-if="appStore.activeTab === 'servers'" />
 
       <section
         v-else-if="appStore.activeTab === 'map'"
@@ -95,7 +139,7 @@ async function handleBundleImported(): Promise<void> {
       :open="needsDisclaimer"
       :loading="appStore.loading"
       :error="appStore.error"
-      @accept="appStore.acceptDisclaimer"
+      @accept="handleAcceptDisclaimer"
     />
 
     <UnlockModal
@@ -104,7 +148,7 @@ async function handleBundleImported(): Promise<void> {
       :loading="appStore.loading"
       :error="appStore.error"
       @unlock="handleUnlock"
-      @setup="appStore.setMasterPassphrase"
+      @setup="handleSetPassphrase"
       @close="appStore.showPassphraseSetup = false"
     />
 

@@ -94,7 +94,7 @@ export const useServersStore = defineStore('servers', () => {
     loading.value = true
     error.value = null
     try {
-      const list = await api.listServers()
+      const list = (await api.listServers()) ?? []
       servers.value = list
       hydrateAuditCaches(list)
     } catch (err) {
@@ -176,9 +176,14 @@ export const useServersStore = defineStore('servers', () => {
   async function startScan(id: string, ephemeralPassword = ''): Promise<string> {
     error.value = null
     scanWarnings.value = { ...scanWarnings.value, [id]: [] }
-    const scanRunId = await api.startScan(id, ephemeralPassword)
-    servers.value = servers.value.map((s) => (s.id === id ? { ...s, scanning: true } : s))
-    return scanRunId
+    try {
+      const scanRunId = await api.startScan(id, ephemeralPassword)
+      servers.value = servers.value.map((s) => (s.id === id ? { ...s, scanning: true } : s))
+      return scanRunId
+    } catch (err) {
+      void fetchServers()
+      throw err
+    }
   }
 
   async function cancelScan(id: string): Promise<void> {

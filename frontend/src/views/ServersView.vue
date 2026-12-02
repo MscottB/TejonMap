@@ -61,6 +61,7 @@ async function handleDelete(srv: ServerView): Promise<void> {
   actionError.value = null
   try {
     await store.deleteServer(srv.id)
+    delete ephemeralPasswords[srv.id]
   } catch (err) {
     actionError.value = err instanceof Error ? err.message : String(err)
   }
@@ -303,19 +304,21 @@ function formatVersionLabel(srv: ServerView): string {
         </div>
 
         <div
-          v-if="srv.scanning || store.scanProgress[srv.id]"
+          v-if="srv.scanning || store.scanProgress[srv.id] || store.lastScanDone[srv.id]"
           class="mt-3 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
         >
-          <div class="flex items-center justify-between font-medium text-slate-700">
-            <span>{{ store.scanProgress[srv.id]?.message || 'Escaneando catálogo...' }}</span>
-            <span>{{ store.scanProgress[srv.id]?.percent ?? 0 }}%</span>
-          </div>
-          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-            <div
-              class="h-full bg-tejon-emerald transition-all"
-              :style="{ width: `${store.scanProgress[srv.id]?.percent ?? 0}%` }"
-            />
-          </div>
+          <template v-if="srv.scanning || store.scanProgress[srv.id]">
+            <div class="flex items-center justify-between font-medium text-slate-700">
+              <span>{{ store.scanProgress[srv.id]?.message || 'Escaneando catálogo...' }}</span>
+              <span>{{ store.scanProgress[srv.id]?.percent ?? 0 }}%</span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                class="h-full bg-tejon-emerald transition-all"
+                :style="{ width: `${store.scanProgress[srv.id]?.percent ?? 0}%` }"
+              />
+            </div>
+          </template>
           <ul v-if="store.scanWarnings[srv.id]?.length" class="space-y-1 pt-1 text-[11px] text-amber-800">
             <li v-for="(w, idx) in store.scanWarnings[srv.id]" :key="idx">
               ⚠ {{ w.database ? `[${w.database}] ` : '' }}{{ w.warning }}
@@ -326,6 +329,12 @@ function formatVersionLabel(srv: ServerView): string {
             Bases: {{ store.lastScanDone[srv.id].db_count }} ·
             Objetos: {{ store.lastScanDone[srv.id].object_count }} ·
             Rutinas: {{ store.lastScanDone[srv.id].routine_count }}
+            <span
+              v-if="store.lastScanDone[srv.id].status === 'failed' && store.lastScanDone[srv.id].error_message"
+              class="ml-1 font-medium text-red-700"
+            >
+              — {{ store.lastScanDone[srv.id].error_message }}
+            </span>
           </p>
         </div>
 
