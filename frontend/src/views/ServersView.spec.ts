@@ -1,0 +1,430 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import App from '../App.vue'
+import AISettingsModal from '../components/AISettingsModal.vue'
+import BundleModal from '../components/BundleModal.vue'
+import SidebarNav from '../components/SidebarNav.vue'
+import ServersView from './ServersView.vue'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type ImportPreview,
+  type ScanProgressEvent,
+  type ServerView,
+  type TejonApi,
+} from '../types/api'
+
+function makeServer(overrides: Partial<ServerView> = {}): ServerView {
+  return {
+    id: 'srv-1',
+    name: 'Prod SQL 01',
+    engine: 'mssql',
+    engine_version: 'Microsoft SQL Server 2019 (RTM)',
+    engine_major_version: 15,
+    engine_edition: 'Standard Edition',
+    host: '10.0.0.10',
+    port: 1433,
+    instance_name: '',
+    default_db: 'master',
+    auth_mode: 'sql',
+    username: 'tejon_ro',
+    tls_mode: 'legacy_tls10',
+    trust_server_cert: true,
+    save_password: true,
+    has_saved_password: true,
+    ro_override_allowed: false,
+    last_audit_status: 'amber',
+    last_audit_json: JSON.stringify({
+      status: 'amber',
+      engine_version: 'Microsoft SQL Server 2019 (RTM)',
+      engine_major_version: 15,
+      engine_edition: 'Standard Edition',
+      issues: [
+        {
+          code: 'EXCESSIVE_PRIVS',
+          severity: 'amber',
+          message: 'La cuenta tiene rol sysadmin',
+          detail: 'Se recomienda usar un login mínimo de solo lectura.',
+        },
+      ],
+      warnings: ['Cuenta con privilegios elevados'],
+      recommended_ro_script: 'CREATE LOGIN [tejon_ro] WITH PASSWORD = ...; GRANT VIEW ANY DEFINITION TO [tejon_ro];',
+    }),
+    last_scanned_at: '',
+    database_count: 0,
+    scanning: false,
+    ...overrides,
+  }
+}
+
+function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
+  return {
+    getAppStatus: vi.fn().mockResolvedValue({
+      disclaimer_accepted: true,
+      disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+      passphrase_enabled: false,
+      vault_unlocked: true,
+    }),
+    acceptDisclaimer: vi.fn().mockResolvedValue(undefined),
+    unlockVault: vi.fn().mockResolvedValue(undefined),
+    setMasterPassphrase: vi.fn().mockResolvedValue(undefined),
+    listServers: vi.fn().mockResolvedValue([]),
+    saveServer: vi.fn().mockImplementation(async (req) => makeServer({ ...req, ro_override_allowed: req.ro_override_allowed })),
+    deleteServer: vi.fn().mockResolvedValue(undefined),
+    testAndAuditServer: vi.fn().mockResolvedValue({
+      status: 'green',
+      engine_version: 'PostgreSQL 15.4',
+      engine_major_version: 15,
+      engine_edition: 'Community',
+      issues: [],
+      warnings: [],
+      recommended_ro_script: 'GRANT pg_read_all_stats TO tejon_ro;',
+    }),
+    getReadOnlyScript: vi.fn().mockResolvedValue('GRANT VIEW ANY DEFINITION TO [tejon_ro];'),
+    startScan: vi.fn().mockResolvedValue('scan-1'),
+    cancelScan: vi.fn().mockResolvedValue(undefined),
+    getAIConfig: vi.fn().mockResolvedValue({
+      enabled: false,
+      provider_id: 'default',
+      base_url: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      has_api_key: false,
+    }),
+    saveAIConfig: vi.fn().mockResolvedValue(undefined),
+    exportTeamBundle: vi.fn().mockResolvedValue('C:/tmp/team.tejonbundle.json'),
+    previewTeamBundle: vi.fn().mockResolvedValue({
+      status: 'ready_to_merge',
+      bundle_id: 'b-1',
+      exported_at: '2026-12-01T00:00:00Z',
+      exported_by: 'alice',
+      content_sha256: 'abc123',
+      diff_summary: {
+        servers_added: 1,
+        servers_updated: 0,
+        objects_added: 5,
+        objects_updated: 0,
+        routines_added: 2,
+        routines_updated: 0,
+        annotations_added: 1,
+        annotations_updated: 0,
+        manual_links_added: 0,
+        presets_added: 0,
+      },
+    }),
+    importTeamBundle: vi.fn().mockResolvedValue({
+      status: 'ready_to_merge',
+      bundle_id: 'b-1',
+      exported_at: '2026-12-01T00:00:00Z',
+      exported_by: 'alice',
+      content_sha256: 'abc123',
+      diff_summary: {
+        servers_added: 1,
+        servers_updated: 0,
+        objects_added: 5,
+        objects_updated: 0,
+        routines_added: 2,
+        routines_updated: 0,
+        annotations_added: 1,
+        annotations_updated: 0,
+        manual_links_added: 0,
+        presets_added: 0,
+      },
+    }),
+    eventsOn: vi.fn().mockReturnValue(() => {}),
+    ...overrides,
+  }
+}
+
+describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetApiOverride()
+  })
+
+  it('disables Escanear on amber audit until catalog-only override checkbox is checked and displays minimal RO script', async () => {
+    const amberServer = makeServer({
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+    })
+    const saveServer = vi.fn().mockResolvedValue({
+      ...amberServer,
+      ro_override_allowed: true,
+    })
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([amberServer]),
+        saveServer,
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    const scanBtn = wrapper.find('[data-testid="scan-btn-srv-1"]')
+    expect(scanBtn.exists()).toBe(true)
+    expect((scanBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('GRANT VIEW ANY DEFINITION')
+
+    const overrideCheckbox = wrapper.find('[data-testid="ro-override-srv-1"]')
+    expect(overrideCheckbox.exists()).toBe(true)
+    await overrideCheckbox.setValue(true)
+    await flushPromises()
+
+    expect(saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'srv-1',
+        ro_override_allowed: true,
+      })
+    )
+    expect((wrapper.find('[data-testid="scan-btn-srv-1"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('renders detected engine version/edition badge and legacy_tls10 badge visibly on server cards', async () => {
+    const legacyServer = makeServer({
+      engine_version: 'Microsoft SQL Server 2019 (RTM)',
+      engine_edition: 'Standard Edition',
+      tls_mode: 'legacy_tls10',
+    })
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([legacyServer]),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    const versionBadge = wrapper.find('[data-testid="version-badge-srv-1"]')
+    const tlsBadge = wrapper.find('[data-testid="legacy-tls-badge-srv-1"]')
+    expect(versionBadge.exists()).toBe(true)
+    expect(versionBadge.text()).toContain('2019')
+    expect(versionBadge.text()).toContain('Standard Edition')
+    expect(tlsBadge.exists()).toBe(true)
+    expect(tlsBadge.text()).toContain('legacy_tls10')
+  })
+
+  it('renders Escudo Solo Lectura: ACTIVO permanently in SidebarNav', () => {
+    const wrapper = mount(SidebarNav, {
+      props: {
+        activeTab: 'servers',
+        vaultUnlocked: true,
+        passphraseEnabled: false,
+      },
+    })
+    expect(wrapper.text()).toContain('Escudo Solo Lectura: ACTIVO')
+  })
+
+  it('renders blocking alert in BundleModal when preview status is downgrade_blocked or no_changes', async () => {
+    const downgradePreview: ImportPreview = {
+      status: 'downgrade_blocked',
+      bundle_id: 'b-old',
+      exported_at: '2026-11-01T00:00:00Z',
+      exported_by: 'bob',
+      content_sha256: 'hash-old',
+      blocked_reason: '1 downgrade conflict(s) detected',
+      conflicts: [
+        {
+          entity_kind: 'server',
+          target_key: 'srv-1',
+          local_timestamp: '2026-12-01T10:00:00Z',
+          bundle_timestamp: '2026-11-01T10:00:00Z',
+          reason: 'bundle scan timestamp is older than local scan timestamp',
+        },
+      ],
+      diff_summary: {
+        servers_added: 0,
+        servers_updated: 1,
+        objects_added: 0,
+        objects_updated: 0,
+        routines_added: 0,
+        routines_updated: 0,
+        annotations_added: 0,
+        annotations_updated: 0,
+        manual_links_added: 0,
+        presets_added: 0,
+      },
+    }
+
+    const noChangesPreview: ImportPreview = {
+      status: 'no_changes',
+      bundle_id: 'b-same',
+      exported_at: '2026-12-01T00:00:00Z',
+      exported_by: 'bob',
+      content_sha256: 'hash-same',
+      diff_summary: {
+        servers_added: 0,
+        servers_updated: 0,
+        objects_added: 0,
+        objects_updated: 0,
+        routines_added: 0,
+        routines_updated: 0,
+        annotations_added: 0,
+        annotations_updated: 0,
+        manual_links_added: 0,
+        presets_added: 0,
+      },
+    }
+
+    const previewFn = vi
+      .fn()
+      .mockResolvedValueOnce(downgradePreview)
+      .mockResolvedValueOnce(noChangesPreview)
+
+    setApiOverride(createMockApi({ previewTeamBundle: previewFn }))
+
+    const wrapper = mount(BundleModal, {
+      props: { open: true },
+    })
+
+    await wrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
+    await wrapper.find('[data-testid="bundle-import-path"]').setValue('C:/tmp/old.tejonbundle.json')
+    await wrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
+    await flushPromises()
+
+    const blockAlert = wrapper.find('[data-testid="bundle-blocking-alert"]')
+    expect(blockAlert.exists()).toBe(true)
+    expect(blockAlert.text()).toContain('downgrade')
+    expect((wrapper.find('[data-testid="bundle-apply-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
+    await flushPromises()
+
+    const noChangeAlert = wrapper.find('[data-testid="bundle-blocking-alert"]')
+    expect(noChangeAlert.exists()).toBe(true)
+    expect(noChangeAlert.text()).toContain('no_changes')
+    expect((wrapper.find('[data-testid="bundle-apply-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('requires accepting first-run AS-IS disclaimer and unlocking vault when passphrase is enabled', async () => {
+    const acceptDisclaimer = vi.fn().mockResolvedValue(undefined)
+    const unlockVault = vi.fn().mockResolvedValue(undefined)
+    const getAppStatus = vi
+      .fn()
+      .mockResolvedValueOnce({
+        disclaimer_accepted: false,
+        disclaimer_accepted_at: '',
+        passphrase_enabled: true,
+        vault_unlocked: false,
+      })
+      .mockResolvedValueOnce({
+        disclaimer_accepted: true,
+        disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+        passphrase_enabled: true,
+        vault_unlocked: false,
+      })
+      .mockResolvedValueOnce({
+        disclaimer_accepted: true,
+        disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+        passphrase_enabled: true,
+        vault_unlocked: true,
+      })
+
+    setApiOverride(createMockApi({ getAppStatus, acceptDisclaimer, unlockVault }))
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="disclaimer-modal"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="disclaimer-accept-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="disclaimer-checkbox"]').setValue(true)
+    await wrapper.find('[data-testid="disclaimer-accept-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(acceptDisclaimer).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="disclaimer-modal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="unlock-modal"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="vault-passphrase-input"]').setValue('secret-pass')
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(unlockVault).toHaveBeenCalledWith('secret-pass')
+    expect(wrapper.find('[data-testid="unlock-modal"]').exists()).toBe(false)
+  })
+
+  it('tracks live scan progress and allows cancelling an active scan', async () => {
+    const srv = makeServer({ last_audit_status: 'green', scanning: false })
+    const handlers: { progress: ((evt: ScanProgressEvent) => void) | null } = { progress: null }
+    const startScan = vi.fn().mockResolvedValue('run-1')
+    const cancelScan = vi.fn().mockResolvedValue(undefined)
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv]),
+        startScan,
+        cancelScan,
+        eventsOn: vi.fn().mockImplementation((eventName, cb) => {
+          if (eventName === 'scan:progress') {
+            handlers.progress = cb as (evt: ScanProgressEvent) => void
+          }
+          return () => {}
+        }),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="scan-btn-srv-1"]').trigger('click')
+    await flushPromises()
+    expect(startScan).toHaveBeenCalledWith('srv-1', '')
+
+    handlers.progress?.({
+      scan_run_id: 'run-1',
+      server_id: 'srv-1',
+      phase: 'database',
+      database: 'ERP',
+      current: 1,
+      total: 2,
+      percent: 55,
+      message: 'Escaneando ERP (1/2)',
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Escaneando ERP (1/2)')
+    expect(wrapper.text()).toContain('55%')
+
+    const cancelBtn = wrapper.find('[data-testid="cancel-btn-srv-1"]')
+    expect(cancelBtn.exists()).toBe(true)
+    await cancelBtn.trigger('click')
+    expect(cancelScan).toHaveBeenCalledWith('srv-1')
+  })
+
+  it('loads and saves BYOK AI provider settings without exposing raw stored keys', async () => {
+    const saveAIConfig = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(
+      createMockApi({
+        getAIConfig: vi.fn().mockResolvedValue({
+          enabled: true,
+          provider_id: 'openai',
+          base_url: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          has_api_key: true,
+        }),
+        saveAIConfig,
+      })
+    )
+
+    const wrapper = mount(AISettingsModal, {
+      props: { open: true },
+    })
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="ai-apikey-input"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.find('[data-testid="ai-model-input"]').setValue('gpt-4.1-mini')
+    await wrapper.find('[data-testid="ai-apikey-input"]').setValue('sk-new-secret')
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(saveAIConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        provider_id: 'openai',
+        model: 'gpt-4.1-mini',
+      }),
+      'sk-new-secret'
+    )
+  })
+})

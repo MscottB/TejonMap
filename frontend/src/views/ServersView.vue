@@ -1,0 +1,353 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import {
+  Activity,
+  Pencil,
+  Play,
+  Plus,
+  ShieldCheck,
+  Square,
+  Trash2,
+} from 'lucide-vue-next'
+import AuditResultPanel from '../components/AuditResultPanel.vue'
+import ServerFormModal from '../components/ServerFormModal.vue'
+import { useServersStore } from '../stores/servers'
+import type { SaveServerRequest, ServerView } from '../types/api'
+
+const store = useServersStore()
+
+const showFormModal = ref(false)
+const editingServer = ref<ServerView | null>(null)
+const formSaving = ref(false)
+const formError = ref<string | null>(null)
+const actionError = ref<string | null>(null)
+const ephemeralPasswords = reactive<Record<string, string>>({})
+
+onMounted(() => {
+  store.bindScanEvents()
+  void store.fetchServers()
+})
+
+onUnmounted(() => {
+  store.unbindScanEvents()
+})
+
+function openCreateModal(): void {
+  editingServer.value = null
+  formError.value = null
+  showFormModal.value = true
+}
+
+function openEditModal(srv: ServerView): void {
+  editingServer.value = srv
+  formError.value = null
+  showFormModal.value = true
+}
+
+async function handleSaveServer(req: SaveServerRequest): Promise<void> {
+  formSaving.value = true
+  formError.value = null
+  try {
+    await store.saveServer(req)
+    showFormModal.value = false
+  } catch (err) {
+    formError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    formSaving.value = false
+  }
+}
+
+async function handleDelete(srv: ServerView): Promise<void> {
+  actionError.value = null
+  try {
+    await store.deleteServer(srv.id)
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleAudit(srv: ServerView): Promise<void> {
+  actionError.value = null
+  try {
+    await store.testAndAuditServer(srv.id, ephemeralPasswords[srv.id] ?? '')
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleScan(srv: ServerView): Promise<void> {
+  actionError.value = null
+  try {
+    await store.startScan(srv.id, ephemeralPasswords[srv.id] ?? '')
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleCancelScan(srv: ServerView): Promise<void> {
+  actionError.value = null
+  try {
+    await store.cancelScan(srv.id)
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleToggleOverride(srv: ServerView, allowed: boolean): Promise<void> {
+  actionError.value = null
+  try {
+    await store.toggleROOverride(srv, allowed)
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleRefreshScript(srv: ServerView): Promise<void> {
+  actionError.value = null
+  try {
+    await store.fetchReadOnlyScript(srv.id)
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function isScanDisabled(srv: ServerView): boolean {
+  if (srv.scanning || store.busyServerIds[srv.id]) return true
+  if (srv.last_audit_status === 'red') return true
+  if (srv.last_audit_status === 'amber' && !srv.ro_override_allowed) return true
+  return false
+}
+
+function formatVersionLabel(srv: ServerView): string {
+  const parts = [srv.engine_version, srv.engine_edition].filter((v) => v && v.trim().length > 0)
+  return parts.join(' · ')
+}
+</script>
+
+<template>
+  <section class="space-y-6">
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2 class="text-xl font-bold text-tejon-navy">Servidores &amp; Seguridad</h2>
+        <p class="text-sm text-slate-600">
+          Registra instancias SQL Server o PostgreSQL, audita permisos de solo lectura y ejecuta escaneos de catálogo.
+        </p>
+      </div>
+      <button
+        type="button"
+        data-testid="add-server-btn"
+        class="inline-flex items-center gap-2 rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-600"
+        @click="openCreateModal"
+      >
+        <Plus class="h-4 w-4" />
+        Agregar servidor
+      </button>
+    </header>
+
+    <div
+      v-if="actionError || store.error"
+      role="alert"
+      class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+    >
+      {{ actionError || store.error }}
+    </div>
+
+    <div
+      v-if="!store.loading && store.servers.length === 0"
+      class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center"
+    >
+      <ShieldCheck class="mx-auto h-10 w-10 text-tejon-emerald" />
+      <h3 class="mt-3 text-base font-semibold text-tejon-navy">Ningún servidor registrado</h3>
+      <p class="mt-1 text-sm text-slate-500">
+        Agrega un servidor para ejecutar la auditoría Pre-Flight de solo lectura y mapear tu arquitectura.
+      </p>
+      <button
+        type="button"
+        class="mt-4 inline-flex items-center gap-2 rounded-lg bg-tejon-navy px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+        @click="openCreateModal"
+      >
+        <Plus class="h-4 w-4" />
+        Registrar primer servidor
+      </button>
+    </div>
+
+    <div class="space-y-4">
+      <article
+        v-for="srv in store.servers"
+        :key="srv.id"
+        :data-testid="`server-card-${srv.id}`"
+        class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-base font-bold text-tejon-navy">{{ srv.name }}</h3>
+              <span class="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-slate-700">
+                {{ srv.engine }}
+              </span>
+
+              <span
+                v-if="srv.engine_version || srv.engine_edition"
+                :data-testid="`version-badge-${srv.id}`"
+                class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 border border-indigo-200"
+              >
+                {{ formatVersionLabel(srv) }}
+              </span>
+
+              <span
+                v-if="srv.tls_mode === 'legacy_tls10'"
+                :data-testid="`legacy-tls-badge-${srv.id}`"
+                class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 border border-amber-300"
+              >
+                TLS: legacy_tls10
+              </span>
+
+              <span
+                class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                :class="{
+                  'bg-emerald-100 text-emerald-800': srv.last_audit_status === 'green',
+                  'bg-amber-100 text-amber-900': srv.last_audit_status === 'amber',
+                  'bg-red-100 text-red-800': srv.last_audit_status === 'red',
+                  'bg-slate-100 text-slate-600': !srv.last_audit_status,
+                }"
+              >
+                {{
+                  srv.last_audit_status === 'green'
+                    ? 'Semáforo: VERDE'
+                    : srv.last_audit_status === 'amber'
+                      ? 'Semáforo: ÁMBAR'
+                      : srv.last_audit_status === 'red'
+                        ? 'Semáforo: ROJO'
+                        : 'Sin auditar'
+                }}
+              </span>
+            </div>
+
+            <p class="text-xs text-slate-600">
+              <span class="font-mono">{{ srv.host }}:{{ srv.port }}</span>
+              <span v-if="srv.instance_name"> · Instancia: {{ srv.instance_name }}</span>
+              <span> · Base: {{ srv.default_db || '(predeterminada)' }}</span>
+              <span> · Usuario: {{ srv.username || srv.auth_mode }}</span>
+              <span v-if="srv.database_count > 0"> · {{ srv.database_count }} bases catalogadas</span>
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              :data-testid="`audit-btn-${srv.id}`"
+              :disabled="store.busyServerIds[srv.id] || srv.scanning"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy transition hover:bg-slate-50 disabled:opacity-50"
+              @click="handleAudit(srv)"
+            >
+              <Activity class="h-3.5 w-3.5" />
+              Auditar (RO)
+            </button>
+
+            <button
+              v-if="!srv.scanning"
+              type="button"
+              :data-testid="`scan-btn-${srv.id}`"
+              :disabled="isScanDisabled(srv)"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-45"
+              @click="handleScan(srv)"
+            >
+              <Play class="h-3.5 w-3.5" />
+              Escanear
+            </button>
+
+            <button
+              v-else
+              type="button"
+              :data-testid="`cancel-btn-${srv.id}`"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+              @click="handleCancelScan(srv)"
+            >
+              <Square class="h-3.5 w-3.5" />
+              Cancelar
+            </button>
+
+            <button
+              type="button"
+              class="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100"
+              title="Editar servidor"
+              @click="openEditModal(srv)"
+            >
+              <Pencil class="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
+              title="Eliminar servidor"
+              @click="handleDelete(srv)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="!srv.save_password && srv.auth_mode !== 'windows_sspi'"
+          class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+        >
+          <label :for="`ephemeral-${srv.id}`" class="font-medium text-slate-700">
+            Contraseña temporal (solo en memoria):
+          </label>
+          <input
+            :id="`ephemeral-${srv.id}`"
+            v-model="ephemeralPasswords[srv.id]"
+            type="password"
+            class="w-56 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+            placeholder="Requerida para auditar / escanear"
+          />
+        </div>
+
+        <div
+          v-if="srv.scanning || store.scanProgress[srv.id]"
+          class="mt-3 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+        >
+          <div class="flex items-center justify-between font-medium text-slate-700">
+            <span>{{ store.scanProgress[srv.id]?.message || 'Escaneando catálogo...' }}</span>
+            <span>{{ store.scanProgress[srv.id]?.percent ?? 0 }}%</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              class="h-full bg-tejon-emerald transition-all"
+              :style="{ width: `${store.scanProgress[srv.id]?.percent ?? 0}%` }"
+            />
+          </div>
+          <ul v-if="store.scanWarnings[srv.id]?.length" class="space-y-1 pt-1 text-[11px] text-amber-800">
+            <li v-for="(w, idx) in store.scanWarnings[srv.id]" :key="idx">
+              ⚠ {{ w.database ? `[${w.database}] ` : '' }}{{ w.warning }}
+            </li>
+          </ul>
+          <p v-if="store.lastScanDone[srv.id] && !srv.scanning" class="text-[11px] text-slate-600">
+            Estado: <strong>{{ store.lastScanDone[srv.id].status }}</strong> ·
+            Bases: {{ store.lastScanDone[srv.id].db_count }} ·
+            Objetos: {{ store.lastScanDone[srv.id].object_count }} ·
+            Rutinas: {{ store.lastScanDone[srv.id].routine_count }}
+          </p>
+        </div>
+
+        <AuditResultPanel
+          :server-id="srv.id"
+          :status="srv.last_audit_status"
+          :report="store.auditReports[srv.id] ?? null"
+          :script-text="store.roScripts[srv.id] ?? ''"
+          :ro-override-allowed="srv.ro_override_allowed"
+          @toggle-override="(allowed) => handleToggleOverride(srv, allowed)"
+          @refresh-script="handleRefreshScript(srv)"
+        />
+      </article>
+    </div>
+
+    <ServerFormModal
+      :open="showFormModal"
+      :server="editingServer"
+      :saving="formSaving"
+      :error="formError"
+      @close="showFormModal = false"
+      @save="handleSaveServer"
+    />
+  </section>
+</template>
