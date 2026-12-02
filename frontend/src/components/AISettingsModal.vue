@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
-import { Bot } from 'lucide-vue-next'
+import { computed, reactive, ref, watch } from 'vue'
+import { Bot, CheckCircle2, Eye, EyeOff, Loader2, RefreshCw, ShieldCheck, Trash2, Wifi, XCircle } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
-import { api } from '../types/api'
+import { AI_PRESET_MAP, AI_PROVIDER_PRESETS } from '../utils/aiPresets'
+import { api, type AIConnectionTestResult } from '../types/api'
 
 const props = defineProps<{
   open: boolean
@@ -26,21 +27,44 @@ useModalA11y({
 const form = reactive({
   enabled: false,
   provider_id: 'openai',
-  base_url: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
+  base_url: AI_PRESET_MAP.openai.baseUrl,
+  model: AI_PRESET_MAP.openai.defaultModel,
+  timeout_seconds: 120,
+  response_language: 'auto',
   api_key: '',
 })
-const hasApiKey = ref(false)
+
+const savedKeyProviders = ref<string[]>([])
+const showApiKey = ref(false)
 const loading = ref(false)
 const saving = ref(false)
+const testing = ref(false)
+const loadingModels = ref(false)
+const deletingKey = ref(false)
 const error = ref<string | null>(null)
-const savedNotice = ref(false)
+const notice = ref<string | null>(null)
+const testResult = ref<AIConnectionTestResult | null>(null)
+const discoveredModels = ref<string[]>([])
 
-const presets: Record<string, { base_url: string; model: string }> = {
-  openai: { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  gemini: { base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
-  ollama: { base_url: 'http://localhost:11434/v1', model: 'llama3.1' },
-  custom: { base_url: '', model: '' },
+const activePreset = computed(() => AI_PRESET_MAP[form.provider_id] ?? AI_PRESET_MAP.custom)
+const hasApiKeyForSelected = computed(() => savedKeyProviders.value.includes(form.provider_id))
+const suggestedModels = computed<string[]>(() => {
+  const merged = new Set<string>(discoveredModels.value)
+  for (const m of activePreset.value.suggestedModels) {
+    merged.add(m)
+  }
+  return Array.from(merged)
+})
+
+function buildDraftPayload() {
+  return {
+    enabled: form.enabled,
+    provider_id: form.provider_id,
+    base_url: form.base_url.trim(),
+    model: form.model.trim(),
+    timeout_seconds: Number(form.timeout_seconds) || 120,
+    response_language: form.response_language || 'auto',
+  }
 }
 
 watch(
@@ -49,21 +73,32 @@ watch(
     if (!isOpen) return
     loading.value = true
     error.value = null
-    savedNotice.value = false
+    notice.value = null
+    testResult.value = null
+    discoveredModels.value = []
+    showApiKey.value = false
     try {
       const cfg = await api.getAIConfig()
       form.enabled = cfg.enabled
       const rawProvider = (cfg.provider_id || '').trim()
-      form.provider_id =
+      const normalizedProvider =
         !rawProvider || rawProvider === 'default'
           ? 'openai'
-          : rawProvider in presets
+          : rawProvider in AI_PRESET_MAP
             ? rawProvider
             : 'custom'
-      form.base_url = cfg.base_url || presets.openai.base_url
-      form.model = cfg.model || presets.openai.model
+      form.provider_id = normalizedProvider
+      const preset = AI_PRESET_MAP[normalizedProvider] ?? AI_PRESET_MAP.openai
+      form.base_url = cfg.base_url || preset.baseUrl
+      form.model = cfg.model || preset.defaultModel
+      form.timeout_seconds = cfg.timeout_seconds && cfg.timeout_seconds > 0 ? cfg.timeout_seconds : 120
+      form.response_language = cfg.response_language || 'auto'
       form.api_key = ''
-      hasApiKey.value = cfg.has_api_key
+      if (Array.isArray(cfg.saved_key_providers)) {
+        savedKeyProviders.value = [...cfg.saved_key_providers]
+      } else {
+        savedKeyProviders.value = cfg.has_api_key ? [normalizedProvider] : []
+      }
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
@@ -75,32 +110,85 @@ watch(
 
 function applyPreset(providerId: string): void {
   form.provider_id = providerId
-  const p = presets[providerId]
-  if (p && p.base_url) {
-    form.base_url = p.base_url
-    form.model = p.model
+  const p = AI_PRESET_MAP[providerId]
+  if (p && p.baseUrl) {
+    form.base_url = p.baseUrl
+    form.model = p.defaultModel
+  }
+  testResult.value = null
+  discoveredModels.value = []
+  error.value = null
+  notice.value = null
+}
+
+async function handleTestConnection(): Promise<void> {
+  testing.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const res = await api.testAIConnection(buildDraftPayload(), form.api_key)
+    testResult.value = res
+    if (Array.isArray(res.available_models) && res.available_models.length > 0) {
+      discoveredModels.value = res.available_models
+      if (!form.model.trim()) {
+        form.model = res.available_models[0]
+      }
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    testing.value = false
+  }
+}
+
+async function handleDetectModels(): Promise<void> {
+  loadingModels.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const models = await api.listAIModels(buildDraftPayload(), form.api_key)
+    discoveredModels.value = models ?? []
+    if (discoveredModels.value.length === 0) {
+      notice.value = t('ai.modelsEmptyError')
+    } else if (!form.model.trim()) {
+      form.model = discoveredModels.value[0]
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingModels.value = false
+  }
+}
+
+async function handleDeleteSavedKey(): Promise<void> {
+  deletingKey.value = true
+  error.value = null
+  notice.value = null
+  try {
+    await api.deleteAIAPIKey(form.provider_id)
+    savedKeyProviders.value = savedKeyProviders.value.filter((p) => p !== form.provider_id)
+    form.api_key = ''
+    notice.value = t('ai.keyDeletedNotice')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deletingKey.value = false
   }
 }
 
 async function handleSave(): Promise<void> {
   saving.value = true
   error.value = null
-  savedNotice.value = false
+  notice.value = null
   try {
-    await api.saveAIConfig(
-      {
-        enabled: form.enabled,
-        provider_id: form.provider_id,
-        base_url: form.base_url,
-        model: form.model,
-      },
-      form.api_key
-    )
+    await api.saveAIConfig(buildDraftPayload(), form.api_key)
     if (form.api_key.trim()) {
-      hasApiKey.value = true
+      if (!savedKeyProviders.value.includes(form.provider_id)) {
+        savedKeyProviders.value = [...savedKeyProviders.value, form.provider_id]
+      }
       form.api_key = ''
     }
-    savedNotice.value = true
+    notice.value = t('ai.savedSuccess')
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -120,14 +208,23 @@ async function handleSave(): Promise<void> {
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
     <form
-      class="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl"
+      aria-labelledby="ai-settings-modal-title"
+      class="flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl"
       @submit.prevent="handleSave"
     >
       <div class="flex items-center justify-between rounded-t-xl border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
         <div class="flex items-center gap-2.5">
           <Bot class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 id="ai-settings-modal-title" class="text-base font-semibold">{{ t('ai.title') }}</h2>
+            <div class="flex items-center gap-2">
+              <h2 id="ai-settings-modal-title" class="text-base font-semibold">{{ t('ai.title') }}</h2>
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
+                :class="form.enabled ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/10 text-slate-300'"
+              >
+                {{ form.enabled ? t('ai.statusEnabled') : t('ai.statusOffline') }}
+              </span>
+            </div>
             <p class="text-xs text-slate-300">{{ t('ai.subtitle') }}</p>
           </div>
         </div>
@@ -136,16 +233,24 @@ async function handleSave(): Promise<void> {
         </button>
       </div>
 
-      <div class="space-y-4 p-6 text-sm">
-        <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <div class="space-y-4 overflow-y-auto p-6 text-sm">
+        <div class="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
+          <ShieldCheck class="mt-0.5 h-4 w-4 shrink-0 text-tejon-emerald-dark" />
+          <p>{{ t('ai.privacyNotice') }}</p>
+        </div>
+
+        <label
+          for="ai-enabled-checkbox"
+          class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-3"
+        >
           <div>
             <span class="font-semibold text-slate-800">{{ t('ai.enableLabel') }}</span>
-            <p class="text-xs text-slate-500">
-              {{ t('ai.enableHint') }}
-            </p>
+            <p class="text-xs text-slate-500">{{ t('ai.enableHint') }}</p>
           </div>
           <input
+            id="ai-enabled-checkbox"
             v-model="form.enabled"
+            name="enabled"
             type="checkbox"
             data-testid="ai-enabled-checkbox"
             class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
@@ -153,78 +258,270 @@ async function handleSave(): Promise<void> {
         </label>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('ai.providerLabel') }}</label>
+          <div class="flex items-center justify-between">
+            <label for="ai-provider-select" class="block text-xs font-semibold text-slate-700">
+              {{ t('ai.providerLabel') }}
+            </label>
+            <span
+              class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+              :class="activePreset.isLocal ? 'bg-sky-50 text-sky-800' : 'bg-slate-100 text-slate-600'"
+            >
+              {{ activePreset.isLocal ? t('ai.badgeLocal') : t('ai.badgeCloud') }}
+            </span>
+          </div>
           <select
+            id="ai-provider-select"
+            name="provider_id"
             :value="form.provider_id"
             data-testid="ai-provider-select"
-            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+            class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
             @change="applyPreset(($event.target as HTMLSelectElement).value)"
           >
-            <option value="openai">{{ t('ai.providerOpenai') }}</option>
-            <option value="gemini">{{ t('ai.providerGemini') }}</option>
-            <option value="ollama">{{ t('ai.providerOllama') }}</option>
-            <option value="custom">{{ t('ai.providerCustom') }}</option>
+            <option v-for="preset in AI_PROVIDER_PRESETS" :key="preset.id" :value="preset.id">
+              {{ t(preset.labelKey) }}
+            </option>
           </select>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('ai.baseUrlLabel') }}</label>
-          <input
-            v-model="form.base_url"
-            data-testid="ai-base-url-input"
-            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="https://api.openai.com/v1"
-          />
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('ai.modelLabel') }}</label>
-          <input
-            v-model="form.model"
-            data-testid="ai-model-input"
-            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            placeholder="gpt-4o-mini"
-          />
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-700">
-            {{ t('ai.apiKeyLabel') }}
+          <label for="ai-base-url-input" class="block text-xs font-semibold text-slate-700">
+            {{ t('ai.baseUrlLabel') }}
           </label>
           <input
-            v-model="form.api_key"
-            type="password"
-            data-testid="ai-apikey-input"
-            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-            :placeholder="hasApiKey ? t('ai.apiKeyStoredPlaceholder') : 'sk-...'"
+            id="ai-base-url-input"
+            v-model="form.base_url"
+            name="base_url"
+            type="url"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="ai-base-url-hint"
+            data-testid="ai-base-url-input"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-tejon-emerald focus:outline-none"
+            :placeholder="activePreset.baseUrlPlaceholder"
           />
-          <p v-if="hasApiKey" class="mt-1 text-[11px] text-tejon-emerald">
-            {{ t('ai.apiKeyStoredHint') }}
+          <p id="ai-base-url-hint" class="mt-1 text-[11px] text-slate-500">
+            {{ activePreset.hintKey === 'ai.azureHint' ? t('ai.azureHint') : t('ai.baseUrlHint') }}
           </p>
         </div>
 
-        <p v-if="error" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ error }}</p>
-        <p v-if="savedNotice" class="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-          {{ t('ai.savedSuccess') }}
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <label for="ai-model-input" class="block text-xs font-semibold text-slate-700">
+              {{ t('ai.modelLabel') }}
+            </label>
+            <button
+              type="button"
+              data-testid="ai-load-models-btn"
+              :disabled="loading || loadingModels"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              @click="handleDetectModels"
+            >
+              <RefreshCw class="h-3 w-3" :class="loadingModels ? 'animate-spin' : ''" />
+              {{ loadingModels ? t('ai.loadingModelsBtn') : t('ai.loadModelsBtn') }}
+            </button>
+          </div>
+          <input
+            id="ai-model-input"
+            v-model="form.model"
+            name="model"
+            list="ai-model-suggestions"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            data-testid="ai-model-input"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+            :placeholder="activePreset.defaultModel || 'gpt-4o-mini'"
+          />
+          <datalist id="ai-model-suggestions">
+            <option v-for="m in suggestedModels" :key="m" :value="m" />
+          </datalist>
+
+          <div v-if="discoveredModels.length > 0" data-testid="ai-discovered-models" class="mt-2 space-y-1">
+            <p class="text-[11px] font-medium text-slate-600">
+              {{ t('ai.modelsFoundCount', { count: discoveredModels.length }) }}
+            </p>
+            <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
+              <button
+                v-for="m in discoveredModels.slice(0, 12)"
+                :key="m"
+                type="button"
+                class="rounded border px-2 py-0.5 font-mono text-[11px] transition"
+                :class="
+                  form.model === m
+                    ? 'border-tejon-emerald-dark bg-emerald-50 font-semibold text-tejon-emerald-dark'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-tejon-emerald'
+                "
+                @click="form.model = m"
+              >
+                {{ m }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <label for="ai-apikey-input" class="block text-xs font-semibold text-slate-700">
+              {{ t('ai.apiKeyLabel') }}
+            </label>
+            <button
+              v-if="hasApiKeyForSelected"
+              type="button"
+              data-testid="ai-delete-key-btn"
+              :disabled="deletingKey"
+              class="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 hover:underline disabled:opacity-50"
+              @click="handleDeleteSavedKey"
+            >
+              <Trash2 class="h-3 w-3" />
+              {{ t('ai.deleteKeyBtn') }}
+            </button>
+          </div>
+          <div class="relative mt-1">
+            <input
+              id="ai-apikey-input"
+              v-model="form.api_key"
+              name="api_key"
+              :type="showApiKey ? 'text' : 'password'"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              data-testid="ai-apikey-input"
+              class="w-full rounded-lg border border-slate-300 py-2 pl-3 pr-10 text-sm focus:border-tejon-emerald focus:outline-none"
+              :placeholder="hasApiKeyForSelected ? t('ai.apiKeyStoredPlaceholder') : activePreset.apiKeyPlaceholder"
+            />
+            <button
+              type="button"
+              data-testid="ai-toggle-key-btn"
+              :aria-pressed="showApiKey"
+              :aria-label="showApiKey ? t('ai.hideApiKeyAria') : t('ai.showApiKeyAria')"
+              class="absolute inset-y-0 right-1.5 my-auto inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+              @click="showApiKey = !showApiKey"
+            >
+              <EyeOff v-if="showApiKey" class="h-4 w-4" />
+              <Eye v-else class="h-4 w-4" />
+            </button>
+          </div>
+          <p v-if="hasApiKeyForSelected" class="mt-1 text-[11px] text-tejon-emerald-dark">
+            {{ t('ai.apiKeyStoredHint') }}
+          </p>
+          <p v-else-if="!activePreset.requiresApiKey" class="mt-1 text-[11px] text-slate-500">
+            {{ t('ai.keyOptionalHint') }}
+          </p>
+        </div>
+
+        <details data-testid="ai-advanced-options" class="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+          <summary class="cursor-pointer text-xs font-semibold text-slate-700">
+            {{ t('ai.advancedTitle') }}
+          </summary>
+          <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label for="ai-response-lang-select" class="block text-xs font-medium text-slate-700">
+                {{ t('ai.responseLangLabel') }}
+              </label>
+              <select
+                id="ai-response-lang-select"
+                v-model="form.response_language"
+                data-testid="ai-response-lang-select"
+                class="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              >
+                <option value="auto">{{ t('ai.responseLangAuto') }}</option>
+                <option value="es">{{ t('ai.responseLangEs') }}</option>
+                <option value="en">{{ t('ai.responseLangEn') }}</option>
+              </select>
+            </div>
+            <div>
+              <label for="ai-timeout-input" class="block text-xs font-medium text-slate-700">
+                {{ t('ai.timeoutLabel') }}
+              </label>
+              <input
+                id="ai-timeout-input"
+                v-model.number="form.timeout_seconds"
+                type="number"
+                min="10"
+                max="600"
+                step="10"
+                data-testid="ai-timeout-input"
+                class="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              />
+              <p class="mt-1 text-[10px] text-slate-500">{{ t('ai.timeoutHint') }}</p>
+            </div>
+          </div>
+        </details>
+
+        <div
+          v-if="testResult"
+          role="status"
+          aria-live="polite"
+          data-testid="ai-test-result"
+          class="rounded-lg border p-3 text-xs"
+          :class="
+            testResult.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              : 'border-red-200 bg-red-50 text-red-900'
+          "
+        >
+          <div class="flex items-start gap-2">
+            <CheckCircle2 v-if="testResult.ok" class="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+            <XCircle v-else class="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                <span>{{ testResult.message }}</span>
+                <span class="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
+                  {{ t('ai.testLatency', { ms: testResult.latency_ms }) }}
+                </span>
+              </div>
+              <p v-if="testResult.ok && testResult.model" class="text-[11px]">
+                {{
+                  testResult.model_verified
+                    ? t('ai.testModelVerified', { model: testResult.model })
+                    : t('ai.testModelUnverified')
+                }}
+              </p>
+              <p v-if="testResult.hint" class="text-[11px] opacity-90">
+                {{ testResult.hint }}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <p v-if="error" role="alert" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ error }}</p>
+        <p v-if="notice" role="status" aria-live="polite" class="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          {{ notice }}
         </p>
       </div>
 
-      <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-6 py-4">
         <button
           type="button"
-          class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          @click="emit('close')"
+          data-testid="ai-test-btn"
+          :disabled="loading || testing || saving"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-tejon-navy hover:bg-slate-50 disabled:opacity-50"
+          @click="handleTestConnection"
         >
-          {{ t('common.close') }}
+          <Loader2 v-if="testing" class="h-4 w-4 animate-spin" />
+          <Wifi v-else class="h-4 w-4 text-tejon-emerald-dark" />
+          {{ testing ? t('ai.testingBtn') : t('ai.testBtn') }}
         </button>
-        <button
-          type="submit"
-          data-testid="ai-save-btn"
-          :disabled="loading || saving"
-          class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
-        >
-          {{ saving ? t('common.saving') : t('ai.saveBtn') }}
-        </button>
+
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            @click="emit('close')"
+          >
+            {{ t('common.close') }}
+          </button>
+          <button
+            type="submit"
+            data-testid="ai-save-btn"
+            :disabled="loading || saving"
+            class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
+          >
+            {{ saving ? t('common.saving') : t('ai.saveBtn') }}
+          </button>
+        </div>
       </div>
     </form>
   </div>

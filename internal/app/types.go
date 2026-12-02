@@ -20,6 +20,12 @@ type OpenFileDialogFunc func(ctx context.Context, opts runtime.OpenDialogOptions
 // AIInferFunc invokes an AI provider to produce annotation drafts from a context payload.
 type AIInferFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error)
 
+// AITestFunc checks live connectivity for a candidate AI provider config.
+type AITestFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ai.ConnectionTestResult
+
+// AIListModelsFunc retrieves available model identifiers from a candidate AI provider.
+type AIListModelsFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ([]string, error)
+
 // AppStatus summarizes onboarding disclaimer acceptance, vault lock state, build info, and locale.
 type AppStatus struct {
 	DisclaimerAccepted   bool   `json:"disclaimer_accepted"`
@@ -170,11 +176,14 @@ type UpsertAnnotationRequest struct {
 
 // AIConfigView exposes non-secret AI provider configuration to the frontend.
 type AIConfigView struct {
-	Enabled    bool   `json:"enabled"`
-	ProviderID string `json:"provider_id"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
-	HasAPIKey  bool   `json:"has_api_key"`
+	Enabled           bool     `json:"enabled"`
+	ProviderID        string   `json:"provider_id"`
+	BaseURL           string   `json:"base_url"`
+	Model             string   `json:"model"`
+	TimeoutSeconds    int      `json:"timeout_seconds,omitempty"`
+	ResponseLanguage  string   `json:"response_language,omitempty"`
+	HasAPIKey         bool     `json:"has_api_key"`
+	SavedKeyProviders []string `json:"saved_key_providers,omitempty"`
 }
 
 // ExportBundleRequest configures team knowledge bundle export options.

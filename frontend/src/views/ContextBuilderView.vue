@@ -259,7 +259,10 @@ async function handleInferWithAI(): Promise<void> {
   error.value = null
   try {
     const drafts = await api.inferDescriptionsWithAI(basket.toExportRequest())
-    statusNotice.value = t('context.aiDraftsGenerated', { count: drafts.length })
+    statusNotice.value =
+      drafts.length > 0
+        ? t('context.aiDraftsGenerated', { count: drafts.length })
+        : t('context.aiDraftsEmpty')
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -756,14 +759,20 @@ async function runQuickSearch(): Promise<void> {
             </button>
 
             <button
-              v-if="!aiConfig?.enabled"
               type="button"
               data-testid="open-ai-settings-shortcut"
               class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               @click="appStore.showAISettingsModal = true"
             >
               <Settings2 class="h-3.5 w-3.5 text-tejon-emerald-dark" />
-              {{ t('context.configureAiBtn') }}
+              {{
+                aiConfig?.enabled
+                  ? t('context.aiActiveBadge', {
+                      provider: aiConfig.provider_id || 'openai',
+                      model: aiConfig.model || '—',
+                    })
+                  : t('context.configureAiBtn')
+              }}
             </button>
           </div>
 

@@ -49,6 +49,8 @@ type Service struct {
 	saveDialog         SaveFileDialogFunc
 	openDialog         OpenFileDialogFunc
 	aiInfer            AIInferFunc
+	aiTest             AITestFunc
+	aiListModels       AIListModelsFunc
 	scanThrottleDelay  time.Duration
 
 	mu                 sync.Mutex
@@ -147,6 +149,18 @@ func (s *Service) setOpenDialog(fn OpenFileDialogFunc) {
 func (s *Service) setAIInferFunc(fn AIInferFunc) {
 	s.mu.Lock()
 	s.aiInfer = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) setAITestFunc(fn AITestFunc) {
+	s.mu.Lock()
+	s.aiTest = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) setAIListModelsFunc(fn AIListModelsFunc) {
+	s.mu.Lock()
+	s.aiListModels = fn
 	s.mu.Unlock()
 }
 

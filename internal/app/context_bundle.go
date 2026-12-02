@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
-	"github.com/zalando/go-keyring"
 
 	"tejonmap/internal/ai"
 	"tejonmap/internal/bundle"
@@ -81,7 +79,8 @@ func (s *Service) BuildManualInferencePrompt(req exporter.ExportRequest) (string
 	if err != nil {
 		return "", err
 	}
-	return ai.BuildManualInferencePrompt(res.Content), nil
+	cfg, _ := s.loadAIProviderConfig()
+	return ai.BuildInferencePrompt(res.Content, s.resolveResponseLanguage(cfg.ResponseLanguage)), nil
 }
 
 // PreviewAIContext renders the privacy-safe AI context payload and token estimate.
@@ -175,90 +174,6 @@ func (s *Service) DeletePreset(id string) error {
 		return err
 	}
 	return s.store.DeleteContextPreset(s.baseContext(), id)
-}
-
-// GetAIConfig returns the saved BYOK AI provider settings without exposing the raw API key.
-func (s *Service) GetAIConfig() (AIConfigView, error) {
-	if err := s.requireUnlocked(); err != nil {
-		return AIConfigView{}, err
-	}
-	cfg, err := s.loadAIProviderConfig()
-	if err != nil {
-		return AIConfigView{}, err
-	}
-	hasKey := false
-	if cfg.ProviderID != "" {
-		if key, err := s.vault.GetAIAPIKey(cfg.ProviderID); err == nil && strings.TrimSpace(key) != "" {
-			hasKey = true
-		}
-	}
-	return AIConfigView{
-		Enabled:    cfg.Enabled,
-		ProviderID: cfg.ProviderID,
-		BaseURL:    cfg.BaseURL,
-		Model:      cfg.Model,
-		HasAPIKey:  hasKey,
-	}, nil
-}
-
-// SaveAIConfig persists BYOK AI provider settings and stores any provided API key in the OS keyring.
-func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
-	if err := s.requireUnlocked(); err != nil {
-		return err
-	}
-	cfg.ProviderID = strings.TrimSpace(cfg.ProviderID)
-	if cfg.ProviderID == "" {
-		cfg.ProviderID = "default"
-	}
-	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
-	cfg.Model = strings.TrimSpace(cfg.Model)
-
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	if err := s.store.SetAppSetting(s.baseContext(), settingAIConfig, string(raw)); err != nil {
-		return err
-	}
-	if trimmedKey := strings.TrimSpace(apiKey); trimmedKey != "" {
-		if err := s.vault.SaveAIAPIKey(cfg.ProviderID, trimmedKey); err != nil {
-			return fmt.Errorf("save AI API key: %w", err)
-		}
-	}
-	return nil
-}
-
-// InferDescriptionsWithAI invokes the configured OpenAI-compatible provider and stores drafts as ai_draft.
-func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage.AnnotationRecord, error) {
-	if err := s.requireUnlocked(); err != nil {
-		return nil, err
-	}
-	cfg, err := s.loadAIProviderConfig()
-	if err != nil {
-		return nil, err
-	}
-	var apiKey string
-	if cfg.ProviderID != "" {
-		apiKey, err = s.vault.GetAIAPIKey(cfg.ProviderID)
-		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return nil, fmt.Errorf("read AI API key: %w", err)
-		}
-	}
-	res, err := s.PreviewAIContext(req)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	inferFn := s.aiInfer
-	s.mu.Unlock()
-	if inferFn == nil {
-		inferFn = ai.InferDescriptions
-	}
-	drafts, err := inferFn(s.baseContext(), cfg, apiKey, res.Content)
-	if err != nil {
-		return nil, err
-	}
-	return s.saveAnnotationDrafts(drafts)
 }
 
 // SelectBundleFile opens the native file picker for .tejonbundle.json files and allowlists the chosen path.
@@ -431,24 +346,6 @@ func (s *Service) promptSavePath(opts runtime.SaveDialogOptions) (string, error)
 		return runtime.SaveFileDialog(ctx, opts)
 	}
 	return "", errors.New("targetPath is required when no UI dialog context is active")
-}
-
-func (s *Service) loadAIProviderConfig() (ai.ProviderConfig, error) {
-	raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingAIConfig)
-	if err != nil {
-		return ai.ProviderConfig{}, err
-	}
-	if !ok || strings.TrimSpace(raw) == "" {
-		return ai.ProviderConfig{ProviderID: "default"}, nil
-	}
-	var cfg ai.ProviderConfig
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return ai.ProviderConfig{}, fmt.Errorf("parse ai config: %w", err)
-	}
-	if cfg.ProviderID == "" {
-		cfg.ProviderID = "default"
-	}
-	return cfg, nil
 }
 
 func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter.ExportRequest) (exporter.ExportDataset, error) {

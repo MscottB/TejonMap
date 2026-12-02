@@ -1855,3 +1855,99 @@ func TestConnectionDraftListPrincipalsAndListServerDatabases(t *testing.T) {
 		t.Fatalf("ListServerDatabases(''): err=%v len=%d", err, len(allDBs))
 	}
 }
+
+func TestAIConnectionModelsKeyDeletionAndValidation(t *testing.T) {
+	h := newTestHarness(t)
+	if err := h.svc.AcceptDisclaimer(); err != nil {
+		t.Fatalf("AcceptDisclaimer: %v", err)
+	}
+	if _, err := h.svc.SetLocale("es"); err != nil {
+		t.Fatalf("SetLocale: %v", err)
+	}
+
+	// Reject remote http:// when enabling AI.
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "http://api.openai.com/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-secret"); err == nil {
+		t.Fatal("expected SaveAIConfig to reject remote http:// when Enabled=true")
+	}
+
+	// Valid save populates SavedKeyProviders and normalized defaults.
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:          true,
+		ProviderID:       "openai",
+		BaseURL:          "https://api.openai.com/v1",
+		Model:            "gpt-4o-mini",
+		TimeoutSeconds:   180,
+		ResponseLanguage: "es",
+	}, "sk-stored-1"); err != nil {
+		t.Fatalf("SaveAIConfig valid: %v", err)
+	}
+
+	view, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig: %v", err)
+	}
+	if !view.HasAPIKey || len(view.SavedKeyProviders) != 1 || view.SavedKeyProviders[0] != "openai" {
+		t.Fatalf("expected SavedKeyProviders=[openai], got %+v", view)
+	}
+	if view.TimeoutSeconds != 180 || view.ResponseLanguage != "es" {
+		t.Fatalf("unexpected timeout/language in AIConfigView: %+v", view)
+	}
+
+	// TestAIConnection resolves stored keyring key when draft apiKey is empty and localizes message.
+	var gotKey string
+	h.svc.setAITestFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ai.ConnectionTestResult {
+		gotKey = apiKey
+		return ai.ConnectionTestResult{
+			OK:              true,
+			LatencyMS:       45,
+			ProviderID:      cfg.ProviderID,
+			Endpoint:        cfg.BaseURL + "/models",
+			Model:           cfg.Model,
+			ModelVerified:   true,
+			AvailableModels: []string{"gpt-4o-mini", "gpt-4.1"},
+		}
+	})
+	testRes, err := h.svc.TestAIConnection(ai.ProviderConfig{
+		ProviderID: "openai",
+		BaseURL:    "https://api.openai.com/v1",
+		Model:      "gpt-4o-mini",
+	}, "")
+	if err != nil || !testRes.OK || gotKey != "sk-stored-1" {
+		t.Fatalf("unexpected TestAIConnection result: res=%+v gotKey=%q err=%v", testRes, gotKey, err)
+	}
+	if !strings.Contains(strings.ToLower(testRes.Message), "verificada") {
+		t.Fatalf("expected localized Spanish OK message, got %q", testRes.Message)
+	}
+
+	// ListAIModels also resolves stored keyring key.
+	h.svc.setAIListModelsFunc(func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ([]string, error) {
+		if apiKey != "sk-stored-1" {
+			t.Fatalf("expected stored key, got %q", apiKey)
+		}
+		return []string{"gpt-4o-mini", "o4-mini"}, nil
+	})
+	models, err := h.svc.ListAIModels(ai.ProviderConfig{
+		ProviderID: "openai",
+		BaseURL:    "https://api.openai.com/v1",
+	}, "")
+	if err != nil || len(models) != 2 {
+		t.Fatalf("unexpected ListAIModels result: models=%v err=%v", models, err)
+	}
+
+	// DeleteAIAPIKey clears stored key from SavedKeyProviders.
+	if err := h.svc.DeleteAIAPIKey("openai"); err != nil {
+		t.Fatalf("DeleteAIAPIKey: %v", err)
+	}
+	viewAfter, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig after delete: %v", err)
+	}
+	if viewAfter.HasAPIKey || len(viewAfter.SavedKeyProviders) != 0 {
+		t.Fatalf("expected key cleared after delete, got %+v", viewAfter)
+	}
+}

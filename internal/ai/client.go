@@ -14,15 +14,22 @@ import (
 	"time"
 )
 
-const maxResponseBytes = 4 << 20 // 4 MiB
+const (
+	maxResponseBytes      = 4 << 20 // 4 MiB
+	defaultTimeoutSeconds = 120
+	minTimeoutSeconds     = 10
+	maxTimeoutSeconds     = 600
+	retryDelay            = 1500 * time.Millisecond
+)
 
-// ProviderConfig configures an optional BYOK OpenAI-compatible AI endpoint
-// (including OpenAI, Gemini OpenAI-compatible, Azure OpenAI, or local Ollama).
+// ProviderConfig configures an optional BYOK OpenAI-compatible, Anthropic, or Azure AI endpoint.
 type ProviderConfig struct {
-	Enabled    bool   `json:"enabled"`
-	ProviderID string `json:"provider_id"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
+	Enabled          bool   `json:"enabled"`
+	ProviderID       string `json:"provider_id"`
+	BaseURL          string `json:"base_url"`
+	Model            string `json:"model"`
+	TimeoutSeconds   int    `json:"timeout_seconds,omitempty"`
+	ResponseLanguage string `json:"response_language,omitempty"`
 }
 
 // AnnotationDraft represents a single AI-inferred description or rule note
@@ -33,9 +40,28 @@ type AnnotationDraft struct {
 	Notes      string `json:"notes"`
 }
 
+// NormalizeTimeoutSeconds clamps timeout seconds to [10, 600], defaulting 0/negative to 120s.
+func NormalizeTimeoutSeconds(sec int) int {
+	if sec <= 0 {
+		return defaultTimeoutSeconds
+	}
+	if sec < minTimeoutSeconds {
+		return minTimeoutSeconds
+	}
+	if sec > maxTimeoutSeconds {
+		return maxTimeoutSeconds
+	}
+	return sec
+}
+
 // BuildManualInferencePrompt builds a copy/paste-ready prompt instructing an LLM
 // to infer business meaning and trace conditional/stored-procedure-derived column rules.
 func BuildManualInferencePrompt(contextPayload string) string {
+	return BuildInferencePrompt(contextPayload, "")
+}
+
+// BuildInferencePrompt builds the schema/routine inference prompt with optional response language guidance.
+func BuildInferencePrompt(contextPayload, responseLang string) string {
 	var b strings.Builder
 	b.WriteString("You are analyzing database schema metadata and SQL routine definitions.\n")
 	b.WriteString("Infer concise, accurate business descriptions and explicitly trace conditional column rules and values derived across columns or tables.\n")
@@ -43,7 +69,15 @@ func BuildManualInferencePrompt(contextPayload string) string {
 	b.WriteString("- CASE WHEN / IF / IIF expressions and computed/default values\n")
 	b.WriteString("- Triggers that populate, mutate, or validate columns\n")
 	b.WriteString("- Cross-table UPDATE ... SET ... FROM, MERGE, and INSERT ... SELECT derivations inside stored procedures and functions\n")
-	b.WriteString("- Status codes, enums, and implicit relationships\n\n")
+	b.WriteString("- Status codes, enums, and implicit relationships\n")
+	switch strings.ToLower(strings.TrimSpace(responseLang)) {
+	case "es":
+		b.WriteString("Write all \"notes\" descriptions in clear Spanish.\n\n")
+	case "en":
+		b.WriteString("Write all \"notes\" descriptions in clear English.\n\n")
+	default:
+		b.WriteByte('\n')
+	}
 	b.WriteString("Return ONLY a valid JSON array (no extra prose) where each element has:\n")
 	b.WriteString("{\"target_kind\": \"server|database|object|column|routine\", \"target_key\": \"<server_id>/<database>/<schema>.<table> (or <server_id>/<database>/<schema>.<table>.<column> for column, <server_id>/<database>/<schema>.<routine> for routine, <server_id>/<database> for database, <server_id> for server — matching the exact target_key values in the context)\", \"notes\": \"<concise rule or business meaning>\"}\n\n")
 	b.WriteString("Schema & Routine Context:\n")
@@ -53,15 +87,15 @@ func BuildManualInferencePrompt(contextPayload string) string {
 }
 
 // ParseAnnotationDraftsJSON parses a JSON array of AnnotationDraft items,
-// stripping optional ```json markdown code fences and validating required fields.
+// stripping optional markdown code fences, prose wrappers, or wrapper objects, and validating fields.
 func ParseAnnotationDraftsJSON(raw string) ([]AnnotationDraft, error) {
 	cleaned := stripMarkdownCodeFence(raw)
 	if cleaned == "" {
 		return nil, errors.New("empty annotation drafts JSON")
 	}
 
-	var drafts []AnnotationDraft
-	if err := json.Unmarshal([]byte(cleaned), &drafts); err != nil {
+	drafts, err := unmarshalDraftsFlexible(cleaned)
+	if err != nil {
 		return nil, fmt.Errorf("parse annotation drafts JSON: %w", err)
 	}
 
@@ -83,14 +117,48 @@ func ParseAnnotationDraftsJSON(raw string) ([]AnnotationDraft, error) {
 	return drafts, nil
 }
 
-// InferDescriptions sends contextPayload to an OpenAI-compatible /chat/completions
-// endpoint and parses the returned JSON annotation drafts.
+func unmarshalDraftsFlexible(cleaned string) ([]AnnotationDraft, error) {
+	var drafts []AnnotationDraft
+	if err := json.Unmarshal([]byte(cleaned), &drafts); err == nil {
+		return drafts, nil
+	}
+
+	var wrapped struct {
+		Drafts      []AnnotationDraft `json:"drafts"`
+		Annotations []AnnotationDraft `json:"annotations"`
+		Items       []AnnotationDraft `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &wrapped); err == nil {
+		if wrapped.Drafts != nil {
+			return wrapped.Drafts, nil
+		}
+		if wrapped.Annotations != nil {
+			return wrapped.Annotations, nil
+		}
+		if wrapped.Items != nil {
+			return wrapped.Items, nil
+		}
+	}
+
+	start := strings.IndexByte(cleaned, '[')
+	end := strings.LastIndexByte(cleaned, ']')
+	if start >= 0 && end > start {
+		if err := json.Unmarshal([]byte(cleaned[start:end+1]), &drafts); err == nil {
+			return drafts, nil
+		}
+	}
+
+	return nil, errors.New("invalid JSON array of annotation drafts")
+}
+
+// InferDescriptions sends contextPayload to an OpenAI-compatible, Azure, or Anthropic endpoint
+// and parses the returned JSON annotation drafts.
 // When cfg.Enabled is false, it returns an error immediately without making any HTTP request.
 func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, contextPayload string) ([]AnnotationDraft, error) {
 	if !cfg.Enabled {
 		return nil, errors.New("ai inference is disabled")
 	}
-	baseURL, err := validateBaseURL(cfg.BaseURL)
+	cleanURL, err := ValidateBaseURL(cfg.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -99,57 +167,67 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 		return nil, errors.New("ai provider model must not be empty")
 	}
 
-	endpoint := baseURL
-	if !strings.HasSuffix(endpoint, "/chat/completions") {
-		endpoint += "/chat/completions"
+	u, _ := url.Parse(cleanURL)
+	protocol := detectProtocol(cfg, u)
+	endpoint, err := buildChatEndpoint(cleanURL, protocol)
+	if err != nil {
+		return nil, err
 	}
 
-	reqBody := chatCompletionRequest{
-		Model: model,
-		Messages: []chatMessage{
-			{
-				Role:    "system",
-				Content: "You are a senior database architect. Respond only with the requested JSON array.",
+	systemPrompt := "You are a senior database architect. Respond only with the requested JSON array."
+	userPrompt := BuildInferencePrompt(contextPayload, cfg.ResponseLanguage)
+
+	var payloadBytes []byte
+	if protocol == "anthropic" {
+		payloadBytes, err = json.Marshal(anthropicRequest{
+			Model:     model,
+			MaxTokens: 4096,
+			System:    systemPrompt,
+			Messages: []chatMessage{
+				{Role: "user", Content: userPrompt},
 			},
-			{
-				Role:    "user",
-				Content: BuildManualInferencePrompt(contextPayload),
+		})
+	} else {
+		var temp *float64
+		if !isReasoningModel(model) {
+			t := 0.2
+			temp = &t
+		}
+		payloadBytes, err = json.Marshal(chatCompletionRequest{
+			Model: model,
+			Messages: []chatMessage{
+				{Role: "system", Content: systemPrompt},
+				{Role: "user", Content: userPrompt},
 			},
-		},
-		Temperature: 0.2,
+			Temperature: temp,
+		})
 	}
-	payloadBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completion request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
+	client := &http.Client{Timeout: time.Duration(NormalizeTimeoutSeconds(cfg.TimeoutSeconds)) * time.Second}
+	respBytes, err := doAIRequestWithRetry(ctx, client, endpoint, protocol, apiKey, payloadBytes)
 	if err != nil {
-		return nil, fmt.Errorf("build ai request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if trimmedKey := strings.TrimSpace(apiKey); trimmedKey != "" {
-		req.Header.Set("Authorization", "Bearer "+trimmedKey)
+		return nil, err
 	}
 
-	client := &http.Client{Timeout: 180 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("ai request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return nil, fmt.Errorf("read ai response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var errResp chatCompletionResponse
-		if json.Unmarshal(respBytes, &errResp) == nil && errResp.Error != nil && errResp.Error.Message != "" {
-			return nil, fmt.Errorf("ai provider returned HTTP %d: %s", resp.StatusCode, errResp.Error.Message)
+	if protocol == "anthropic" {
+		var parsed anthropicResponse
+		if err := json.Unmarshal(respBytes, &parsed); err != nil {
+			return nil, fmt.Errorf("decode ai response: %w", err)
 		}
-		return nil, fmt.Errorf("ai provider returned HTTP %d", resp.StatusCode)
+		var sb strings.Builder
+		for _, block := range parsed.Content {
+			if block.Type == "" || block.Type == "text" {
+				sb.WriteString(block.Text)
+			}
+		}
+		content := strings.TrimSpace(sb.String())
+		if content == "" {
+			return nil, errors.New("ai response contained no text content")
+		}
+		return ParseAnnotationDraftsJSON(content)
 	}
 
 	var parsed chatCompletionResponse
@@ -163,10 +241,61 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 	return ParseAnnotationDraftsJSON(parsed.Choices[0].Message.Content)
 }
 
+func doAIRequestWithRetry(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	protocol string,
+	apiKey string,
+	payloadBytes []byte,
+) ([]byte, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
+		if err != nil {
+			return nil, fmt.Errorf("build ai request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		applyAuthHeaders(req, protocol, apiKey)
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("ai request failed: %s", redactSecret(err.Error(), apiKey))
+		}
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("read ai response: %w", readErr)
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return respBytes, nil
+		}
+
+		transient := resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusGatewayTimeout
+		if attempt == 0 && transient {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(retryDelay):
+				continue
+			}
+		}
+
+		if msg := extractHTTPMessage(respBytes); msg != "" {
+			return nil, fmt.Errorf("ai provider returned HTTP %d: %s", resp.StatusCode, redactSecret(msg, apiKey))
+		}
+		return nil, fmt.Errorf("ai provider returned HTTP %d", resp.StatusCode)
+	}
+	return nil, errors.New("ai request failed after retry")
+}
+
 type chatCompletionRequest struct {
 	Model       string        `json:"model"`
 	Messages    []chatMessage `json:"messages"`
-	Temperature float64       `json:"temperature"`
+	Temperature *float64      `json:"temperature,omitempty"`
 }
 
 type chatMessage struct {
@@ -181,6 +310,20 @@ type chatCompletionResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
+}
+
+type anthropicRequest struct {
+	Model     string        `json:"model"`
+	MaxTokens int           `json:"max_tokens"`
+	System    string        `json:"system,omitempty"`
+	Messages  []chatMessage `json:"messages"`
+}
+
+type anthropicResponse struct {
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
 }
 
 func stripMarkdownCodeFence(raw string) string {
@@ -207,7 +350,8 @@ func stripMarkdownCodeFence(raw string) string {
 	return trimmed
 }
 
-func validateBaseURL(raw string) (string, error) {
+// ValidateBaseURL enforces HTTPS for remote endpoints while allowing HTTP only on localhost/loopback.
+func ValidateBaseURL(raw string) (string, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if baseURL == "" {
 		return "", errors.New("ai provider base_url must not be empty")
@@ -232,4 +376,8 @@ func validateBaseURL(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("ai provider base_url must use https (or http for localhost/loopback), got scheme %q", u.Scheme)
 	}
+}
+
+func validateBaseURL(raw string) (string, error) {
+	return ValidateBaseURL(raw)
 }

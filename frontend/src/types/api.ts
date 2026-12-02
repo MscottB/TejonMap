@@ -109,10 +109,27 @@ export interface AIProviderConfig {
   provider_id: string
   base_url: string
   model: string
+  timeout_seconds?: number
+  response_language?: string
 }
 
 export interface AIConfigView extends AIProviderConfig {
   has_api_key: boolean
+  saved_key_providers?: string[]
+}
+
+export interface AIConnectionTestResult {
+  ok: boolean
+  status_code?: number
+  latency_ms: number
+  provider_id: string
+  endpoint: string
+  model: string
+  model_verified: boolean
+  available_models?: string[]
+  error_code?: string
+  message: string
+  hint?: string
 }
 
 export interface ExportBundleRequest {
@@ -443,6 +460,9 @@ export interface TejonApi {
 
   getAIConfig(): Promise<AIConfigView>
   saveAIConfig(cfg: AIProviderConfig, apiKey: string): Promise<void>
+  deleteAIAPIKey?(providerID: string): Promise<void>
+  testAIConnection?(cfg: AIProviderConfig, apiKey: string): Promise<AIConnectionTestResult>
+  listAIModels?(cfg: AIProviderConfig, apiKey: string): Promise<string[]>
 
   selectBundleFile?(): Promise<string>
   exportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
@@ -516,6 +536,9 @@ interface WailsServiceProxy {
   DeletePreset(id: string): Promise<void>
   GetAIConfig(): Promise<AIConfigView>
   SaveAIConfig(cfg: AIProviderConfig, apiKey: string): Promise<void>
+  DeleteAIAPIKey(providerID: string): Promise<void>
+  TestAIConnection(cfg: AIProviderConfig, apiKey: string): Promise<AIConnectionTestResult>
+  ListAIModels(cfg: AIProviderConfig, apiKey: string): Promise<string[]>
   InferDescriptionsWithAI(req: ExportRequest): Promise<AnnotationRecord[]>
   SelectBundleFile(): Promise<string>
   ExportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
@@ -568,6 +591,9 @@ function wailsApi(): TejonApi | null {
     cancelScan: (id) => svc.CancelScan(id),
     getAIConfig: () => svc.GetAIConfig(),
     saveAIConfig: (cfg, apiKey) => svc.SaveAIConfig(cfg, apiKey),
+    deleteAIAPIKey: (providerID) => svc.DeleteAIAPIKey(providerID),
+    testAIConnection: (cfg, apiKey) => svc.TestAIConnection(cfg, apiKey),
+    listAIModels: (cfg, apiKey) => svc.ListAIModels(cfg, apiKey),
     selectBundleFile: () => svc.SelectBundleFile(),
     exportTeamBundle: (req, targetPath) => svc.ExportTeamBundle(req, targetPath),
     previewTeamBundle: (filePath, passphrase) => svc.PreviewTeamBundle(filePath, passphrase),
@@ -641,6 +667,9 @@ export const api: Required<TejonApi> = {
   cancelScan: (id) => getApi().cancelScan(id),
   getAIConfig: () => getApi().getAIConfig(),
   saveAIConfig: (cfg, apiKey) => getApi().saveAIConfig(cfg, apiKey),
+  deleteAIAPIKey: (providerID) => requireMethod('deleteAIAPIKey')(providerID),
+  testAIConnection: (cfg, apiKey) => requireMethod('testAIConnection')(cfg, apiKey),
+  listAIModels: (cfg, apiKey) => requireMethod('listAIModels')(cfg, apiKey),
   selectBundleFile: () => requireMethod('selectBundleFile')(),
   exportTeamBundle: (req, targetPath) => getApi().exportTeamBundle(req, targetPath),
   previewTeamBundle: (filePath, passphrase) => getApi().previewTeamBundle(filePath, passphrase),

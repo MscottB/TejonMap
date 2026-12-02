@@ -145,13 +145,36 @@ export function createFallbackMockApi(): TejonApi {
       servers = servers.map((s) => (s.id === id ? { ...s, scanning: false } : s))
     },
     async getAIConfig() {
-      return { ...aiConfig }
+      return {
+        ...aiConfig,
+        timeout_seconds: aiConfig.timeout_seconds ?? 120,
+        response_language: aiConfig.response_language ?? 'auto',
+        saved_key_providers: aiConfig.has_api_key ? [aiConfig.provider_id || 'openai'] : [],
+      }
     },
     async saveAIConfig(cfg: AIProviderConfig, apiKey: string) {
       aiConfig = {
         ...cfg,
         has_api_key: Boolean(apiKey.trim()) || aiConfig.has_api_key,
       }
+    },
+    async deleteAIAPIKey() {
+      aiConfig = { ...aiConfig, has_api_key: false }
+    },
+    async testAIConnection(cfg: AIProviderConfig) {
+      return {
+        ok: true,
+        latency_ms: 42,
+        provider_id: cfg.provider_id,
+        endpoint: cfg.base_url,
+        model: cfg.model,
+        model_verified: true,
+        available_models: cfg.model ? [cfg.model] : [],
+        message: 'Conexión verificada (mock)',
+      }
+    },
+    async listAIModels(cfg: AIProviderConfig) {
+      return cfg.model ? [cfg.model] : ['gpt-4o-mini']
     },
     async selectBundleFile() {
       return 'team.tejonbundle.json'
