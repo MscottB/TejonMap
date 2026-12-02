@@ -84,6 +84,14 @@ try {
             $wailsArgs += "-s"
         }
 
+        # Force Wails to regenerate icon.ico and info.json from build/appicon.png and wails.json.
+        foreach ($staleFile in @("build\windows\icon.ico", "build\windows\info.json")) {
+            $stalePath = Join-Path $RepoRoot $staleFile
+            if (Test-Path $stalePath) {
+                Remove-Item $stalePath -Force
+            }
+        }
+
         & $wailsBin @wailsArgs
         if ($LASTEXITCODE -ne 0) {
             throw "wails build failed with exit code $LASTEXITCODE"
