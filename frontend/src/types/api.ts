@@ -1,4 +1,5 @@
 export type EngineKind = 'mssql' | 'postgres' | 'mysql' | 'mariadb' | 'oracle'
+import { createFallbackMockApi } from './mockApi'
 export type AuthMode = 'sql' | 'windows_sspi' | 'windows_ntlm' | 'pg_password'
 export type TLSMode = 'disable' | 'true' | 'strict' | 'legacy_tls10'
 export type AuditStatus = '' | 'green' | 'amber' | 'red'
@@ -517,186 +518,6 @@ function getWailsService(): WailsServiceProxy | undefined {
   return (window as WailsWindow).go?.app?.Service
 }
 
-function createFallbackMockApi(): TejonApi {
-  let appStatus: AppStatus = {
-    disclaimer_accepted: true,
-    disclaimer_accepted_at: '',
-    passphrase_enabled: false,
-    vault_unlocked: true,
-  }
-  let servers: ServerView[] = []
-  let aiConfig: AIConfigView = {
-    enabled: false,
-    provider_id: 'default',
-    base_url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    has_api_key: false,
-  }
-  const listeners = new Map<string, Set<(data: unknown) => void>>()
-
-  return {
-    async getAppStatus() {
-      return { ...appStatus }
-    },
-    async acceptDisclaimer() {
-      appStatus = {
-        ...appStatus,
-        disclaimer_accepted: true,
-        disclaimer_accepted_at: new Date().toISOString(),
-      }
-    },
-    async unlockVault() {
-      appStatus = { ...appStatus, vault_unlocked: true }
-    },
-    async setMasterPassphrase(pass: string) {
-      appStatus = { ...appStatus, passphrase_enabled: Boolean(pass), vault_unlocked: true }
-    },
-    async listServers() {
-      return servers.map((s) => ({ ...s }))
-    },
-    async saveServer(req: SaveServerRequest) {
-      const id = req.id || `srv-${Date.now()}`
-      const existing = servers.find((s) => s.id === id)
-      const saved: ServerView = {
-        id,
-        name: req.name,
-        engine: req.engine,
-        engine_version: existing?.engine_version ?? '',
-        engine_major_version: existing?.engine_major_version ?? 0,
-        engine_edition: existing?.engine_edition ?? '',
-        host: req.host,
-        port: req.port,
-        instance_name: req.instance_name,
-        default_db: req.default_db,
-        auth_mode: req.auth_mode,
-        username: req.username,
-        tls_mode: req.tls_mode,
-        trust_server_cert: req.trust_server_cert,
-        save_password: req.save_password,
-        has_saved_password: req.save_password ? Boolean(req.password || existing?.has_saved_password) : false,
-        ro_override_allowed: req.ro_override_allowed,
-        last_audit_status: existing?.last_audit_status ?? '',
-        last_audit_json: existing?.last_audit_json ?? '',
-        last_scanned_at: existing?.last_scanned_at ?? '',
-        database_count: existing?.database_count ?? 0,
-        scanning: existing?.scanning ?? false,
-      }
-      servers = existing ? servers.map((s) => (s.id === id ? saved : s)) : [...servers, saved]
-      return { ...saved }
-    },
-    async deleteServer(id: string) {
-      servers = servers.filter((s) => s.id !== id)
-    },
-    async testAndAuditServer(id: string) {
-      const srv = servers.find((s) => s.id === id)
-      const report: AuditReport = {
-        status: 'green',
-        engine_version: srv?.engine === 'postgres' ? 'PostgreSQL 15.4' : 'Microsoft SQL Server 2019',
-        engine_major_version: 15,
-        engine_edition: srv?.engine === 'postgres' ? 'Community' : 'Standard Edition',
-        issues: [],
-        warnings: [],
-        recommended_ro_script:
-          srv?.engine === 'postgres'
-            ? 'GRANT pg_read_all_stats TO tejon_ro;'
-            : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];',
-      }
-      servers = servers.map((s) =>
-        s.id === id
-          ? {
-              ...s,
-              engine_version: report.engine_version,
-              engine_major_version: report.engine_major_version,
-              engine_edition: report.engine_edition,
-              last_audit_status: report.status,
-              last_audit_json: JSON.stringify(report),
-            }
-          : s
-      )
-      return report
-    },
-    async getReadOnlyScript(id: string) {
-      const srv = servers.find((s) => s.id === id)
-      return srv?.engine === 'postgres'
-        ? 'GRANT pg_read_all_stats TO tejon_ro;'
-        : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];'
-    },
-    async startScan(id: string) {
-      servers = servers.map((s) => (s.id === id ? { ...s, scanning: true } : s))
-      return `scan-${id}`
-    },
-    async cancelScan(id: string) {
-      servers = servers.map((s) => (s.id === id ? { ...s, scanning: false } : s))
-    },
-    async getAIConfig() {
-      return { ...aiConfig }
-    },
-    async saveAIConfig(cfg: AIProviderConfig, apiKey: string) {
-      aiConfig = {
-        ...cfg,
-        has_api_key: Boolean(apiKey.trim()) || aiConfig.has_api_key,
-      }
-    },
-    async exportTeamBundle(_req: ExportBundleRequest, targetPath: string) {
-      return targetPath || 'team.tejonbundle.json'
-    },
-    async previewTeamBundle() {
-      return {
-        status: 'ready_to_merge',
-        bundle_id: 'mock-bundle',
-        exported_at: new Date().toISOString(),
-        exported_by: 'mock',
-        content_sha256: 'mock-sha256',
-        diff_summary: {
-          servers_added: 0,
-          servers_updated: 0,
-          objects_added: 0,
-          objects_updated: 0,
-          routines_added: 0,
-          routines_updated: 0,
-          annotations_added: 0,
-          annotations_updated: 0,
-          manual_links_added: 0,
-          presets_added: 0,
-        },
-      }
-    },
-    async importTeamBundle() {
-      return {
-        status: 'ready_to_merge',
-        bundle_id: 'mock-bundle',
-        exported_at: new Date().toISOString(),
-        exported_by: 'mock',
-        content_sha256: 'mock-sha256',
-        diff_summary: {
-          servers_added: 0,
-          servers_updated: 0,
-          objects_added: 0,
-          objects_updated: 0,
-          routines_added: 0,
-          routines_updated: 0,
-          annotations_added: 0,
-          annotations_updated: 0,
-          manual_links_added: 0,
-          presets_added: 0,
-        },
-      }
-    },
-    eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
-      let set = listeners.get(eventName)
-      if (!set) {
-        set = new Set()
-        listeners.set(eventName, set)
-      }
-      const wrapped = callback as (data: unknown) => void
-      set.add(wrapped)
-      return () => {
-        set?.delete(wrapped)
-      }
-    },
-  }
-}
-
 const fallbackApi = createFallbackMockApi()
 let apiOverride: TejonApi | null = null
 
@@ -767,7 +588,7 @@ export function getApi(): TejonApi {
   return wailsApi() ?? fallbackApi
 }
 
-export const api: TejonApi = {
+export const api: Required<TejonApi> = {
   getAppStatus: () => getApi().getAppStatus(),
   acceptDisclaimer: () => getApi().acceptDisclaimer(),
   unlockVault: (pass) => getApi().unlockVault(pass),
@@ -784,5 +605,36 @@ export const api: TejonApi = {
   exportTeamBundle: (req, targetPath) => getApi().exportTeamBundle(req, targetPath),
   previewTeamBundle: (filePath, passphrase) => getApi().previewTeamBundle(filePath, passphrase),
   importTeamBundle: (filePath, passphrase, policy) => getApi().importTeamBundle(filePath, passphrase, policy),
+  getGraph: (level, focusID, objectIDs, filter) =>
+    (getApi().getGraph ?? fallbackApi.getGraph!)(level, focusID, objectIDs, filter),
+  bindManualLink: (req) => (getApi().bindManualLink ?? fallbackApi.bindManualLink!)(req),
+  deleteManualLink: (id) => (getApi().deleteManualLink ?? fallbackApi.deleteManualLink!)(id),
+  searchCatalog: (query) => (getApi().searchCatalog ?? fallbackApi.searchCatalog!)(query),
+  getObjectDetail: (objectID) => (getApi().getObjectDetail ?? fallbackApi.getObjectDetail!)(objectID),
+  getRoutineDetail: (routineID) => (getApi().getRoutineDetail ?? fallbackApi.getRoutineDetail!)(routineID),
+  findReferencingRoutines: (databaseID, tableName, columnName) =>
+    (getApi().findReferencingRoutines ?? fallbackApi.findReferencingRoutines!)(databaseID, tableName, columnName),
+  queryPrincipalAccess: (principalID) =>
+    (getApi().queryPrincipalAccess ?? fallbackApi.queryPrincipalAccess!)(principalID),
+  queryTargetAccess: (serverID, dbName, objectName) =>
+    (getApi().queryTargetAccess ?? fallbackApi.queryTargetAccess!)(serverID, dbName, objectName),
+  upsertAnnotation: (req) => (getApi().upsertAnnotation ?? fallbackApi.upsertAnnotation!)(req),
+  listAnnotations: (targetKind, targetKeyPrefix) =>
+    (getApi().listAnnotations ?? fallbackApi.listAnnotations!)(targetKind, targetKeyPrefix),
+  importAnnotationDraftsJSON: (rawJSON) =>
+    (getApi().importAnnotationDraftsJSON ?? fallbackApi.importAnnotationDraftsJSON!)(rawJSON),
+  expandOneHopFK: (objectIDs) => (getApi().expandOneHopFK ?? fallbackApi.expandOneHopFK!)(objectIDs),
+  expandReferencingRoutines: (objectIDs) =>
+    (getApi().expandReferencingRoutines ?? fallbackApi.expandReferencingRoutines!)(objectIDs),
+  buildManualInferencePrompt: (req) =>
+    (getApi().buildManualInferencePrompt ?? fallbackApi.buildManualInferencePrompt!)(req),
+  previewAIContext: (req) => (getApi().previewAIContext ?? fallbackApi.previewAIContext!)(req),
+  saveAIContextFile: (req, targetPath) =>
+    (getApi().saveAIContextFile ?? fallbackApi.saveAIContextFile!)(req, targetPath),
+  listPresets: () => (getApi().listPresets ?? fallbackApi.listPresets!)(),
+  savePreset: (preset) => (getApi().savePreset ?? fallbackApi.savePreset!)(preset),
+  deletePreset: (id) => (getApi().deletePreset ?? fallbackApi.deletePreset!)(id),
+  inferDescriptionsWithAI: (req) =>
+    (getApi().inferDescriptionsWithAI ?? fallbackApi.inferDescriptionsWithAI!)(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

@@ -1,0 +1,297 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import MapView from './MapView.vue'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type GraphPayload,
+  type TejonApi,
+} from '../types/api'
+
+function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
+  const level1Payload: GraphPayload = {
+    level: 1,
+    nodes: [
+      {
+        id: 'srv-1',
+        type: 'server',
+        label: 'Prod SQL 01',
+        engine: 'mssql',
+        provenance: 'catalog',
+        data: {
+          server_id: 'srv-1',
+          engine_version: 'SQL Server 2019',
+          engine_edition: 'Standard',
+          last_audit_status: 'green',
+          database_count: 1,
+          databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true, size_mb: 120 }],
+        },
+      },
+      {
+        id: 'srv-2',
+        type: 'server',
+        label: 'Analytics PG',
+        engine: 'postgres',
+        provenance: 'catalog',
+        data: {
+          server_id: 'srv-2',
+          engine_version: 'PostgreSQL 15',
+          engine_edition: 'Community',
+          last_audit_status: 'green',
+          database_count: 1,
+          databases: [{ id: 'db-2', name: 'dwh', state: 'ONLINE', accessible: true, size_mb: 450 }],
+        },
+      },
+      {
+        id: 'unmapped:lnk-1',
+        type: 'unmapped',
+        label: 'LEGACY_LINKED_SRV',
+        engine: 'external',
+        provenance: 'catalog',
+        data: {
+          link_id: 'lnk-1',
+          source_server_id: 'srv-1',
+          link_type: 'linked_server',
+          provider: 'SQLNCLI',
+          target_raw: '10.99.0.5\\OLD',
+          target_host: '10.99.0.5',
+          target_db: 'LegacyBilling',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'edge:unmapped:lnk-1',
+        source: 'srv-1',
+        target: 'unmapped:lnk-1',
+        label: 'SQLNCLI',
+        provenance: 'catalog',
+        dashed: true,
+        data: { link_id: 'lnk-1', unmapped: true },
+      },
+      {
+        id: 'edge:code:ref-1',
+        source: 'srv-1',
+        target: 'srv-2',
+        label: '4part',
+        provenance: 'code',
+        dashed: true,
+        data: { ref_id: 'ref-1' },
+      },
+    ],
+  }
+
+  return {
+    getAppStatus: vi.fn().mockResolvedValue({
+      disclaimer_accepted: true,
+      disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+      passphrase_enabled: false,
+      vault_unlocked: true,
+    }),
+    acceptDisclaimer: vi.fn().mockResolvedValue(undefined),
+    unlockVault: vi.fn().mockResolvedValue(undefined),
+    setMasterPassphrase: vi.fn().mockResolvedValue(undefined),
+    listServers: vi.fn().mockResolvedValue([]),
+    saveServer: vi.fn(),
+    deleteServer: vi.fn(),
+    testAndAuditServer: vi.fn(),
+    getReadOnlyScript: vi.fn(),
+    startScan: vi.fn(),
+    cancelScan: vi.fn(),
+    getAIConfig: vi.fn(),
+    saveAIConfig: vi.fn(),
+    exportTeamBundle: vi.fn(),
+    previewTeamBundle: vi.fn(),
+    importTeamBundle: vi.fn(),
+    getGraph: vi.fn().mockResolvedValue(level1Payload),
+    bindManualLink: vi.fn().mockResolvedValue({
+      id: 'ml-1',
+      external_link_id: 'lnk-1',
+      source_server_id: 'srv-1',
+      target_server_id: 'srv-2',
+      target_database_id: 'db-2',
+      label: 'Enlace Legacy',
+      notes: 'Mapeado manualmente',
+    }),
+    deleteManualLink: vi.fn().mockResolvedValue(undefined),
+    searchCatalog: vi.fn().mockResolvedValue({
+      query: '',
+      objects: [],
+      columns: [],
+      routines: [],
+      annotations: [],
+    }),
+    eventsOn: vi.fn().mockReturnValue(() => {}),
+    ...overrides,
+  }
+}
+
+describe('Task 11: MapView', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetApiOverride()
+  })
+
+  it('clicking an unmapped external node displays "Vincular nodo externo" and opens ManualLinkModal', async () => {
+    const bindManualLink = vi.fn().mockResolvedValue({
+      id: 'ml-1',
+      external_link_id: 'lnk-1',
+      source_server_id: 'srv-1',
+      target_server_id: 'srv-2',
+      target_database_id: 'db-2',
+      label: 'LEGACY_LINKED_SRV',
+      notes: 'Apunta a Analytics PG',
+    })
+    setApiOverride(createMockApi({ bindManualLink }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    const unmappedBtn = wrapper.find('[data-testid="map-node-unmapped:lnk-1"]')
+    expect(unmappedBtn.exists()).toBe(true)
+    await unmappedBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Vincular nodo externo')
+    const modal = wrapper.find('[data-testid="manual-link-modal"]')
+    expect(modal.exists()).toBe(true)
+
+    await wrapper.find('[data-testid="manual-link-target-server"]').setValue('srv-2')
+    await wrapper.find('[data-testid="manual-link-target-db"]').setValue('db-2')
+    await wrapper.find('[data-testid="manual-link-notes"]').setValue('Apunta a Analytics PG')
+    await wrapper.find('[data-testid="manual-link-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(bindManualLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        external_link_id: 'lnk-1',
+        source_server_id: 'srv-1',
+        target_server_id: 'srv-2',
+        target_database_id: 'db-2',
+        notes: 'Apunta a Analytics PG',
+      })
+    )
+  })
+
+  it('displays edge provenance tags and reloads graph when session bridge filter is toggled', async () => {
+    const getGraph = vi.fn().mockResolvedValue({
+      level: 1,
+      nodes: [
+        { id: 'srv-1', type: 'server', label: 'Prod SQL 01', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'srv-2', type: 'server', label: 'Analytics PG', engine: 'postgres', provenance: 'catalog', data: {} },
+      ],
+      edges: [
+        {
+          id: 'edge:code:ref-1',
+          source: 'srv-1',
+          target: 'srv-2',
+          label: '4part',
+          provenance: 'code',
+          dashed: true,
+          data: {},
+        },
+      ],
+    })
+    setApiOverride(createMockApi({ getGraph }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('code')
+
+    const bridgeToggle = wrapper.find('[data-testid="filter-session-bridges"]')
+    await bridgeToggle.setValue(true)
+    await flushPromises()
+
+    expect(getGraph).toHaveBeenLastCalledWith(
+      1,
+      '',
+      [],
+      expect.objectContaining({
+        show_session_bridges: true,
+      })
+    )
+  })
+
+  it('supports progressive drill-down to Level 2 DB and Level 3 focused ER with collapsed partition count', async () => {
+    const getGraph = vi.fn().mockImplementation(async (level: number) => {
+      if (level === 2) {
+        return {
+          level: 2,
+          nodes: [
+            { id: 'db-1', type: 'database', label: 'CoreERP', engine: '', provenance: 'catalog', data: {} },
+            {
+              id: 'obj-orders',
+              type: 'table',
+              label: 'dbo.Orders',
+              engine: '',
+              provenance: 'catalog',
+              data: { object_id: 'obj-orders', object_type: 'table' },
+            },
+          ],
+          edges: [
+            { id: 'e-1', source: 'db-1', target: 'obj-orders', label: 'contains', provenance: 'catalog', dashed: false, data: {} },
+          ],
+        }
+      }
+      if (level === 3) {
+        return {
+          level: 3,
+          nodes: [
+            {
+              id: 'obj-orders',
+              type: 'table',
+              label: 'dbo.Orders',
+              engine: '',
+              provenance: 'catalog',
+              data: {
+                object_id: 'obj-orders',
+                partition_count: 3,
+                selected: true,
+                columns: [{ id: 'c1', name: 'OrderId', data_type: 'bigint', is_pk: true }],
+              },
+            },
+          ],
+          edges: [],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: {
+              server_id: 'srv-1',
+              databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true, size_mb: 120 }],
+            },
+          },
+        ],
+        edges: [],
+      }
+    })
+
+    setApiOverride(createMockApi({ getGraph }))
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="map-node-srv-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="drill-db-db-1"]').trigger('click')
+    await flushPromises()
+
+    expect(getGraph).toHaveBeenCalledWith(2, 'db-1', [], expect.any(Object))
+    expect(wrapper.text()).toContain('dbo.Orders')
+
+    await wrapper.find('[data-testid="drill-er-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(getGraph).toHaveBeenCalledWith(3, 'db-1', ['obj-orders'], expect.any(Object))
+    expect(wrapper.text()).toContain('3 particiones colapsadas')
+    expect(wrapper.text()).toContain('OrderId')
+  })
+})

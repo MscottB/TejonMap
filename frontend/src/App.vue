@@ -7,6 +7,9 @@ import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
 import { useAppStore } from './stores/app'
 import { useServersStore } from './stores/servers'
+import ContextBuilderView from './views/ContextBuilderView.vue'
+import ExplorerView from './views/ExplorerView.vue'
+import MapView from './views/MapView.vue'
 import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
@@ -103,36 +106,9 @@ async function handleBundleImported(): Promise<void> {
       </section>
 
       <ServersView v-else-if="appStore.activeTab === 'servers'" />
-
-      <section
-        v-else-if="appStore.activeTab === 'map'"
-        class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
-      >
-        <h2 class="text-lg font-bold text-tejon-navy">Mapa de Arquitectura</h2>
-        <p class="mt-1 text-sm text-slate-600">
-          Vista interactiva de topología de servidores, bases de datos y relaciones ER (disponible en el siguiente módulo).
-        </p>
-      </section>
-
-      <section
-        v-else-if="appStore.activeTab === 'explorer'"
-        class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
-      >
-        <h2 class="text-lg font-bold text-tejon-navy">Explorador</h2>
-        <p class="mt-1 text-sm text-slate-600">
-          Búsqueda offline en tablas, columnas, procedimientos almacenados y matriz de seguridad.
-        </p>
-      </section>
-
-      <section
-        v-else
-        class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
-      >
-        <h2 class="text-lg font-bold text-tejon-navy">Constructor Contexto IA</h2>
-        <p class="mt-1 text-sm text-slate-600">
-          Selección guiada de contexto, anonimización y exportación segura para asistentes IA.
-        </p>
-      </section>
+      <MapView v-else-if="appStore.activeTab === 'map'" />
+      <ExplorerView v-else-if="appStore.activeTab === 'explorer'" />
+      <ContextBuilderView v-else />
     </main>
 
     <DisclaimerModal

@@ -1,0 +1,393 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ExplorerView from './ExplorerView.vue'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type ObjectDetail,
+  type RoutineHit,
+  type SearchResults,
+  type TejonApi,
+} from '../types/api'
+
+function makeObjectDetail(): ObjectDetail {
+  return {
+    object: {
+      id: 'obj-orders',
+      database_id: 'db-1',
+      schema_name: 'dbo',
+      name: 'Orders',
+      object_type: 'table',
+      parent_object_id: '',
+      row_estimate: 150000,
+      description: 'Tabla maestra de pedidos comerciales',
+      is_encrypted: false,
+      metadata_json: '{}',
+      content_hash: 'h1',
+      last_seen_at: '2026-12-01T00:00:00Z',
+    },
+    database: {
+      id: 'db-1',
+      server_id: 'srv-1',
+      name: 'CoreERP',
+      state: 'ONLINE',
+      accessible: true,
+      owner: 'sa',
+      collation: 'SQL_Latin1_General_CP1_CI_AS',
+      size_mb: 500,
+      metadata_json: '{}',
+      last_seen_at: '2026-12-01T00:00:00Z',
+    },
+    server: {
+      id: 'srv-1',
+      name: 'Prod SQL 01',
+      engine: 'mssql',
+      engine_version: 'SQL Server 2019',
+      engine_major_version: 15,
+      engine_edition: 'Standard',
+      host: '10.0.0.10',
+      port: 1433,
+      instance_name: '',
+      default_db: 'CoreERP',
+      auth_mode: 'sql',
+      username: 'tejon_ro',
+      tls_mode: 'true',
+      trust_server_cert: true,
+      save_password: true,
+      has_saved_password: true,
+      ro_override_allowed: false,
+      last_audit_status: 'green',
+      last_audit_json: '',
+      last_scanned_at: '2026-12-01T00:00:00Z',
+      database_count: 1,
+      scanning: false,
+    },
+    columns: [
+      {
+        id: 'col-id',
+        object_id: 'obj-orders',
+        ordinal_pos: 1,
+        name: 'OrderId',
+        data_type: 'bigint',
+        is_nullable: false,
+        is_pk: true,
+        default_expr: '',
+        description: 'Identificador único del pedido',
+        check_or_enum_values: '',
+      },
+      {
+        id: 'col-status',
+        object_id: 'obj-orders',
+        ordinal_pos: 2,
+        name: 'Status',
+        data_type: 'varchar(20)',
+        is_nullable: false,
+        is_pk: false,
+        default_expr: "'OPEN'",
+        description: 'Estado operativo del pedido',
+        check_or_enum_values: "CHECK (Status IN ('OPEN','CLOSED','VOID'))",
+      },
+    ],
+    foreign_keys: [],
+    annotations: [
+      {
+        id: 'ann-draft-1',
+        target_kind: 'column',
+        target_key: 'dbo.Orders.Status',
+        notes: 'Cambia a CLOSED tras conciliación nocturna',
+        source: 'ai_draft',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ],
+  }
+}
+
+function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
+  const searchResults: SearchResults = {
+    query: 'Orders',
+    objects: [
+      {
+        ...makeObjectDetail().object,
+        server_id: 'srv-1',
+        server_name: 'Prod SQL 01',
+        database_name: 'CoreERP',
+      },
+    ],
+    columns: [],
+    routines: [],
+    annotations: [],
+  }
+
+  const hits: RoutineHit[] = [
+    {
+      routine_id: 'rt-close-order',
+      schema_name: 'dbo',
+      routine_name: 'sp_CloseOrder',
+      routine_type: 'procedure',
+      access_kind: 'WRITE',
+      has_conditional_logic: true,
+      snippets: ["IF @Balance = 0 UPDATE dbo.Orders SET Status = 'CLOSED' WHERE OrderId = @Id;"],
+    },
+  ]
+
+  return {
+    getAppStatus: vi.fn().mockResolvedValue({
+      disclaimer_accepted: true,
+      disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+      passphrase_enabled: false,
+      vault_unlocked: true,
+    }),
+    acceptDisclaimer: vi.fn().mockResolvedValue(undefined),
+    unlockVault: vi.fn().mockResolvedValue(undefined),
+    setMasterPassphrase: vi.fn().mockResolvedValue(undefined),
+    listServers: vi.fn().mockResolvedValue([]),
+    saveServer: vi.fn(),
+    deleteServer: vi.fn(),
+    testAndAuditServer: vi.fn(),
+    getReadOnlyScript: vi.fn(),
+    startScan: vi.fn(),
+    cancelScan: vi.fn(),
+    getAIConfig: vi.fn(),
+    saveAIConfig: vi.fn(),
+    exportTeamBundle: vi.fn(),
+    previewTeamBundle: vi.fn(),
+    importTeamBundle: vi.fn(),
+    searchCatalog: vi.fn().mockResolvedValue(searchResults),
+    getObjectDetail: vi.fn().mockResolvedValue(makeObjectDetail()),
+    getRoutineDetail: vi.fn().mockResolvedValue({
+      id: 'rt-close-order',
+      database_id: 'db-1',
+      schema_name: 'dbo',
+      name: 'sp_CloseOrder',
+      routine_type: 'procedure',
+      signature: 'dbo.sp_CloseOrder(@Id bigint)',
+      description: 'Cierra pedidos conciliados',
+      definition: 'SELECT * FROM [REMOTO].[Finanzas].[dbo].[Saldos];\nUPDATE dbo.Orders SET Status = \'CLOSED\';',
+      is_encrypted: false,
+      content_hash: 'rh-1',
+      last_seen_at: '2026-12-01T00:00:00Z',
+    }),
+    findReferencingRoutines: vi.fn().mockResolvedValue(hits),
+    queryPrincipalAccess: vi.fn().mockResolvedValue({
+      principal: {
+        id: 'p-alice',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        name: 'alice',
+        principal_type: 'SQL_LOGIN',
+        is_superuser_or_sysadmin: false,
+        is_disabled: false,
+        metadata_json: '{}',
+      },
+      inherited_roles: [
+        {
+          id: 'p-role',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          name: 'db_writer',
+          principal_type: 'DATABASE_ROLE',
+          is_superuser_or_sysadmin: false,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+      ],
+      permissions: [
+        {
+          id: 'perm-1',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          principal_id: 'p-role',
+          scope_type: 'OBJECT',
+          object_name: 'dbo.Orders',
+          permission_name: 'UPDATE',
+          state: 'GRANT',
+        },
+      ],
+    }),
+    queryTargetAccess: vi.fn().mockResolvedValue({
+      server_id: 'srv-1',
+      db_name: 'CoreERP',
+      object_name: 'dbo.Orders',
+      entries: [
+        {
+          principal: {
+            id: 'p-alice',
+            server_id: 'srv-1',
+            database_id: 'db-1',
+            name: 'alice',
+            principal_type: 'SQL_LOGIN',
+            is_superuser_or_sysadmin: false,
+            is_disabled: false,
+            metadata_json: '{}',
+          },
+          permission: {
+            id: 'perm-1',
+            server_id: 'srv-1',
+            database_id: 'db-1',
+            principal_id: 'p-role',
+            scope_type: 'OBJECT',
+            object_name: 'dbo.Orders',
+            permission_name: 'UPDATE',
+            state: 'GRANT',
+          },
+          via_role: 'db_writer',
+        },
+      ],
+    }),
+    upsertAnnotation: vi.fn().mockImplementation(async (req) => ({
+      id: 'ann-1',
+      target_kind: req.target_kind,
+      target_key: req.target_key,
+      notes: req.notes,
+      source: req.source,
+      revision: 2,
+      updated_at: '2026-12-01T01:00:00Z',
+    })),
+    listAnnotations: vi.fn().mockResolvedValue([]),
+    importAnnotationDraftsJSON: vi.fn().mockResolvedValue([]),
+    eventsOn: vi.fn().mockReturnValue(() => {}),
+    ...overrides,
+  }
+}
+
+describe('Task 11: ExplorerView', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetApiOverride()
+  })
+
+  it('displays native description, CHECK/ENUM values, and referencing routines with WRITE and CONDICIONAL badges', async () => {
+    setApiOverride(createMockApi())
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Tabla maestra de pedidos comerciales')
+    expect(wrapper.text()).toContain('Estado operativo del pedido')
+    expect(wrapper.text()).toContain("CHECK (Status IN ('OPEN','CLOSED','VOID'))")
+    expect(wrapper.text()).toContain('SPs / Triggers que tocan esta tabla/columna')
+    expect(wrapper.text()).toContain('sp_CloseOrder')
+    expect(wrapper.text()).toContain('WRITE')
+    expect(wrapper.text()).toContain('CONDICIONAL')
+  })
+
+  it('renders [borrador IA] badge until validated and allows editing/saving inline business notes', async () => {
+    const upsertAnnotation = vi.fn().mockImplementation(async (req) => ({
+      id: 'ann-draft-1',
+      target_kind: req.target_kind,
+      target_key: req.target_key,
+      notes: req.notes,
+      source: req.source,
+      revision: 2,
+      updated_at: '2026-12-01T01:00:00Z',
+    }))
+    setApiOverride(createMockApi({ upsertAnnotation }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('[borrador IA]')
+    expect(wrapper.text()).toContain('Cambia a CLOSED tras conciliación nocturna')
+
+    await wrapper.find('[data-testid="validate-ann-ann-draft-1"]').trigger('click')
+    await flushPromises()
+
+    expect(upsertAnnotation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target_kind: 'column',
+        target_key: 'dbo.Orders.Status',
+        source: 'human',
+      })
+    )
+    expect(wrapper.text()).not.toContain('[borrador IA]')
+
+    await wrapper.find('[data-testid="obj-note-input"]').setValue('Regla confirmada con Finanzas')
+    await wrapper.find('[data-testid="obj-note-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(upsertAnnotation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target_kind: 'object',
+        target_key: 'dbo.Orders',
+        notes: 'Regla confirmada con Finanzas',
+        source: 'human',
+      })
+    )
+  })
+
+  it('highlights external references in SP source viewer safely and supports dual permission lens', async () => {
+    setApiOverride(createMockApi())
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="open-routine-rt-close-order"]').trigger('click')
+    await flushPromises()
+
+    const highlighted = wrapper.find('[data-testid="sp-ext-ref-highlight"]')
+    expect(highlighted.exists()).toBe(true)
+    expect(highlighted.text()).toContain('[REMOTO].[Finanzas].[dbo].[Saldos]')
+
+    await wrapper.find('[data-testid="lens-tab-target"]').trigger('click')
+    await wrapper.find('[data-testid="query-target-access-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('alice')
+    expect(wrapper.text()).toContain('db_writer')
+
+    await wrapper.find('[data-testid="lens-tab-principal"]').trigger('click')
+    await wrapper.find('[data-testid="principal-id-input"]').setValue('p-alice')
+    await wrapper.find('[data-testid="query-principal-access-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('db_writer')
+    expect(wrapper.text()).toContain('GRANT UPDATE')
+  })
+
+  it('imports AI annotation drafts from pasted JSON', async () => {
+    const importAnnotationDraftsJSON = vi.fn().mockResolvedValue([
+      {
+        id: 'ann-imported-1',
+        target_kind: 'column',
+        target_key: 'dbo.Orders.Status',
+        notes: 'Importado desde LLM',
+        source: 'ai_draft',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    setApiOverride(createMockApi({ importAnnotationDraftsJSON }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="import-drafts-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="import-drafts-textarea"]').setValue('[{"target_kind":"column","target_key":"dbo.Orders.Status","notes":"Importado desde LLM"}]')
+    await wrapper.find('[data-testid="import-drafts-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(importAnnotationDraftsJSON).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('1 borrador(es) importados.')
+  })
+})

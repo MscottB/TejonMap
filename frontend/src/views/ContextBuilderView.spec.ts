@@ -1,0 +1,248 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ContextBuilderView from './ContextBuilderView.vue'
+import { useContextBasketStore } from '../stores/contextBasket'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type ExportRequest,
+  type TejonApi,
+} from '../types/api'
+
+function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
+  return {
+    getAppStatus: vi.fn().mockResolvedValue({
+      disclaimer_accepted: true,
+      disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+      passphrase_enabled: false,
+      vault_unlocked: true,
+    }),
+    acceptDisclaimer: vi.fn().mockResolvedValue(undefined),
+    unlockVault: vi.fn().mockResolvedValue(undefined),
+    setMasterPassphrase: vi.fn().mockResolvedValue(undefined),
+    listServers: vi.fn().mockResolvedValue([]),
+    saveServer: vi.fn(),
+    deleteServer: vi.fn(),
+    testAndAuditServer: vi.fn(),
+    getReadOnlyScript: vi.fn(),
+    startScan: vi.fn(),
+    cancelScan: vi.fn(),
+    getAIConfig: vi.fn().mockResolvedValue({
+      enabled: false,
+      provider_id: 'openai',
+      base_url: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      has_api_key: false,
+    }),
+    saveAIConfig: vi.fn(),
+    exportTeamBundle: vi.fn(),
+    previewTeamBundle: vi.fn(),
+    importTeamBundle: vi.fn(),
+    searchCatalog: vi.fn().mockResolvedValue({
+      query: '',
+      objects: [],
+      columns: [],
+      routines: [],
+      annotations: [],
+    }),
+    expandOneHopFK: vi.fn().mockResolvedValue(['obj-orders', 'obj-customers']),
+    expandReferencingRoutines: vi.fn().mockResolvedValue(['rt-close-order']),
+    buildManualInferencePrompt: vi.fn().mockResolvedValue('PROMPT PARA INFERIR REGLAS'),
+    previewAIContext: vi.fn().mockImplementation(async (req: ExportRequest) => {
+      const content =
+        req.format === 'mermaid'
+          ? 'erDiagram\n    dbo_Orders {\n        bigint OrderId PK\n    }'
+          : req.format === 'json'
+            ? '{"objects":[{"name":"Orders"}]}'
+            : '# TejonMap AI Context\n\n### dbo.Orders'
+      return {
+        content,
+        char_count: content.length,
+        estimated_tokens: Math.ceil(content.length / 4),
+        privacy_summary: {
+          row_data_included: false,
+          secrets_redacted: true,
+          hosts_anonymized: req.redact_hosts,
+        },
+      }
+    }),
+    saveAIContextFile: vi.fn().mockResolvedValue('C:/tmp/context.md'),
+    listPresets: vi.fn().mockResolvedValue([]),
+    savePreset: vi.fn().mockImplementation(async (preset) => ({
+      ...preset,
+      id: preset.id || 'preset-1',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })),
+    deletePreset: vi.fn().mockResolvedValue(undefined),
+    inferDescriptionsWithAI: vi.fn().mockResolvedValue([
+      {
+        id: 'ann-ai-1',
+        target_kind: 'object',
+        target_key: 'dbo.Orders',
+        notes: 'Pedidos de clientes',
+        source: 'ai_draft',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ]),
+    eventsOn: vi.fn().mockReturnValue(() => {}),
+    ...overrides,
+  }
+}
+
+describe('Task 11: ContextBuilderView', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetApiOverride()
+  })
+
+  it('displays estimated token counter labeled as approximation and privacy summary "0 filas de datos · 0 contraseñas"', async () => {
+    setApiOverride(createMockApi())
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('0 filas de datos · 0 contraseñas')
+    const tokenEl = wrapper.find('[data-testid="token-estimate"]')
+    expect(tokenEl.exists()).toBe(true)
+    expect(tokenEl.text().toLowerCase()).toContain('aprox')
+  })
+
+  it('triggers ExpandOneHopFK and ExpandReferencingRoutines on button clicks', async () => {
+    const expandOneHopFK = vi.fn().mockResolvedValue(['obj-orders', 'obj-customers'])
+    const expandReferencingRoutines = vi.fn().mockResolvedValue(['rt-close-order'])
+    setApiOverride(createMockApi({ expandOneHopFK, expandReferencingRoutines }))
+
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="expand-fk-btn"]').trigger('click')
+    await flushPromises()
+    expect(expandOneHopFK).toHaveBeenCalledWith(['obj-orders'])
+    expect(basket.objectIds).toEqual(['obj-orders', 'obj-customers'])
+
+    await wrapper.find('[data-testid="expand-routines-btn"]').trigger('click')
+    await flushPromises()
+    expect(expandReferencingRoutines).toHaveBeenCalledWith(['obj-orders', 'obj-customers'])
+    expect(basket.routineIds).toEqual(['rt-close-order'])
+  })
+
+  it('updates preview when switching Markdown / Mermaid / JSON', async () => {
+    setApiOverride(createMockApi())
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toContain('# TejonMap AI Context')
+
+    await wrapper.find('[data-testid="format-select"]').setValue('mermaid')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toContain('erDiagram')
+
+    await wrapper.find('[data-testid="format-select"]').setValue('json')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toContain('"objects"')
+  })
+
+  it('enables "Inferir descripciones con IA" only when AI config is enabled', async () => {
+    setApiOverride(
+      createMockApi({
+        getAIConfig: vi.fn().mockResolvedValue({
+          enabled: false,
+          provider_id: 'openai',
+          base_url: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          has_api_key: false,
+        }),
+      })
+    )
+
+    const wrapperDisabled = mount(ContextBuilderView)
+    await flushPromises()
+
+    const btnDisabled = wrapperDisabled.find('[data-testid="infer-ai-btn"]')
+    expect(btnDisabled.exists()).toBe(true)
+    expect((btnDisabled.element as HTMLButtonElement).disabled).toBe(true)
+
+    const inferDescriptionsWithAI = vi.fn().mockResolvedValue([
+      {
+        id: 'ann-1',
+        target_kind: 'object',
+        target_key: 'dbo.Orders',
+        notes: 'Pedidos',
+        source: 'ai_draft',
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    setApiOverride(
+      createMockApi({
+        getAIConfig: vi.fn().mockResolvedValue({
+          enabled: true,
+          provider_id: 'openai',
+          base_url: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          has_api_key: true,
+        }),
+        inferDescriptionsWithAI,
+      })
+    )
+
+    const wrapperEnabled = mount(ContextBuilderView)
+    await flushPromises()
+
+    const btnEnabled = wrapperEnabled.find('[data-testid="infer-ai-btn"]')
+    expect((btnEnabled.element as HTMLButtonElement).disabled).toBe(false)
+    await btnEnabled.trigger('click')
+    await flushPromises()
+
+    expect(inferDescriptionsWithAI).toHaveBeenCalledTimes(1)
+    expect(wrapperEnabled.text()).toContain('1 borrador')
+  })
+
+  it('builds manual inference prompt without API and saves/loads presets', async () => {
+    const buildManualInferencePrompt = vi.fn().mockResolvedValue('PROMPT PARA INFERIR REGLAS')
+    const savePreset = vi.fn().mockResolvedValue({
+      id: 'preset-1',
+      name: 'Core Orders',
+      description: '',
+      selection_json: '{"server_ids":[],"database_ids":[],"object_ids":["obj-orders"],"routine_ids":[],"link_ids":[],"include_permissions":false}',
+      format: 'markdown',
+      redact_hosts: true,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    setApiOverride(createMockApi({ buildManualInferencePrompt, savePreset }))
+
+    const basket = useContextBasketStore()
+    basket.addObject('obj-orders', 'dbo.Orders')
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="copy-inference-prompt-btn"]').trigger('click')
+    await flushPromises()
+    expect(buildManualInferencePrompt).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-testid="preset-name-input"]').setValue('Core Orders')
+    await wrapper.find('[data-testid="save-preset-btn"]').trigger('click')
+    await flushPromises()
+    expect(savePreset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Core Orders',
+        format: 'markdown',
+        redact_hosts: true,
+      })
+    )
+    expect(wrapper.text()).toContain('Core Orders')
+  })
+})

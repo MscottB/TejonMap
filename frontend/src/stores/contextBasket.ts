@@ -1,0 +1,194 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import type { ContextPresetRecord, ExportFormat, ExportRequest } from '../types/api'
+
+interface SelectionSnapshot {
+  server_ids?: string[]
+  database_ids?: string[]
+  object_ids?: string[]
+  routine_ids?: string[]
+  link_ids?: string[]
+  include_permissions?: boolean
+}
+
+function addUnique(list: string[], id: string): string[] {
+  if (!id || list.includes(id)) return list
+  return [...list, id]
+}
+
+function mergeUnique(list: string[], ids: string[]): string[] {
+  const next = [...list]
+  for (const id of ids) {
+    if (id && !next.includes(id)) {
+      next.push(id)
+    }
+  }
+  return next
+}
+
+export const useContextBasketStore = defineStore('contextBasket', () => {
+  const serverIds = ref<string[]>([])
+  const databaseIds = ref<string[]>([])
+  const objectIds = ref<string[]>([])
+  const routineIds = ref<string[]>([])
+  const linkIds = ref<string[]>([])
+  const labels = ref<Record<string, string>>({})
+  const includePermissions = ref(false)
+  const format = ref<ExportFormat>('markdown')
+  const redactHosts = ref(true)
+
+  const totalCount = computed(
+    () =>
+      serverIds.value.length +
+      databaseIds.value.length +
+      objectIds.value.length +
+      routineIds.value.length +
+      linkIds.value.length
+  )
+
+  function setLabel(id: string, label?: string): void {
+    if (id && label && label.trim()) {
+      labels.value = { ...labels.value, [id]: label.trim() }
+    }
+  }
+
+  function labelFor(id: string): string {
+    return labels.value[id] || id
+  }
+
+  function addServer(id: string, label?: string): void {
+    serverIds.value = addUnique(serverIds.value, id)
+    setLabel(id, label)
+  }
+
+  function removeServer(id: string): void {
+    serverIds.value = serverIds.value.filter((item) => item !== id)
+  }
+
+  function addDatabase(id: string, label?: string): void {
+    databaseIds.value = addUnique(databaseIds.value, id)
+    setLabel(id, label)
+  }
+
+  function removeDatabase(id: string): void {
+    databaseIds.value = databaseIds.value.filter((item) => item !== id)
+  }
+
+  function addObject(id: string, label?: string): void {
+    objectIds.value = addUnique(objectIds.value, id)
+    setLabel(id, label)
+  }
+
+  function addObjects(ids: string[], labelMap?: Record<string, string>): void {
+    objectIds.value = mergeUnique(objectIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
+  }
+
+  function removeObject(id: string): void {
+    objectIds.value = objectIds.value.filter((item) => item !== id)
+  }
+
+  function addRoutine(id: string, label?: string): void {
+    routineIds.value = addUnique(routineIds.value, id)
+    setLabel(id, label)
+  }
+
+  function addRoutines(ids: string[], labelMap?: Record<string, string>): void {
+    routineIds.value = mergeUnique(routineIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
+  }
+
+  function removeRoutine(id: string): void {
+    routineIds.value = routineIds.value.filter((item) => item !== id)
+  }
+
+  function addLink(id: string, label?: string): void {
+    linkIds.value = addUnique(linkIds.value, id)
+    setLabel(id, label)
+  }
+
+  function removeLink(id: string): void {
+    linkIds.value = linkIds.value.filter((item) => item !== id)
+  }
+
+  function clearBasket(): void {
+    serverIds.value = []
+    databaseIds.value = []
+    objectIds.value = []
+    routineIds.value = []
+    linkIds.value = []
+  }
+
+  function toExportRequest(): ExportRequest {
+    return {
+      server_ids: [...serverIds.value],
+      database_ids: [...databaseIds.value],
+      object_ids: [...objectIds.value],
+      routine_ids: [...routineIds.value],
+      link_ids: [...linkIds.value],
+      include_permissions: includePermissions.value,
+      format: format.value,
+      redact_hosts: redactHosts.value,
+    }
+  }
+
+  function serializeSelection(): string {
+    const payload: SelectionSnapshot = {
+      server_ids: [...serverIds.value],
+      database_ids: [...databaseIds.value],
+      object_ids: [...objectIds.value],
+      routine_ids: [...routineIds.value],
+      link_ids: [...linkIds.value],
+      include_permissions: includePermissions.value,
+    }
+    return JSON.stringify(payload)
+  }
+
+  function applyPreset(preset: ContextPresetRecord): void {
+    const parsed = JSON.parse(preset.selection_json || '{}') as SelectionSnapshot
+    serverIds.value = Array.isArray(parsed.server_ids) ? [...parsed.server_ids] : []
+    databaseIds.value = Array.isArray(parsed.database_ids) ? [...parsed.database_ids] : []
+    objectIds.value = Array.isArray(parsed.object_ids) ? [...parsed.object_ids] : []
+    routineIds.value = Array.isArray(parsed.routine_ids) ? [...parsed.routine_ids] : []
+    linkIds.value = Array.isArray(parsed.link_ids) ? [...parsed.link_ids] : []
+    includePermissions.value = Boolean(parsed.include_permissions)
+    if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
+      format.value = preset.format
+    }
+    redactHosts.value = preset.redact_hosts
+  }
+
+  return {
+    serverIds,
+    databaseIds,
+    objectIds,
+    routineIds,
+    linkIds,
+    labels,
+    includePermissions,
+    format,
+    redactHosts,
+    totalCount,
+    labelFor,
+    addServer,
+    removeServer,
+    addDatabase,
+    removeDatabase,
+    addObject,
+    addObjects,
+    removeObject,
+    addRoutine,
+    addRoutines,
+    removeRoutine,
+    addLink,
+    removeLink,
+    clearBasket,
+    toExportRequest,
+    serializeSelection,
+    applyPreset,
+  }
+})

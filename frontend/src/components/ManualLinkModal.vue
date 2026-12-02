@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { computed, reactive, watch } from 'vue'
+import { Link2 } from 'lucide-vue-next'
+import type { BindManualLinkRequest, GraphNode } from '../types/api'
+
+export interface ServerOption {
+  id: string
+  label: string
+  databases: Array<{ id: string; name: string }>
+}
+
+const props = defineProps<{
+  open: boolean
+  unmappedNode: GraphNode | null
+  servers: ServerOption[]
+  saving?: boolean
+  error?: string | null
+}>()
+
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'save', req: BindManualLinkRequest): void
+}>()
+
+const form = reactive({
+  target_server_id: '',
+  target_database_id: '',
+  label: '',
+  notes: '',
+})
+
+const sourceServerId = computed(() => {
+  const raw = props.unmappedNode?.data?.source_server_id
+  return typeof raw === 'string' ? raw : ''
+})
+
+const externalLinkId = computed(() => {
+  const raw = props.unmappedNode?.data?.link_id
+  return typeof raw === 'string' ? raw : ''
+})
+
+const availableDatabases = computed(() => {
+  const srv = props.servers.find((s) => s.id === form.target_server_id)
+  return srv?.databases ?? []
+})
+
+watch(
+  () => [props.open, props.unmappedNode] as const,
+  ([isOpen, node]) => {
+    if (!isOpen || !node) return
+    const candidates = props.servers.filter((s) => s.id !== sourceServerId.value)
+    form.target_server_id = candidates[0]?.id ?? props.servers[0]?.id ?? ''
+    form.target_database_id = ''
+    form.label = node.label || ''
+    form.notes = ''
+  },
+  { immediate: true }
+)
+
+watch(
+  () => form.target_server_id,
+  () => {
+    if (!availableDatabases.value.some((db) => db.id === form.target_database_id)) {
+      form.target_database_id = ''
+    }
+  }
+)
+
+function handleSubmit(): void {
+  if (!props.unmappedNode || !form.target_server_id) return
+  emit('save', {
+    id: '',
+    external_link_id: externalLinkId.value,
+    source_server_id: sourceServerId.value,
+    target_server_id: form.target_server_id,
+    target_database_id: form.target_database_id,
+    label: form.label.trim() || props.unmappedNode.label,
+    notes: form.notes.trim(),
+  })
+}
+</script>
+
+<template>
+  <div
+    v-if="open && unmappedNode"
+    role="dialog"
+    aria-modal="true"
+    data-testid="manual-link-modal"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+  >
+    <form
+      class="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl"
+      @submit.prevent="handleSubmit"
+    >
+      <div class="flex items-center justify-between rounded-t-xl border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
+        <div class="flex items-center gap-2.5">
+          <Link2 class="h-5 w-5 text-tejon-emerald" />
+          <div>
+            <h2 class="text-base font-semibold">Vincular nodo externo</h2>
+            <p class="text-xs text-slate-300">
+              Enlazar manualmente {{ unmappedNode.label }} a una instancia o base conocida
+            </p>
+          </div>
+        </div>
+        <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
+          Cerrar
+        </button>
+      </div>
+
+      <div class="space-y-4 p-6 text-sm">
+        <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+          <p><span class="font-semibold">Origen detectado:</span> {{ unmappedNode.data?.target_raw || unmappedNode.label }}</p>
+          <p v-if="unmappedNode.data?.target_host">
+            <span class="font-semibold">Host destino:</span> {{ unmappedNode.data.target_host }}
+            <span v-if="unmappedNode.data?.target_db"> · BD: {{ unmappedNode.data.target_db }}</span>
+          </p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700">Servidor destino *</label>
+          <select
+            v-model="form.target_server_id"
+            required
+            data-testid="manual-link-target-server"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+          >
+            <option value="" disabled>Selecciona un servidor...</option>
+            <option v-for="srv in servers" :key="srv.id" :value="srv.id">
+              {{ srv.label }}
+            </option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700">Base de datos destino (opcional)</label>
+          <select
+            v-model="form.target_database_id"
+            data-testid="manual-link-target-db"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+          >
+            <option value="">(Solo enlace a nivel servidor)</option>
+            <option v-for="db in availableDatabases" :key="db.id" :value="db.id">
+              {{ db.name }}
+            </option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700">Etiqueta del enlace</label>
+          <input
+            v-model="form.label"
+            data-testid="manual-link-label"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+            placeholder="Ej. Linked Server Billing"
+          />
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700">Notas de arquitectura</label>
+          <textarea
+            v-model="form.notes"
+            rows="2"
+            data-testid="manual-link-notes"
+            class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+            placeholder="Ej. ETL nocturno via Linked Server"
+          />
+        </div>
+
+        <p v-if="error" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ error }}</p>
+      </div>
+
+      <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
+        <button
+          type="button"
+          class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          @click="emit('close')"
+        >
+          Cancelar
+        </button>
+        <button
+          type="submit"
+          data-testid="manual-link-save-btn"
+          :disabled="saving || !form.target_server_id"
+          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+        >
+          {{ saving ? 'Vinculando...' : 'Guardar vínculo manual' }}
+        </button>
+      </div>
+    </form>
+  </div>
+</template>

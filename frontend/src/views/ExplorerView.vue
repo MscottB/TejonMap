@@ -1,0 +1,696 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  CheckCircle2,
+  Code2,
+  Database,
+  FileJson,
+  Search,
+  Sparkles,
+  Table2,
+} from 'lucide-vue-next'
+import PermissionLensPanel from '../components/PermissionLensPanel.vue'
+import { useContextBasketStore } from '../stores/contextBasket'
+import {
+  api,
+  type AnnotationRecord,
+  type ObjectDetail,
+  type RoutineHit,
+  type RoutineRecord,
+  type SearchResults,
+} from '../types/api'
+
+interface SqlToken {
+  text: string
+  highlight: boolean
+}
+
+const basket = useContextBasketStore()
+
+const searchQuery = ref('')
+const searching = ref(false)
+const searchResults = ref<SearchResults | null>(null)
+const searchError = ref<string | null>(null)
+
+const detail = ref<ObjectDetail | null>(null)
+const detailLoading = ref(false)
+const detailError = ref<string | null>(null)
+
+const columnFilter = ref('')
+const routineHits = ref<RoutineHit[]>([])
+const routineDetail = ref<RoutineRecord | null>(null)
+
+const objNoteDraft = ref('')
+const colNoteTarget = ref('')
+const colNoteDraft = ref('')
+const savingNote = ref(false)
+const noteStatus = ref<string | null>(null)
+
+const showImportPanel = ref(false)
+const importDraftsRaw = ref('')
+const importingDrafts = ref(false)
+const importedCount = ref<number | null>(null)
+
+const targetServerId = ref('')
+const targetDbName = ref('')
+const targetObjectName = ref('')
+
+const qualifiedObjectName = computed(() => {
+  if (!detail.value) return ''
+  const { schema_name, name } = detail.value.object
+  return schema_name ? `${schema_name}.${name}` : name
+})
+
+const highlightedSqlTokens = computed<SqlToken[]>(() => {
+  const src = routineDetail.value?.definition ?? ''
+  if (!src) return []
+  const ident = '(?:\\[[^\\]]+\\]|"[^"]+"|[A-Za-z_@#][A-Za-z0-9_@#$]*)'
+  const extPattern = new RegExp(
+    `(?:\\b(?:OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\\s*\\([^)]*\\)|${ident}\\s*\\.\\s*(?:${ident})?\\s*\\.\\s*(?:${ident})?\\s*\\.\\s*${ident})`,
+    'gi'
+  )
+  const tokens: SqlToken[] = []
+  let lastIdx = 0
+  let match: RegExpExecArray | null
+  while ((match = extPattern.exec(src)) !== null) {
+    if (match.index > lastIdx) {
+      tokens.push({ text: src.slice(lastIdx, match.index), highlight: false })
+    }
+    tokens.push({ text: match[0], highlight: true })
+    lastIdx = match.index + match[0].length
+  }
+  if (lastIdx < src.length) {
+    tokens.push({ text: src.slice(lastIdx), highlight: false })
+  }
+  return tokens
+})
+
+async function runSearch(): Promise<void> {
+  searching.value = true
+  searchError.value = null
+  try {
+    searchResults.value = await api.searchCatalog(searchQuery.value.trim())
+  } catch (err) {
+    searchError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    searching.value = false
+  }
+}
+
+async function selectObject(objectId: string): Promise<void> {
+  detailLoading.value = true
+  detailError.value = null
+  noteStatus.value = null
+  columnFilter.value = ''
+  try {
+    const objDetail = await api.getObjectDetail(objectId)
+    detail.value = objDetail
+    const qName = objDetail.object.schema_name
+      ? `${objDetail.object.schema_name}.${objDetail.object.name}`
+      : objDetail.object.name
+    targetServerId.value = objDetail.server.id
+    targetDbName.value = objDetail.database.name
+    targetObjectName.value = qName
+
+    const existingObjNote = objDetail.annotations.find(
+      (a) => a.target_kind.toLowerCase() === 'object'
+    )
+    objNoteDraft.value = existingObjNote?.notes ?? ''
+
+    routineHits.value = await api.findReferencingRoutines(objDetail.database.id, qName, '')
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function filterRoutinesByColumn(colName: string): Promise<void> {
+  columnFilter.value = colName
+  if (!detail.value) return
+  try {
+    routineHits.value = await api.findReferencingRoutines(
+      detail.value.database.id,
+      qualifiedObjectName.value,
+      colName
+    )
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function openRoutine(routineId: string): Promise<void> {
+  detailError.value = null
+  try {
+    routineDetail.value = await api.getRoutineDetail(routineId)
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function replaceOrAppendAnnotation(saved: AnnotationRecord): void {
+  if (!detail.value) return
+  const exists = detail.value.annotations.some(
+    (a) =>
+      a.id === saved.id ||
+      (a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+        a.target_key.toLowerCase() === saved.target_key.toLowerCase())
+  )
+  detail.value = {
+    ...detail.value,
+    annotations: exists
+      ? detail.value.annotations.map((a) =>
+          a.id === saved.id ||
+          (a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+            a.target_key.toLowerCase() === saved.target_key.toLowerCase())
+            ? saved
+            : a
+        )
+      : [...detail.value.annotations, saved],
+  }
+}
+
+async function validateAnnotation(ann: AnnotationRecord): Promise<void> {
+  savingNote.value = true
+  detailError.value = null
+  try {
+    const saved = await api.upsertAnnotation({
+      target_kind: ann.target_kind,
+      target_key: ann.target_key,
+      notes: ann.notes,
+      source: 'human',
+    })
+    replaceOrAppendAnnotation(saved)
+    noteStatus.value = 'Borrador validado por humano.'
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingNote.value = false
+  }
+}
+
+async function saveObjectNote(): Promise<void> {
+  if (!detail.value || !objNoteDraft.value.trim()) return
+  savingNote.value = true
+  detailError.value = null
+  try {
+    const saved = await api.upsertAnnotation({
+      target_kind: 'object',
+      target_key: qualifiedObjectName.value,
+      notes: objNoteDraft.value.trim(),
+      source: 'human',
+    })
+    replaceOrAppendAnnotation(saved)
+    noteStatus.value = 'Nota de negocio guardada.'
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingNote.value = false
+  }
+}
+
+async function saveColumnNote(): Promise<void> {
+  if (!detail.value || !colNoteTarget.value || !colNoteDraft.value.trim()) return
+  savingNote.value = true
+  detailError.value = null
+  try {
+    const saved = await api.upsertAnnotation({
+      target_kind: 'column',
+      target_key: `${qualifiedObjectName.value}.${colNoteTarget.value}`,
+      notes: colNoteDraft.value.trim(),
+      source: 'human',
+    })
+    replaceOrAppendAnnotation(saved)
+    colNoteDraft.value = ''
+    noteStatus.value = `Nota guardada para ${colNoteTarget.value}.`
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingNote.value = false
+  }
+}
+
+async function handleImportDrafts(): Promise<void> {
+  if (!importDraftsRaw.value.trim()) return
+  importingDrafts.value = true
+  detailError.value = null
+  try {
+    const saved = await api.importAnnotationDraftsJSON(importDraftsRaw.value)
+    importedCount.value = saved.length
+    importDraftsRaw.value = ''
+    if (detail.value) {
+      await selectObject(detail.value.object.id)
+    }
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    importingDrafts.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h2 class="text-xl font-bold text-tejon-navy">Explorador Offline &amp; Seguridad</h2>
+        <p class="text-sm text-slate-600">
+          Busca tablas, columnas, código SQL descifrado y notas de negocio sin conectarte a los servidores.
+        </p>
+      </div>
+      <button
+        type="button"
+        data-testid="import-drafts-toggle"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        @click="showImportPanel = !showImportPanel"
+      >
+        <FileJson class="h-4 w-4 text-tejon-emerald" />
+        Importar borradores JSON (IA)
+      </button>
+    </header>
+
+    <div
+      v-if="showImportPanel"
+      class="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 text-xs"
+    >
+      <p class="font-semibold text-tejon-navy">
+        Pegar JSON de borradores generados por un LLM externo (se guardarán marcados como [borrador IA]):
+      </p>
+      <textarea
+        v-model="importDraftsRaw"
+        rows="4"
+        data-testid="import-drafts-textarea"
+        class="w-full rounded-lg border border-slate-300 bg-white p-2.5 font-mono text-xs focus:border-tejon-emerald focus:outline-none"
+        placeholder='[{"target_kind":"column","target_key":"dbo.Orders.Status","notes":"Derivado por sp_CloseOrder"}]'
+      />
+      <div class="flex items-center gap-3">
+        <button
+          type="button"
+          data-testid="import-drafts-btn"
+          :disabled="importingDrafts"
+          class="rounded-lg bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          @click="handleImportDrafts"
+        >
+          {{ importingDrafts ? 'Importando...' : 'Importar como borradores IA' }}
+        </button>
+        <span v-if="importedCount !== null" class="font-medium text-emerald-700">
+          {{ importedCount }} borrador(es) importados.
+        </span>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <input
+        v-model="searchQuery"
+        type="text"
+        data-testid="explorer-search-input"
+        placeholder="Buscar tabla, columna, procedimiento, texto SQL o nota..."
+        class="min-w-[260px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
+        @keyup.enter="runSearch"
+      />
+      <button
+        type="button"
+        data-testid="explorer-search-btn"
+        :disabled="searching"
+        class="inline-flex items-center gap-2 rounded-lg bg-tejon-navy px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+        @click="runSearch"
+      >
+        <Search class="h-4 w-4" />
+        {{ searching ? 'Buscando...' : 'Buscar' }}
+      </button>
+    </div>
+
+    <p v-if="searchError || detailError" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
+      {{ searchError || detailError }}
+    </p>
+
+    <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      <div class="space-y-4 lg:col-span-4">
+        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <h3 class="text-sm font-bold text-tejon-navy">Resultados del catálogo</h3>
+
+          <p v-if="!searchResults" class="mt-2 text-xs text-slate-500">
+            Ingresa un término para buscar offline en el catálogo cifrado local.
+          </p>
+
+          <div v-else class="mt-3 space-y-4 text-xs">
+            <div v-if="searchResults.objects.length > 0" class="space-y-1.5">
+              <p class="font-semibold uppercase tracking-wide text-slate-500">
+                Tablas / Vistas ({{ searchResults.objects.length }})
+              </p>
+              <button
+                v-for="obj in searchResults.objects"
+                :key="obj.id"
+                type="button"
+                :data-testid="`search-hit-obj-${obj.id}`"
+                class="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald hover:bg-emerald-50/40"
+                @click="selectObject(obj.id)"
+              >
+                <span class="flex items-center gap-2 truncate font-medium text-tejon-navy">
+                  <Table2 class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+                  <span class="truncate">{{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
+                </span>
+                <span class="shrink-0 text-[10px] text-slate-500">{{ obj.database_name }}</span>
+              </button>
+            </div>
+
+            <div v-if="searchResults.columns.length > 0" class="space-y-1.5">
+              <p class="font-semibold uppercase tracking-wide text-slate-500">
+                Columnas ({{ searchResults.columns.length }})
+              </p>
+              <button
+                v-for="col in searchResults.columns"
+                :key="col.id"
+                type="button"
+                class="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-1.5 text-left hover:border-tejon-emerald"
+                @click="selectObject(col.object_id)"
+              >
+                <span class="truncate font-mono text-slate-800">
+                  {{ col.schema_name ? `${col.schema_name}.` : '' }}{{ col.object_name }}.<strong>{{ col.name }}</strong>
+                </span>
+                <span class="text-[10px] text-slate-500">{{ col.data_type }}</span>
+              </button>
+            </div>
+
+            <div v-if="searchResults.routines.length > 0" class="space-y-1.5">
+              <p class="font-semibold uppercase tracking-wide text-slate-500">
+                Rutinas SQL ({{ searchResults.routines.length }})
+              </p>
+              <button
+                v-for="rt in searchResults.routines"
+                :key="rt.id"
+                type="button"
+                class="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald"
+                @click="openRoutine(rt.id)"
+              >
+                <div class="flex items-center justify-between">
+                  <span class="font-semibold text-tejon-navy">
+                    {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}
+                  </span>
+                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{{ rt.routine_type }}</span>
+                </div>
+                <p v-if="rt.match_snippet" class="mt-1 truncate font-mono text-[10px] text-slate-500">
+                  {{ rt.match_snippet }}
+                </p>
+              </button>
+            </div>
+
+            <p
+              v-if="
+                searchResults.objects.length === 0 &&
+                searchResults.columns.length === 0 &&
+                searchResults.routines.length === 0 &&
+                searchResults.annotations.length === 0
+              "
+              class="text-slate-500"
+            >
+              Sin coincidencias para "{{ searchResults.query }}".
+            </p>
+          </div>
+        </div>
+
+        <PermissionLensPanel
+          :default-server-id="targetServerId"
+          :default-db-name="targetDbName"
+          :default-object-name="targetObjectName"
+        />
+      </div>
+
+      <div class="space-y-4 lg:col-span-8">
+        <div
+          v-if="detailLoading"
+          class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
+        >
+          Cargando metadatos del objeto...
+        </div>
+
+        <div v-else-if="detail" class="space-y-4">
+          <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2 text-xs text-slate-500">
+                  <Database class="h-3.5 w-3.5" />
+                  <span>{{ detail.server.name }} / {{ detail.database.name }}</span>
+                  <span>· ~{{ detail.object.row_estimate }} filas</span>
+                </div>
+                <h3 class="mt-1 text-lg font-bold text-tejon-navy">{{ qualifiedObjectName }}</h3>
+                <p v-if="detail.object.description" class="mt-1 text-sm text-slate-700">
+                  {{ detail.object.description }}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="explorer-add-basket-btn"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                @click="basket.addObject(detail.object.id, qualifiedObjectName)"
+              >
+                <Sparkles class="h-3.5 w-3.5" />
+                Agregar al Constructor IA
+              </button>
+            </div>
+
+            <div class="mt-4 overflow-x-auto">
+              <table class="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                    <th class="py-2 pr-3">Columna</th>
+                    <th class="py-2 pr-3">Tipo</th>
+                    <th class="py-2 pr-3">Reglas / CHECK / ENUM</th>
+                    <th class="py-2">Descripción nativa</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="col in detail.columns"
+                    :key="col.id"
+                    class="border-b border-slate-100 align-top"
+                  >
+                    <td class="py-2 pr-3 font-mono font-semibold text-tejon-navy">
+                      <span v-if="col.is_pk" class="mr-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">PK</span>
+                      {{ col.name }}
+                    </td>
+                    <td class="py-2 pr-3 font-mono text-slate-600">
+                      {{ col.data_type }}
+                      <span class="text-[10px] text-slate-400">{{ col.is_nullable ? 'NULL' : 'NOT NULL' }}</span>
+                    </td>
+                    <td class="py-2 pr-3 text-slate-700">
+                      <span v-if="col.check_or_enum_values" class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-800">
+                        {{ col.check_or_enum_values }}
+                      </span>
+                      <span v-if="col.default_expr" class="ml-1 text-[11px] text-slate-500">
+                        DEFAULT {{ col.default_expr }}
+                      </span>
+                    </td>
+                    <td class="py-2 text-slate-700">{{ col.description || '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-sm font-bold text-tejon-navy">
+                SPs / Triggers que tocan esta tabla/columna
+              </h4>
+              <select
+                :value="columnFilter"
+                data-testid="routine-col-filter"
+                class="rounded border border-slate-300 px-2.5 py-1 text-xs"
+                @change="filterRoutinesByColumn(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="">Toda la tabla</option>
+                <option v-for="col in detail.columns" :key="col.id" :value="col.name">
+                  Columna: {{ col.name }}
+                </option>
+              </select>
+            </div>
+
+            <p v-if="routineHits.length === 0" class="mt-2 text-xs text-slate-500">
+              No se detectaron procedimientos o triggers referenciando este objetivo.
+            </p>
+
+            <div v-else class="mt-3 space-y-2.5">
+              <div
+                v-for="hit in routineHits"
+                :key="hit.routine_id"
+                class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-bold text-tejon-navy">
+                      {{ hit.schema_name ? `${hit.schema_name}.` : '' }}{{ hit.routine_name }}
+                    </span>
+                    <span class="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] uppercase text-slate-700">
+                      {{ hit.routine_type }}
+                    </span>
+                    <span
+                      class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                      :class="hit.access_kind === 'WRITE' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'"
+                    >
+                      {{ hit.access_kind }}
+                    </span>
+                    <span
+                      v-if="hit.has_conditional_logic"
+                      class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+                    >
+                      CONDICIONAL
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    :data-testid="`open-routine-${hit.routine_id}`"
+                    class="inline-flex items-center gap-1 rounded border border-tejon-navy bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-100"
+                    @click="openRoutine(hit.routine_id)"
+                  >
+                    <Code2 class="h-3.5 w-3.5" />
+                    Ver SQL
+                  </button>
+                </div>
+
+                <ul v-if="hit.snippets.length" class="mt-2 space-y-1">
+                  <li
+                    v-for="(snip, sIdx) in hit.snippets"
+                    :key="sIdx"
+                    class="rounded bg-white px-2 py-1 font-mono text-[11px] text-slate-700"
+                  >
+                    {{ snip }}
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h4 class="text-sm font-bold text-tejon-navy">Notas de Negocio &amp; Borradores IA</h4>
+            <p class="mt-1 text-xs text-slate-500">
+              Registra reglas de negocio, valores derivados por procedimientos/triggers o lógica condicional (<code class="font-mono">CASE WHEN / IF</code>).
+            </p>
+
+            <div v-if="detail.annotations.length > 0" class="mt-3 space-y-2">
+              <div
+                v-for="ann in detail.annotations"
+                :key="ann.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+              >
+                <div class="space-y-0.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-mono font-semibold text-tejon-navy">{{ ann.target_key }}</span>
+                    <span
+                      v-if="ann.source === 'ai_draft'"
+                      class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+                    >
+                      [borrador IA]
+                    </span>
+                    <span v-else class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      Validado
+                    </span>
+                  </div>
+                  <p class="text-slate-700">{{ ann.notes }}</p>
+                </div>
+
+                <button
+                  v-if="ann.source === 'ai_draft'"
+                  type="button"
+                  :data-testid="`validate-ann-${ann.id}`"
+                  :disabled="savingNote"
+                  class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-600"
+                  @click="validateAnnotation(ann)"
+                >
+                  <CheckCircle2 class="h-3.5 w-3.5" />
+                  Validar
+                </button>
+              </div>
+            </div>
+
+            <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div class="space-y-2 rounded-lg border border-slate-200 p-3 text-xs">
+                <label class="block font-semibold text-slate-700">Nota de negocio para {{ qualifiedObjectName }}</label>
+                <textarea
+                  v-model="objNoteDraft"
+                  rows="2"
+                  data-testid="obj-note-input"
+                  class="w-full rounded border border-slate-300 p-2 text-xs focus:border-tejon-emerald focus:outline-none"
+                  placeholder="Describe el significado de negocio de esta tabla..."
+                />
+                <button
+                  type="button"
+                  data-testid="obj-note-save-btn"
+                  :disabled="savingNote"
+                  class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  @click="saveObjectNote"
+                >
+                  Guardar nota de tabla
+                </button>
+              </div>
+
+              <div class="space-y-2 rounded-lg border border-slate-200 p-3 text-xs">
+                <label class="block font-semibold text-slate-700">Nota / regla condicional por columna</label>
+                <select
+                  v-model="colNoteTarget"
+                  data-testid="col-note-select"
+                  class="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                >
+                  <option value="" disabled>Selecciona columna...</option>
+                  <option v-for="col in detail.columns" :key="col.id" :value="col.name">
+                    {{ col.name }}
+                  </option>
+                </select>
+                <input
+                  v-model="colNoteDraft"
+                  data-testid="col-note-input"
+                  placeholder="Ej. Si tipo='B' se calcula en sp_Recalc..."
+                  class="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  data-testid="col-note-save-btn"
+                  :disabled="savingNote || !colNoteTarget"
+                  class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  @click="saveColumnNote"
+                >
+                  Guardar nota de columna
+                </button>
+              </div>
+            </div>
+
+            <p v-if="noteStatus" class="mt-2 text-xs font-medium text-tejon-emerald">{{ noteStatus }}</p>
+          </div>
+        </div>
+
+        <div
+          v-if="routineDetail"
+          class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div>
+              <h4 class="text-sm font-bold text-tejon-navy">
+                Visor SQL: {{ routineDetail.schema_name ? `${routineDetail.schema_name}.` : '' }}{{ routineDetail.name }}
+              </h4>
+              <p class="text-xs text-slate-500">
+                {{ routineDetail.signature || routineDetail.routine_type }}
+                <span v-if="routineDetail.description"> · {{ routineDetail.description }}</span>
+              </p>
+            </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+              @click="basket.addRoutine(routineDetail.id, routineDetail.name)"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              Agregar rutina al Constructor IA
+            </button>
+          </div>
+
+          <pre class="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"><code><span
+            v-for="(tok, idx) in highlightedSqlTokens"
+            :key="idx"
+            :data-testid="tok.highlight ? 'sp-ext-ref-highlight' : undefined"
+            :class="tok.highlight ? 'rounded bg-amber-400/25 px-1 font-semibold text-amber-200 underline decoration-amber-400' : ''"
+          >{{ tok.text }}</span></code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
