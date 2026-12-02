@@ -6,5 +6,12 @@
   "frontend:install": "npm install",
   "frontend:build": "npm run build",
   "frontend:dev:watcher": "npm run dev",
-  "frontend:dev:serverUrl": "auto"
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "companyName": "TejonMap Contributors",
+    "productName": "TejonMap",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright (c) TejonMap Contributors",
+    "comments": "Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL"
+  }
 }

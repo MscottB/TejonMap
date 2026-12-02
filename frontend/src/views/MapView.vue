@@ -369,11 +369,6 @@ function partitionCount(node: GraphNode): number {
   const raw = node.data?.partition_count
   return typeof raw === 'number' ? raw : 0
 }
-
-function nodeObjectId(node: GraphNode): string {
-  const raw = node.data?.object_id
-  return typeof raw === 'string' && raw ? raw : node.id
-}
 </script>
 
 <template>

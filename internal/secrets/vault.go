@@ -51,6 +51,12 @@ type vaultMeta struct {
 	ArgonThreads      uint8  `json:"argon_threads,omitempty"`
 }
 
+// DataProtector seals and unseals small secrets using platform protection (e.g., Windows DPAPI).
+type DataProtector interface {
+	Protect(plain []byte) ([]byte, error)
+	Unprotect(cipher []byte) ([]byte, error)
+}
+
 // Vault manages the local 256-bit AES-GCM data encryption key (DEK), optional
 // Argon2id master passphrase lock, and OS keyring credentials.
 type Vault struct {

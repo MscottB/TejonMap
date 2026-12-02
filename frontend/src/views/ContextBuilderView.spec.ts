@@ -8,6 +8,7 @@ import {
   resetApiOverride,
   setApiOverride,
   type ExportRequest,
+  type SearchResults,
   type TejonApi,
 } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -377,8 +378,8 @@ describe('Task 11: ContextBuilderView', () => {
   })
 
   it('ignores stale quick search responses in ContextBuilderView', async () => {
-    let resolveSlow!: (val: { query: string; objects: any[]; columns: any[]; routines: any[]; annotations: any[] }) => void
-    let resolveFast!: (val: { query: string; objects: any[]; columns: any[]; routines: any[]; annotations: any[] }) => void
+    let resolveSlow!: (val: SearchResults) => void
+    let resolveFast!: (val: SearchResults) => void
     const searchCatalog = vi
       .fn()
       .mockReturnValueOnce(new Promise((r) => { resolveSlow = r }))

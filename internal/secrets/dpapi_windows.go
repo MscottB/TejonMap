@@ -10,12 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DataProtector seals and unseals small secrets using platform protection (e.g., Windows DPAPI).
-type DataProtector interface {
-	Protect(plain []byte) ([]byte, error)
-	Unprotect(cipher []byte) ([]byte, error)
-}
-
 type windowsDPAPI struct{}
 
 // NewWindowsDPAPI returns a DataProtector backed by Windows DPAPI for the current user.
