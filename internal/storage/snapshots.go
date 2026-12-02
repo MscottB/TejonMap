@@ -187,7 +187,19 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 				INSERT INTO db_objects (
 					id, database_id, schema_name, name, object_type, parent_object_id,
 					row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					database_id = excluded.database_id,
+					schema_name = excluded.schema_name,
+					name = excluded.name,
+					object_type = excluded.object_type,
+					parent_object_id = excluded.parent_object_id,
+					row_estimate = excluded.row_estimate,
+					description = excluded.description,
+					is_encrypted = excluded.is_encrypted,
+					metadata_json = excluded.metadata_json,
+					content_hash = excluded.content_hash,
+					last_seen_at = excluded.last_seen_at`,
 				obj.ID, obj.DatabaseID, obj.SchemaName, obj.Name, obj.ObjectType, nullStr(obj.ParentObjectID),
 				obj.RowEstimate, obj.Description, boolToInt(obj.IsEncrypted), obj.MetadataJSON, obj.ContentHash, obj.LastSeenAt); err != nil {
 				return fmt.Errorf("insert db_object %s: %w", obj.ID, err)
@@ -199,7 +211,17 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 				INSERT INTO columns (
 					id, object_id, ordinal_pos, name, data_type, is_nullable,
 					is_pk, default_expr, description, check_or_enum_values
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					object_id = excluded.object_id,
+					ordinal_pos = excluded.ordinal_pos,
+					name = excluded.name,
+					data_type = excluded.data_type,
+					is_nullable = excluded.is_nullable,
+					is_pk = excluded.is_pk,
+					default_expr = excluded.default_expr,
+					description = excluded.description,
+					check_or_enum_values = excluded.check_or_enum_values`,
 				col.ID, col.ObjectID, col.OrdinalPos, col.Name, col.DataType, boolToInt(col.IsNullable),
 				boolToInt(col.IsPK), col.DefaultExpr, col.Description, col.CheckOrEnumValues); err != nil {
 				return fmt.Errorf("insert column %s: %w", col.ID, err)
@@ -212,7 +234,14 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO foreign_keys (id, database_id, constraint_name, src_object_id, src_column, dst_object_id, dst_column)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					database_id = excluded.database_id,
+					constraint_name = excluded.constraint_name,
+					src_object_id = excluded.src_object_id,
+					src_column = excluded.src_column,
+					dst_object_id = excluded.dst_object_id,
+					dst_column = excluded.dst_column`,
 				fk.ID, fk.DatabaseID, fk.ConstraintName, fk.SrcObjectID, fk.SrcColumn, fk.DstObjectID, fk.DstColumn); err != nil {
 				return fmt.Errorf("insert foreign_key %s: %w", fk.ID, err)
 			}
@@ -231,7 +260,18 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 					INSERT INTO routines (
 						id, database_id, schema_name, name, routine_type, signature,
 						description, definition, is_encrypted, content_hash, last_seen_at
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT(id) DO UPDATE SET
+						database_id = excluded.database_id,
+						schema_name = excluded.schema_name,
+						name = excluded.name,
+						routine_type = excluded.routine_type,
+						signature = excluded.signature,
+						description = excluded.description,
+						definition = excluded.definition,
+						is_encrypted = excluded.is_encrypted,
+						content_hash = excluded.content_hash,
+						last_seen_at = excluded.last_seen_at`,
 					rt.ID, rt.DatabaseID, rt.SchemaName, rt.Name, rt.RoutineType, rt.Signature,
 					rt.Description, defEnc, boolToInt(rt.IsEncrypted), rt.ContentHash, rt.LastSeenAt); err != nil {
 					return fmt.Errorf("insert routine %s: %w", rt.ID, err)
@@ -313,7 +353,15 @@ func insertPrincipals(ctx context.Context, tx sqlExecutor, serverID, dbID string
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO principals (id, server_id, database_id, name, principal_type, is_superuser_or_sysadmin, is_disabled, metadata_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				server_id = excluded.server_id,
+				database_id = excluded.database_id,
+				name = excluded.name,
+				principal_type = excluded.principal_type,
+				is_superuser_or_sysadmin = excluded.is_superuser_or_sysadmin,
+				is_disabled = excluded.is_disabled,
+				metadata_json = excluded.metadata_json`,
 			p.ID, p.ServerID, nullStr(p.DatabaseID), p.Name, p.PrincipalType,
 			boolToInt(p.IsSuperuserOrSysadmin), boolToInt(p.IsDisabled), p.MetadataJSON); err != nil {
 			return fmt.Errorf("insert principal %s: %w", p.ID, err)
@@ -332,7 +380,12 @@ func insertMemberships(ctx context.Context, tx sqlExecutor, serverID, dbID strin
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO principal_memberships (id, server_id, database_id, member_principal_id, role_principal_id)
-			VALUES (?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				server_id = excluded.server_id,
+				database_id = excluded.database_id,
+				member_principal_id = excluded.member_principal_id,
+				role_principal_id = excluded.role_principal_id`,
 			m.ID, m.ServerID, nullStr(m.DatabaseID), m.MemberPrincipalID, m.RolePrincipalID); err != nil {
 			return fmt.Errorf("insert membership %s: %w", m.ID, err)
 		}
@@ -350,7 +403,15 @@ func insertPermissions(ctx context.Context, tx sqlExecutor, serverID, dbID strin
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO permissions (id, server_id, database_id, principal_id, scope_type, object_name, permission_name, state)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				server_id = excluded.server_id,
+				database_id = excluded.database_id,
+				principal_id = excluded.principal_id,
+				scope_type = excluded.scope_type,
+				object_name = excluded.object_name,
+				permission_name = excluded.permission_name,
+				state = excluded.state`,
 			p.ID, p.ServerID, nullStr(p.DatabaseID), p.PrincipalID, p.ScopeType, p.ObjectName, p.PermissionName, p.State); err != nil {
 			return fmt.Errorf("insert permission %s: %w", p.ID, err)
 		}
@@ -373,7 +434,19 @@ func insertExternalLinks(ctx context.Context, tx sqlExecutor, vault *secrets.Vau
 			INSERT INTO external_links (
 				id, source_server_id, source_database_id, link_type, name, provider,
 				target_raw, target_host, target_db, resolved_server_id, resolved_database_id, metadata_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				source_server_id = excluded.source_server_id,
+				source_database_id = excluded.source_database_id,
+				link_type = excluded.link_type,
+				name = excluded.name,
+				provider = excluded.provider,
+				target_raw = excluded.target_raw,
+				target_host = excluded.target_host,
+				target_db = excluded.target_db,
+				resolved_server_id = excluded.resolved_server_id,
+				resolved_database_id = excluded.resolved_database_id,
+				metadata_json = excluded.metadata_json`,
 			l.ID, l.SourceServerID, nullStr(l.SourceDatabaseID), l.LinkType, l.Name, l.Provider,
 			l.TargetRaw, l.TargetHost, l.TargetDB, nullStr(l.ResolvedServerID), nullStr(l.ResolvedDatabaseID), l.MetadataJSON); err != nil {
 			return fmt.Errorf("insert external link %s: %w", l.ID, err)
@@ -395,7 +468,18 @@ func insertCodeReferences(ctx context.Context, tx sqlExecutor, vault *secrets.Va
 				id, source_database_id, source_routine_or_object_name, source_type,
 				target_server_raw, target_db_raw, target_schema_raw, target_object_raw,
 				ref_kind, resolved_server_id, resolved_database_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				source_database_id = excluded.source_database_id,
+				source_routine_or_object_name = excluded.source_routine_or_object_name,
+				source_type = excluded.source_type,
+				target_server_raw = excluded.target_server_raw,
+				target_db_raw = excluded.target_db_raw,
+				target_schema_raw = excluded.target_schema_raw,
+				target_object_raw = excluded.target_object_raw,
+				ref_kind = excluded.ref_kind,
+				resolved_server_id = excluded.resolved_server_id,
+				resolved_database_id = excluded.resolved_database_id`,
 			r.ID, r.SourceDatabaseID, r.SourceRoutineOrObjectName, r.SourceType,
 			r.TargetServerRaw, r.TargetDBRaw, r.TargetSchemaRaw, r.TargetObjectRaw,
 			r.RefKind, nullStr(r.ResolvedServerID), nullStr(r.ResolvedDatabaseID)); err != nil {
@@ -417,7 +501,17 @@ func insertSessions(ctx context.Context, tx sqlExecutor, vault *secrets.Vault, s
 			INSERT INTO session_snapshots (
 				id, scan_run_id, server_id, captured_at, database_name,
 				login_name, client_host, client_ip, app_name, session_count
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				scan_run_id = excluded.scan_run_id,
+				server_id = excluded.server_id,
+				captured_at = excluded.captured_at,
+				database_name = excluded.database_name,
+				login_name = excluded.login_name,
+				client_host = excluded.client_host,
+				client_ip = excluded.client_ip,
+				app_name = excluded.app_name,
+				session_count = excluded.session_count`,
 			ss.ID, ss.ScanRunID, ss.ServerID, ss.CapturedAt, ss.DatabaseName,
 			ss.LoginName, ss.ClientHost, ss.ClientIP, ss.AppName, ss.SessionCount); err != nil {
 			return fmt.Errorf("insert session snapshot %s: %w", ss.ID, err)

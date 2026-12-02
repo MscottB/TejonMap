@@ -173,6 +173,7 @@ func (s *Scanner) scanServerMemberships(ctx context.Context, ro *scanner.ReadOnl
 	}
 	defer rows.Close()
 
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var memberPID, rolePID int
 		if err := rows.Scan(&memberPID, &rolePID); err != nil {
@@ -183,8 +184,13 @@ func (s *Scanner) scanServerMemberships(ctx context.Context, ro *scanner.ReadOnl
 		if memberID == "" || roleID == "" {
 			continue
 		}
+		id := makeStableID("smem", serverKey, memberID, roleID)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
-			ID:                makeStableID("smem", serverKey, memberID, roleID),
+			ID:                id,
 			ServerID:          serverID,
 			MemberPrincipalID: memberID,
 			RolePrincipalID:   roleID,
@@ -203,6 +209,7 @@ func (s *Scanner) scanServerPermissions(ctx context.Context, ro *scanner.ReadOnl
 	}
 	defer rows.Close()
 
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var (
 			granteePID                              int
@@ -215,8 +222,13 @@ func (s *Scanner) scanServerPermissions(ctx context.Context, ro *scanner.ReadOnl
 		if granteeID == "" {
 			continue
 		}
+		id := makeStableID("sperm", serverKey, granteeID, classDesc, objName, permName, stateDesc)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
-			ID:             makeStableID("sperm", serverKey, granteeID, classDesc, objName, permName, stateDesc),
+			ID:             id,
 			ServerID:       serverID,
 			PrincipalID:    granteeID,
 			ScopeType:      classDesc,

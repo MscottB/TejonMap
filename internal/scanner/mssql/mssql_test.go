@@ -1117,3 +1117,113 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestMSSQLPermissionDeduplication(t *testing.T) {
+	prefix := `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;`
+
+	// 1. Server permissions: distinct endpoints remain separate, exact duplicate rows are deduplicated.
+	srvDB, srvMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer srvDB.Close()
+
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.databases`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+			AddRow("master", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 4.0, 160, "SIMPLE"),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
+			AddRow(2, "public", "SERVER_ROLE", false, false),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(2, "ENDPOINT", "TSQL Local Machine", "CONNECT", "GRANT").
+			AddRow(2, "ENDPOINT", "TSQL Default TCP", "CONNECT", "GRANT").
+			AddRow(2, "ENDPOINT", "TSQL Default TCP", "CONNECT", "GRANT"),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.servers`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM sys\.dm_exec_sessions`).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}),
+	)
+	srvMock.ExpectQuery(prefix + `.*FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(
+		sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}),
+	)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return srvDB, nil
+	})
+	meta, err := s.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-dedup", Host: "localhost"})
+	if err != nil {
+		t.Fatalf("ScanServerMeta failed: %v", err)
+	}
+	if len(meta.Permissions) != 2 {
+		t.Fatalf("expected 2 distinct server permissions after dedup, got %d: %+v", len(meta.Permissions), meta.Permissions)
+	}
+	if meta.Permissions[0].ID == meta.Permissions[1].ID {
+		t.Fatalf("expected distinct IDs for distinct endpoints, got identical %q", meta.Permissions[0].ID)
+	}
+	if err := srvMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("server mock unmet expectations: %v", err)
+	}
+
+	// 2. Database permissions: duplicate column-level or multi-grantor rows on same tuple deduplicate cleanly.
+	dbConn, dbMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New db: %v", err)
+	}
+	defer dbConn.Close()
+
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.check_constraints`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "column_name", "constraint_name", "definition"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.foreign_keys`).WillReturnRows(
+		sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.synonyms`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}).
+			AddRow(5, "app_reader", "SQL_USER"),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	dbMock.ExpectQuery(prefix + `.*FROM sys\.database_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(5, "OBJECT_OR_COLUMN", "dbo.Orders", "SELECT", "GRANT").
+			AddRow(5, "OBJECT_OR_COLUMN", "dbo.Orders", "SELECT", "GRANT"),
+	)
+
+	s2 := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return dbConn, nil
+	})
+	snap, err := s2.ScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-dedup", Host: "localhost"}, "ERP")
+	if err != nil {
+		t.Fatalf("ScanDatabase failed: %v", err)
+	}
+	if len(snap.Permissions) != 1 {
+		t.Fatalf("expected 1 deduplicated DB permission, got %d", len(snap.Permissions))
+	}
+	if err := dbMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("db mock unmet expectations: %v", err)
+	}
+}

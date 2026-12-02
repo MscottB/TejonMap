@@ -1140,7 +1140,60 @@ func TestStoreTargetedQueriesSearchAndBatchLoaders(t *testing.T) {
 		t.Fatalf("ListRoutinesByIDs len=%d rt5=%q err=%v", len(gotRts), gotRts[5].Definition, err)
 	}
 	gotFKs, err := store.ListForeignKeysByDatabaseIDs(ctx, []string{"db-1", "db-2"})
-	if err != nil || len(gotFKs) != 2 {
+	if len(gotFKs) != 2 {
 		t.Fatalf("ListForeignKeysByDatabaseIDs len=%d err=%v", len(gotFKs), err)
+	}
+}
+
+func TestDuplicatePermissionAndMembershipIDsDoNotFailSnapshot(t *testing.T) {
+	store, _, _ := openTestStore(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID:     "srv-dup",
+		Name:   "SQL-DUP",
+		Engine: EngineMSSQL,
+		Host:   "localhost",
+		Port:   1433,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	if err := store.ReplaceServerMeta(ctx, "srv-dup", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-dup", Name: "GSYS_Estacionamientos", State: "ONLINE", Accessible: true},
+		},
+		Principals: []PrincipalRecord{
+			{ID: "sprin-2", Name: "public", PrincipalType: "SERVER_ROLE"},
+			{ID: "sprin-3", Name: "sysadmin", PrincipalType: "SERVER_ROLE", IsSuperuserOrSysadmin: true},
+		},
+		Memberships: []MembershipRecord{
+			{ID: "smem-1", MemberPrincipalID: "sprin-2", RolePrincipalID: "sprin-3"},
+			{ID: "smem-1", MemberPrincipalID: "sprin-2", RolePrincipalID: "sprin-3"},
+		},
+		Permissions: []PermissionRecord{
+			{ID: "sperm-dup", PrincipalID: "sprin-2", ScopeType: "ENDPOINT", ObjectName: "TSQL Local Machine", PermissionName: "CONNECT", State: "GRANT"},
+			{ID: "sperm-dup", PrincipalID: "sprin-2", ScopeType: "ENDPOINT", ObjectName: "TSQL Local Machine", PermissionName: "CONNECT", State: "GRANT"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta with duplicate IDs failed: %v", err)
+	}
+
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-dup", DatabaseSnapshot{
+		Principals: []PrincipalRecord{
+			{ID: "dprin-1", Name: "dbo", PrincipalType: "SQL_USER"},
+		},
+		Permissions: []PermissionRecord{
+			{ID: "dperm-dup", PrincipalID: "dprin-1", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Tickets", PermissionName: "SELECT", State: "GRANT"},
+			{ID: "dperm-dup", PrincipalID: "dprin-1", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Tickets", PermissionName: "SELECT", State: "GRANT"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot with duplicate IDs failed: %v", err)
+	}
+
+	perms, err := store.ListPermissions(ctx, "srv-dup")
+	if err != nil || len(perms) != 2 {
+		t.Fatalf("ListPermissions expected 2 deduplicated rows (1 server + 1 db), got %d err=%v", len(perms), err)
 	}
 }

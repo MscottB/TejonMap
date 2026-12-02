@@ -62,7 +62,11 @@ FROM sys.server_role_members srm`
 	queryServerPermissions = sessionGuardrailsPrefix + `SELECT
 	sp.grantee_principal_id,
 	ISNULL(sp.class_desc, '') AS class_desc,
-	ISNULL(OBJECT_NAME(sp.major_id), '') AS object_name,
+	CASE sp.class_desc
+		WHEN 'ENDPOINT' THEN COALESCE((SELECT e.name FROM sys.endpoints e WHERE e.endpoint_id = sp.major_id), CAST(sp.major_id AS NVARCHAR(32)))
+		WHEN 'SERVER_PRINCIPAL' THEN COALESCE(SUSER_NAME(sp.major_id), CAST(sp.major_id AS NVARCHAR(32)))
+		ELSE ISNULL(OBJECT_NAME(sp.major_id), '')
+	END AS object_name,
 	ISNULL(sp.permission_name, '') AS permission_name,
 	ISNULL(sp.state_desc, '') AS state_desc
 FROM sys.server_permissions sp`
@@ -243,7 +247,17 @@ FROM sys.database_role_members drm`
 	queryDBPermissions = sessionGuardrailsPrefix + `SELECT
 	dp.grantee_principal_id,
 	ISNULL(dp.class_desc, '') AS class_desc,
-	ISNULL(OBJECT_NAME(dp.major_id), '') AS object_name,
+	CASE dp.class_desc
+		WHEN 'SCHEMA' THEN COALESCE(SCHEMA_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'DATABASE_PRINCIPAL' THEN COALESCE(USER_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'OBJECT_OR_COLUMN' THEN COALESCE(
+			CASE
+				WHEN OBJECT_SCHEMA_NAME(dp.major_id) IS NOT NULL AND OBJECT_NAME(dp.major_id) IS NOT NULL
+				THEN OBJECT_SCHEMA_NAME(dp.major_id) + N'.' + OBJECT_NAME(dp.major_id)
+				ELSE OBJECT_NAME(dp.major_id)
+			END, '')
+		ELSE ISNULL(OBJECT_NAME(dp.major_id), '')
+	END AS object_name,
 	ISNULL(dp.permission_name, '') AS permission_name,
 	ISNULL(dp.state_desc, '') AS state_desc
 FROM sys.database_permissions dp`

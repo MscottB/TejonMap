@@ -408,6 +408,7 @@ func (s *Scanner) scanDBRoleMembers(ctx context.Context, ro *scanner.ReadOnlyDB,
 	}
 	defer rows.Close()
 
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var memberPID, rolePID int
 		if err := rows.Scan(&memberPID, &rolePID); err != nil {
@@ -418,8 +419,13 @@ func (s *Scanner) scanDBRoleMembers(ctx context.Context, ro *scanner.ReadOnlyDB,
 		if memberID == "" || roleID == "" {
 			continue
 		}
+		id := makeStableID("dmem", serverKey, dbName, memberID, roleID)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		snap.Memberships = append(snap.Memberships, storage.MembershipRecord{
-			ID:                makeStableID("dmem", serverKey, dbName, memberID, roleID),
+			ID:                id,
 			ServerID:          serverID,
 			MemberPrincipalID: memberID,
 			RolePrincipalID:   roleID,
@@ -438,6 +444,7 @@ func (s *Scanner) scanDBPermissions(ctx context.Context, ro *scanner.ReadOnlyDB,
 	}
 	defer rows.Close()
 
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var (
 			granteePID                              int
@@ -450,8 +457,13 @@ func (s *Scanner) scanDBPermissions(ctx context.Context, ro *scanner.ReadOnlyDB,
 		if granteeID == "" {
 			continue
 		}
+		id := makeStableID("dperm", serverKey, dbName, granteeID, classDesc, objName, permName, stateDesc)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
-			ID:             makeStableID("dperm", serverKey, dbName, granteeID, classDesc, objName, permName, stateDesc),
+			ID:             id,
 			ServerID:       serverID,
 			PrincipalID:    granteeID,
 			ScopeType:      classDesc,
