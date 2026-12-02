@@ -1,0 +1,281 @@
+package exporter
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"tejonmap/internal/storage"
+)
+
+func TestExpandReferencingRoutines(t *testing.T) {
+	objects := []storage.DBObjectRecord{
+		{ID: "obj-fact", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Facturas", ObjectType: "table"},
+		{ID: "obj-cli", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Clientes", ObjectType: "table"},
+		{ID: "obj-other", DatabaseID: "db-other", SchemaName: "dbo", Name: "Facturas", ObjectType: "table"},
+	}
+	fks := []storage.ForeignKeyRecord{
+		{ID: "fk-1", DatabaseID: "db-erp", ConstraintName: "FK_Fact_Cli", SrcObjectID: "obj-fact", SrcColumn: "cliente_id", DstObjectID: "obj-cli", DstColumn: "id"},
+		{ID: "fk-2", DatabaseID: "db-erp", ConstraintName: "FK_Cli_Pais", SrcObjectID: "obj-cli", SrcColumn: "pais_id", DstObjectID: "obj-pais", DstColumn: "id"},
+	}
+	routines := []storage.RoutineRecord{
+		{
+			ID:          "rt-commented",
+			DatabaseID:  "db-erp",
+			SchemaName:  "dbo",
+			Name:        "sp_legacy_comment",
+			RoutineType: "procedure",
+			Definition:  "/* SELECT * FROM dbo.Facturas */\n-- UPDATE dbo.Facturas SET total = 0",
+		},
+		{
+			ID:          "rt-active",
+			DatabaseID:  "db-erp",
+			SchemaName:  "dbo",
+			Name:        "sp_cerrar_factura",
+			RoutineType: "procedure",
+			Definition:  "CREATE PROCEDURE dbo.sp_cerrar_factura AS BEGIN UPDATE dbo.Facturas SET flg_estado = 'C' END",
+		},
+		{
+			ID:          "rt-unqualified",
+			DatabaseID:  "db-erp",
+			SchemaName:  "dbo",
+			Name:        "tr_facturas_audit",
+			RoutineType: "trigger",
+			Definition:  "CREATE TRIGGER dbo.tr_facturas_audit ON Facturas AFTER INSERT AS BEGIN SELECT 1 END",
+		},
+		{
+			ID:          "rt-other-db",
+			DatabaseID:  "db-other",
+			SchemaName:  "dbo",
+			Name:        "sp_other_db",
+			RoutineType: "procedure",
+			Definition:  "SELECT * FROM dbo.Facturas",
+		},
+	}
+
+	expandedObjs := ExpandOneHopFK([]string{"obj-fact"}, fks)
+	if len(expandedObjs) != 2 || expandedObjs[0] != "obj-fact" || expandedObjs[1] != "obj-cli" {
+		t.Fatalf("unexpected ExpandOneHopFK result: %+v", expandedObjs)
+	}
+
+	rtIDs := ExpandReferencingRoutines([]string{"obj-fact"}, objects, routines)
+	if len(rtIDs) != 2 {
+		t.Fatalf("expected 2 active referencing routines in db-erp, got %d: %+v", len(rtIDs), rtIDs)
+	}
+	joined := strings.Join(rtIDs, ",")
+	if !strings.Contains(joined, "rt-active") || !strings.Contains(joined, "rt-unqualified") {
+		t.Fatalf("missing expected routines: %+v", rtIDs)
+	}
+	if strings.Contains(joined, "rt-commented") || strings.Contains(joined, "rt-other-db") {
+		t.Fatalf("unexpected commented or cross-db routine included: %+v", rtIDs)
+	}
+}
+
+func TestExporterMarkdownAndRedactionDeterminism(t *testing.T) {
+	dataset := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{
+				ID:       "srv-erp",
+				Name:     "srv-erp-prod.local",
+				Engine:   storage.EngineMSSQL,
+				Host:     "10.50.8.22",
+				Port:     1433,
+				Username: "sa_erp",
+			},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-erp", ServerID: "srv-erp", Name: "ERP", State: "ONLINE", Accessible: true},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-fact", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Facturas", ObjectType: "table", RowEstimate: 12000, Description: "Cabecera de comprobantes"},
+			{ID: "obj-cli", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Clientes", ObjectType: "table", RowEstimate: 4500},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "col-f-id", ObjectID: "obj-fact", OrdinalPos: 1, Name: "id", DataType: "bigint", IsPK: true},
+			{
+				ID:                "col-f-est",
+				ObjectID:          "obj-fact",
+				OrdinalPos:        2,
+				Name:              "flg_estado",
+				DataType:          "char(1)",
+				Description:       "Estado contable del comprobante",
+				CheckOrEnumValues: "CHECK (flg_estado IN ('P','A','N'))",
+			},
+			{ID: "col-f-cli", ObjectID: "obj-fact", OrdinalPos: 3, Name: "cliente_id", DataType: "bigint"},
+			{ID: "col-c-id", ObjectID: "obj-cli", OrdinalPos: 1, Name: "id", DataType: "bigint", IsPK: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-1", DatabaseID: "db-erp", ConstraintName: "FK_Facturas_Clientes", SrcObjectID: "obj-fact", SrcColumn: "cliente_id", DstObjectID: "obj-cli", DstColumn: "id"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID:          "rt-sync",
+				DatabaseID:  "db-erp",
+				SchemaName:  "dbo",
+				Name:        "sp_sync_erp",
+				RoutineType: "procedure",
+				Signature:   "dbo.sp_sync_erp(@id bigint)",
+				Definition: `CREATE PROCEDURE dbo.sp_sync_erp(@id bigint) AS
+BEGIN
+	-- Sync via srv-erp-prod.local and 10.50.8.22
+	SELECT * FROM OPENROWSET('SQLNCLI', 'Server=10.50.8.22;Database=ERP;Uid=sa_erp;Pwd=TopSecretPassword!', 'SELECT id FROM srv-erp-prod.local.ERP.dbo.Facturas');
+END`,
+			},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{
+				ID:         "ann-1",
+				TargetKind: "column",
+				TargetKey:  "srv-erp/ERP/dbo/Facturas/flg_estado",
+				Notes:      "P=Pendiente, A=Aprobada por sp_sync_erp cuando saldo > 0, N=Anulada",
+				Source:     "ai_draft",
+				Revision:   1,
+			},
+		},
+	}
+
+	req := ExportRequest{
+		ObjectIDs:   []string{"obj-fact", "obj-cli"},
+		RoutineIDs:  []string{"rt-sync"},
+		Format:      FormatMarkdown,
+		RedactHosts: true,
+	}
+
+	res, err := Render(req, dataset)
+	if err != nil {
+		t.Fatalf("Render markdown failed: %v", err)
+	}
+
+	if res.PrivacySummary.RowDataIncluded {
+		t.Fatalf("RowDataIncluded must always be false")
+	}
+	if !res.PrivacySummary.SecretsRedacted || !res.PrivacySummary.HostsAnonymized {
+		t.Fatalf("unexpected PrivacySummary: %+v", res.PrivacySummary)
+	}
+	if res.CharCount != len(res.Content) {
+		t.Fatalf("CharCount mismatch: got %d, want %d", res.CharCount, len(res.Content))
+	}
+	wantTokens := (len(res.Content) + 3) / 4
+	if res.EstimatedTokens != wantTokens {
+		t.Fatalf("EstimatedTokens mismatch: got %d, want %d", res.EstimatedTokens, wantTokens)
+	}
+
+	for _, forbidden := range []string{"10.50.8.22", "srv-erp-prod.local", "sa_erp", "TopSecretPassword!"} {
+		if strings.Contains(res.Content, forbidden) {
+			t.Fatalf("forbidden sensitive value %q leaked in exported content:\n%s", forbidden, res.Content)
+		}
+	}
+
+	// Same IP & host must receive identical deterministic aliases across headers and SQL body.
+	redactor := NewRedactor(dataset.Servers, dataset.Snapshots)
+	ipAlias := redactor.AnonymizeHost("10.50.8.22")
+	hostAlias := redactor.AnonymizeHost("srv-erp-prod.local")
+	if ipAlias == "10.50.8.22" || hostAlias == "srv-erp-prod.local" {
+		t.Fatalf("expected anonymized aliases, got ip=%q host=%q", ipAlias, hostAlias)
+	}
+	if strings.Count(res.Content, ipAlias) < 2 {
+		t.Fatalf("expected deterministic IP alias %q in both header and SQL body, got content:\n%s", ipAlias, res.Content)
+	}
+	if strings.Count(res.Content, hostAlias) < 2 {
+		t.Fatalf("expected deterministic host alias %q in both header and SQL body, got content:\n%s", hostAlias, res.Content)
+	}
+
+	// Native description, CHECK/ENUM, and [borrador IA] annotation must be present.
+	for _, required := range []string{
+		"Estado contable del comprobante",
+		"CHECK (flg_estado IN ('P','A','N'))",
+		"[borrador IA]",
+		"P=Pendiente, A=Aprobada por sp_sync_erp",
+	} {
+		if !strings.Contains(res.Content, required) {
+			t.Fatalf("expected %q in exported markdown:\n%s", required, res.Content)
+		}
+	}
+
+	// Verify Mermaid format.
+	mermaidRes, err := Render(ExportRequest{
+		ObjectIDs:   []string{"obj-fact", "obj-cli"},
+		RoutineIDs:  []string{"rt-sync"},
+		Format:      FormatMermaid,
+		RedactHosts: true,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render mermaid failed: %v", err)
+	}
+	if !strings.Contains(mermaidRes.Content, "erDiagram") || !strings.Contains(mermaidRes.Content, "[borrador IA]") {
+		t.Fatalf("unexpected mermaid output:\n%s", mermaidRes.Content)
+	}
+	if strings.Contains(mermaidRes.Content, "10.50.8.22") || strings.Contains(mermaidRes.Content, "srv-erp-prod.local") || strings.Contains(mermaidRes.Content, "TopSecretPassword!") {
+		t.Fatalf("sensitive value leaked in mermaid output:\n%s", mermaidRes.Content)
+	}
+
+	// Verify JSON format.
+	jsonRes, err := Render(ExportRequest{
+		ObjectIDs:   []string{"obj-fact", "obj-cli"},
+		RoutineIDs:  []string{"rt-sync"},
+		Format:      FormatJSON,
+		RedactHosts: true,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render json failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(jsonRes.Content), &parsed); err != nil {
+		t.Fatalf("Render json produced invalid JSON: %v\n%s", err, jsonRes.Content)
+	}
+	if strings.Contains(jsonRes.Content, "10.50.8.22") || strings.Contains(jsonRes.Content, "srv-erp-prod.local") || strings.Contains(jsonRes.Content, "TopSecretPassword!") {
+		t.Fatalf("sensitive value leaked in json output:\n%s", jsonRes.Content)
+	}
+	if !strings.Contains(jsonRes.Content, "[borrador IA]") || !strings.Contains(jsonRes.Content, "CHECK (flg_estado IN ('P','A','N'))") {
+		t.Fatalf("expected annotation tag and CHECK in json output:\n%s", jsonRes.Content)
+	}
+
+	// When RedactHosts is false, hosts are preserved while passwords remain redacted.
+	noRedactRes, err := Render(ExportRequest{
+		ObjectIDs:   []string{"obj-fact"},
+		RoutineIDs:  []string{"rt-sync"},
+		Format:      FormatMarkdown,
+		RedactHosts: false,
+	}, dataset)
+	if err != nil {
+		t.Fatalf("Render markdown with RedactHosts=false failed: %v", err)
+	}
+	if noRedactRes.PrivacySummary.HostsAnonymized || !noRedactRes.PrivacySummary.SecretsRedacted || noRedactRes.PrivacySummary.RowDataIncluded {
+		t.Fatalf("unexpected PrivacySummary for RedactHosts=false: %+v", noRedactRes.PrivacySummary)
+	}
+	if strings.Contains(noRedactRes.Content, "TopSecretPassword!") {
+		t.Fatalf("secret leaked even when RedactHosts=false:\n%s", noRedactRes.Content)
+	}
+	if !strings.Contains(noRedactRes.Content, "10.50.8.22") {
+		t.Fatalf("expected real host preserved when RedactHosts=false:\n%s", noRedactRes.Content)
+	}
+}
+
+func TestRedactorWordBoundariesAndDeterminism(t *testing.T) {
+	servers := []storage.ServerRecord{
+		{ID: "s2", Name: "db-b", Host: "10.0.0.2", Username: "sa"},
+		{ID: "s1", Name: "db-a", Host: "10.0.0.1", Username: "app"},
+	}
+	snapshots := []storage.SessionSnapshotRecord{
+		{ID: "ss1", ServerID: "s1", ClientHost: "etl-worker-01", ClientIP: "192.168.10.5", LoginName: "in"},
+	}
+
+	r1 := NewRedactor(servers, snapshots)
+	r2 := NewRedactor([]storage.ServerRecord{servers[1], servers[0]}, snapshots)
+
+	if r1.AnonymizeHost("10.0.0.1") != r2.AnonymizeHost("10.0.0.1") {
+		t.Fatalf("redactor must be deterministic regardless of server input slice order")
+	}
+	if r1.AnonymizeLogin("sa") != r2.AnonymizeLogin("sa") {
+		t.Fatalf("login alias must be deterministic")
+	}
+
+	sql := "SELECT sa_flag, status FROM dbo.TRANSACTION WHERE host = '10.0.0.1' AND usr = 'sa' AND node = '10.0.0.20'"
+	redacted := r1.RedactText(sql)
+	if !strings.Contains(redacted, "SELECT") || !strings.Contains(redacted, "TRANSACTION") || !strings.Contains(redacted, "sa_flag") {
+		t.Fatalf("word boundaries violated in RedactText: %s", redacted)
+	}
+	if strings.Contains(redacted, "10.0.0.1") || strings.Contains(redacted, "10.0.0.20") || strings.Contains(redacted, "'sa'") {
+		t.Fatalf("expected hosts and login redacted: %s", redacted)
+	}
+}
