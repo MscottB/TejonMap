@@ -5,3 +5,6 @@ frontend/dist/
 *.db
 *.db-wal
 *.db-shm
+build/windows/
+frontend/wailsjs/
+frontend/package.json.md5
