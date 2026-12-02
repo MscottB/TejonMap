@@ -1,0 +1,71 @@
+name: TejonMap Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "scripts/validate-site.mjs"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate static site and i18n dictionaries
+        run: node scripts/validate-site.mjs
+
+      - name: Stamp site version metadata from Git
+        shell: bash
+        run: |
+          VERSION="$(git describe --tags --always 2>/dev/null || echo 'v0.0.0-dev')"
+          COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          REPO_URL="https://github.com/${{ github.repository }}"
+          RELEASE_URL="${REPO_URL}/releases/latest"
+          node -e '
+            const fs = require("node:fs");
+            const payload = {
+              version: process.argv[1],
+              commit: process.argv[2],
+              builtAt: process.argv[3],
+              repoUrl: process.argv[4],
+              releaseUrl: process.argv[5],
+            };
+            fs.writeFileSync("site/version.json", JSON.stringify(payload, null, 2) + "\n");
+          ' "$VERSION" "$COMMIT" "$BUILT_AT" "$REPO_URL" "$RELEASE_URL"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

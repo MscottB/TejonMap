@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TejonMap — Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL</title>
+    <meta
+      name="description"
+      content="Aplicación de escritorio Windows para descubrir esquemas, dependencias y permisos en SQL Server y PostgreSQL de forma estrictamente solo lectura, con exportación segura para IA."
+    />
+    <link rel="icon" type="image/png" href="assets/appicon.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content" data-i18n="skipLink">Saltar al contenido principal</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#main-content">
+          <img src="assets/appicon.png" alt="" width="36" height="36" />
+          <span>TejonMap</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
+          <ul class="nav-links">
+            <li><a href="#why" data-i18n="nav.why">¿Por qué TejonMap?</a></li>
+            <li><a href="#security" data-i18n="nav.security">Solo Lectura</a></li>
+            <li><a href="#features" data-i18n="nav.features">Funciones</a></li>
+            <li><a href="#quickstart" data-i18n="nav.quickstart">Compilar</a></li>
+            <li><a href="#faq" data-i18n="nav.faq">FAQ</a></li>
+          </ul>
+
+          <div class="lang-picker">
+            <label for="locale-select" data-i18n="nav.languageLabel">Idioma</label>
+            <select id="locale-select" name="locale">
+              <option value="es">Español</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" tabindex="-1">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow" data-i18n="hero.badge">Solo Lectura Garantizada · Windows 10/11</p>
+            <h1 data-i18n="hero.title">Mapea tus bases de datos sin riesgo de escritura ni fugas de datos</h1>
+            <p class="hero-subtitle" data-i18n="hero.subtitle">
+              Descubrimiento offline y seguro para SQL Server (2008 R2+) y PostgreSQL (9.5+). Visualiza relaciones entre instancias, tablas y stored procedures, audita permisos efectivos y prepara contexto sanitizado para IA.
+            </p>
+            <div class="hero-actions">
+              <a
+                id="download-release-link"
+                class="btn btn-primary"
+                href="#quickstart"
+                data-i18n="hero.downloadBtn"
+              >
+                Descargar última versión (Windows)
+              </a>
+              <a
+                id="github-repo-link"
+                class="btn btn-secondary"
+                href="#quickstart"
+                data-i18n="hero.repoBtn"
+              >
+                Ver en GitHub
+              </a>
+            </div>
+            <p class="version-line">
+              <span data-i18n="hero.versionPrefix">Versión actual:</span>
+              <code id="site-version-badge">v0.0.0-dev</code>
+            </p>
+          </div>
+
+          <div class="hero-media">
+            <img
+              src="assets/tejonmap-logo.png"
+              alt="TejonMap"
+              width="480"
+              height="270"
+              fetchpriority="high"
+            />
+          </div>
+        </div>
+      </section>
+
+      <section id="why" class="section section-light">
+        <div class="container">
+          <h2 data-i18n="why.title">¿Por qué TejonMap?</h2>
+          <blockquote class="story-quote" data-i18n="why.quote">
+            Al igual que el tejón excava y construye extensas redes de túneles subterráneos con total precisión, TejonMap se sumerge en las profundidades de tus bases de datos para descubrir, conectar y trazar un mapa visual claro de toda tu arquitectura de información.
+          </blockquote>
+
+          <div class="cards-grid three-cols">
+            <article class="card">
+              <h3 data-i18n="why.point1Title">Zero-Write por diseño</h3>
+              <p data-i18n="why.point1Desc">
+                Nunca ejecuta consultas arbitrarias del usuario ni métodos Exec: todas las plantillas pasan por validación por dialecto y parámetros de sesión de solo lectura.
+              </p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="why.point2Title">Cero filas de negocio</h3>
+              <p data-i18n="why.point2Desc">
+                TejonMap inventaría estructura (tablas, columnas, FK, SPs, triggers, enlaces, roles y sesiones), jamás extrae datos sensibles de clientes o transacciones.
+              </p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="why.point3Title">Reglas condicionales y SPs masivos</h3>
+              <p data-i18n="why.point3Desc">
+                Detecta dependencias ocultas y columnas derivadas condicionalmente desde procedimientos almacenados o triggers, consolidando conocimiento de negocio validado por tu equipo.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="security" class="section section-muted">
+        <div class="container">
+          <h2 data-i18n="security.title">Firewall de Solo Lectura en 4 Capas</h2>
+          <p class="section-lead" data-i18n="security.subtitle">
+            Protección por capas aunque te conectes temporalmente con una cuenta que tenga privilegios elevados.
+          </p>
+
+          <div class="cards-grid two-cols">
+            <article class="card card-accent">
+              <h3 data-i18n="security.layer1Title">1. Transacciones y sesiones Read-Only</h3>
+              <p data-i18n="security.layer1Desc">
+                En PostgreSQL abre transacciones READ ONLY con statement_timeout; en SQL Server usa READ UNCOMMITTED y LOCK_TIMEOUT estrictos.
+              </p>
+            </article>
+            <article class="card card-accent">
+              <h3 data-i18n="security.layer2Title">2. Guarda por dialecto (ReadOnlyGuard)</h3>
+              <p data-i18n="security.layer2Desc">
+                Bloquea incondicionalmente DELETE, UPDATE, INSERT, MERGE, DROP, ALTER, CREATE y sentencias de escritura antes de tocar el driver SQL.
+              </p>
+            </article>
+            <article class="card card-accent">
+              <h3 data-i18n="security.layer3Title">3. Auditoría Pre-Flight y script mínimo</h3>
+              <p data-i18n="security.layer3Desc">
+                Evalúa permisos efectivos en semáforo (Verde/Ámbar/Rojo), bloquea cuentas ámbar por defecto y genera el script para crear tejonmap_ro.
+              </p>
+            </article>
+            <article class="card card-accent">
+              <h3 data-i18n="security.layer4Title">4. Bóveda local cifrada sin telemetría</h3>
+              <p data-i18n="security.layer4Desc">
+                SQLite local cifrado con AES-256-GCM + Windows DPAPI/Credential Manager + frase maestra opcional Argon2id sin envío de telemetría.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" class="section section-light">
+        <div class="container">
+          <h2 data-i18n="features.title">Pensado para equipos de datos y arquitectura</h2>
+          <div class="cards-grid two-cols">
+            <article class="card">
+              <h3 data-i18n="features.f1Title">Mapa interactivo en 3 niveles</h3>
+              <p data-i18n="features.f1Desc">
+                Navega desde servidores y Linked Servers / FDW (Nivel 1), pasando por dependencias entre objetos de una base (Nivel 2), hasta ER enfocados a 1 salto (Nivel 3).
+              </p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="features.f2Title">Explorador SQL &amp; Lente Dual de Permisos</h3>
+              <p data-i18n="features.f2Desc">
+                Busca offline en definiciones de SPs/triggers descifradas, inspecciona qué usuario accede a cada tabla y documenta reglas condicionales.
+              </p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="features.f3Title">Sincronización por paquetes versionados</h3>
+              <p data-i18n="features.f3Desc">
+                Comparte inventario y anotaciones con tu equipo mediante archivos .tejonbundle.json cifrables, sin credenciales y con protección anti-downgrade por SHA-256.
+              </p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="features.f4Title">Constructor de Contexto IA + BYOK opcional</h3>
+              <p data-i18n="features.f4Desc">
+                Exporta DDL, Mermaid o JSON anonimizando hosts reales para pegar en cualquier LLM, o conecta opcionalmente OpenAI, Gemini u Ollama local.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section section-dark">
+        <div class="container">
+          <h2 data-i18n="quickstart.title">Compilación local y pruebas</h2>
+          <p class="section-lead-dark" data-i18n="quickstart.subtitle">
+            Construye TejonMap desde código fuente con versionado automático basado en etiquetas Git.
+          </p>
+          <pre
+            class="code-panel"
+            role="region"
+            tabindex="0"
+            aria-label="Comandos de compilación y pruebas en PowerShell"
+            data-i18n-attr="aria-label:quickstart.codeAria"
+          ><code>npm.cmd --prefix frontend install
+npm.cmd --prefix frontend run build
+$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 ./...
+npm.cmd --prefix frontend test
+./scripts/build.ps1</code></pre>
+        </div>
+      </section>
+
+      <section id="faq" class="section section-light">
+        <div class="container">
+          <h2 data-i18n="faq.title">Preguntas frecuentes</h2>
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary data-i18n="faq.q1">¿Puede TejonMap ejecutar DELETE o modificar datos por error?</summary>
+              <p data-i18n="faq.a1">
+                No. La aplicación no expone una consola SQL arbitraria, aplica un guardián por dialecto que rechaza cualquier sentencia no permitida, abre sesiones de solo lectura y audita permisos antes de escanear.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q2">¿Necesita conexión a internet o enviar mis esquemas a la nube?</summary>
+              <p data-i18n="faq.a2">
+                No. TejonMap funciona 100% offline. La integración directa con IA (BYOK) es opcional y permanece desactivada por defecto; puedes copiar prompts anonimizados manualmente o usar Ollama en localhost.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q3">¿Cómo contribuyo un nuevo idioma?</summary>
+              <p data-i18n="faq.a3">
+                Tanto la aplicación de escritorio (frontend/src/i18n/) como este sitio (site/i18n/) usan diccionarios declarativos con respaldo automático al español. Agregar un idioma requiere añadir su archivo de traducción y registrarlo en el catálogo.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q4">¿Bajo qué licencia se distribuye?</summary>
+              <p data-i18n="faq.a4">
+                Bajo FSL-1.1-MIT (Functional Source License 1.1 con conversión futura a MIT). El software se entrega "TAL CUAL" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p data-i18n="footer.license">Licencia FSL-1.1-MIT · Entregado "TAL CUAL" (AS-IS) sin garantías.</p>
+        <p class="footer-meta">
+          <span data-i18n="footer.metaPrefix">Compilación del sitio:</span>
+          <code id="footer-version-meta">v0.0.0-dev</code>
+        </p>
+      </div>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

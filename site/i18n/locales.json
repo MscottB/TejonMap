@@ -1,0 +1,15 @@
+{
+  "defaultLocale": "es",
+  "locales": [
+    {
+      "code": "es",
+      "nativeName": "Español",
+      "file": "i18n/es.json"
+    },
+    {
+      "code": "en",
+      "nativeName": "English",
+      "file": "i18n/en.json"
+    }
+  ]
+}
