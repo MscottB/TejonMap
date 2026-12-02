@@ -252,4 +252,44 @@ describe('App shell', () => {
     expect(unsubWarning).toHaveBeenCalledTimes(1)
     expect(unsubDone).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves active tab state with KeepAlive, renders background watermark, and toggles AboutModal with Escape', async () => {
+    const wrapper = mount(App, { attachTo: document.body })
+    await flushPromises()
+
+    // Background watermark uses tejonmap-logo.png
+    const watermarkImg = wrapper.find('[data-testid="app-watermark"] img')
+    expect(watermarkImg.exists()).toBe(true)
+    expect(watermarkImg.attributes('src')).toContain('tejonmap-logo.png')
+
+    // KeepAlive preserves ExplorerView input across tab switches
+    await wrapper.find('[data-testid="nav-explorer"]').trigger('click')
+    await flushPromises()
+    const searchInput = wrapper.find('[data-testid="explorer-search-input"]')
+    await searchInput.setValue('facturas_pendientes')
+
+    await wrapper.find('[data-testid="nav-context"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="explorer-search-input"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="nav-explorer"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="explorer-search-input"]').element as HTMLInputElement).value).toBe(
+      'facturas_pendientes'
+    )
+
+    // AboutModal opens from SidebarNav, shows license/4-layer info, and closes on Escape
+    await wrapper.find('[data-testid="nav-about-btn"]').trigger('click')
+    await flushPromises()
+    const aboutModal = wrapper.find('[data-testid="about-modal"]')
+    expect(aboutModal.exists()).toBe(true)
+    expect(aboutModal.text()).toContain('1.0.0')
+    expect(aboutModal.text()).toContain('FSL-1.1-MIT')
+    expect(aboutModal.text()).toContain('Firewall de Solo Lectura en 4 Capas')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="about-modal"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

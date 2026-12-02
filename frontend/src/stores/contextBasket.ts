@@ -87,6 +87,13 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     setLabel(id, label)
   }
 
+  function addServers(ids: string[], labelMap?: Record<string, string>): void {
+    serverIds.value = mergeUnique(serverIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
+  }
+
   function removeServer(id: string): void {
     serverIds.value = serverIds.value.filter((item) => item !== id)
   }
@@ -94,6 +101,13 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   function addDatabase(id: string, label?: string): void {
     databaseIds.value = addUnique(databaseIds.value, id)
     setLabel(id, label)
+  }
+
+  function addDatabases(ids: string[], labelMap?: Record<string, string>): void {
+    databaseIds.value = mergeUnique(databaseIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
   }
 
   function removeDatabase(id: string): void {
@@ -135,6 +149,13 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   function addLink(id: string, label?: string): void {
     linkIds.value = addUnique(linkIds.value, id)
     setLabel(id, label)
+  }
+
+  function addLinks(ids: string[], labelMap?: Record<string, string>): void {
+    linkIds.value = mergeUnique(linkIds.value, ids)
+    if (labelMap) {
+      labels.value = { ...labels.value, ...labelMap }
+    }
   }
 
   function removeLink(id: string): void {
@@ -213,8 +234,10 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     copyWithAutoClear,
     labelFor,
     addServer,
+    addServers,
     removeServer,
     addDatabase,
+    addDatabases,
     removeDatabase,
     addObject,
     addObjects,
@@ -223,6 +246,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     addRoutines,
     removeRoutine,
     addLink,
+    addLinks,
     removeLink,
     clearBasket,
     toExportRequest,

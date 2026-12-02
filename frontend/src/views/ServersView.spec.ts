@@ -5,6 +5,7 @@ import App from '../App.vue'
 import AISettingsModal from '../components/AISettingsModal.vue'
 import BundleModal from '../components/BundleModal.vue'
 import SidebarNav from '../components/SidebarNav.vue'
+import { useContextBasketStore } from '../stores/contextBasket'
 import ServersView from './ServersView.vue'
 import {
   resetApiOverride,
@@ -73,6 +74,15 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
     listServers: vi.fn().mockResolvedValue([]),
     saveServer: vi.fn().mockImplementation(async (req) => makeServer({ ...req, ro_override_allowed: req.ro_override_allowed })),
     deleteServer: vi.fn().mockResolvedValue(undefined),
+    testConnectionDraft: vi.fn().mockResolvedValue({
+      status: 'green',
+      engine_version: 'Microsoft SQL Server 2022',
+      engine_major_version: 16,
+      engine_edition: 'Developer Edition',
+      issues: [],
+      warnings: [],
+      recommended_ro_script: 'GRANT VIEW ANY DEFINITION TO [tejon_ro];',
+    }),
     testAndAuditServer: vi.fn().mockResolvedValue({
       status: 'green',
       engine_version: 'PostgreSQL 15.4',
@@ -654,5 +664,101 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
 
     expect(deleteServer).toHaveBeenCalledWith('srv-del')
     expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(false)
+  })
+
+  it('supports draft connection testing in ServerFormModal, displays last_scanned_at, warnings, + Contexto IA, and Escape on delete modal', async () => {
+    const srvNeverScanned = makeServer({
+      id: 'srv-1',
+      name: 'SQL-01',
+      last_scanned_at: '',
+    })
+    const srvScanned = makeServer({
+      id: 'srv-2',
+      name: 'PG-02',
+      engine: 'postgres',
+      last_scanned_at: '2026-12-01T14:30:00Z',
+      last_audit_status: 'green',
+      last_audit_json: JSON.stringify({
+        status: 'green',
+        engine_version: 'PostgreSQL 16.2',
+        engine_major_version: 16,
+        engine_edition: 'Community',
+        issues: [],
+        warnings: ['Extensión dblink no detectada'],
+        recommended_ro_script: '',
+      }),
+    })
+    const testConnectionDraft = vi.fn().mockResolvedValue({
+      status: 'amber',
+      engine_version: 'Microsoft SQL Server 2022',
+      engine_major_version: 16,
+      engine_edition: 'Standard Edition',
+      issues: [{ code: 'EXCESSIVE_ROLE', severity: 'amber', message: 'db_owner detectado', detail: '' }],
+      warnings: ['TLS autofirmado'],
+      recommended_ro_script: '',
+    })
+    const saveServer = vi.fn()
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srvNeverScanned, srvScanned]),
+        testConnectionDraft,
+        saveServer,
+      })
+    )
+
+    const wrapper = mount(ServersView, { attachTo: document.body })
+    const basket = useContextBasketStore()
+    await flushPromises()
+
+    // last_scanned_at formatting
+    expect(wrapper.find('[data-testid="last-scanned-srv-1"]').text()).toBe('Sin escaneos')
+    expect(wrapper.find('[data-testid="last-scanned-srv-2"]').text()).toContain('Último escaneo:')
+
+    // AuditResultPanel warnings
+    const warningLists = wrapper.findAll('[data-testid="audit-warnings-list"]')
+    expect(warningLists.length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.text()).toContain('Cuenta con privilegios elevados')
+    expect(wrapper.text()).toContain('Extensión dblink no detectada')
+
+    // + Contexto IA button adds server to basket
+    await wrapper.find('[data-testid="add-server-basket-srv-1"]').trigger('click')
+    await flushPromises()
+    expect(basket.serverIds).toEqual(['srv-1'])
+    expect(basket.labelFor('srv-1')).toBe('SQL-01')
+
+    // ServerFormModal Probar conexión calls testConnectionDraft without saving
+    await wrapper.find('[data-testid="add-server-btn"]').trigger('click')
+    await wrapper.find('[data-testid="server-name-input"]').setValue('SQL-DRAFT')
+    await wrapper.find('[data-testid="server-host-input"]').setValue('10.10.10.10')
+    await wrapper.find('[data-testid="test-connection-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(testConnectionDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'SQL-DRAFT',
+        host: '10.10.10.10',
+      })
+    )
+    expect(saveServer).not.toHaveBeenCalled()
+    const draftRes = wrapper.find('[data-testid="test-connection-result"]')
+    expect(draftRes.exists()).toBe(true)
+    expect(draftRes.text()).toContain('Semáforo: ÁMBAR')
+    expect(draftRes.text()).toContain('db_owner detectado')
+    expect(draftRes.text()).toContain('TLS autofirmado')
+
+    // Close form modal with Escape, then open delete modal and close it with Escape
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="server-form-modal"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="delete-btn-srv-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(true)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="delete-server-modal"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

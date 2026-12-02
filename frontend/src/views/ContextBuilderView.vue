@@ -358,7 +358,49 @@ async function runQuickSearch(): Promise<void> {
           </div>
 
           <div class="space-y-2 text-xs">
-            <div v-if="basket.objectIds.length > 0" class="space-y-1">
+            <div v-if="basket.serverIds.length > 0" data-testid="basket-chips-servers" class="space-y-1">
+              <p class="font-semibold text-slate-600">Servidores ({{ basket.serverIds.length }})</p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="id in basket.serverIds"
+                  :key="id"
+                  class="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 font-medium text-tejon-navy"
+                >
+                  {{ basket.labelFor(id) }}
+                  <button
+                    type="button"
+                    :data-testid="`remove-server-${id}`"
+                    class="text-slate-500 hover:text-red-600"
+                    @click="basket.removeServer(id)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="basket.databaseIds.length > 0" data-testid="basket-chips-databases" class="space-y-1">
+              <p class="font-semibold text-slate-600">Bases de datos ({{ basket.databaseIds.length }})</p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="id in basket.databaseIds"
+                  :key="id"
+                  class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-900"
+                >
+                  {{ basket.labelFor(id) }}
+                  <button
+                    type="button"
+                    :data-testid="`remove-database-${id}`"
+                    class="text-emerald-600 hover:text-red-600"
+                    @click="basket.removeDatabase(id)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="basket.objectIds.length > 0" data-testid="basket-chips-objects" class="space-y-1">
               <p class="font-semibold text-slate-600">Tablas / Vistas ({{ basket.objectIds.length }})</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
@@ -367,14 +409,19 @@ async function runQuickSearch(): Promise<void> {
                   class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-tejon-navy"
                 >
                   {{ basket.labelFor(id) }}
-                  <button type="button" class="text-slate-400 hover:text-red-600" @click="basket.removeObject(id)">
+                  <button
+                    type="button"
+                    :data-testid="`remove-object-${id}`"
+                    class="text-slate-400 hover:text-red-600"
+                    @click="basket.removeObject(id)"
+                  >
                     ×
                   </button>
                 </span>
               </div>
             </div>
 
-            <div v-if="basket.routineIds.length > 0" class="space-y-1">
+            <div v-if="basket.routineIds.length > 0" data-testid="basket-chips-routines" class="space-y-1">
               <p class="font-semibold text-slate-600">SPs / Triggers ({{ basket.routineIds.length }})</p>
               <div class="flex flex-wrap gap-1.5">
                 <span
@@ -383,7 +430,33 @@ async function runQuickSearch(): Promise<void> {
                   class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800"
                 >
                   {{ basket.labelFor(id) }}
-                  <button type="button" class="text-indigo-400 hover:text-red-600" @click="basket.removeRoutine(id)">
+                  <button
+                    type="button"
+                    :data-testid="`remove-routine-${id}`"
+                    class="text-indigo-400 hover:text-red-600"
+                    @click="basket.removeRoutine(id)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="basket.linkIds.length > 0" data-testid="basket-chips-links" class="space-y-1">
+              <p class="font-semibold text-slate-600">Enlaces externos ({{ basket.linkIds.length }})</p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="id in basket.linkIds"
+                  :key="id"
+                  class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-900"
+                >
+                  {{ basket.labelFor(id) }}
+                  <button
+                    type="button"
+                    :data-testid="`remove-link-${id}`"
+                    class="text-amber-600 hover:text-red-600"
+                    @click="basket.removeLink(id)"
+                  >
                     ×
                   </button>
                 </span>
@@ -526,7 +599,7 @@ async function runQuickSearch(): Promise<void> {
               <button
                 type="button"
                 data-testid="copy-context-btn"
-                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
                 @click="handleCopyContext"
               >
                 <Copy class="h-3.5 w-3.5" />

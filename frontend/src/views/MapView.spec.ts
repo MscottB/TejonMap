@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MapView from './MapView.vue'
+import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
   setApiOverride,
@@ -420,5 +421,71 @@ describe('Task 11: MapView', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Fresh Server')
     expect(wrapper.text()).not.toContain('Stale Server')
+  })
+
+  it('adds server, database, and external link from MapInspectorCard to ContextBasket', async () => {
+    const getGraph = vi.fn().mockImplementation(async (level: number) => {
+      if (level === 2) {
+        return {
+          level: 2,
+          nodes: [
+            { id: 'db-1', type: 'database', label: 'CoreERP', engine: '', provenance: 'catalog', data: {} },
+          ],
+          edges: [],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: {
+              server_id: 'srv-1',
+              databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true }],
+            },
+          },
+          {
+            id: 'unmapped:lnk-1',
+            type: 'unmapped',
+            label: 'LEGACY_LINKED_SRV',
+            engine: 'external',
+            provenance: 'catalog',
+            data: { link_id: 'lnk-1', source_server_id: 'srv-1' },
+          },
+        ],
+        edges: [],
+      }
+    })
+    setApiOverride(createMockApi({ getGraph }))
+
+    const wrapper = mount(MapView)
+    const basket = useContextBasketStore()
+    await flushPromises()
+
+    // Select server -> add server & nested db
+    await wrapper.find('[data-testid="map-node-srv-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="map-add-server-basket-btn"]').trigger('click')
+    await wrapper.find('[data-testid="map-add-db-basket-db-1"]').trigger('click')
+    expect(basket.serverIds).toEqual(['srv-1'])
+    expect(basket.databaseIds).toEqual(['db-1'])
+
+    // Select unmapped external link -> close ManualLinkModal -> add link to basket
+    await wrapper.find('[data-testid="map-node-unmapped:lnk-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="map-add-link-basket-btn"]').trigger('click')
+    expect(basket.linkIds).toEqual(['lnk-1'])
+
+    // Switch to Level 2 and select database node directly -> add database
+    await wrapper.find('[data-testid="level-btn-2"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="map-node-db-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="map-add-db-basket-db-1"]').trigger('click')
+    expect(basket.databaseIds).toEqual(['db-1'])
   })
 })

@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
-import { Server } from 'lucide-vue-next'
-import type { AuthMode, EngineKind, SaveServerRequest, ServerView, TLSMode } from '../types/api'
+import { computed, reactive, ref, watch } from 'vue'
+import { Activity, Server, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
+import {
+  api,
+  type AuditReport,
+  type AuthMode,
+  type EngineKind,
+  type SaveServerRequest,
+  type ServerView,
+  type TLSMode,
+} from '../types/api'
 
 const props = defineProps<{
   open: boolean
@@ -14,6 +23,14 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', req: SaveServerRequest): void
 }>()
+
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: modalRef,
+  dismissible: true,
+  onClose: () => emit('close'),
+})
 
 const form = reactive<SaveServerRequest>({
   id: '',
@@ -32,10 +49,16 @@ const form = reactive<SaveServerRequest>({
   ro_override_allowed: false,
 })
 
+const testingConnection = ref(false)
+const testResult = ref<AuditReport | null>(null)
+const testError = ref<string | null>(null)
+
 watch(
   () => [props.open, props.server] as const,
   ([isOpen, srv]) => {
     if (!isOpen) return
+    testResult.value = null
+    testError.value = null
     if (srv) {
       form.id = srv.id
       form.name = srv.name
@@ -110,16 +133,35 @@ function onInstanceNameInput(): void {
 
 const needsCredentials = computed(() => form.auth_mode !== 'windows_sspi')
 
+function buildPayload(): SaveServerRequest {
+  return { ...form, port: Number(form.port) || 0 }
+}
+
+async function handleTestConnection(): Promise<void> {
+  testingConnection.value = true
+  testResult.value = null
+  testError.value = null
+  try {
+    testResult.value = await api.testConnectionDraft(buildPayload())
+  } catch (err) {
+    testError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    testingConnection.value = false
+  }
+}
+
 function submit(): void {
-  emit('save', { ...form, port: Number(form.port) || 0 })
+  emit('save', buildPayload())
 }
 </script>
 
 <template>
   <div
     v-if="open"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="server-form-modal-title"
     data-testid="server-form-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
@@ -130,7 +172,7 @@ function submit(): void {
       <div class="flex items-center justify-between border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
         <div class="flex items-center gap-2.5">
           <Server class="h-5 w-5 text-tejon-emerald" />
-          <h2 class="text-base font-semibold">
+          <h2 id="server-form-modal-title" class="text-base font-semibold">
             {{ server ? 'Editar Servidor' : 'Registrar Nuevo Servidor' }}
           </h2>
         </div>
@@ -281,27 +323,100 @@ function submit(): void {
           </label>
         </div>
 
+        <div
+          v-if="testResult"
+          data-testid="test-connection-result"
+          class="sm:col-span-2 space-y-2 rounded-lg border p-3 text-xs"
+          :class="{
+            'border-emerald-200 bg-emerald-50/70 text-emerald-950': testResult.status === 'green',
+            'border-amber-300 bg-amber-50/70 text-amber-950': testResult.status === 'amber',
+            'border-red-300 bg-red-50/70 text-red-950': testResult.status === 'red',
+            'border-slate-200 bg-slate-50 text-slate-800': !testResult.status,
+          }"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold">
+              <ShieldCheck v-if="testResult.status === 'green'" class="h-4 w-4 text-tejon-emerald" />
+              <TriangleAlert v-else-if="testResult.status === 'amber'" class="h-4 w-4 text-amber-600" />
+              <ShieldAlert v-else class="h-4 w-4 text-red-600" />
+              <span>
+                Semáforo:
+                {{
+                  testResult.status === 'green'
+                    ? 'VERDE'
+                    : testResult.status === 'amber'
+                      ? 'ÁMBAR'
+                      : testResult.status === 'red'
+                        ? 'ROJO'
+                        : 'SIN ESTADO'
+                }}
+              </span>
+            </div>
+            <span v-if="testResult.engine_version || testResult.engine_edition" class="font-mono text-[11px]">
+              {{ [testResult.engine_version, testResult.engine_edition].filter(Boolean).join(' · ') }}
+            </span>
+          </div>
+
+          <ul v-if="testResult.issues?.length" class="space-y-1">
+            <li
+              v-for="(iss, idx) in testResult.issues"
+              :key="`draft-iss-${idx}`"
+              class="rounded border border-black/10 bg-white/80 px-2 py-1"
+            >
+              <strong>[{{ iss.code }}]</strong> {{ iss.message }}
+              <span v-if="iss.detail" class="block text-slate-600">{{ iss.detail }}</span>
+            </li>
+          </ul>
+
+          <ul v-if="testResult.warnings?.length" class="space-y-1 text-amber-900">
+            <li v-for="(w, idx) in testResult.warnings" :key="`draft-warn-${idx}`">
+              ⚠ {{ w }}
+            </li>
+          </ul>
+        </div>
+
+        <p
+          v-if="testError"
+          data-testid="test-connection-error"
+          class="sm:col-span-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
+        >
+          {{ testError }}
+        </p>
+
         <p v-if="error" class="sm:col-span-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
           {{ error }}
         </p>
       </div>
 
-      <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-6 py-4">
         <button
           type="button"
-          class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          @click="emit('close')"
+          data-testid="test-connection-btn"
+          :disabled="testingConnection || saving || !form.host.trim()"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-4 py-2 text-sm font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-50"
+          @click="handleTestConnection"
         >
-          Cancelar
+          <Activity class="h-4 w-4" />
+          {{ testingConnection ? 'Probando conexión...' : 'Probar conexión' }}
         </button>
-        <button
-          type="submit"
-          data-testid="server-save-btn"
-          :disabled="saving"
-          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
-        >
-          {{ saving ? 'Guardando...' : 'Guardar servidor' }}
-        </button>
+
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            @click="emit('close')"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            data-testid="server-save-btn"
+            :disabled="saving"
+            class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
+          >
+            {{ saving ? 'Guardando...' : 'Guardar servidor' }}
+          </button>
+        </div>
       </div>
     </form>
   </div>

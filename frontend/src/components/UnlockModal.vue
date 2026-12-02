@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { AlertTriangle, KeyRound, Lock } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
 
 const props = defineProps<{
   open: boolean
@@ -14,6 +15,14 @@ const emit = defineEmits<{
   (e: 'setup', passphrase: string): void
   (e: 'close'): void
 }>()
+
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: modalRef,
+  dismissible: () => props.mode === 'setup',
+  onClose: () => emit('close'),
+})
 
 const passphrase = ref('')
 const confirmPassphrase = ref('')
@@ -55,8 +64,10 @@ function handleSubmit(): void {
 <template>
   <div
     v-if="open"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="unlock-modal-title"
     data-testid="unlock-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
   >
@@ -67,7 +78,7 @@ function handleSubmit(): void {
       <div class="flex items-center gap-3 rounded-t-xl border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
         <component :is="mode === 'setup' ? KeyRound : Lock" class="h-5 w-5 text-tejon-emerald" />
         <div>
-          <h2 class="text-base font-semibold">
+          <h2 id="unlock-modal-title" class="text-base font-semibold">
             {{ mode === 'setup' ? 'Configurar Contraseña Maestra' : 'Desbloquear Bóveda Local' }}
           </h2>
           <p class="text-xs text-slate-300">
@@ -137,7 +148,7 @@ function handleSubmit(): void {
           type="submit"
           data-testid="vault-submit-btn"
           :disabled="loading"
-          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         >
           {{ loading ? 'Procesando...' : mode === 'setup' ? 'Activar protección' : 'Desbloquear' }}
         </button>

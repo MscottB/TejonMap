@@ -143,7 +143,7 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
     acceptDisclaimer: vi.fn().mockResolvedValue(undefined),
     unlockVault: vi.fn().mockResolvedValue(undefined),
     setMasterPassphrase: vi.fn().mockResolvedValue(undefined),
-    listServers: vi.fn().mockResolvedValue([]),
+    listServers: vi.fn().mockResolvedValue([makeObjectDetail().server]),
     saveServer: vi.fn(),
     deleteServer: vi.fn(),
     testAndAuditServer: vi.fn(),
@@ -171,6 +171,33 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
       last_seen_at: '2026-12-01T00:00:00Z',
     }),
     findReferencingRoutines: vi.fn().mockResolvedValue(hits),
+    listPrincipals: vi.fn().mockImplementation(async (_srvId: string, query: string) => {
+      const all = [
+        {
+          id: 'p-alice',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          name: 'alice',
+          principal_type: 'SQL_LOGIN',
+          is_superuser_or_sysadmin: false,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+        {
+          id: 'p-admin',
+          server_id: 'srv-1',
+          database_id: '',
+          name: 'sa_admin',
+          principal_type: 'SQL_LOGIN',
+          is_superuser_or_sysadmin: true,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+      ]
+      const q = (query || '').trim().toLowerCase()
+      return q ? all.filter((p) => p.name.toLowerCase().includes(q)) : all
+    }),
+    listServerDatabases: vi.fn().mockResolvedValue([makeObjectDetail().database]),
     queryPrincipalAccess: vi.fn().mockResolvedValue({
       principal: {
         id: 'p-alice',
@@ -369,6 +396,9 @@ describe('Task 11: ExplorerView', () => {
     expect(highlighted.text()).toContain('[REMOTO].[Finanzas].[dbo].[Saldos]')
 
     await wrapper.find('[data-testid="lens-tab-target"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="target-server-select"] option[value="srv-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="target-db-select"] option[value="CoreERP"]').exists()).toBe(true)
     await wrapper.find('[data-testid="query-target-access-btn"]').trigger('click')
     await flushPromises()
 
@@ -376,8 +406,15 @@ describe('Task 11: ExplorerView', () => {
     expect(wrapper.text()).toContain('db_writer')
 
     await wrapper.find('[data-testid="lens-tab-principal"]').trigger('click')
-    await wrapper.find('[data-testid="principal-id-input"]').setValue('p-alice')
-    await wrapper.find('[data-testid="query-principal-access-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="principal-server-select"]').setValue('srv-1')
+    await wrapper.find('[data-testid="principal-search-input"]').setValue('alice')
+    await flushPromises()
+
+    const aliceBtn = wrapper.find('[data-testid="principal-option-p-alice"]')
+    expect(aliceBtn.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="principal-option-p-admin"]').exists()).toBe(false)
+    await aliceBtn.trigger('click')
     await flushPromises()
 
     expect(wrapper.text()).toContain('db_writer')

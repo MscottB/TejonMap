@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { Lock } from 'lucide-vue-next'
+import { computed, onMounted, ref, watch } from 'vue'
+import { Lock, Search } from 'lucide-vue-next'
 import {
   api,
+  getApi,
+  type DatabaseRecord,
   type PrincipalAccessView,
+  type PrincipalRecord,
+  type ServerView,
   type TargetAccessView,
 } from '../types/api'
 
@@ -14,14 +18,97 @@ const props = defineProps<{
 }>()
 
 const lensMode = ref<'principal' | 'target'>('principal')
-const principalInput = ref('')
+
+const servers = ref<ServerView[]>([])
+const principalServerId = ref('')
+const principalQuery = ref('')
+const principals = ref<PrincipalRecord[]>([])
+const principalsLoading = ref(false)
+const selectedPrincipalId = ref('')
+
 const targetServerId = ref('')
 const targetDbName = ref('')
 const targetObjectName = ref('')
+const serverDatabases = ref<DatabaseRecord[]>([])
+
 const principalAccess = ref<PrincipalAccessView | null>(null)
 const targetAccess = ref<TargetAccessView | null>(null)
 const lensLoading = ref(false)
 const lensError = ref<string | null>(null)
+
+let principalsSeq = 0
+let databasesSeq = 0
+
+const targetServerOptions = computed<Array<{ id: string; name: string }>>(() => {
+  const opts = servers.value.map((s) => ({ id: s.id, name: s.name }))
+  const current = targetServerId.value.trim()
+  if (current && !opts.some((o) => o.id === current)) {
+    opts.unshift({ id: current, name: current })
+  }
+  return opts
+})
+
+const targetDatabaseOptions = computed<Array<{ id: string; name: string }>>(() => {
+  const opts = serverDatabases.value.map((d) => ({ id: d.id, name: d.name }))
+  const current = targetDbName.value.trim()
+  if (current && !opts.some((o) => o.name === current)) {
+    opts.unshift({ id: `prop-${current}`, name: current })
+  }
+  return opts
+})
+
+async function loadServers(): Promise<void> {
+  try {
+    servers.value = (await api.listServers()) ?? []
+    if (!targetServerId.value && servers.value.length > 0) {
+      targetServerId.value = servers.value[0].id
+    }
+  } catch {
+    servers.value = []
+  }
+}
+
+async function loadPrincipals(): Promise<void> {
+  const fn = getApi().listPrincipals
+  if (typeof fn !== 'function') return
+  const seq = ++principalsSeq
+  principalsLoading.value = true
+  try {
+    const list = (await fn(principalServerId.value, principalQuery.value)) ?? []
+    if (seq !== principalsSeq) return
+    principals.value = list
+  } catch (err) {
+    if (seq !== principalsSeq) return
+    lensError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (seq === principalsSeq) {
+      principalsLoading.value = false
+    }
+  }
+}
+
+async function loadServerDatabases(srvId: string): Promise<void> {
+  const fn = getApi().listServerDatabases
+  if (typeof fn !== 'function' || !srvId.trim()) {
+    serverDatabases.value = []
+    return
+  }
+  const seq = ++databasesSeq
+  try {
+    const list = (await fn(srvId.trim())) ?? []
+    if (seq !== databasesSeq) return
+    serverDatabases.value = list
+  } catch {
+    if (seq === databasesSeq) {
+      serverDatabases.value = []
+    }
+  }
+}
+
+onMounted(() => {
+  void loadServers()
+  void loadPrincipals()
+})
 
 watch(
   () => [props.defaultServerId, props.defaultDbName, props.defaultObjectName] as const,
@@ -33,12 +120,29 @@ watch(
   { immediate: true }
 )
 
-async function runPrincipalQuery(): Promise<void> {
-  if (!principalInput.value.trim()) return
+watch(
+  targetServerId,
+  (srvId) => {
+    void loadServerDatabases(srvId)
+  },
+  { immediate: true }
+)
+
+watch([principalServerId, principalQuery], () => {
+  void loadPrincipals()
+})
+
+async function selectPrincipal(principal: PrincipalRecord): Promise<void> {
+  selectedPrincipalId.value = principal.id
+  await runPrincipalQuery(principal.id)
+}
+
+async function runPrincipalQuery(principalID = selectedPrincipalId.value): Promise<void> {
+  if (!principalID.trim()) return
   lensLoading.value = true
   lensError.value = null
   try {
-    principalAccess.value = await api.queryPrincipalAccess(principalInput.value.trim())
+    principalAccess.value = await api.queryPrincipalAccess(principalID.trim())
   } catch (err) {
     lensError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -92,23 +196,63 @@ async function runTargetQuery(): Promise<void> {
     </div>
 
     <div v-if="lensMode === 'principal'" class="mt-3 space-y-2 text-xs">
-      <div class="flex gap-2">
+      <select
+        v-model="principalServerId"
+        data-testid="principal-server-select"
+        aria-label="Servidor del principal"
+        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+      >
+        <option value="">Todos los servidores</option>
+        <option v-for="srv in servers" :key="srv.id" :value="srv.id">
+          {{ srv.name }}
+        </option>
+      </select>
+
+      <div class="relative">
+        <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
         <input
-          v-model="principalInput"
-          data-testid="principal-id-input"
-          placeholder="ID de usuario/login/rol..."
-          class="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+          v-model="principalQuery"
+          type="text"
+          data-testid="principal-search-input"
+          placeholder="Buscar usuario, login o rol..."
+          class="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
         />
+      </div>
+
+      <div
+        data-testid="principal-picker-list"
+        class="max-h-40 space-y-1 overflow-y-auto rounded border border-slate-200 bg-slate-50/70 p-1.5"
+      >
+        <p v-if="principalsLoading" class="px-2 py-1 text-[11px] text-slate-500">
+          Buscando principales...
+        </p>
+        <p v-else-if="principals.length === 0" class="px-2 py-1 text-[11px] text-slate-500">
+          Sin usuarios o roles coincidentes.
+        </p>
         <button
+          v-for="p in principals"
+          :key="p.id"
           type="button"
-          data-testid="query-principal-access-btn"
-          :disabled="lensLoading"
-          class="rounded bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600"
-          @click="runPrincipalQuery"
+          :data-testid="`principal-option-${p.id}`"
+          class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
+          :class="
+            selectedPrincipalId === p.id
+              ? 'bg-tejon-emerald-dark text-white'
+              : 'bg-white text-slate-800 hover:bg-emerald-50'
+          "
+          @click="selectPrincipal(p)"
         >
-          Consultar
+          <span class="truncate font-medium">{{ p.name }} · {{ p.principal_type }}</span>
+          <span
+            v-if="p.is_superuser_or_sysadmin"
+            class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+            :class="selectedPrincipalId === p.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'"
+          >
+            ADMIN
+          </span>
         </button>
       </div>
+
       <div v-if="principalAccess" class="space-y-1.5 rounded bg-slate-50 p-2.5">
         <p class="font-bold text-tejon-navy">
           {{ principalAccess.principal.name }} ({{ principalAccess.principal.principal_type }})
@@ -125,26 +269,41 @@ async function runTargetQuery(): Promise<void> {
     </div>
 
     <div v-else class="mt-3 space-y-2 text-xs">
-      <input
+      <select
         v-model="targetServerId"
-        placeholder="Server ID"
-        class="w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
-      />
-      <input
+        data-testid="target-server-select"
+        aria-label="Servidor destino"
+        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+      >
+        <option value="">Selecciona servidor...</option>
+        <option v-for="srv in targetServerOptions" :key="srv.id" :value="srv.id">
+          {{ srv.name }}
+        </option>
+      </select>
+
+      <select
         v-model="targetDbName"
-        placeholder="Nombre BD"
-        class="w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
-      />
+        data-testid="target-db-select"
+        aria-label="Base de datos destino"
+        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+      >
+        <option value="">Todas las bases de datos</option>
+        <option v-for="db in targetDatabaseOptions" :key="db.id" :value="db.name">
+          {{ db.name }}
+        </option>
+      </select>
+
       <input
         v-model="targetObjectName"
-        placeholder="Objeto (ej. dbo.Orders)"
-        class="w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
+        data-testid="target-object-input"
+        placeholder="Objeto opcional (ej. dbo.Orders)"
+        class="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
       />
       <button
         type="button"
         data-testid="query-target-access-btn"
         :disabled="lensLoading"
-        class="w-full rounded bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600"
+        class="w-full rounded bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         @click="runTargetQuery"
       >
         Consultar quién accede

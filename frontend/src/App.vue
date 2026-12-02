@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
+import logoUrl from './assets/tejonmap-logo.png'
+import AboutModal from './components/AboutModal.vue'
 import AISettingsModal from './components/AISettingsModal.vue'
 import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
-import { useAppStore } from './stores/app'
+import { useAppStore, type NavTab } from './stores/app'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
@@ -14,6 +16,15 @@ import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
 const serversStore = useServersStore()
+const showAboutModal = ref(false)
+
+const workspaceTabs: Record<NavTab, Component> = {
+  servers: ServersView,
+  map: MapView,
+  explorer: ExplorerView,
+  context: ContextBuilderView,
+}
+const activeWorkspaceComponent = computed(() => workspaceTabs[appStore.activeTab])
 
 onMounted(() => {
   void appStore.loadStatus()
@@ -99,42 +110,57 @@ async function handleBundleImported(): Promise<void> {
       @open-bundle="appStore.showBundleModal = true"
       @open-ai-settings="appStore.showAISettingsModal = true"
       @open-passphrase="appStore.showPassphraseSetup = true"
+      @open-about="showAboutModal = true"
     />
 
-    <main class="flex-1 overflow-y-auto p-6 lg:p-8">
+    <main class="relative flex-1 overflow-y-auto p-6 lg:p-8">
       <div
-        v-if="!appStore.loaded && appStore.error"
-        role="alert"
-        data-testid="startup-error-banner"
-        class="mb-4 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
+        aria-hidden="true"
+        data-testid="app-watermark"
+        class="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.04]"
       >
-        <p class="font-bold">Error al conectar con el puente nativo de TejonMap</p>
-        <p class="mt-1 text-xs">{{ appStore.error }}</p>
+        <img :src="logoUrl" alt="" class="h-80 w-80 object-contain" />
       </div>
 
-      <section
-        v-if="!workspaceReady"
-        data-testid="locked-gate-placeholder"
-        class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm"
-      >
-        <h2 class="text-lg font-bold text-tejon-navy">TejonMap</h2>
-        <p class="mt-2 text-sm text-slate-600">
-          {{
-            !appStore.loaded
-              ? appStore.error
-                ? 'No se pudo inicializar el motor local.'
-                : 'Verificando estado del catálogo cifrado local...'
-              : !appStore.status.disclaimer_accepted
-                ? 'Acepta el aviso de uso AS-IS para inicializar el entorno.'
-                : 'Desbloquea la bóveda local para acceder a servidores y metadatos.'
-          }}
-        </p>
-      </section>
+      <div class="relative z-10">
+        <div
+          v-if="!appStore.loaded && appStore.error"
+          role="alert"
+          data-testid="startup-error-banner"
+          class="mb-4 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
+        >
+          <p class="font-bold">Error al conectar con el puente nativo de TejonMap</p>
+          <p class="mt-1 text-xs">{{ appStore.error }}</p>
+        </div>
 
-      <ServersView v-else-if="appStore.activeTab === 'servers'" />
-      <MapView v-else-if="appStore.activeTab === 'map'" />
-      <ExplorerView v-else-if="appStore.activeTab === 'explorer'" />
-      <ContextBuilderView v-else />
+        <section
+          v-if="!workspaceReady"
+          data-testid="locked-gate-placeholder"
+          class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm"
+        >
+          <img
+            :src="logoUrl"
+            alt="TejonMap logo"
+            class="mx-auto mb-3 h-16 w-16 rounded-xl border border-slate-200 object-contain p-1"
+          />
+          <h2 class="text-lg font-bold text-tejon-navy">TejonMap</h2>
+          <p class="mt-2 text-sm text-slate-600">
+            {{
+              !appStore.loaded
+                ? appStore.error
+                  ? 'No se pudo inicializar el motor local.'
+                  : 'Verificando estado del catálogo cifrado local...'
+                : !appStore.status.disclaimer_accepted
+                  ? 'Acepta el aviso de uso AS-IS para inicializar el entorno.'
+                  : 'Desbloquea la bóveda local para acceder a servidores y metadatos.'
+            }}
+          </p>
+        </section>
+
+        <KeepAlive v-else>
+          <component :is="activeWorkspaceComponent" />
+        </KeepAlive>
+      </div>
     </main>
 
     <DisclaimerModal
@@ -163,6 +189,11 @@ async function handleBundleImported(): Promise<void> {
       :open="appStore.showBundleModal"
       @close="appStore.showBundleModal = false"
       @imported="handleBundleImported"
+    />
+
+    <AboutModal
+      :open="showAboutModal"
+      @close="showAboutModal = false"
     />
   </div>
 </template>

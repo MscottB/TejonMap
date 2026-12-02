@@ -260,6 +260,61 @@ func (s *Service) FindReferencingRoutines(databaseID, tableName, columnName stri
 	return hits, nil
 }
 
+// ListPrincipals returns stored principals matching query (on Name or PrincipalType, case-insensitive)
+// for serverID, or across all servers when serverID is empty, capped at 100 entries.
+func (s *Service) ListPrincipals(serverID, query string) ([]storage.PrincipalRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	trimmedServer := strings.TrimSpace(serverID)
+	needle := strings.ToLower(strings.TrimSpace(query))
+
+	var serverIDs []string
+	if trimmedServer != "" {
+		serverIDs = []string{trimmedServer}
+	} else {
+		servers, err := s.store.ListServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, srv := range servers {
+			serverIDs = append(serverIDs, srv.ID)
+		}
+	}
+
+	out := make([]storage.PrincipalRecord, 0)
+	for _, sid := range serverIDs {
+		principals, err := s.store.ListPrincipals(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range principals {
+			if needle != "" && !containsCI(p.Name, needle) && !containsCI(p.PrincipalType, needle) {
+				continue
+			}
+			out = append(out, p)
+			if len(out) >= searchResultCap {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+// ListServerDatabases returns cataloged databases for serverID (or all servers when empty).
+func (s *Service) ListServerDatabases(serverID string) ([]storage.DatabaseRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	trimmed := strings.TrimSpace(serverID)
+	if trimmed == "" {
+		return s.store.ListAllDatabases(ctx)
+	}
+	return s.store.ListDatabases(ctx, trimmed)
+}
+
 // QueryPrincipalAccess resolves effective direct and role-inherited permissions for principalID.
 func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView, error) {
 	if err := s.requireUnlocked(); err != nil {

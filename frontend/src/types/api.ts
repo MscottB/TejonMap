@@ -424,6 +424,7 @@ export interface TejonApi {
   listServers(): Promise<ServerView[]>
   saveServer(req: SaveServerRequest): Promise<ServerView>
   deleteServer(id: string): Promise<void>
+  testConnectionDraft?(req: SaveServerRequest): Promise<AuditReport>
   testAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   getReadOnlyScript(id: string): Promise<string>
   startScan(id: string, ephemeralPassword: string): Promise<string>
@@ -444,6 +445,8 @@ export interface TejonApi {
   getObjectDetail?(objectID: string): Promise<ObjectDetail>
   getRoutineDetail?(routineID: string): Promise<RoutineRecord>
   findReferencingRoutines?(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
+  listPrincipals?(serverID: string, query: string): Promise<PrincipalRecord[]>
+  listServerDatabases?(serverID: string): Promise<DatabaseRecord[]>
   queryPrincipalAccess?(principalID: string): Promise<PrincipalAccessView>
   queryTargetAccess?(serverID: string, dbName: string, objectName: string): Promise<TargetAccessView>
   upsertAnnotation?(req: UpsertAnnotationRequest): Promise<AnnotationRecord>
@@ -470,6 +473,7 @@ interface WailsServiceProxy {
   ListServers(): Promise<ServerView[]>
   SaveServer(req: SaveServerRequest): Promise<ServerView>
   DeleteServer(id: string): Promise<void>
+  TestConnectionDraft(req: SaveServerRequest): Promise<AuditReport>
   TestAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   GetReadOnlyScript(id: string): Promise<string>
   StartScan(id: string, ephemeralPassword: string): Promise<string>
@@ -481,6 +485,8 @@ interface WailsServiceProxy {
   GetObjectDetail(objectID: string): Promise<ObjectDetail>
   GetRoutineDetail(routineID: string): Promise<RoutineRecord>
   FindReferencingRoutines(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
+  ListPrincipals(serverID: string, query: string): Promise<PrincipalRecord[]>
+  ListServerDatabases(serverID: string): Promise<DatabaseRecord[]>
   QueryPrincipalAccess(principalID: string): Promise<PrincipalAccessView>
   QueryTargetAccess(serverID: string, dbName: string, objectName: string): Promise<TargetAccessView>
   UpsertAnnotation(req: UpsertAnnotationRequest): Promise<AnnotationRecord>
@@ -540,6 +546,7 @@ function wailsApi(): TejonApi | null {
     listServers: () => svc.ListServers(),
     saveServer: (req) => svc.SaveServer(req),
     deleteServer: (id) => svc.DeleteServer(id),
+    testConnectionDraft: (req) => svc.TestConnectionDraft(req),
     testAndAuditServer: (id, ephemeralPassword) => svc.TestAndAuditServer(id, ephemeralPassword),
     getReadOnlyScript: (id) => svc.GetReadOnlyScript(id),
     startScan: (id, ephemeralPassword) => svc.StartScan(id, ephemeralPassword),
@@ -558,6 +565,8 @@ function wailsApi(): TejonApi | null {
     getRoutineDetail: (routineID) => svc.GetRoutineDetail(routineID),
     findReferencingRoutines: (databaseID, tableName, columnName) =>
       svc.FindReferencingRoutines(databaseID, tableName, columnName),
+    listPrincipals: (serverID, query) => svc.ListPrincipals(serverID, query),
+    listServerDatabases: (serverID) => svc.ListServerDatabases(serverID),
     queryPrincipalAccess: (principalID) => svc.QueryPrincipalAccess(principalID),
     queryTargetAccess: (serverID, dbName, objectName) => svc.QueryTargetAccess(serverID, dbName, objectName),
     upsertAnnotation: (req) => svc.UpsertAnnotation(req),
@@ -608,6 +617,7 @@ export const api: Required<TejonApi> = {
   listServers: () => getApi().listServers(),
   saveServer: (req) => getApi().saveServer(req),
   deleteServer: (id) => getApi().deleteServer(id),
+  testConnectionDraft: (req) => requireMethod('testConnectionDraft')(req),
   testAndAuditServer: (id, ephemeralPassword) => getApi().testAndAuditServer(id, ephemeralPassword),
   getReadOnlyScript: (id) => getApi().getReadOnlyScript(id),
   startScan: (id, ephemeralPassword) => getApi().startScan(id, ephemeralPassword),
@@ -627,6 +637,8 @@ export const api: Required<TejonApi> = {
   getRoutineDetail: (routineID) => requireMethod('getRoutineDetail')(routineID),
   findReferencingRoutines: (databaseID, tableName, columnName) =>
     requireMethod('findReferencingRoutines')(databaseID, tableName, columnName),
+  listPrincipals: (serverID, query) => requireMethod('listPrincipals')(serverID, query),
+  listServerDatabases: (serverID) => requireMethod('listServerDatabases')(serverID),
   queryPrincipalAccess: (principalID) => requireMethod('queryPrincipalAccess')(principalID),
   queryTargetAccess: (serverID, dbName, objectName) =>
     requireMethod('queryTargetAccess')(serverID, dbName, objectName),

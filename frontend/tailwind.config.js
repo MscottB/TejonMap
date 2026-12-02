@@ -9,6 +9,7 @@ export default {
       colors: {
         'tejon-navy': '#1E2B3C',
         'tejon-emerald': '#0FA968',
+        'tejon-emerald-dark': '#097D4C',
       },
     },
   },

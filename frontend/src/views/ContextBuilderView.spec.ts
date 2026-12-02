@@ -415,4 +415,34 @@ describe('Task 11: ContextBuilderView', () => {
     expect(wrapper.text()).toContain('FreshTable')
     expect(wrapper.text()).not.toContain('StaleTable')
   })
+
+  it('renders and removes chips for serverIds, databaseIds, and linkIds alongside objectIds and routineIds', async () => {
+    setApiOverride(createMockApi())
+    const basket = useContextBasketStore()
+    basket.addServers(['srv-1'], { 'srv-1': 'Prod SQL 01' })
+    basket.addDatabases(['db-1'], { 'db-1': 'CoreERP' })
+    basket.addObject('obj-orders', 'dbo.Orders')
+    basket.addRoutine('rt-1', 'sp_CloseOrder')
+    basket.addLinks(['lnk-1'], { 'lnk-1': 'LEGACY_LINK' })
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="basket-chips-servers"]').text()).toContain('Prod SQL 01')
+    expect(wrapper.find('[data-testid="basket-chips-databases"]').text()).toContain('CoreERP')
+    expect(wrapper.find('[data-testid="basket-chips-objects"]').text()).toContain('dbo.Orders')
+    expect(wrapper.find('[data-testid="basket-chips-routines"]').text()).toContain('sp_CloseOrder')
+    expect(wrapper.find('[data-testid="basket-chips-links"]').text()).toContain('LEGACY_LINK')
+
+    await wrapper.find('[data-testid="remove-server-srv-1"]').trigger('click')
+    await wrapper.find('[data-testid="remove-database-db-1"]').trigger('click')
+    await wrapper.find('[data-testid="remove-link-lnk-1"]').trigger('click')
+    await flushPromises()
+
+    expect(basket.serverIds).toEqual([])
+    expect(basket.databaseIds).toEqual([])
+    expect(basket.linkIds).toEqual([])
+    expect(basket.objectIds).toEqual(['obj-orders'])
+    expect(basket.routineIds).toEqual(['rt-1'])
+  })
 })

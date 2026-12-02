@@ -68,7 +68,7 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
       </div>
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+        class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
         @click="emit('add-to-basket', routine.id, routine.name)"
       >
         <Sparkles class="h-3.5 w-3.5" />

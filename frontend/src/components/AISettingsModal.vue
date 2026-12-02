@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
 import { Bot } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
 import { api } from '../types/api'
 
 const props = defineProps<{
@@ -10,6 +11,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
 }>()
+
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: modalRef,
+  dismissible: true,
+  onClose: () => emit('close'),
+})
 
 const form = reactive({
   enabled: false,
@@ -100,8 +109,10 @@ async function handleSave(): Promise<void> {
 <template>
   <div
     v-if="open"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="ai-settings-modal-title"
     data-testid="ai-settings-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
@@ -113,7 +124,7 @@ async function handleSave(): Promise<void> {
         <div class="flex items-center gap-2.5">
           <Bot class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 class="text-base font-semibold">Proveedor IA Opcional (BYOK)</h2>
+            <h2 id="ai-settings-modal-title" class="text-base font-semibold">Proveedor IA Opcional (BYOK)</h2>
             <p class="text-xs text-slate-300">Compatible con OpenAI, Gemini, Azure u Ollama local</p>
           </div>
         </div>
@@ -207,7 +218,7 @@ async function handleSave(): Promise<void> {
           type="submit"
           data-testid="ai-save-btn"
           :disabled="loading || saving"
-          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         >
           {{ saving ? 'Guardando...' : 'Guardar configuración' }}
         </button>

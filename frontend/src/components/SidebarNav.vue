@@ -3,6 +3,7 @@ import {
   Bot,
   Database,
   FileArchive,
+  Info,
   Lock,
   Network,
   Search,
@@ -10,7 +11,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-vue-next'
-import logoUrl from '../assets/tejonmap-logo.jpg'
+import logoUrl from '../assets/tejonmap-logo.png'
 import type { NavTab } from '../stores/app'
 
 defineProps<{
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   (e: 'open-bundle'): void
   (e: 'open-ai-settings'): void
   (e: 'open-passphrase'): void
+  (e: 'open-about'): void
 }>()
 
 const navItems: Array<{ id: NavTab; label: string; icon: typeof Server }> = [
@@ -58,7 +60,7 @@ const navItems: Array<{ id: NavTab; label: string; icon: typeof Server }> = [
           class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors"
           :class="
             activeTab === item.id
-              ? 'bg-tejon-emerald text-white shadow-sm'
+              ? 'bg-tejon-emerald-dark text-white shadow-sm'
               : 'text-slate-200 hover:bg-white/10 hover:text-white'
           "
           @click="emit('select-tab', item.id)"
@@ -100,6 +102,15 @@ const navItems: Array<{ id: NavTab; label: string; icon: typeof Server }> = [
           <span class="truncate">
             {{ passphraseEnabled ? 'Bóveda protegida' : 'Proteger bóveda' }}
           </span>
+        </button>
+        <button
+          type="button"
+          data-testid="nav-about-btn"
+          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-about')"
+        >
+          <Info class="h-4 w-4 shrink-0 text-tejon-emerald" />
+          <span class="truncate">Acerca de</span>
         </button>
       </div>
     </div>

@@ -80,6 +80,8 @@ type fakeScanner struct {
 	dbSnaps       map[string]scanner.DatabaseSnapshot
 	scannedDBs    []string
 	metaCalls     int
+	testCalls     int
+	lastTestCfg   scanner.ServerConfig
 	scanDelay     time.Duration
 	startedDBScan chan string
 }
@@ -89,7 +91,11 @@ func (f *fakeScanner) EngineType() storage.EngineKind {
 }
 
 func (f *fakeScanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (scanner.AuditReport, error) {
+	f.mu.Lock()
+	f.testCalls++
+	f.lastTestCfg = cfg
 	rep := f.serverAudit
+	f.mu.Unlock()
 	if rep.RecommendedROScript == "" {
 		rep.RecommendedROScript = f.GenerateReadOnlyScript(cfg, rep)
 	}
@@ -1692,5 +1698,160 @@ func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
 	imported, err := h2.svc.ImportTeamBundle(chosen, "", "reject_downgrade")
 	if err != nil || imported.Status != "ready_to_merge" {
 		t.Fatalf("ImportTeamBundle after SelectBundleFile: err=%v imported=%+v", err, imported)
+	}
+}
+
+func TestConnectionDraftListPrincipalsAndListServerDatabases(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.0.1000.6",
+			EngineEdition: "Standard Edition",
+		},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "CoreDB", State: "ONLINE", Accessible: true},
+				{Name: "AuditDB", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				{ID: "p-alice", Name: "alice_ro", PrincipalType: "SQL_LOGIN"},
+				{ID: "p-role", Name: "db_datareader", PrincipalType: "SERVER_ROLE"},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"CoreDB":  {},
+			"AuditDB": {},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	h.kr.mu.Lock()
+	krEntriesBefore := len(h.kr.data)
+	h.kr.mu.Unlock()
+
+	// 1. Draft test on unsaved server must not persist to SQLite or keyring.
+	rep, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		Name:         "Unsaved Draft",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.20.30.40",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "draft_user",
+		Password:     "draft-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil || rep.Status != storage.AuditGreen || rep.EngineVersion != "16.0.1000.6" {
+		t.Fatalf("TestConnectionDraft unsaved: err=%v rep=%+v", err, rep)
+	}
+	if fake.lastTestCfg.Password != "draft-secret" {
+		t.Fatalf("expected draft password forwarded to scanner, got %q", fake.lastTestCfg.Password)
+	}
+	servers, err := h.svc.ListServers()
+	if err != nil || len(servers) != 0 {
+		t.Fatalf("expected 0 persisted servers after TestConnectionDraft, err=%v len=%d", err, len(servers))
+	}
+	h.kr.mu.Lock()
+	krEntriesAfter := len(h.kr.data)
+	h.kr.mu.Unlock()
+	if krEntriesAfter != krEntriesBefore {
+		t.Fatalf("expected keyring entries unchanged (%d) after TestConnectionDraft, got %d", krEntriesBefore, krEntriesAfter)
+	}
+
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{Engine: storage.EngineMSSQL, AuthMode: storage.AuthSQL}); err == nil {
+		t.Fatal("expected validation error for empty host in TestConnectionDraft")
+	}
+
+	// 2. Draft test on existing saved server with empty Password resolves saved keyring secret without overwriting SQLite.
+	srv1, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-1",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.0.0.10",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejon_ro",
+		Password:     "saved-pw-123",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer srv1: %v", err)
+	}
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:           srv1.ID,
+		Name:         "SQL-1 Edited",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.0.0.99",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejon_ro",
+		Password:     "",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	}); err != nil {
+		t.Fatalf("TestConnectionDraft existing with saved password: %v", err)
+	}
+	if fake.lastTestCfg.Password != "saved-pw-123" {
+		t.Fatalf("expected saved password resolved for draft test, got %q", fake.lastTestCfg.Password)
+	}
+	storedSrv1, err := h.store.GetServer(context.Background(), srv1.ID)
+	if err != nil || storedSrv1.Host != "10.0.0.10" {
+		t.Fatalf("expected saved server host untouched after TestConnectionDraft, err=%v host=%q", err, storedSrv1.Host)
+	}
+
+	// 3. Scan srv1 and populate srv2 to verify ListPrincipals and ListServerDatabases filtering.
+	if _, err := h.svc.StartScan(srv1.ID, ""); err != nil {
+		t.Fatalf("StartScan srv1: %v", err)
+	}
+	if done := h.waitForScanDone(t, 3*time.Second); done.Status != "completed" {
+		t.Fatalf("expected completed scan for srv1, got %q", done.Status)
+	}
+
+	srv2, err := h.svc.SaveServer(SaveServerRequest{
+		Name:     "SQL-2",
+		Engine:   storage.EngineMSSQL,
+		Host:     "10.0.0.20",
+		AuthMode: storage.AuthSQL,
+		Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer srv2: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(context.Background(), srv2.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-srv2-1", ServerID: srv2.ID, Name: "BillingDB", State: "ONLINE", Accessible: true},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "p-bob", Name: "bob_reader", PrincipalType: "SQL_LOGIN"},
+		},
+		ScannedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta srv2: %v", err)
+	}
+
+	srv1Prins, err := h.svc.ListPrincipals(srv1.ID, "")
+	if err != nil || len(srv1Prins) != 2 {
+		t.Fatalf("ListPrincipals(srv1): err=%v len=%d", err, len(srv1Prins))
+	}
+	allBob, err := h.svc.ListPrincipals("", "BOB")
+	if err != nil || len(allBob) != 1 || allBob[0].ID != "p-bob" {
+		t.Fatalf("ListPrincipals('', 'BOB'): err=%v res=%+v", err, allBob)
+	}
+	byType, err := h.svc.ListPrincipals("", "server_role")
+	if err != nil || len(byType) != 1 || byType[0].ID != "p-role" {
+		t.Fatalf("ListPrincipals('', 'server_role'): err=%v res=%+v", err, byType)
+	}
+
+	srv1DBs, err := h.svc.ListServerDatabases(srv1.ID)
+	if err != nil || len(srv1DBs) != 2 {
+		t.Fatalf("ListServerDatabases(srv1): err=%v len=%d", err, len(srv1DBs))
+	}
+	allDBs, err := h.svc.ListServerDatabases("")
+	if err != nil || len(allDBs) != 3 {
+		t.Fatalf("ListServerDatabases(''): err=%v len=%d", err, len(allDBs))
 	}
 }

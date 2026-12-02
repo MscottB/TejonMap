@@ -80,6 +80,20 @@ export function createFallbackMockApi(): TejonApi {
     async deleteServer(id: string) {
       servers = servers.filter((s) => s.id !== id)
     },
+    async testConnectionDraft(req: SaveServerRequest) {
+      return {
+        status: 'green',
+        engine_version: req.engine === 'postgres' ? 'PostgreSQL 15.4' : 'Microsoft SQL Server 2019',
+        engine_major_version: 15,
+        engine_edition: req.engine === 'postgres' ? 'Community' : 'Standard Edition',
+        issues: [],
+        warnings: [],
+        recommended_ro_script:
+          req.engine === 'postgres'
+            ? 'GRANT pg_read_all_stats TO tejon_ro;'
+            : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];',
+      }
+    },
     async testAndAuditServer(id: string) {
       const srv = servers.find((s) => s.id === id)
       const report: AuditReport = {
@@ -203,6 +217,12 @@ export function createFallbackMockApi(): TejonApi {
       throw new Error(`Routine ${routineID} not found in mock mode`)
     },
     async findReferencingRoutines() {
+      return []
+    },
+    async listPrincipals() {
+      return []
+    },
+    async listServerDatabases() {
       return []
     },
     async queryPrincipalAccess(principalID) {

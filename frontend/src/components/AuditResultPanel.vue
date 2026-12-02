@@ -85,6 +85,16 @@ async function copyScript(): Promise<void> {
       </li>
     </ul>
 
+    <ul
+      v-if="report?.warnings?.length"
+      data-testid="audit-warnings-list"
+      class="space-y-1 rounded border border-amber-200 bg-white/75 px-3 py-2 text-amber-900"
+    >
+      <li v-for="(warn, idx) in report.warnings" :key="`warn-${idx}`">
+        ⚠ {{ warn }}
+      </li>
+    </ul>
+
     <div v-if="status === 'amber'" class="rounded-md border border-amber-300 bg-white/90 p-2.5">
       <label class="flex cursor-pointer items-start gap-2">
         <input

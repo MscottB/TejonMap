@@ -1,22 +1,19 @@
 <script setup lang="ts">
 import { Handle, Position, VueFlow, type Edge, type Node } from '@vue-flow/core'
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import {
   Database,
-  GitBranch,
   Layers,
-  Link2,
   RefreshCw,
   Search,
   Server,
   Sparkles,
-  Trash2,
 } from 'lucide-vue-next'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
+import MapInspectorCard from '../components/MapInspectorCard.vue'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   layoutGraphWithDagre,
-  provenanceBadgeClass,
   type FlowEdgeData,
   type FlowNodeData,
 } from '../utils/graphLayout'
@@ -153,6 +150,13 @@ async function loadGraph(): Promise<void> {
 
 onMounted(() => {
   void loadGraph()
+})
+
+onUnmounted(() => {
+  if (basketNoticeTimer !== null) {
+    clearTimeout(basketNoticeTimer)
+    basketNoticeTimer = null
+  }
 })
 
 function handleNodeSelect(node: GraphNode): void {
@@ -327,19 +331,33 @@ function addVisibleERToBasket(): void {
   basket.addObjects(ids, labelMap)
 }
 
-function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state: string }> {
-  const raw = node.data?.databases
-  if (!Array.isArray(raw)) return []
-  return raw
-    .map((item) => {
-      const r = item as Record<string, unknown>
-      return {
-        id: typeof r.id === 'string' ? r.id : '',
-        name: typeof r.name === 'string' ? r.name : '',
-        state: typeof r.state === 'string' ? r.state : '',
-      }
-    })
-    .filter((d) => d.id && d.name)
+const basketNotice = ref<string | null>(null)
+let basketNoticeTimer: ReturnType<typeof setTimeout> | null = null
+
+function showBasketNotice(label: string): void {
+  basketNotice.value = `"${label}" agregado al Constructor IA (${basket.totalCount}).`
+  if (basketNoticeTimer !== null) {
+    clearTimeout(basketNoticeTimer)
+  }
+  basketNoticeTimer = setTimeout(() => {
+    basketNotice.value = null
+    basketNoticeTimer = null
+  }, 2200)
+}
+
+function addServerToBasket(id: string, label: string): void {
+  basket.addServers([id], label ? { [id]: label } : undefined)
+  showBasketNotice(label || id)
+}
+
+function addDatabaseToBasket(id: string, label: string): void {
+  basket.addDatabases([id], label ? { [id]: label } : undefined)
+  showBasketNotice(label || id)
+}
+
+function addLinkToBasket(id: string, label: string): void {
+  basket.addLinks([id], label ? { [id]: label } : undefined)
+  showBasketNotice(label || id)
 }
 
 function nodeColumns(node: GraphNode): ColumnRecord[] {
@@ -499,7 +517,7 @@ function nodeObjectId(node: GraphNode): string {
           v-if="payload.nodes.length > 0"
           type="button"
           data-testid="add-er-to-basket-btn"
-          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E]"
           @click="addVisibleERToBasket"
         >
           <Sparkles class="h-3.5 w-3.5" />
@@ -555,6 +573,14 @@ function nodeObjectId(node: GraphNode): string {
       class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800"
     >
       {{ error }}
+    </div>
+
+    <div
+      v-if="basketNotice"
+      data-testid="map-basket-notice"
+      class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900"
+    >
+      {{ basketNotice }}
     </div>
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-4">
@@ -645,132 +671,21 @@ function nodeObjectId(node: GraphNode): string {
         </VueFlow>
       </div>
 
-      <aside class="flex flex-col gap-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div class="border-b border-slate-200 pb-2">
-          <h3 class="text-sm font-bold text-tejon-navy">Inspector de Grafo</h3>
-          <p class="text-[11px] text-slate-500">
-            Nivel {{ payload.level }} · {{ payload.nodes.length }} nodos · {{ payload.edges.length }} aristas
-          </p>
-        </div>
-
-        <div v-if="selectedNode" class="space-y-3 text-xs">
-          <div>
-            <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
-              {{ selectedNode.type }}
-            </span>
-            <h4 class="mt-1 text-sm font-bold text-tejon-navy">{{ selectedNode.label }}</h4>
-          </div>
-
-          <div v-if="selectedNode.type === 'unmapped'" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-            <p class="text-amber-900">
-              Este enlace externo aún no está asociado a un servidor catalogado.
-            </p>
-            <button
-              type="button"
-              data-testid="open-manual-link-btn"
-              class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600"
-              @click="openManualLinkModal(selectedNode)"
-            >
-              <Link2 class="h-3.5 w-3.5" />
-              Vincular nodo externo
-            </button>
-          </div>
-
-          <div v-if="selectedNode.type === 'server'" class="space-y-2">
-            <p class="font-semibold text-slate-700">Bases de datos (click para Nivel 2):</p>
-            <div v-if="nodeDatabases(selectedNode).length === 0" class="text-slate-500">
-              Sin bases escaneadas en este servidor.
-            </div>
-            <button
-              v-for="db in nodeDatabases(selectedNode)"
-              :key="db.id"
-              type="button"
-              :data-testid="`drill-db-${db.id}`"
-              class="flex w-full items-center justify-between rounded-lg border border-slate-200 px-2.5 py-1.5 text-left hover:border-tejon-emerald hover:bg-emerald-50/40"
-              @click="drillToDatabase(db.id, db.name)"
-            >
-              <span class="font-medium text-tejon-navy">{{ db.name }}</span>
-              <span class="text-[10px] text-slate-500">Nivel 2 →</span>
-            </button>
-          </div>
-
-          <div
-            v-if="level === 2 && (selectedNode.data?.object_id || selectedNode.type === 'table' || selectedNode.type === 'view')"
-            class="space-y-2"
-          >
-            <button
-              type="button"
-              :data-testid="`drill-er-${nodeObjectId(selectedNode)}`"
-              class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
-              @click="drillToER(nodeObjectId(selectedNode))"
-            >
-              <GitBranch class="h-3.5 w-3.5" />
-              Abrir ER 1 salto (Nivel 3)
-            </button>
-          </div>
-        </div>
-
-        <div v-else-if="selectedEdge" class="space-y-2 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-tejon-navy">{{ selectedEdge.label || selectedEdge.id }}</span>
-            <span
-              class="rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase"
-              :class="provenanceBadgeClass(selectedEdge.provenance)"
-            >
-              {{ selectedEdge.provenance }}
-            </span>
-          </div>
-          <p class="text-slate-600">
-            {{ selectedEdge.source }} → {{ selectedEdge.target }}
-          </p>
-          <p v-if="selectedEdge.data?.notes" class="rounded bg-slate-50 p-2 text-slate-700">
-            {{ selectedEdge.data.notes }}
-          </p>
-          <button
-            v-if="selectedEdge.provenance === 'manual' && typeof selectedEdge.data?.manual_link_id === 'string'"
-            type="button"
-            data-testid="delete-manual-link-btn"
-            class="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
-            @click="handleDeleteManualLink(selectedEdge.data.manual_link_id)"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-            Eliminar vínculo manual
-          </button>
-        </div>
-
-        <div v-if="level === 2 && level2TableNodes.length > 0" class="space-y-1.5 border-t border-slate-200 pt-3 text-xs">
-          <p class="font-semibold text-slate-700">Objetos en BD (saltar a Nivel 3 ER):</p>
-          <button
-            v-for="objNode in level2TableNodes"
-            :key="objNode.id"
-            type="button"
-            :data-testid="`drill-er-${nodeObjectId(objNode)}`"
-            class="flex w-full items-center justify-between rounded border border-slate-200 px-2.5 py-1.5 text-left hover:border-tejon-emerald hover:bg-emerald-50/40"
-            @click="drillToER(nodeObjectId(objNode))"
-          >
-            <span class="truncate font-medium text-tejon-navy">{{ objNode.label }}</span>
-            <span class="text-[10px] text-slate-500">ER →</span>
-          </button>
-        </div>
-
-        <div class="space-y-1.5 border-t border-slate-200 pt-3 text-xs">
-          <p class="font-semibold text-slate-700">Procedencia de aristas:</p>
-          <p v-if="payload.edges.length === 0" class="text-slate-400">Sin aristas visibles en este nivel.</p>
-          <div
-            v-for="edge in payload.edges"
-            :key="edge.id"
-            class="flex items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50 px-2 py-1"
-          >
-            <span class="truncate text-[11px] text-slate-700">{{ edge.label || edge.id }}</span>
-            <span
-              class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
-              :class="provenanceBadgeClass(edge.provenance)"
-            >
-              {{ edge.provenance }}
-            </span>
-          </div>
-        </div>
-      </aside>
+      <MapInspectorCard
+        :level="level"
+        :nodes-count="payload.nodes.length"
+        :edges="payload.edges"
+        :selected-node="selectedNode"
+        :selected-edge="selectedEdge"
+        :level2-table-nodes="level2TableNodes"
+        @open-manual-link="openManualLinkModal"
+        @drill-db="drillToDatabase"
+        @drill-er="drillToER"
+        @delete-manual-link="handleDeleteManualLink"
+        @add-server-basket="addServerToBasket"
+        @add-database-basket="addDatabaseToBasket"
+        @add-link-basket="addLinkToBasket"
+      />
     </div>
 
     <ManualLinkModal

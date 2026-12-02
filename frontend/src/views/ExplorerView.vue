@@ -345,7 +345,7 @@ async function handleImportDrafts(): Promise<void> {
           type="button"
           data-testid="import-drafts-btn"
           :disabled="importingDrafts"
-          class="rounded-lg bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           @click="handleImportDrafts"
         >
           {{ importingDrafts ? 'Importando...' : 'Importar como borradores IA' }}
@@ -525,7 +525,7 @@ async function handleImportDrafts(): Promise<void> {
             v-if="selectedAnnotationHit.source === 'ai_draft'"
             type="button"
             :disabled="savingNote"
-            class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-600"
+            class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald-dark px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#07663E]"
             @click="validateAnnotation(selectedAnnotationHit)"
           >
             <CheckCircle2 class="h-3.5 w-3.5" />
@@ -557,7 +557,7 @@ async function handleImportDrafts(): Promise<void> {
               <button
                 type="button"
                 data-testid="explorer-add-basket-btn"
-                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
                 @click="basket.addObject(detail.object.id, qualifiedObjectName)"
               >
                 <Sparkles class="h-3.5 w-3.5" />
@@ -711,7 +711,7 @@ async function handleImportDrafts(): Promise<void> {
                   type="button"
                   :data-testid="`validate-ann-${ann.id}`"
                   :disabled="savingNote"
-                  class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-600"
+                  class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald-dark px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#07663E]"
                   @click="validateAnnotation(ann)"
                 >
                   <CheckCircle2 class="h-3.5 w-3.5" />

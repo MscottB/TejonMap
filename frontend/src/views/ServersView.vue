@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
   Activity,
   Pencil,
   Play,
   Plus,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-vue-next'
 import AuditResultPanel from '../components/AuditResultPanel.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
+import { useModalA11y } from '../composables/useModalA11y'
+import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import type { SaveServerRequest, ServerView } from '../types/api'
 
 const store = useServersStore()
+const basket = useContextBasketStore()
 
 const showFormModal = ref(false)
 const editingServer = ref<ServerView | null>(null)
@@ -23,11 +27,28 @@ const formError = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const deleteTarget = ref<ServerView | null>(null)
 const deletingServer = ref(false)
+const deleteModalRef = ref<HTMLElement | null>(null)
 const ephemeralPasswords = reactive<Record<string, string>>({})
+const basketFeedbackId = ref<string | null>(null)
+let basketFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+
+useModalA11y({
+  open: () => Boolean(deleteTarget.value),
+  containerRef: deleteModalRef,
+  dismissible: () => !deletingServer.value,
+  onClose: cancelDelete,
+})
 
 onMounted(() => {
   store.bindScanEvents()
   void store.fetchServers()
+})
+
+onUnmounted(() => {
+  if (basketFeedbackTimer !== null) {
+    clearTimeout(basketFeedbackTimer)
+    basketFeedbackTimer = null
+  }
 })
 
 function openCreateModal(): void {
@@ -136,6 +157,29 @@ function formatVersionLabel(srv: ServerView): string {
   const parts = [srv.engine_version, srv.engine_edition].filter((v) => v && v.trim().length > 0)
   return parts.join(' · ')
 }
+
+function formatLastScanned(ts: string): string {
+  const trimmed = ts?.trim() ?? ''
+  if (!trimmed) return 'Sin escaneos'
+  const dt = new Date(trimmed)
+  if (Number.isNaN(dt.getTime())) return `Último escaneo: ${trimmed}`
+  return `Último escaneo: ${dt.toLocaleString('es-ES', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })}`
+}
+
+function addServerToBasket(srv: ServerView): void {
+  basket.addServers([srv.id], { [srv.id]: srv.name })
+  basketFeedbackId.value = srv.id
+  if (basketFeedbackTimer !== null) {
+    clearTimeout(basketFeedbackTimer)
+  }
+  basketFeedbackTimer = setTimeout(() => {
+    basketFeedbackId.value = null
+    basketFeedbackTimer = null
+  }, 2000)
+}
 </script>
 
 <template>
@@ -150,7 +194,7 @@ function formatVersionLabel(srv: ServerView): string {
       <button
         type="button"
         data-testid="add-server-btn"
-        class="inline-flex items-center gap-2 rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-600"
+        class="inline-flex items-center gap-2 rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-[#07663E]"
         @click="openCreateModal"
       >
         <Plus class="h-4 w-4" />
@@ -244,9 +288,22 @@ function formatVersionLabel(srv: ServerView): string {
               <span> · Usuario: {{ srv.username || srv.auth_mode }}</span>
               <span v-if="srv.database_count > 0"> · {{ srv.database_count }} bases catalogadas</span>
             </p>
+            <p :data-testid="`last-scanned-${srv.id}`" class="text-[11px] text-slate-500">
+              {{ formatLastScanned(srv.last_scanned_at) }}
+            </p>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              :data-testid="`add-server-basket-${srv.id}`"
+              class="inline-flex items-center gap-1 rounded-lg border border-tejon-emerald-dark bg-white px-2.5 py-1.5 text-xs font-semibold text-tejon-emerald-dark transition hover:bg-emerald-50"
+              @click="addServerToBasket(srv)"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              {{ basketFeedbackId === srv.id ? `+ Contexto IA (✓ ${basket.totalCount})` : '+ Contexto IA' }}
+            </button>
+
             <button
               type="button"
               :data-testid="`audit-btn-${srv.id}`"
@@ -264,7 +321,7 @@ function formatVersionLabel(srv: ServerView): string {
               :data-testid="`scan-btn-${srv.id}`"
               :disabled="isScanDisabled(srv)"
               :title="srv.last_audit_status === 'red' ? 'Ejecutar escaneo parcial (algunos bloques quedarán incompletos)' : undefined"
-              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-45"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
               @click="handleScan(srv)"
             >
               <Play class="h-3.5 w-3.5" />
@@ -376,14 +433,16 @@ function formatVersionLabel(srv: ServerView): string {
 
     <div
       v-if="deleteTarget"
+      ref="deleteModalRef"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="delete-server-modal-title"
       data-testid="delete-server-modal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
     >
       <div class="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div class="border-b border-slate-200 px-6 py-4">
-          <h3 class="text-base font-bold text-tejon-navy">Eliminar servidor</h3>
+          <h3 id="delete-server-modal-title" class="text-base font-bold text-tejon-navy">Eliminar servidor</h3>
         </div>
         <div class="space-y-2 px-6 py-4 text-xs text-slate-700">
           <p>

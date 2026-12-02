@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { Link2 } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
 import type { BindManualLinkRequest, GraphNode } from '../types/api'
 
 export interface ServerOption {
@@ -21,6 +22,14 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', req: BindManualLinkRequest): void
 }>()
+
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open && Boolean(props.unmappedNode),
+  containerRef: modalRef,
+  dismissible: true,
+  onClose: () => emit('close'),
+})
 
 const form = reactive({
   target_server_id: '',
@@ -83,8 +92,10 @@ function handleSubmit(): void {
 <template>
   <div
     v-if="open && unmappedNode"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="manual-link-modal-title"
     data-testid="manual-link-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
@@ -96,7 +107,7 @@ function handleSubmit(): void {
         <div class="flex items-center gap-2.5">
           <Link2 class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 class="text-base font-semibold">Vincular nodo externo</h2>
+            <h2 id="manual-link-modal-title" class="text-base font-semibold">Vincular nodo externo</h2>
             <p class="text-xs text-slate-300">
               Enlazar manualmente {{ unmappedNode.label }} a una instancia o base conocida
             </p>
@@ -181,7 +192,7 @@ function handleSubmit(): void {
           type="submit"
           data-testid="manual-link-save-btn"
           :disabled="saving || !form.target_server_id"
-          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         >
           {{ saving ? 'Vinculando...' : 'Guardar vínculo manual' }}
         </button>

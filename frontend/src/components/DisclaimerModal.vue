@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { AlertTriangle, ShieldCheck } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
 
-defineProps<{
+const props = defineProps<{
   open: boolean
   loading?: boolean
   error?: string | null
@@ -13,11 +14,18 @@ const emit = defineEmits<{
 }>()
 
 const acknowledged = ref(false)
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: modalRef,
+  dismissible: false,
+})
 </script>
 
 <template>
   <div
     v-if="open"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
     aria-labelledby="disclaimer-title"
@@ -74,7 +82,7 @@ const acknowledged = ref(false)
           type="button"
           data-testid="disclaimer-accept-btn"
           :disabled="!acknowledged || loading"
-          class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('accept')"
         >
           {{ loading ? 'Guardando...' : 'Aceptar y continuar' }}

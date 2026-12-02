@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { AlertOctagon, CheckCircle2, FileArchive, ShieldAlert } from 'lucide-vue-next'
+import { useModalA11y } from '../composables/useModalA11y'
 import { api, type ConflictPolicy, type ImportPreview } from '../types/api'
 
 const props = defineProps<{
@@ -11,6 +12,14 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'imported'): void
 }>()
+
+const modalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: modalRef,
+  dismissible: true,
+  onClose: () => emit('close'),
+})
 
 const tab = ref<'export' | 'import'>('export')
 
@@ -141,8 +150,10 @@ async function handleImport(): Promise<void> {
 <template>
   <div
     v-if="open"
+    ref="modalRef"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="bundle-modal-title"
     data-testid="bundle-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
@@ -151,7 +162,7 @@ async function handleImport(): Promise<void> {
         <div class="flex items-center gap-2.5">
           <FileArchive class="h-5 w-5 text-tejon-emerald" />
           <div>
-            <h2 class="text-base font-semibold">Paquete de Conocimiento de Equipo (.tejonbundle.json)</h2>
+            <h2 id="bundle-modal-title" class="text-base font-semibold">Paquete de Conocimiento de Equipo (.tejonbundle.json)</h2>
             <p class="text-xs text-slate-300">Sincronización versionada sin credenciales y con protección anti-downgrade</p>
           </div>
         </div>
@@ -233,7 +244,7 @@ async function handleImport(): Promise<void> {
             type="submit"
             data-testid="bundle-export-btn"
             :disabled="exporting"
-            class="rounded-lg bg-tejon-emerald px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+            class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
             {{ exporting ? 'Exportando...' : 'Exportar paquete (.tejonbundle.json)' }}
           </button>
@@ -389,7 +400,7 @@ async function handleImport(): Promise<void> {
             type="button"
             data-testid="bundle-apply-btn"
             :disabled="isApplyBlocked || importing"
-            class="rounded-lg bg-tejon-emerald px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+            class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-xs font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-50"
             @click="handleImport"
           >
             {{ importing ? 'Importando...' : 'Aplicar importación' }}

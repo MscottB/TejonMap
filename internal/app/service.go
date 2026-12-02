@@ -434,6 +434,65 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	return report, nil
 }
 
+// TestConnectionDraft validates and runs an in-memory pre-flight test/audit without persisting changes.
+func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditReport, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return scanner.AuditReport{}, err
+	}
+	host := strings.TrimSpace(req.Host)
+	if host == "" {
+		return scanner.AuditReport{}, errors.New("server host must not be empty")
+	}
+	if req.Engine == "" {
+		return scanner.AuditReport{}, errors.New("server engine must not be empty")
+	}
+	if req.AuthMode == "" {
+		return scanner.AuditReport{}, errors.New("server auth_mode must not be empty")
+	}
+	eng, ok := s.registry.Get(req.Engine)
+	if !ok {
+		return scanner.AuditReport{}, fmt.Errorf("no scanner registered for engine %q", req.Engine)
+	}
+	tlsMode := req.TLSMode
+	if tlsMode == "" {
+		tlsMode = storage.TLSTrue
+	}
+
+	pw := req.Password
+	id := strings.TrimSpace(req.ID)
+	if id != "" && pw == "" && req.SavePassword && s.vault != nil {
+		savedPW, err := s.vault.GetServerPassword(id)
+		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+			return scanner.AuditReport{}, fmt.Errorf("read saved server password: %w", err)
+		}
+		if err == nil {
+			pw = savedPW
+		}
+	}
+
+	cfg := scanner.ServerConfig{
+		ID:                id,
+		Name:              strings.TrimSpace(req.Name),
+		Engine:            req.Engine,
+		Host:              host,
+		Port:              req.Port,
+		InstanceName:      strings.TrimSpace(req.InstanceName),
+		DefaultDB:         strings.TrimSpace(req.DefaultDB),
+		AuthMode:          req.AuthMode,
+		Username:          strings.TrimSpace(req.Username),
+		Password:          pw,
+		TLSMode:           tlsMode,
+		TrustServerCert:   req.TrustServerCert,
+		ROOverrideAllowed: req.ROOverrideAllowed,
+		Timeout:           defaultAuditTimeout,
+	}
+	report, err := eng.TestAndAudit(s.baseContext(), cfg)
+	if err != nil {
+		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
+	}
+	return report, nil
+}
+
 // GetReadOnlyScript returns a least-privilege read-only setup script tailored to the server.
 func (s *Service) GetReadOnlyScript(id string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
