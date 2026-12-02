@@ -294,4 +294,87 @@ describe('Task 11: MapView', () => {
     expect(wrapper.text()).toContain('3 particiones colapsadas')
     expect(wrapper.text()).toContain('OrderId')
   })
+
+  it('clears focusId when adding a cross-DB table to Level 3 ER', async () => {
+    const getGraph = vi.fn().mockResolvedValue({
+      level: 3,
+      nodes: [],
+      edges: [],
+    })
+    const searchCatalog = vi.fn().mockResolvedValue({
+      query: 'Invoices',
+      objects: [
+        {
+          id: 'obj-invoices',
+          database_id: 'db-2',
+          schema_name: 'public',
+          name: 'invoices',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 100,
+          description: '',
+          is_encrypted: false,
+          metadata_json: '{}',
+          content_hash: 'h2',
+          last_seen_at: '',
+          server_id: 'srv-2',
+          server_name: 'Analytics PG',
+          database_name: 'dwh',
+        },
+      ],
+      columns: [],
+      routines: [],
+      annotations: [],
+    })
+    setApiOverride(createMockApi({ getGraph, searchCatalog }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="level-btn-3"]').trigger('click')
+    await flushPromises()
+
+    // First table sets focusId to db-1
+    await wrapper.find('[data-testid="er-search-input"]').setValue('Orders')
+    searchCatalog.mockResolvedValueOnce({
+      query: 'Orders',
+      objects: [
+        {
+          id: 'obj-orders',
+          database_id: 'db-1',
+          schema_name: 'dbo',
+          name: 'Orders',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 10,
+          description: '',
+          is_encrypted: false,
+          metadata_json: '{}',
+          content_hash: 'h1',
+          last_seen_at: '',
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          database_name: 'CoreERP',
+        },
+      ],
+      columns: [],
+      routines: [],
+      annotations: [],
+    })
+    await wrapper.find('[data-testid="er-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('CoreERP.dbo.Orders'))!.trigger('click')
+    await flushPromises()
+
+    expect(getGraph).toHaveBeenLastCalledWith(3, 'db-1', ['obj-orders'], expect.any(Object))
+
+    // Second table from db-2 resets focusId to ''
+    await wrapper.find('[data-testid="er-search-input"]').setValue('Invoices')
+    await wrapper.find('[data-testid="er-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('dwh.public.invoices'))!.trigger('click')
+    await flushPromises()
+
+    expect(getGraph).toHaveBeenLastCalledWith(3, '', ['obj-orders', 'obj-invoices'], expect.any(Object))
+  })
 })

@@ -260,6 +260,10 @@ function switchToLevel(target: 1 | 2 | 3): void {
     void loadGraph()
     return
   }
+  if (level.value !== 3) {
+    focusId.value = ''
+    focusLabel.value = ''
+  }
   level.value = 3
   void loadGraph()
 }
@@ -283,8 +287,13 @@ async function searchERObjects(): Promise<void> {
 
 function addERFocusObject(hit: SearchObjectHit): void {
   if (!selectedObjectIds.value.includes(hit.id)) {
+    if (selectedObjectIds.value.length === 0) {
+      focusId.value = hit.database_id
+    } else if (focusId.value && hit.database_id !== focusId.value) {
+      focusId.value = ''
+      focusLabel.value = ''
+    }
     selectedObjectIds.value = [...selectedObjectIds.value, hit.id]
-    if (!focusId.value) focusId.value = hit.database_id
     void loadGraph()
   }
 }

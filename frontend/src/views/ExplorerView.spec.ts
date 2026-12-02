@@ -390,4 +390,60 @@ describe('Task 11: ExplorerView', () => {
     expect(importAnnotationDraftsJSON).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('1 borrador(es) importados.')
   })
+
+  it('renders annotation-only search hits cleanly and pre-fills column note draft on selection', async () => {
+    const searchCatalog = vi.fn().mockResolvedValue({
+      query: 'conciliación',
+      objects: [],
+      columns: [],
+      routines: [],
+      annotations: [
+        {
+          id: 'ann-hit-1',
+          target_kind: 'server',
+          target_key: 'srv-1',
+          notes: 'Regla global de conciliación nocturna',
+          source: 'ai_draft',
+          revision: 1,
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    })
+    setApiOverride(createMockApi({ searchCatalog }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('conciliación')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+
+    const annHitBtn = wrapper.find('[data-testid="search-hit-ann-ann-hit-1"]')
+    expect(annHitBtn.exists()).toBe(true)
+    expect(annHitBtn.text()).toContain('server: srv-1')
+    expect(annHitBtn.text()).toContain('Regla global de conciliación nocturna')
+    expect(annHitBtn.text()).toContain('[borrador IA]')
+
+    await annHitBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="selected-annotation-hit-card"]').exists()).toBe(true)
+
+    // Now select Orders and verify column note select pre-fills existing column annotation
+    setApiOverride(createMockApi())
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="col-note-select"]').setValue('Status')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="col-note-input"]').element as HTMLInputElement).value).toBe(
+      'Cambia a CLOSED tras conciliación nocturna'
+    )
+
+    await wrapper.find('[data-testid="col-note-select"]').setValue('OrderId')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="col-note-input"]').element as HTMLInputElement).value).toBe('')
+  })
 })

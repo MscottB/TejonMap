@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ContextBuilderView from './ContextBuilderView.vue'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
@@ -244,5 +245,52 @@ describe('Task 11: ContextBuilderView', () => {
       })
     )
     expect(wrapper.text()).toContain('Core Orders')
+  })
+
+  it('refreshes AI config when AISettingsModal closes and handles corrupt preset JSON safely', async () => {
+    const getAIConfig = vi
+      .fn()
+      .mockResolvedValueOnce({
+        enabled: false,
+        provider_id: 'openai',
+        base_url: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        has_api_key: false,
+      })
+      .mockResolvedValueOnce({
+        enabled: true,
+        provider_id: 'openai',
+        base_url: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        has_api_key: true,
+      })
+    setApiOverride(createMockApi({ getAIConfig }))
+
+    const appStore = useAppStore()
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="infer-ai-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    appStore.showAISettingsModal = true
+    await flushPromises()
+    appStore.showAISettingsModal = false
+    await flushPromises()
+
+    expect(getAIConfig).toHaveBeenCalledTimes(2)
+    expect((wrapper.find('[data-testid="infer-ai-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    const ok = basket.applyPreset({
+      id: 'bad',
+      name: 'Corrupt',
+      description: '',
+      selection_json: '{bad-json',
+      format: 'markdown',
+      redact_hosts: true,
+      created_at: '',
+      updated_at: '',
+    })
+    expect(ok).toBe(false)
   })
 })

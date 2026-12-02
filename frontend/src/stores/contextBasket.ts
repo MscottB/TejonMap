@@ -148,8 +148,16 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     return JSON.stringify(payload)
   }
 
-  function applyPreset(preset: ContextPresetRecord): void {
-    const parsed = JSON.parse(preset.selection_json || '{}') as SelectionSnapshot
+  function applyPreset(preset: ContextPresetRecord): boolean {
+    let parsed: SelectionSnapshot = {}
+    try {
+      const raw = JSON.parse(preset.selection_json || '{}')
+      if (raw && typeof raw === 'object') {
+        parsed = raw as SelectionSnapshot
+      }
+    } catch {
+      return false
+    }
     serverIds.value = Array.isArray(parsed.server_ids) ? [...parsed.server_ids] : []
     databaseIds.value = Array.isArray(parsed.database_ids) ? [...parsed.database_ids] : []
     objectIds.value = Array.isArray(parsed.object_ids) ? [...parsed.object_ids] : []
@@ -160,6 +168,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
       format.value = preset.format
     }
     redactHosts.value = preset.redact_hosts
+    return true
   }
 
   return {

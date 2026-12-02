@@ -12,6 +12,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-vue-next'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   api,
@@ -21,6 +22,7 @@ import {
   type SearchResults,
 } from '../types/api'
 
+const appStore = useAppStore()
 const basket = useContextBasketStore()
 
 const preview = ref<ExportResult | null>(null)
@@ -79,6 +81,19 @@ async function loadInitial(): Promise<void> {
 onMounted(() => {
   void loadInitial()
 })
+
+watch(
+  () => appStore.showAISettingsModal,
+  async (isOpen, wasOpen) => {
+    if (wasOpen && !isOpen) {
+      try {
+        aiConfig.value = await api.getAIConfig()
+      } catch (err) {
+        error.value = err instanceof Error ? err.message : String(err)
+      }
+    }
+  }
+)
 
 watch(
   () => [

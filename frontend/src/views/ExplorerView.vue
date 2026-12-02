@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref, watch } from 'vue'
 import {
   CheckCircle2,
   Code2,
@@ -10,6 +10,7 @@ import {
   Table2,
 } from 'lucide-vue-next'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
+import RoutineSourceCard from '../components/RoutineSourceCard.vue'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   api,
@@ -19,11 +20,6 @@ import {
   type RoutineRecord,
   type SearchResults,
 } from '../types/api'
-
-interface SqlToken {
-  text: string
-  highlight: boolean
-}
 
 const basket = useContextBasketStore()
 
@@ -39,6 +35,7 @@ const detailError = ref<string | null>(null)
 const columnFilter = ref('')
 const routineHits = ref<RoutineHit[]>([])
 const routineDetail = ref<RoutineRecord | null>(null)
+const selectedAnnotationHit = ref<AnnotationRecord | null>(null)
 
 const objNoteDraft = ref('')
 const colNoteTarget = ref('')
@@ -55,35 +52,7 @@ const targetServerId = ref('')
 const targetDbName = ref('')
 const targetObjectName = ref('')
 
-const qualifiedObjectName = computed(() => {
-  if (!detail.value) return ''
-  const { schema_name, name } = detail.value.object
-  return schema_name ? `${schema_name}.${name}` : name
-})
-
-const highlightedSqlTokens = computed<SqlToken[]>(() => {
-  const src = routineDetail.value?.definition ?? ''
-  if (!src) return []
-  const ident = '(?:\\[[^\\]]+\\]|"[^"]+"|[A-Za-z_@#][A-Za-z0-9_@#$]*)'
-  const extPattern = new RegExp(
-    `(?:\\b(?:OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\\s*\\([^)]*\\)|${ident}\\s*\\.\\s*(?:${ident})?\\s*\\.\\s*(?:${ident})?\\s*\\.\\s*${ident})`,
-    'gi'
-  )
-  const tokens: SqlToken[] = []
-  let lastIdx = 0
-  let match: RegExpExecArray | null
-  while ((match = extPattern.exec(src)) !== null) {
-    if (match.index > lastIdx) {
-      tokens.push({ text: src.slice(lastIdx, match.index), highlight: false })
-    }
-    tokens.push({ text: match[0], highlight: true })
-    lastIdx = match.index + match[0].length
-  }
-  if (lastIdx < src.length) {
-    tokens.push({ text: src.slice(lastIdx), highlight: false })
-  }
-  return tokens
-})
+const qualifiedObjectName = ref('')
 
 async function runSearch(): Promise<void> {
   searching.value = true
@@ -102,12 +71,15 @@ async function selectObject(objectId: string): Promise<void> {
   detailError.value = null
   noteStatus.value = null
   columnFilter.value = ''
+  colNoteTarget.value = ''
+  colNoteDraft.value = ''
   try {
     const objDetail = await api.getObjectDetail(objectId)
     detail.value = objDetail
     const qName = objDetail.object.schema_name
       ? `${objDetail.object.schema_name}.${objDetail.object.name}`
       : objDetail.object.name
+    qualifiedObjectName.value = qName
     targetServerId.value = objDetail.server.id
     targetDbName.value = objDetail.database.name
     targetObjectName.value = qName
@@ -122,6 +94,68 @@ async function selectObject(objectId: string): Promise<void> {
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
     detailLoading.value = false
+  }
+}
+
+function findColumnAnnotation(colName: string): AnnotationRecord | undefined {
+  if (!detail.value || !colName) return undefined
+  const normCol = colName.toLowerCase()
+  const colRecord = detail.value.columns.find((c) => c.name.toLowerCase() === normCol)
+  const colIdLower = colRecord?.id.toLowerCase() ?? ''
+  return detail.value.annotations.find((a) => {
+    if (a.target_kind.toLowerCase() !== 'column') return false
+    const k = a.target_key.toLowerCase()
+    return (
+      (colIdLower && k === colIdLower) ||
+      k === normCol ||
+      k.endsWith(`.${normCol}`) ||
+      k.endsWith(`/${normCol}`)
+    )
+  })
+}
+
+watch(colNoteTarget, (colName) => {
+  colNoteDraft.value = colName ? (findColumnAnnotation(colName)?.notes ?? '') : ''
+})
+
+async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
+  selectedAnnotationHit.value = ann
+  detailError.value = null
+  const kind = ann.target_kind.toLowerCase()
+  const parts = ann.target_key.split(/[./]/).map((p) => p.trim()).filter(Boolean)
+  try {
+    if (kind === 'object' && parts.length > 0) {
+      const objTerm = parts[parts.length - 1]
+      const res = await api.searchCatalog(objTerm)
+      const hit = res.objects.find(
+        (o) =>
+          o.id === ann.target_key ||
+          o.name.toLowerCase() === objTerm.toLowerCase() ||
+          `${o.schema_name}.${o.name}`.toLowerCase() === ann.target_key.toLowerCase()
+      ) ?? res.objects[0]
+      if (hit) await selectObject(hit.id)
+    } else if (kind === 'column' && parts.length >= 2) {
+      const colTerm = parts[parts.length - 1]
+      const tblTerm = parts[parts.length - 2]
+      const res = await api.searchCatalog(tblTerm)
+      const hit = res.objects.find((o) => o.name.toLowerCase() === tblTerm.toLowerCase()) ?? res.objects[0]
+      if (hit) {
+        await selectObject(hit.id)
+        colNoteTarget.value = colTerm
+      }
+    } else if (kind === 'routine' && parts.length > 0) {
+      const rtTerm = parts[parts.length - 1]
+      const res = await api.searchCatalog(rtTerm)
+      const hit = res.routines.find(
+        (r) =>
+          r.id === ann.target_key ||
+          r.name.toLowerCase() === rtTerm.toLowerCase() ||
+          `${r.schema_name}.${r.name}`.toLowerCase() === ann.target_key.toLowerCase()
+      ) ?? res.routines[0]
+      if (hit) await openRoutine(hit.id)
+    }
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -181,6 +215,9 @@ async function validateAnnotation(ann: AnnotationRecord): Promise<void> {
       source: 'human',
     })
     replaceOrAppendAnnotation(saved)
+    if (selectedAnnotationHit.value?.id === ann.id) {
+      selectedAnnotationHit.value = saved
+    }
     noteStatus.value = 'Borrador validado por humano.'
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
@@ -221,7 +258,7 @@ async function saveColumnNote(): Promise<void> {
       source: 'human',
     })
     replaceOrAppendAnnotation(saved)
-    colNoteDraft.value = ''
+    colNoteDraft.value = saved.notes
     noteStatus.value = `Nota guardada para ${colNoteTarget.value}.`
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
@@ -395,6 +432,33 @@ async function handleImportDrafts(): Promise<void> {
               </button>
             </div>
 
+            <div v-if="searchResults.annotations.length > 0" class="space-y-1.5">
+              <p class="font-semibold uppercase tracking-wide text-slate-500">
+                Notas / Anotaciones ({{ searchResults.annotations.length }})
+              </p>
+              <button
+                v-for="ann in searchResults.annotations"
+                :key="ann.id"
+                type="button"
+                :data-testid="`search-hit-ann-${ann.id}`"
+                class="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald"
+                @click="openAnnotationHit(ann)"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate font-mono font-semibold text-tejon-navy">
+                    {{ ann.target_kind }}: {{ ann.target_key }}
+                  </span>
+                  <span
+                    v-if="ann.source === 'ai_draft'"
+                    class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                  >
+                    [borrador IA]
+                  </span>
+                </div>
+                <p class="mt-1 text-[11px] text-slate-600">{{ ann.notes }}</p>
+              </button>
+            </div>
+
             <p
               v-if="
                 searchResults.objects.length === 0 &&
@@ -417,6 +481,38 @@ async function handleImportDrafts(): Promise<void> {
       </div>
 
       <div class="space-y-4 lg:col-span-8">
+        <div
+          v-if="selectedAnnotationHit"
+          data-testid="selected-annotation-hit-card"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+        >
+          <div class="space-y-1">
+            <div class="flex items-center gap-2">
+              <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+                {{ selectedAnnotationHit.target_kind }}
+              </span>
+              <span class="font-mono font-bold text-tejon-navy">{{ selectedAnnotationHit.target_key }}</span>
+              <span
+                v-if="selectedAnnotationHit.source === 'ai_draft'"
+                class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+              >
+                [borrador IA]
+              </span>
+            </div>
+            <p class="text-slate-700">{{ selectedAnnotationHit.notes }}</p>
+          </div>
+          <button
+            v-if="selectedAnnotationHit.source === 'ai_draft'"
+            type="button"
+            :disabled="savingNote"
+            class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-600"
+            @click="validateAnnotation(selectedAnnotationHit)"
+          >
+            <CheckCircle2 class="h-3.5 w-3.5" />
+            Validar
+          </button>
+        </div>
+
         <div
           v-if="detailLoading"
           class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
@@ -659,37 +755,11 @@ async function handleImportDrafts(): Promise<void> {
           </div>
         </div>
 
-        <div
+        <RoutineSourceCard
           v-if="routineDetail"
-          class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <div>
-              <h4 class="text-sm font-bold text-tejon-navy">
-                Visor SQL: {{ routineDetail.schema_name ? `${routineDetail.schema_name}.` : '' }}{{ routineDetail.name }}
-              </h4>
-              <p class="text-xs text-slate-500">
-                {{ routineDetail.signature || routineDetail.routine_type }}
-                <span v-if="routineDetail.description"> · {{ routineDetail.description }}</span>
-              </p>
-            </div>
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
-              @click="basket.addRoutine(routineDetail.id, routineDetail.name)"
-            >
-              <Sparkles class="h-3.5 w-3.5" />
-              Agregar rutina al Constructor IA
-            </button>
-          </div>
-
-          <pre class="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"><code><span
-            v-for="(tok, idx) in highlightedSqlTokens"
-            :key="idx"
-            :data-testid="tok.highlight ? 'sp-ext-ref-highlight' : undefined"
-            :class="tok.highlight ? 'rounded bg-amber-400/25 px-1 font-semibold text-amber-200 underline decoration-amber-400' : ''"
-          >{{ tok.text }}</span></code></pre>
-        </div>
+          :routine="routineDetail"
+          @add-to-basket="(id, label) => basket.addRoutine(id, label)"
+        />
       </div>
     </div>
   </section>
