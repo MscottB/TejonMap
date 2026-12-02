@@ -71,7 +71,13 @@ jobs:
           if (-not $ver) {
             $ver = (git describe --tags --always).Trim()
           }
-          if (-not $ver) { $ver = "v0.0.0-dev" }
+          if (-not $ver) {
+            $ver = "1.0.0-dev"
+          } elseif ($ver -match "^v(\d+\.\d+\.\d+.*)$") {
+            $ver = $Matches[1]
+          } elseif ($ver -notmatch "^\d+\.\d+\.\d+") {
+            $ver = "1.0.0-$ver"
+          }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $artifactName = "TejonMap-$ver-windows-amd64.exe"
           Copy-Item -Path "build/bin/TejonMap.exe" -Destination "dist/$artifactName" -Force

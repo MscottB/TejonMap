@@ -6,9 +6,16 @@ import (
 	"strings"
 )
 
+const (
+	// DefaultBaseVersion is the numeric SemVer base used when Git has no vX.Y.Z tag.
+	DefaultBaseVersion = "1.0.0"
+	// DefaultVersion is the fallback version string used when no Git metadata exists.
+	DefaultVersion = DefaultBaseVersion + "-dev"
+)
+
 var (
 	// Version holds the Git tag/describe version injected at build time via -ldflags.
-	Version = "v0.0.0-dev"
+	Version = DefaultVersion
 	// Commit holds the short Git commit SHA injected at build time via -ldflags.
 	Commit = ""
 	// BuildDate holds the UTC RFC3339 build timestamp injected via -ldflags.
@@ -41,7 +48,7 @@ func resolve(version, commit, buildDate, dirty string, bi *debug.BuildInfo, hasB
 		Dirty:     strings.EqualFold(strings.TrimSpace(dirty), "true") || dirty == "1",
 	}
 	if info.Version == "" {
-		info.Version = "v0.0.0-dev"
+		info.Version = DefaultVersion
 	}
 
 	if hasBI && bi != nil {
@@ -76,29 +83,47 @@ func resolve(version, commit, buildDate, dirty string, bi *debug.BuildInfo, hasB
 	return info
 }
 
-// FormatDisplay formats a concise human-readable version string for UI display.
+func normalizeSemverBase(v string) string {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return DefaultVersion
+	}
+	if strings.HasPrefix(trimmed, "v") && len(trimmed) > 1 && trimmed[1] >= '0' && trimmed[1] <= '9' {
+		trimmed = trimmed[1:]
+	}
+	if numericSemverPrefixRe.MatchString(trimmed) {
+		return trimmed
+	}
+	return DefaultBaseVersion + "-" + trimmed
+}
+
+// FormatDisplay formats a numeric SemVer-Git string (e.g. "1.0.0-72085e0" or "1.0.0-4-g72085e0-dirty").
 func FormatDisplay(info Info) string {
-	v := strings.TrimSpace(info.Version)
-	if v == "" {
-		v = "v0.0.0-dev"
-	}
-	if info.Dirty && !strings.HasSuffix(v, "-dirty") {
-		v += "-dirty"
-	}
+	v := normalizeSemverBase(info.Version)
+	dirty := info.Dirty || strings.HasSuffix(v, "-dirty")
+	v = strings.TrimSuffix(v, "-dirty")
+
 	c := strings.TrimSpace(info.Commit)
-	if c != "" && c != "unknown" && !strings.Contains(v, c) {
-		return v + " (" + c + ")"
+	if c != "" && c != "unknown" {
+		if v == DefaultVersion {
+			v = DefaultBaseVersion + "-" + c
+		} else if !strings.Contains(v, c) {
+			v += "-" + c
+		}
+	}
+	if dirty {
+		v += "-dirty"
 	}
 	return v
 }
 
 // WindowsNumericVersion converts a Git tag or describe output into a strict X.Y.Z
-// Windows resource version string, defaulting to "0.1.0" when untagged.
+// Windows resource version string, defaulting to "1.0.0" when untagged.
 func WindowsNumericVersion(gitVersion string) string {
 	trimmed := strings.TrimSpace(gitVersion)
 	matches := numericSemverPrefixRe.FindStringSubmatch(trimmed)
 	if len(matches) == 2 {
 		return matches[1]
 	}
-	return "0.1.0"
+	return DefaultBaseVersion
 }

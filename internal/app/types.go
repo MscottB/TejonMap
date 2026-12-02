@@ -215,3 +215,10 @@ type ScanDoneEvent struct {
 	ObjectCount  int      `json:"object_count"`
 	RoutineCount int      `json:"routine_count"`
 }
+
+// DatabaseCatalogView summarizes a database's objects and routines for Context Builder browsing.
+type DatabaseCatalogView struct {
+	Database storage.DatabaseRecord   `json:"database"`
+	Objects  []storage.DBObjectRecord `json:"objects"`
+	Routines []storage.RoutineRecord  `json:"routines"`
+}

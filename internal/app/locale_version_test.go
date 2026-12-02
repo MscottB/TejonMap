@@ -106,3 +106,97 @@ func TestScanRunnerEmitsEnglishMessagesWhenLocaleIsEN(t *testing.T) {
 		t.Fatalf("expected English scan:progress 'Scan completed' message, events=%+v", h.events)
 	}
 }
+
+func TestBlockedAmberLocalizationAndListDatabaseCatalog(t *testing.T) {
+	sc := &fakeScanner{
+		engine:      storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{Status: storage.AuditAmber},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{{Name: "salesdb", Accessible: true}},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"salesdb": {
+				Objects: []storage.DBObjectRecord{
+					{SchemaName: "public", Name: "orders", ObjectType: "table"},
+				},
+				Routines: []storage.RoutineRecord{
+					{SchemaName: "public", Name: "sp_close_order", RoutineType: "procedure", Definition: "SELECT 1"},
+				},
+			},
+		},
+	}
+	h := newTestHarness(t, sc)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:      "pg-amber-i18n",
+		Engine:    storage.EnginePostgres,
+		Host:      "localhost",
+		Port:      5432,
+		DefaultDB: "postgres",
+		AuthMode:  storage.AuthPGPassword,
+		Username:  "postgres",
+		Password:  "pw",
+		TLSMode:   storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	if _, err := h.svc.SetLocale("es"); err != nil {
+		t.Fatalf("SetLocale(es): %v", err)
+	}
+	_, errEs := h.svc.StartScan(srv.ID, "")
+	if errEs == nil || errEs.Error() != msg("es", "scan.blocked_amber") {
+		t.Fatalf("es blocked error = %v, want %q", errEs, msg("es", "scan.blocked_amber"))
+	}
+
+	if _, err := h.svc.SetLocale("en"); err != nil {
+		t.Fatalf("SetLocale(en): %v", err)
+	}
+	_, errEn := h.svc.StartScan(srv.ID, "")
+	if errEn == nil || errEn.Error() != msg("en", "scan.blocked_amber") {
+		t.Fatalf("en blocked error = %v, want %q", errEn, msg("en", "scan.blocked_amber"))
+	}
+
+	// Enable override, run scan, and verify ListDatabaseCatalog.
+	srv.ROOverrideAllowed = true
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              srv.Name,
+		Engine:            srv.Engine,
+		Host:              srv.Host,
+		Port:              srv.Port,
+		DefaultDB:         srv.DefaultDB,
+		AuthMode:          srv.AuthMode,
+		Username:          srv.Username,
+		TLSMode:           srv.TLSMode,
+		ROOverrideAllowed: true,
+	}); err != nil {
+		t.Fatalf("SaveServer override: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, "pw"); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, "pw"); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := h.waitForScanDone(t, 5*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("scan status = %q, err=%q", done.Status, done.ErrorMessage)
+	}
+
+	dbs, err := h.svc.ListServerDatabases(srv.ID)
+	if err != nil || len(dbs) != 1 {
+		t.Fatalf("ListServerDatabases = (%d, %v)", len(dbs), err)
+	}
+	catalog, err := h.svc.ListDatabaseCatalog(dbs[0].ID)
+	if err != nil {
+		t.Fatalf("ListDatabaseCatalog: %v", err)
+	}
+	if catalog.Database.Name != "salesdb" || len(catalog.Objects) != 1 || len(catalog.Routines) != 1 {
+		t.Fatalf("unexpected catalog: %+v", catalog)
+	}
+	if catalog.Routines[0].Definition != "" {
+		t.Fatalf("expected metadata-only routine without decrypted definition")
+	}
+}

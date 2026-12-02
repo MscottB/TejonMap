@@ -36,7 +36,7 @@ func TestResolveUsesLdflagsAndVCSFallback(t *testing.T) {
 
 func TestResolveDefaultsWhenNoVCS(t *testing.T) {
 	got := resolve("", "", "", "", nil, false)
-	if got.Version != "v0.0.0-dev" || got.Commit != "unknown" || got.Dirty {
+	if got.Version != "1.0.0-dev" || got.Commit != "unknown" || got.Dirty {
 		t.Fatalf("unexpected dev defaults: %+v", got)
 	}
 }
@@ -48,24 +48,34 @@ func TestFormatDisplay(t *testing.T) {
 		want string
 	}{
 		{
-			name: "tagged with commit",
+			name: "tagged with commit uses numeric semver with dash",
 			info: Info{Version: "v1.0.0", Commit: "173dd05"},
-			want: "v1.0.0 (173dd05)",
+			want: "1.0.0-173dd05",
 		},
 		{
 			name: "git describe already includes commit",
 			info: Info{Version: "v1.0.0-4-g173dd05", Commit: "173dd05"},
-			want: "v1.0.0-4-g173dd05",
+			want: "1.0.0-4-g173dd05",
 		},
 		{
-			name: "dirty flag appended once",
+			name: "dirty flag appended after commit",
 			info: Info{Version: "v1.0.0", Commit: "173dd05", Dirty: true},
-			want: "v1.0.0-dirty (173dd05)",
+			want: "1.0.0-173dd05-dirty",
 		},
 		{
-			name: "unknown commit omitted",
-			info: Info{Version: "v0.0.0-dev", Commit: "unknown"},
-			want: "v0.0.0-dev",
+			name: "untagged git sha gets numeric semver prefix",
+			info: Info{Version: "72085e0-dirty", Commit: "72085e0", Dirty: true},
+			want: "1.0.0-72085e0-dirty",
+		},
+		{
+			name: "dev version uses vcs commit when available",
+			info: Info{Version: "1.0.0-dev", Commit: "72085e0"},
+			want: "1.0.0-72085e0",
+		},
+		{
+			name: "unknown commit keeps dev suffix",
+			info: Info{Version: "1.0.0-dev", Commit: "unknown"},
+			want: "1.0.0-dev",
 		},
 	}
 	for _, tc := range cases {
@@ -79,14 +89,14 @@ func TestFormatDisplay(t *testing.T) {
 
 func TestWindowsNumericVersion(t *testing.T) {
 	cases := map[string]string{
-		"v1.2.3":               "1.2.3",
-		"1.2.3":                "1.2.3",
-		"v1.2.3-4-g173dd05":    "1.2.3",
-		"v2.0.1-rc1-dirty":     "2.0.1",
-		"173dd05":              "0.1.0",
-		"v0.0.0-dev":           "0.0.0",
-		"":                     "0.1.0",
-		"not-a-semver-string":  "0.1.0",
+		"v1.2.3":              "1.2.3",
+		"1.2.3":               "1.2.3",
+		"v1.2.3-4-g173dd05":   "1.2.3",
+		"v2.0.1-rc1-dirty":    "2.0.1",
+		"173dd05":             "1.0.0",
+		"1.0.0-dev":           "1.0.0",
+		"":                    "1.0.0",
+		"not-a-semver-string": "1.0.0",
 	}
 	for in, want := range cases {
 		if got := WindowsNumericVersion(in); got != want {

@@ -24,7 +24,11 @@ try {
         $gitVersion = Invoke-Git @("describe", "--tags", "--always", "--dirty")
     }
     if (-not $gitVersion) {
-        $gitVersion = "v0.0.0-dev"
+        $gitVersion = "1.0.0-dev"
+    } elseif ($gitVersion -match "^v(\d+\.\d+\.\d+.*)$") {
+        $gitVersion = $Matches[1]
+    } elseif ($gitVersion -notmatch "^\d+\.\d+\.\d+") {
+        $gitVersion = "1.0.0-$gitVersion"
     }
 
     $gitCommit = Invoke-Git @("rev-parse", "--short", "HEAD")
@@ -35,7 +39,7 @@ try {
     $dirtyFlag = if ($gitVersion.EndsWith("-dirty")) { "true" } else { "false" }
     $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
-    $winVersion = "0.1.0"
+    $winVersion = "1.0.0"
     if ($gitVersion -match "^v?(\d+\.\d+\.\d+)(?:[-+].*)?$") {
         $winVersion = $Matches[1]
     }

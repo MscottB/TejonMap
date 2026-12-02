@@ -113,7 +113,7 @@ func (s *Service) SaveAIContextFile(req exporter.ExportRequest, targetPath strin
 			defaultName = "tejonmap-context.json"
 		}
 		chosen, err := s.promptSavePath(runtime.SaveDialogOptions{
-			Title:           "Exportar contexto para IA",
+			Title:           msg(s.currentLocale(), "dialog.export_ai_title"),
 			DefaultFilename: defaultName,
 			Filters: []runtime.FileFilter{
 				{DisplayName: "Context Files (*.md, *.mmd, *.json)", Pattern: "*.md;*.mmd;*.json"},
@@ -267,7 +267,7 @@ func (s *Service) SelectBundleFile() (string, error) {
 		return "", err
 	}
 	chosen, err := s.promptOpenPath(runtime.OpenDialogOptions{
-		Title: "Seleccionar paquete TejonMap",
+		Title: msg(s.currentLocale(), "dialog.select_bundle_title"),
 		Filters: []runtime.FileFilter{
 			{DisplayName: "TejonMap Bundle (*.tejonbundle.json)", Pattern: "*.tejonbundle.json;*.json"},
 		},
@@ -310,7 +310,7 @@ func (s *Service) ExportTeamBundle(req ExportBundleRequest, targetPath string) (
 	path := strings.TrimSpace(targetPath)
 	if s.hasDesktopContext() || path == "" {
 		chosen, err := s.promptSavePath(runtime.SaveDialogOptions{
-			Title:           "Exportar paquete de equipo TejonMap",
+			Title:           msg(s.currentLocale(), "dialog.export_bundle_title"),
 			DefaultFilename: "team.tejonbundle.json",
 			Filters: []runtime.FileFilter{
 				{DisplayName: "TejonMap Bundle (*.tejonbundle.json)", Pattern: "*.tejonbundle.json;*.json"},

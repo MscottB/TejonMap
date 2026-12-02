@@ -145,8 +145,8 @@ async function hydrateVersionMetadata() {
     const repoLink = document.getElementById('github-repo-link')
 
     const label = info.commit && info.version && !String(info.version).includes(info.commit)
-      ? `${info.version} (${info.commit})`
-      : info.version || 'v0.0.0-dev'
+      ? `${info.version}-${info.commit}`
+      : info.version || '1.0.0-dev'
 
     if (versionBadge) versionBadge.textContent = label
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label

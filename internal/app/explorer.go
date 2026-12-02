@@ -315,6 +315,38 @@ func (s *Service) ListServerDatabases(serverID string) ([]storage.DatabaseRecord
 	return s.store.ListDatabases(ctx, trimmed)
 }
 
+// ListDatabaseCatalog returns cataloged objects and routine metadata for a single database.
+func (s *Service) ListDatabaseCatalog(databaseID string) (DatabaseCatalogView, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return DatabaseCatalogView{}, err
+	}
+	trimmed := strings.TrimSpace(databaseID)
+	if trimmed == "" {
+		return DatabaseCatalogView{}, errors.New("databaseID is required")
+	}
+	ctx := s.baseContext()
+	db, err := s.store.GetDatabase(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DatabaseCatalogView{}, fmt.Errorf("database %q not found", trimmed)
+		}
+		return DatabaseCatalogView{}, err
+	}
+	objects, err := s.store.ListDBObjects(ctx, trimmed)
+	if err != nil {
+		return DatabaseCatalogView{}, err
+	}
+	routines, err := s.store.ListRoutinesMetadata(ctx, trimmed)
+	if err != nil {
+		return DatabaseCatalogView{}, err
+	}
+	return DatabaseCatalogView{
+		Database: db,
+		Objects:  objects,
+		Routines: routines,
+	}, nil
+}
+
 // QueryPrincipalAccess resolves effective direct and role-inherited permissions for principalID.
 func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView, error) {
 	if err := s.requireUnlocked(); err != nil {

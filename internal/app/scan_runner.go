@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -36,7 +35,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	}
 	eng, ok := s.registry.Get(srv.Engine)
 	if !ok {
-		return "", fmt.Errorf("no scanner registered for engine %q", srv.Engine)
+		return "", errors.New(msg(s.currentLocale(), "scan.unsupported_engine", srv.Engine))
 	}
 
 	if srv.LastAuditStatus == storage.AuditNone {
@@ -67,7 +66,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	if _, alreadyRunning := s.activeScans[id]; alreadyRunning {
 		s.mu.Unlock()
 		cancel()
-		return "", fmt.Errorf("scan already running for server %s", id)
+		return "", errors.New(msg(s.currentLocale(), "scan.already_running", id))
 	}
 	s.activeScans[id] = &activeScan{cancel: cancel, done: done}
 	s.mu.Unlock()

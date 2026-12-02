@@ -289,8 +289,8 @@ func TestAmberBlocksScanWithoutOverride(t *testing.T) {
 
 	// Blocked when ROOverrideAllowed == false.
 	_, err = h.svc.StartScan(srv.ID, "")
-	if err == nil || !strings.Contains(err.Error(), "scan blocked by pre-flight audit") {
-		t.Fatalf("expected scan blocked by pre-flight audit error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "auditoría previa") {
+		t.Fatalf("expected amber pre-flight audit block error, got %v", err)
 	}
 	if fake.metaCalls != 0 {
 		t.Fatalf("expected 0 ScanServerMeta calls when blocked, got %d", fake.metaCalls)
@@ -955,7 +955,7 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		t.Fatalf("expected audit/version/override reset after host change, got %+v", hostChanged)
 	}
 	// StartScan auto-audits -> gets amber and blocks because ROOverrideAllowed was reset to false.
-	if _, err := h.svc.StartScan(srv.ID, ""); err == nil || !strings.Contains(err.Error(), "amber") {
+	if _, err := h.svc.StartScan(srv.ID, ""); err == nil || !strings.Contains(err.Error(), "ámbar") {
 		t.Fatalf("expected StartScan to block on re-audited amber without override, got %v", err)
 	}
 

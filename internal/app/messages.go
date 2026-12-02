@@ -47,7 +47,12 @@ var backendMessages = map[string]map[string]string{
 		"scan.no_db_scanned":           "no se pudo escanear ninguna base de datos",
 		"scan.completed":               "Escaneo completado",
 		"scan.completed_partial":       "Escaneo completado con advertencias (parcial)",
-		"scan.blocked_amber":           "scan blocked by pre-flight audit: excessive privileges detected (amber) without explicit override",
+		"scan.blocked_amber":           "Escaneo bloqueado por auditoría previa: la cuenta tiene privilegios elevados (ámbar). Revisa la auditoría para usar un rol de solo lectura o habilita la autorización explícita para continuar.",
+		"scan.already_running":         "Ya hay un escaneo en ejecución para el servidor %s",
+		"scan.unsupported_engine":      "No hay escáner registrado para el motor %q",
+		"dialog.export_ai_title":       "Exportar contexto para IA",
+		"dialog.select_bundle_title":   "Seleccionar paquete TejonMap",
+		"dialog.export_bundle_title":   "Exportar paquete de equipo TejonMap",
 	},
 	"en": {
 		"scan.unexpected_error":        "unexpected error during scan: %v",
@@ -65,7 +70,12 @@ var backendMessages = map[string]map[string]string{
 		"scan.no_db_scanned":           "no accessible databases could be scanned",
 		"scan.completed":               "Scan completed",
 		"scan.completed_partial":       "Scan completed with warnings (partial)",
-		"scan.blocked_amber":           "scan blocked by pre-flight audit: excessive privileges detected (amber) without explicit override",
+		"scan.blocked_amber":           "Scan blocked by pre-flight audit: elevated privileges detected (amber). Review the audit to switch to a read-only role or enable the explicit override to proceed.",
+		"scan.already_running":         "A scan is already running for server %s",
+		"scan.unsupported_engine":      "No scanner registered for engine %q",
+		"dialog.export_ai_title":       "Export AI context",
+		"dialog.select_bundle_title":   "Select TejonMap bundle",
+		"dialog.export_bundle_title":   "Export TejonMap team bundle",
 	},
 }
 
