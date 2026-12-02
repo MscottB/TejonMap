@@ -1,19 +1,18 @@
 <script setup lang="ts">
-import { Handle, Position, VueFlow, type Edge, type Node } from '@vue-flow/core'
+import { VueFlow, type Edge, type EdgeMouseEvent, type Node } from '@vue-flow/core'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import {
-  Database,
-  Layers,
-  RefreshCw,
-  Server,
-} from 'lucide-vue-next'
+import { Database, Layers, RefreshCw, Server } from 'lucide-vue-next'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapCanvasToolbar from '../components/MapCanvasToolbar.vue'
+import MapContextMenu, { type ContextMenuSection } from '../components/MapContextMenu.vue'
 import MapFilterBar from '../components/MapFilterBar.vue'
 import MapInspectorCard from '../components/MapInspectorCard.vue'
+import MapNavBar from '../components/MapNavBar.vue'
+import MapNodeCard from '../components/MapNodeCard.vue'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
+  extractServerDatabases,
   filterGraphForView,
   layoutGraphWithDagre,
   type FlowEdgeData,
@@ -21,9 +20,14 @@ import {
   type LayoutDirection,
 } from '../utils/graphLayout'
 import {
+  buildEdgeContextMenuSections,
+  buildNodeContextMenuSections,
+  buildPaneContextMenuSections,
+} from '../utils/mapContextActions'
+import {
   api,
   type BindManualLinkRequest,
-  type ColumnRecord,
+  type DBObjectRecord,
   type EngineKind,
   type GraphEdge,
   type GraphFilter,
@@ -39,6 +43,7 @@ const level = ref<1 | 2 | 3>(1)
 const focusId = ref('')
 const focusLabel = ref('')
 const selectedObjectIds = ref<string[]>([])
+const selectedObjectLabels = ref<Record<string, string>>({})
 
 const filter = reactive<GraphFilter>({
   engines: [],
@@ -52,14 +57,13 @@ const flowNodes = shallowRef<Node[]>([])
 const flowEdges = shallowRef<Edge[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
-
 const direction = ref<LayoutDirection>('LR')
 const showPrincipals = ref(false)
 const hideSystemPrincipals = ref(true)
 const hideIsolatedNodes = ref(false)
-
 const selectedNode = ref<GraphNode | null>(null)
 const selectedEdge = ref<GraphEdge | null>(null)
+const dbCatalogObjects = ref<DBObjectRecord[]>([])
 
 interface FlowViewportApi {
   fitView?: (opts?: { padding?: number; duration?: number }) => Promise<boolean> | void
@@ -69,57 +73,46 @@ interface FlowViewportApi {
 }
 
 const flowInstance = ref<FlowViewportApi | null>(null)
-
-function onPaneReady(instance: FlowViewportApi): void {
-  flowInstance.value = instance
-}
-
-function safeFitView(): void {
-  try {
-    void flowInstance.value?.fitView?.({ padding: 0.16, duration: 150 })
-  } catch {
-    // Ignore viewport calls when ResizeObserver/canvas size is unavailable (e.g. jsdom)
-  }
-}
-
-function safeZoomIn(): void {
-  try {
-    void flowInstance.value?.zoomIn?.()
-  } catch {
-    // ignore in jsdom
-  }
-}
-
-function safeZoomOut(): void {
-  try {
-    void flowInstance.value?.zoomOut?.()
-  } catch {
-    // ignore in jsdom
-  }
-}
-
 const manualModalOpen = ref(false)
 const manualModalNode = ref<GraphNode | null>(null)
 const manualSaving = ref(false)
 const manualError = ref<string | null>(null)
 const knownServers = ref<ServerOption[]>([])
-
 const erSearchQuery = ref('')
 const erSearchHits = ref<SearchObjectHit[]>([])
-const erSearching = ref(false)
 
 let loadSeq = 0
 let erSearchSeq = 0
+let catalogSeq = 0
 
-const allDatabases = computed(() => {
-  const out: Array<{ id: string; name: string; serverLabel: string }> = []
-  for (const srv of knownServers.value) {
-    for (const db of srv.databases) {
-      out.push({ id: db.id, name: db.name, serverLabel: srv.label })
-    }
+function callViewport(fn: (() => Promise<boolean> | void) | undefined): void {
+  try {
+    void fn?.()
+  } catch {
+    // Ignore viewport calls when canvas size is unavailable (e.g. jsdom)
   }
-  return out
+}
+
+const onPaneReady = (instance: FlowViewportApi) => { flowInstance.value = instance }
+const safeFitView = () => callViewport(() => flowInstance.value?.fitView?.({ padding: 0.16, duration: 150 }))
+const safeZoomIn = () => callViewport(() => flowInstance.value?.zoomIn?.())
+const safeZoomOut = () => callViewport(() => flowInstance.value?.zoomOut?.())
+
+const activeDbMeta = computed(() => {
+  if (!focusId.value) return null
+  for (const srv of knownServers.value) {
+    const db = srv.databases.find((d) => d.id === focusId.value)
+    if (db) return { id: db.id, name: db.name, serverLabel: srv.label }
+  }
+  return { id: focusId.value, name: focusLabel.value || focusId.value, serverLabel: '' }
 })
+
+const activeServerLabel = computed(() => activeDbMeta.value?.serverLabel ?? '')
+const activeDbName = computed(() => focusLabel.value || activeDbMeta.value?.name || '')
+
+const nodeLabelsById = computed<Record<string, string>>(() =>
+  Object.fromEntries(payload.value.nodes.map((n) => [n.id, n.label]))
+)
 
 const filteredView = computed(() =>
   filterGraphForView(payload.value, {
@@ -132,8 +125,8 @@ const filteredView = computed(() =>
 
 const level2TableNodes = computed(() =>
   filteredView.value.payload.nodes.filter((n) => {
-    const t = (n.type || '').toLowerCase()
-    return t === 'table' || t === 'view' || t === 'foreign_table' || t === 'synonym' || Boolean(n.data?.object_id)
+    const kind = (n.type || '').toLowerCase()
+    return kind === 'table' || kind === 'view' || kind === 'foreign_table' || kind === 'synonym' || Boolean(n.data?.object_id)
   })
 )
 
@@ -145,46 +138,57 @@ function applyLayout(refit = false): void {
   })
   flowNodes.value = laidOut.nodes
   flowEdges.value = laidOut.edges
-  if (refit) {
-    void nextTick(() => safeFitView())
+  if (refit) void nextTick(() => safeFitView())
+}
+
+watch([showPrincipals, hideSystemPrincipals, hideIsolatedNodes, direction], () => {
+  if (!loading.value) applyLayout(true)
+})
+
+watch(selectedNode, () => {
+  if (!loading.value) applyLayout(false)
+})
+
+async function loadDatabaseCatalog(dbId: string): Promise<void> {
+  const seq = ++catalogSeq
+  if (!dbId || typeof api.listDatabaseCatalog !== 'function') {
+    dbCatalogObjects.value = []
+    return
+  }
+  try {
+    const catalog = await api.listDatabaseCatalog(dbId)
+    if (seq !== catalogSeq) return
+    dbCatalogObjects.value = catalog.objects ?? []
+    const labelMap: Record<string, string> = {}
+    for (const obj of dbCatalogObjects.value) {
+      labelMap[obj.id] = obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name
+    }
+    if (Object.keys(labelMap).length > 0) {
+      selectedObjectLabels.value = { ...labelMap, ...selectedObjectLabels.value }
+    }
+  } catch {
+    if (seq === catalogSeq) dbCatalogObjects.value = []
   }
 }
 
-watch(
-  [showPrincipals, hideSystemPrincipals, hideIsolatedNodes, direction],
-  () => {
-    if (loading.value) return
-    applyLayout(true)
+watch([level, focusId], ([lvl, fId]) => {
+  if (lvl >= 2 && fId) {
+    void loadDatabaseCatalog(fId)
+  } else {
+    catalogSeq++
+    dbCatalogObjects.value = []
   }
-)
-
-watch(selectedNode, () => {
-  if (loading.value) return
-  applyLayout(false)
 })
 
 function captureServerOptions(graphPayload: GraphPayload): void {
-  if (graphPayload.level !== 1) return
-  const opts: ServerOption[] = []
-  for (const n of graphPayload.nodes) {
-    if (n.type !== 'server') continue
-    const rawDBs = Array.isArray(n.data?.databases) ? n.data.databases : []
-    const dbs = rawDBs
-      .map((item) => {
-        const rec = item as Record<string, unknown>
-        return {
-          id: typeof rec.id === 'string' ? rec.id : '',
-          name: typeof rec.name === 'string' ? rec.name : '',
-        }
-      })
-      .filter((d) => d.id && d.name)
-    opts.push({
+  if (graphPayload.level !== 1 || (filter.engines.length > 0 && knownServers.value.length > 0)) return
+  knownServers.value = graphPayload.nodes
+    .filter((n) => n.type === 'server')
+    .map((n) => ({
       id: n.id,
       label: n.label,
-      databases: dbs,
-    })
-  }
-  knownServers.value = opts
+      databases: extractServerDatabases(n).map((d) => ({ id: d.id, name: d.name })),
+    }))
 }
 
 async function loadGraph(): Promise<void> {
@@ -206,49 +210,63 @@ async function loadGraph(): Promise<void> {
     if (seq !== loadSeq) return
     payload.value = next
     captureServerOptions(next)
+    if (next.level === 3 && next.nodes.length > 0) {
+      const updates: Record<string, string> = {}
+      for (const n of next.nodes) {
+        if (selectedObjectIds.value.includes(n.id) && n.label) updates[n.id] = n.label
+      }
+      if (Object.keys(updates).length > 0) {
+        selectedObjectLabels.value = { ...selectedObjectLabels.value, ...updates }
+      }
+    }
     applyLayout(true)
   } catch (err) {
-    if (seq !== loadSeq) return
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq === loadSeq) error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    if (seq === loadSeq) {
-      loading.value = false
-    }
+    if (seq === loadSeq) loading.value = false
   }
 }
 
-onMounted(() => {
-  void loadGraph()
-})
+onMounted(() => { void loadGraph() })
+
+const mapNotice = ref<string | null>(null)
+let mapNoticeTimer: ReturnType<typeof setTimeout> | null = null
 
 onUnmounted(() => {
-  if (basketNoticeTimer !== null) {
-    clearTimeout(basketNoticeTimer)
-    basketNoticeTimer = null
+  if (mapNoticeTimer !== null) {
+    clearTimeout(mapNoticeTimer)
+    mapNoticeTimer = null
   }
 })
+
+function showMapNotice(text: string): void {
+  mapNotice.value = text
+  if (mapNoticeTimer !== null) clearTimeout(mapNoticeTimer)
+  mapNoticeTimer = setTimeout(() => {
+    mapNotice.value = null
+    mapNoticeTimer = null
+  }, 2200)
+}
 
 function handleNodeSelect(node: GraphNode): void {
   selectedEdge.value = null
   selectedNode.value = node
-  if (node.type === 'unmapped') {
-    manualModalNode.value = node
-    manualError.value = null
-    manualModalOpen.value = true
-  }
+  if (node.type === 'unmapped') openManualLinkModal(node)
 }
 
-function onVueFlowNodeClick(evt: { node: Node }): void {
+const onVueFlowNodeClick = (evt: { node: Node }) => {
   const gNode = (evt.node?.data as FlowNodeData | undefined)?.node
   if (gNode) handleNodeSelect(gNode)
 }
 
-function onVueFlowEdgeClick(evt: { edge: Edge }): void {
+function selectGraphEdge(gEdge: GraphEdge): void {
+  selectedNode.value = null
+  selectedEdge.value = gEdge
+}
+
+const onVueFlowEdgeClick = (evt: { edge: Edge }) => {
   const gEdge = (evt.edge?.data as FlowEdgeData | undefined)?.edge
-  if (gEdge) {
-    selectedNode.value = null
-    selectedEdge.value = gEdge
-  }
+  if (gEdge) selectGraphEdge(gEdge)
 }
 
 function openManualLinkModal(node: GraphNode): void {
@@ -298,27 +316,29 @@ function toggleProvenanceFilter(prov: string): void {
 }
 
 function onVueFlowPaneClick(): void {
+  closeContextMenu()
   selectedNode.value = null
   selectedEdge.value = null
-}
-
-function toggleDirection(): void {
-  direction.value = direction.value === 'LR' ? 'TB' : 'LR'
 }
 
 function focusAndCenterNode(node: GraphNode): void {
   handleNodeSelect(node)
   const laidOutNode = flowNodes.value.find((fn) => fn.id === node.id)
   if (laidOutNode) {
-    try {
-      void flowInstance.value?.setCenter?.(laidOutNode.position.x + 110, laidOutNode.position.y + 40, { zoom: 1, duration: 200 })
-    } catch {
-      // ignore in jsdom
-    }
+    callViewport(() => flowInstance.value?.setCenter?.(laidOutNode.position.x + 110, laidOutNode.position.y + 40, { zoom: 1, duration: 200 }))
   }
 }
 
+function findDbName(dbId: string): string {
+  for (const srv of knownServers.value) {
+    const found = srv.databases.find((d) => d.id === dbId)
+    if (found) return found.name
+  }
+  return ''
+}
+
 function goLevel1(): void {
+  closeContextMenu()
   level.value = 1
   direction.value = 'LR'
   focusId.value = ''
@@ -328,19 +348,41 @@ function goLevel1(): void {
   void loadGraph()
 }
 
-function drillToDatabase(dbId: string, dbName: string): void {
+function drillToDatabase(dbId: string, dbName?: string): void {
   if (!dbId) return
+  closeContextMenu()
   level.value = 2
   direction.value = 'LR'
   focusId.value = dbId
-  focusLabel.value = dbName
+  focusLabel.value = dbName || findDbName(dbId) || dbId
   selectedNode.value = null
   selectedEdge.value = null
   void loadGraph()
 }
 
-function drillToER(objectId: string): void {
+function handleNavSelectDb(dbId: string, dbName: string): void {
+  if (!dbId) return
+  if (level.value === 3) {
+    closeContextMenu()
+    focusId.value = dbId
+    focusLabel.value = dbName || findDbName(dbId) || dbId
+    if (selectedObjectIds.value.length > 0) void loadGraph()
+    return
+  }
+  drillToDatabase(dbId, dbName)
+}
+
+function handleNavClearDb(): void {
+  if (level.value !== 3) return
+  focusId.value = ''
+  focusLabel.value = ''
+  void loadGraph()
+}
+
+function drillToER(objectId: string, label?: string): void {
   if (!objectId) return
+  closeContextMenu()
+  if (label) selectedObjectLabels.value = { ...selectedObjectLabels.value, [objectId]: label }
   if (!selectedObjectIds.value.includes(objectId)) {
     selectedObjectIds.value = [...selectedObjectIds.value, objectId]
   }
@@ -352,26 +394,34 @@ function drillToER(objectId: string): void {
 }
 
 function switchToLevel(target: 1 | 2 | 3): void {
+  closeContextMenu()
   if (target === 1) {
     goLevel1()
     return
   }
   if (target === 2) {
-    if (!focusId.value && allDatabases.value.length > 0) {
-      focusId.value = allDatabases.value[0].id
-      focusLabel.value = allDatabases.value[0].name
+    if (!focusId.value) {
+      const first = knownServers.value.find((s) => s.databases.length > 0)?.databases[0]
+      if (first) {
+        focusId.value = first.id
+        focusLabel.value = first.name
+      }
     }
     level.value = 2
     direction.value = 'LR'
+    selectedNode.value = null
+    selectedEdge.value = null
     void loadGraph()
     return
   }
-  if (level.value !== 3) {
+  if (level.value === 1) {
     focusId.value = ''
     focusLabel.value = ''
   }
   level.value = 3
   direction.value = 'TB'
+  selectedNode.value = null
+  selectedEdge.value = null
   void loadGraph()
 }
 
@@ -380,35 +430,41 @@ async function searchERObjects(): Promise<void> {
   const q = erSearchQuery.value.trim()
   if (!q) {
     erSearchHits.value = []
-    erSearching.value = false
     return
   }
-  erSearching.value = true
   try {
     const res = await api.searchCatalog(q)
-    if (seq !== erSearchSeq) return
-    erSearchHits.value = res.objects ?? []
+    if (seq === erSearchSeq) erSearchHits.value = res.objects ?? []
   } catch (err) {
-    if (seq !== erSearchSeq) return
-    error.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    if (seq === erSearchSeq) {
-      erSearching.value = false
-    }
+    if (seq === erSearchSeq) error.value = err instanceof Error ? err.message : String(err)
   }
 }
 
-function addERFocusObject(hit: SearchObjectHit): void {
-  if (!selectedObjectIds.value.includes(hit.id)) {
-    if (selectedObjectIds.value.length === 0) {
-      focusId.value = hit.database_id
-    } else if (focusId.value && hit.database_id !== focusId.value) {
-      focusId.value = ''
-      focusLabel.value = ''
-    }
-    selectedObjectIds.value = [...selectedObjectIds.value, hit.id]
-    void loadGraph()
+function selectErTableItem(id: string, databaseId: string, label: string, dbName: string): void {
+  selectedObjectLabels.value = { ...selectedObjectLabels.value, [id]: label }
+  if (selectedObjectIds.value.includes(id)) return
+  if (selectedObjectIds.value.length === 0) {
+    focusId.value = databaseId
+    focusLabel.value = dbName
+  } else if (focusId.value && databaseId !== focusId.value) {
+    focusId.value = ''
+    focusLabel.value = ''
   }
+  selectedObjectIds.value = [...selectedObjectIds.value, id]
+  void loadGraph()
+}
+
+function addERFocusObject(hit: SearchObjectHit): void {
+  const label = hit.schema_name ? `${hit.schema_name}.${hit.name}` : hit.name
+  selectErTableItem(hit.id, hit.database_id, label, hit.database_name)
+}
+
+function toggleERObject(obj: { id: string; database_id: string; label: string }): void {
+  if (selectedObjectIds.value.includes(obj.id)) {
+    removeERFocusObject(obj.id)
+    return
+  }
+  selectErTableItem(obj.id, obj.database_id, obj.label, findDbName(obj.database_id) || focusLabel.value)
 }
 
 function removeERFocusObject(id: string): void {
@@ -416,96 +472,168 @@ function removeERFocusObject(id: string): void {
   void loadGraph()
 }
 
+function clearERFocusObjects(): void {
+  selectedObjectIds.value = []
+  void loadGraph()
+}
+
+function addBasketItem(kind: 'server' | 'database' | 'object' | 'routine' | 'link', id: string, label: string): void {
+  const map = label ? { [id]: label } : undefined
+  if (kind === 'server') basket.addServers([id], map)
+  else if (kind === 'database') basket.addDatabases([id], map)
+  else if (kind === 'object') basket.addObjects([id], map)
+  else if (kind === 'routine') basket.addRoutines([id], map)
+  else basket.addLinks([id], map)
+  showMapNotice(t('map.basketAddedNotice', { label: label || id, count: basket.totalCount }))
+}
+
 function addVisibleERToBasket(): void {
-  const ids: string[] = []
-  const labelMap: Record<string, string> = {}
-  for (const n of payload.value.nodes) {
-    ids.push(n.id)
-    labelMap[n.id] = n.label
-  }
+  const ids = payload.value.nodes.map((n) => n.id)
+  const labelMap = Object.fromEntries(payload.value.nodes.map((n) => [n.id, n.label]))
   basket.addObjects(ids, labelMap)
+  showMapNotice(t('map.basketAddedNotice', { label: `${ids.length}`, count: basket.totalCount }))
 }
 
-const basketNotice = ref<string | null>(null)
-let basketNoticeTimer: ReturnType<typeof setTimeout> | null = null
-
-function showBasketNotice(label: string): void {
-  basketNotice.value = t('map.basketAddedNotice', { label, count: basket.totalCount })
-  if (basketNoticeTimer !== null) {
-    clearTimeout(basketNoticeTimer)
+async function copyToClipboard(text: string): Promise<void> {
+  if (!text) return
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    }
+    showMapNotice(t('map.copiedNotice', { label: text }))
+  } catch {
+    showMapNotice(text)
   }
-  basketNoticeTimer = setTimeout(() => {
-    basketNotice.value = null
-    basketNoticeTimer = null
-  }, 2200)
 }
 
-function addServerToBasket(id: string, label: string): void {
-  basket.addServers([id], label ? { [id]: label } : undefined)
-  showBasketNotice(label || id)
+const ctxMenu = reactive<{
+  open: boolean
+  x: number
+  y: number
+  title: string
+  subtitle: string
+  targetNodeId: string | null
+  sections: ContextMenuSection[]
+}>({ open: false, x: 0, y: 0, title: '', subtitle: '', targetNodeId: null, sections: [] })
+
+function closeContextMenu(): void {
+  ctxMenu.open = false
+  ctxMenu.targetNodeId = null
 }
 
-function addDatabaseToBasket(id: string, label: string): void {
-  basket.addDatabases([id], label ? { [id]: label } : undefined)
-  showBasketNotice(label || id)
+function openNodeContextMenuAt(x: number, y: number, node: GraphNode): void {
+  ctxMenu.x = x
+  ctxMenu.y = y
+  ctxMenu.title = node.label
+  ctxMenu.subtitle = node.engine ? `${node.type} · ${node.engine}` : node.type
+  ctxMenu.targetNodeId = node.id
+  ctxMenu.sections = buildNodeContextMenuSections(node, {
+    t,
+    level: level.value,
+    selectedNodeId: selectedNode.value?.id ?? null,
+    selectedObjectIds: selectedObjectIds.value,
+    serverDatabases: extractServerDatabases(node).map((d) => ({ id: d.id, name: d.name })),
+    onDrillDb: drillToDatabase,
+    onDrillEr: drillToER,
+    onRemoveFromEr: removeERFocusObject,
+    onGoLevel1: goLevel1,
+    onSwitchLevel3: () => switchToLevel(3),
+    onFocusNode: focusAndCenterNode,
+    onClearFocus: onVueFlowPaneClick,
+    onOpenManualLink: openManualLinkModal,
+    onAddServerBasket: (id, lbl) => addBasketItem('server', id, lbl),
+    onAddDatabaseBasket: (id, lbl) => addBasketItem('database', id, lbl),
+    onAddObjectBasket: (id, lbl) => addBasketItem('object', id, lbl),
+    onAddRoutineBasket: (id, lbl) => addBasketItem('routine', id, lbl),
+    onAddLinkBasket: (id, lbl) => addBasketItem('link', id, lbl),
+    onCopyText: (txt) => void copyToClipboard(txt),
+  })
+  ctxMenu.open = true
 }
 
-function addLinkToBasket(id: string, label: string): void {
-  basket.addLinks([id], label ? { [id]: label } : undefined)
-  showBasketNotice(label || id)
+function openNodeContextMenuFromButton(event: MouseEvent, node: GraphNode): void {
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  openNodeContextMenuAt(rect ? rect.left : event.clientX, rect ? rect.bottom + 4 : event.clientY, node)
 }
 
-function nodeColumns(node: GraphNode): ColumnRecord[] {
-  const raw = node.data?.columns
-  return Array.isArray(raw) ? (raw as ColumnRecord[]) : []
+function onVueFlowEdgeContextMenu(evt: EdgeMouseEvent): void {
+  evt.event.preventDefault?.()
+  const gEdge = (evt.edge?.data as FlowEdgeData | undefined)?.edge
+  if (!gEdge) return
+  ctxMenu.x = 'clientX' in evt.event ? evt.event.clientX : 240
+  ctxMenu.y = 'clientY' in evt.event ? evt.event.clientY : 200
+  ctxMenu.title = gEdge.label || gEdge.id
+  ctxMenu.subtitle = `${gEdge.provenance} · ${nodeLabelsById.value[gEdge.source] || gEdge.source} → ${nodeLabelsById.value[gEdge.target] || gEdge.target}`
+  ctxMenu.targetNodeId = null
+  ctxMenu.sections = buildEdgeContextMenuSections(gEdge, {
+    t,
+    onInspectEdge: selectGraphEdge,
+    onAddLinkBasket: (id, lbl) => addBasketItem('link', id, lbl),
+    onDeleteManualLink: (id) => void handleDeleteManualLink(id),
+    onCopyText: (txt) => void copyToClipboard(txt),
+  })
+  ctxMenu.open = true
 }
 
-function partitionCount(node: GraphNode): number {
-  const raw = node.data?.partition_count
-  return typeof raw === 'number' ? raw : 0
+function onVueFlowPaneContextMenu(event: MouseEvent): void {
+  event.preventDefault()
+  ctxMenu.x = event.clientX
+  ctxMenu.y = event.clientY
+  ctxMenu.title = t('map.title')
+  ctxMenu.subtitle = t(`map.level${level.value}Btn`)
+  ctxMenu.targetNodeId = null
+  ctxMenu.sections = buildPaneContextMenuSections({
+    t,
+    level: level.value,
+    hasFocus: Boolean(selectedNode.value),
+    servers: knownServers.value,
+    onSwitchLevel: switchToLevel,
+    onFitView: safeFitView,
+    onToggleDirection: () => { direction.value = direction.value === 'LR' ? 'TB' : 'LR' },
+    onRefreshGraph: () => void loadGraph(),
+    onClearFocus: onVueFlowPaneClick,
+  })
+  ctxMenu.open = true
+}
+
+function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
+  const kind = (node.type || '').toLowerCase()
+  if (kind === 'server') {
+    const dbs = extractServerDatabases(node)
+    if (dbs.length === 1) drillToDatabase(dbs[0].id, dbs[0].name)
+    else if (dbs.length > 1) openNodeContextMenuAt(event.clientX, event.clientY, node)
+    return
+  }
+  if (kind === 'database') { switchToLevel(3); return }
+  if (kind === 'unmapped') { openManualLinkModal(node); return }
+  if (Boolean(node.data?.object_id) || kind === 'table' || kind === 'view' || kind === 'foreign_table' || kind === 'synonym') {
+    const objId = typeof node.data?.object_id === 'string' && node.data.object_id ? node.data.object_id : node.id
+    drillToER(objId, node.label)
+  }
 }
 </script>
 
 <template>
-  <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-4">
+  <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-3">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('map.title') }}</h2>
-        <p class="text-xs text-slate-600">
-          {{ t('map.subtitle') }}
-        </p>
+        <p class="text-xs text-slate-600">{{ t('map.subtitle') }}</p>
       </div>
-
       <div class="flex flex-wrap items-center gap-2">
         <button
+          v-for="lv in ([1, 2, 3] as const)"
+          :key="lv"
           type="button"
-          data-testid="level-btn-1"
+          :data-testid="`level-btn-${lv}`"
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-          :class="level === 1 ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
-          @click="switchToLevel(1)"
+          :class="level === lv ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
+          @click="switchToLevel(lv)"
         >
-          <Server class="h-3.5 w-3.5" />
-          {{ t('map.level1Btn') }}
-        </button>
-        <button
-          type="button"
-          data-testid="level-btn-2"
-          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-          :class="level === 2 ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
-          @click="switchToLevel(2)"
-        >
-          <Database class="h-3.5 w-3.5" />
-          {{ t('map.level2Btn') }}
-        </button>
-        <button
-          type="button"
-          data-testid="level-btn-3"
-          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-          :class="level === 3 ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
-          @click="switchToLevel(3)"
-        >
-          <Layers class="h-3.5 w-3.5" />
-          {{ t('map.level3Btn') }}
+          <Server v-if="lv === 1" class="h-3.5 w-3.5" />
+          <Database v-else-if="lv === 2" class="h-3.5 w-3.5" />
+          <Layers v-else class="h-3.5 w-3.5" />
+          {{ t(`map.level${lv}Btn`) }}
         </button>
         <button
           type="button"
@@ -519,11 +647,21 @@ function partitionCount(node: GraphNode): number {
       </div>
     </header>
 
+    <MapNavBar
+      :level="level"
+      :servers="knownServers"
+      :focus-id="focusId"
+      :active-server-label="activeServerLabel"
+      :active-db-name="activeDbName"
+      :selected-object-count="selectedObjectIds.length"
+      @go-level1="goLevel1"
+      @select-db="handleNavSelectDb"
+      @clear-db="handleNavClearDb"
+    />
+
     <MapFilterBar
       :level="level"
       :filter="filter"
-      :focus-id="focusId"
-      :all-databases="allDatabases"
       :show-principals="showPrincipals"
       :hide-system-principals="hideSystemPrincipals"
       :hide-isolated-nodes="hideIsolatedNodes"
@@ -532,6 +670,9 @@ function partitionCount(node: GraphNode): number {
       :er-search-query="erSearchQuery"
       :er-search-hits="erSearchHits"
       :selected-object-ids="selectedObjectIds"
+      :selected-object-labels="selectedObjectLabels"
+      :db-catalog-objects="dbCatalogObjects"
+      :active-db-name="activeDbName"
       @toggle-engine="toggleEngineFilter"
       @toggle-provenance="toggleProvenanceFilter"
       @update:show-unmapped="(v) => { filter.show_unmapped_nodes = v; void loadGraph() }"
@@ -540,36 +681,31 @@ function partitionCount(node: GraphNode): number {
       @update:hide-system-principals="(v) => { hideSystemPrincipals = v }"
       @update:hide-isolated-nodes="(v) => { hideIsolatedNodes = v }"
       @update:er-search-query="(v) => { erSearchQuery = v }"
-      @drill-db="drillToDatabase"
       @search-er="searchERObjects"
       @add-er-hit="addERFocusObject"
+      @toggle-er-object="toggleERObject"
       @remove-er-object="removeERFocusObject"
+      @clear-er-objects="clearERFocusObjects"
       @add-er-basket="addVisibleERToBasket"
     />
 
-    <div
-      v-if="error"
-      role="alert"
-      class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800"
-    >
+    <div v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
       {{ error }}
     </div>
-
-    <div
-      v-if="basketNotice"
-      data-testid="map-basket-notice"
-      class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900"
-    >
-      {{ basketNotice }}
+    <div v-if="mapNotice" data-testid="map-basket-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900">
+      {{ mapNotice }}
     </div>
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-4">
-      <div class="relative flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-3">
+      <div
+        class="relative flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-3"
+        @contextmenu.prevent
+      >
         <MapCanvasToolbar
           :nodes="filteredView.payload.nodes"
           :direction="direction"
           :has-focus="Boolean(selectedNode)"
-          @toggle-direction="toggleDirection"
+          @toggle-direction="direction = direction === 'LR' ? 'TB' : 'LR'"
           @zoom-in="safeZoomIn"
           @zoom-out="safeZoomOut"
           @fit-view="safeFitView"
@@ -578,11 +714,14 @@ function partitionCount(node: GraphNode): number {
         />
 
         <div class="relative min-h-0 flex-1">
-          <div
-            v-if="loading"
-            class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600"
-          >
+          <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600">
             {{ t('map.loading') }}
+          </div>
+          <div
+            v-else-if="level === 3 && filteredView.payload.nodes.length === 0 && !error"
+            class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-xs text-slate-500"
+          >
+            {{ t('map.erQuickTablesEmpty') }}
           </div>
 
           <VueFlow
@@ -594,80 +733,22 @@ function partitionCount(node: GraphNode): number {
             @node-click="onVueFlowNodeClick"
             @edge-click="onVueFlowEdgeClick"
             @pane-click="onVueFlowPaneClick"
+            @edge-context-menu="onVueFlowEdgeContextMenu"
+            @pane-context-menu="onVueFlowPaneContextMenu"
           >
             <template #node-tejon="{ data }">
-              <div
-                :data-testid="`map-node-${data.node.id}`"
-                class="min-w-[195px] max-w-[255px] cursor-pointer rounded-xl border p-3 shadow-sm transition"
-                :class="
-                  data.node.type === 'unmapped'
-                    ? 'border-dashed border-amber-500 bg-amber-50 hover:bg-amber-100'
-                    : data.node.type === 'session_bridge'
-                      ? 'border-sky-400 bg-sky-50 hover:bg-sky-100'
-                      : selectedNode?.id === data.node.id
-                        ? 'border-tejon-emerald bg-emerald-50/40 ring-2 ring-tejon-emerald/30'
-                        : 'border-slate-300 bg-white hover:border-tejon-navy'
-                "
-                @click.stop="handleNodeSelect(data.node)"
-              >
-                <Handle type="target" :position="direction === 'TB' ? Position.Top : Position.Left" />
-                <Handle type="source" :position="direction === 'TB' ? Position.Bottom : Position.Right" />
-
-              <div class="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wide">
-                <span
-                  class="rounded px-1.5 py-0.5"
-                  :class="
-                    data.node.type === 'unmapped'
-                      ? 'bg-amber-200 text-amber-900'
-                      : 'bg-slate-100 text-slate-700'
-                  "
-                >
-                  {{ data.node.type }}
-                </span>
-                <span v-if="data.node.engine" class="text-slate-500">{{ data.node.engine }}</span>
-              </div>
-
-              <p class="mt-1 truncate text-xs font-bold text-tejon-navy">{{ data.node.label }}</p>
-
-              <p
-                v-if="data.node.type === 'server'"
-                class="mt-1 text-[11px] text-slate-500"
-              >
-                {{
-                  t('map.serverSummary', {
-                    count: String(data.node.data?.database_count ?? 0),
-                    version: String(data.node.data?.engine_version || t('map.noVersion')),
-                  })
-                }}
-              </p>
-
-              <p
-                v-else-if="data.node.type === 'unmapped'"
-                class="mt-1 text-[11px] font-medium text-amber-800"
-              >
-                {{ t('map.unmappedHint') }}
-              </p>
-
-              <div v-if="level === 3" class="mt-2 space-y-1 border-t border-slate-200 pt-1.5">
-                <p
-                  v-if="partitionCount(data.node) > 0"
-                  class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
-                >
-                  {{ t('map.collapsedPartitions', { count: partitionCount(data.node) }) }}
-                </p>
-                <div
-                  v-for="col in nodeColumns(data.node).slice(0, 6)"
-                  :key="col.id || col.name"
-                  class="flex items-center justify-between gap-2 text-[10px] text-slate-600"
-                >
-                  <span class="truncate font-mono">
-                    <strong v-if="col.is_pk" class="text-amber-700">PK </strong>{{ col.name }}
-                  </span>
-                  <span class="shrink-0 text-slate-400">{{ col.data_type }}</span>
-                </div>
-              </div>
-            </div>
-          </template>
+              <MapNodeCard
+                :node="data.node"
+                :level="level"
+                :direction="direction"
+                :selected="selectedNode?.id === data.node.id"
+                :menu-open="ctxMenu.open && ctxMenu.targetNodeId === data.node.id"
+                @select="handleNodeSelect"
+                @dblclick="handleNodeDblClick"
+                @contextmenu="(e, n) => openNodeContextMenuAt(e.clientX, e.clientY, n)"
+                @menu-button="openNodeContextMenuFromButton"
+              />
+            </template>
           </VueFlow>
         </div>
       </div>
@@ -679,15 +760,29 @@ function partitionCount(node: GraphNode): number {
         :selected-node="selectedNode"
         :selected-edge="selectedEdge"
         :level2-table-nodes="level2TableNodes"
+        :node-labels-by-id="nodeLabelsById"
+        :db-catalog-objects="dbCatalogObjects"
         @open-manual-link="openManualLinkModal"
         @drill-db="drillToDatabase"
         @drill-er="drillToER"
         @delete-manual-link="handleDeleteManualLink"
-        @add-server-basket="addServerToBasket"
-        @add-database-basket="addDatabaseToBasket"
-        @add-link-basket="addLinkToBasket"
+        @add-server-basket="(id, lbl) => addBasketItem('server', id, lbl)"
+        @add-database-basket="(id, lbl) => addBasketItem('database', id, lbl)"
+        @add-object-basket="(id, lbl) => addBasketItem('object', id, lbl)"
+        @add-link-basket="(id, lbl) => addBasketItem('link', id, lbl)"
+        @select-edge="selectGraphEdge"
       />
     </div>
+
+    <MapContextMenu
+      :open="ctxMenu.open"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :title="ctxMenu.title"
+      :subtitle="ctxMenu.subtitle"
+      :sections="ctxMenu.sections"
+      @close="closeContextMenu"
+    />
 
     <ManualLinkModal
       :open="manualModalOpen"

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GraphPayload } from '../types/api'
 import {
   filterGraphForView,
+  formatEdgeCanvasLabel,
   isSystemPrincipalName,
   layoutGraphWithDagre,
 } from './graphLayout'
@@ -85,5 +86,97 @@ describe('graphLayout utilities', () => {
     expect((spNode.style as Record<string, number>).opacity).toBe(1)
     expect((laidOut.nodes.find((n) => n.id === 't1')!.style as Record<string, number>).opacity).toBe(1)
     expect((isoNode.style as Record<string, number>).opacity).toBeLessThan(0.5)
+  })
+
+  it('formats crisp FK, Level 2 contains, and topology edge labels without noisy suffixes', () => {
+    expect(
+      formatEdgeCanvasLabel(
+        {
+          id: 'e-contains',
+          source: 'db-1',
+          target: 'obj-1',
+          label: 'contains',
+          provenance: 'catalog',
+          dashed: false,
+          data: {},
+        },
+        2
+      )
+    ).toBe('')
+
+    expect(
+      formatEdgeCanvasLabel(
+        {
+          id: 'e-fdw',
+          source: 'srv-1',
+          target: 'unmapped:1',
+          label: 'postgres_fdw',
+          provenance: 'catalog',
+          dashed: true,
+          data: {},
+        },
+        1
+      )
+    ).toBe('postgres_fdw')
+
+    expect(
+      formatEdgeCanvasLabel(
+        {
+          id: 'e-4part',
+          source: 'srv-1',
+          target: 'srv-2',
+          label: '4part',
+          provenance: 'code',
+          dashed: true,
+          data: {},
+        },
+        1
+      )
+    ).toBe('4-part')
+
+    const level3Payload: GraphPayload = {
+      level: 3,
+      nodes: [
+        { id: 'orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'customers', type: 'table', label: 'dbo.Customers', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'tenants', type: 'table', label: 'dbo.Tenants', engine: 'mssql', provenance: 'catalog', data: {} },
+      ],
+      edges: [
+        {
+          id: 'fk-1',
+          source: 'orders',
+          target: 'customers',
+          label: 'FK__Orders__Customer__7A8B (customer_id -> id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { constraint_name: 'FK__Orders__Customer__7A8B', src_column: 'customer_id', dst_column: 'id' },
+        },
+        {
+          id: 'fk-2',
+          source: 'orders',
+          target: 'customers',
+          label: 'FK__Orders__AltCust__9C10 (alt_customer_id -> id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { constraint_name: 'FK__Orders__AltCust__9C10', src_column: 'alt_customer_id', dst_column: 'id' },
+        },
+        {
+          id: 'fk-same',
+          source: 'orders',
+          target: 'tenants',
+          label: 'FK__Orders__Tenants (tenant_id -> tenant_id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { constraint_name: 'FK__Orders__Tenants', src_column: 'tenant_id', dst_column: 'tenant_id' },
+        },
+      ],
+    }
+
+    const laidOut = layoutGraphWithDagre(level3Payload, { direction: 'TB', collapseParallelEdges: true })
+    const custEdge = laidOut.edges.find((e) => e.target === 'customers')!
+    const tenantEdge = laidOut.edges.find((e) => e.target === 'tenants')!
+    expect(custEdge.label).toBe('customer_id → id (+1)')
+    expect(custEdge.data?.edge.data?.grouped_labels).toHaveLength(2)
+    expect(tenantEdge.label).toBe('tenant_id')
   })
 })

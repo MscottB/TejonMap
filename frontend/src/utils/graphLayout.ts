@@ -108,15 +108,58 @@ export function filterGraphForView(
 export function nodeDimensions(level: number, node: GraphNode): { width: number; height: number } {
   if (level === 3) {
     const cols = Array.isArray(node.data?.columns) ? node.data.columns.length : 0
+    const partitions = typeof node.data?.partition_count === 'number' ? node.data.partition_count : 0
     return {
-      width: 245,
-      height: Math.max(96, 56 + Math.min(cols, 8) * 20),
+      width: 256,
+      height: Math.max(112, 74 + Math.min(cols, 6) * 20 + (cols > 6 ? 18 : 0) + (partitions > 0 ? 24 : 0)),
     }
   }
   if (node.type === 'server') {
-    return { width: 245, height: 102 }
+    return { width: 256, height: 126 }
   }
-  return { width: 220, height: 74 }
+  return { width: 232, height: 84 }
+}
+
+const EDGE_TOKEN_LABELS: Record<string, string> = {
+  '4part': '4-part',
+  openquery: 'OPENQUERY',
+  foreign_table: 'foreign table',
+}
+
+function truncateEdgeText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text
+  return `${text.slice(0, maxLen - 1)}…`
+}
+
+function humanizeEdgeToken(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const collapsedMatch = trimmed.match(/^(.*?)\s*(\(\+\d+\))$/)
+  const base = collapsedMatch ? collapsedMatch[1].trim() : trimmed
+  const suffix = collapsedMatch ? ` ${collapsedMatch[2]}` : ''
+  const mapped = EDGE_TOKEN_LABELS[base.toLowerCase()] ?? base
+  return `${truncateEdgeText(mapped, 26)}${suffix}`
+}
+
+export function formatEdgeCanvasLabel(edge: GraphEdge, level: number): string {
+  const rawLabel = (edge.label || '').trim()
+  if (level === 2 && edge.provenance === 'catalog' && rawLabel.toLowerCase() === 'contains') {
+    return ''
+  }
+
+  const srcCol = typeof edge.data?.src_column === 'string' ? edge.data.src_column.trim() : ''
+  const dstCol = typeof edge.data?.dst_column === 'string' ? edge.data.dst_column.trim() : ''
+  if (srcCol && dstCol) {
+    const baseFk = srcCol.toLowerCase() === dstCol.toLowerCase() ? srcCol : `${srcCol} → ${dstCol}`
+    const groupedCount = typeof edge.data?.grouped_count === 'number' ? edge.data.grouped_count : 1
+    const suffix = groupedCount > 1 ? ` (+${groupedCount - 1})` : ''
+    return `${truncateEdgeText(baseFk, 28)}${suffix}`
+  }
+
+  if (rawLabel) {
+    return humanizeEdgeToken(rawLabel)
+  }
+  return edge.provenance || ''
 }
 
 function collapseEdgesByDirectionAndProvenance(edges: GraphEdge[]): GraphEdge[] {
@@ -143,18 +186,34 @@ function collapseEdgesByDirectionAndProvenance(edges: GraphEdge[]): GraphEdge[] 
       .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
     const primaryLabel = labels[0] || first.provenance
     const summaryLabel = `${primaryLabel} (+${group.length - 1})`
+    const srcCol = typeof first.data?.src_column === 'string' ? first.data.src_column : undefined
+    const dstCol = typeof first.data?.dst_column === 'string' ? first.data.dst_column : undefined
     out.push({
       ...first,
       label: summaryLabel,
       dashed: group.every((item) => item.dashed),
       data: {
         ...(first.data ?? {}),
+        ...(srcCol && dstCol ? { src_column: srcCol, dst_column: dstCol } : {}),
         grouped_count: group.length,
         grouped_labels: group.map((item) => item.label?.trim() || item.id),
       },
     })
   }
   return out
+}
+
+function edgePillTheme(provenance: string): { fill: string; stroke: string; text: string } {
+  switch (provenance) {
+    case 'code':
+      return { fill: '#ecfdf5', stroke: '#6ee7b7', text: '#065f46' }
+    case 'session':
+      return { fill: '#f0f9ff', stroke: '#7dd3fc', text: '#075985' }
+    case 'manual':
+      return { fill: '#fffbeb', stroke: '#fcd34d', text: '#92400e' }
+    default:
+      return { fill: '#ffffff', stroke: '#cbd5e1', text: '#334155' }
+  }
 }
 
 function edgeColorForProvenance(provenance: string): string {
@@ -207,8 +266,15 @@ export function layoutGraphWithDagre(
     g.setDefaultEdgeLabel(() => ({}))
     g.setGraph({
       rankdir: direction,
-      nodesep: 52,
-      ranksep: 110,
+      nodesep: graphPayload.level === 3 ? 76 : 64,
+      ranksep:
+        graphPayload.level === 3
+          ? direction === 'LR'
+            ? 175
+            : 130
+          : direction === 'LR'
+            ? 155
+            : 120,
       marginx: 24,
       marginy: 24,
     })
@@ -238,8 +304,8 @@ export function layoutGraphWithDagre(
   if (isolatedNodes.length > 0) {
     const startY = connectedNodes.length > 0 ? maxConnectedBottom + 72 : 24
     const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(isolatedNodes.length))))
-    const colWidth = 270
-    const rowHeight = graphPayload.level === 3 ? 190 : 120
+    const colWidth = 284
+    const rowHeight = graphPayload.level === 3 ? 210 : 140
     isolatedNodes.forEach((n, idx) => {
       const col = idx % cols
       const row = Math.floor(idx / cols)
@@ -279,6 +345,7 @@ export function layoutGraphWithDagre(
 
   const edges: Edge[] = layoutEdges.map((e) => {
     const stroke = edgeColorForProvenance(e.provenance)
+    const theme = edgePillTheme(e.provenance)
     const dimmed = hasFocus && !incidentEdgeIds.has(e.id)
     const baseStyle: Record<string, string | number> = {
       stroke,
@@ -288,35 +355,66 @@ export function layoutGraphWithDagre(
     if (e.dashed) {
       baseStyle.strokeDasharray = '5 4'
     }
-    const labelText = e.label ? `${e.label} · ${e.provenance}` : e.provenance
-    return {
+    const labelText = formatEdgeCanvasLabel(e, graphPayload.level)
+    const commonEdge = {
       id: e.id,
       source: e.source,
       target: e.target,
       type: 'smoothstep',
-      label: labelText,
-      labelStyle: {
-        fill: '#0f172a',
-        fontSize: '10px',
-        fontWeight: 600,
-        opacity: dimmed ? 0.14 : 1,
-      },
-      labelBgStyle: {
-        fill: '#ffffff',
-        fillOpacity: dimmed ? 0.2 : 0.92,
-        stroke: '#cbd5e1',
-        strokeWidth: 0.8,
-      },
-      labelBgPadding: [6, 3],
-      labelBgBorderRadius: 6,
+      pathOptions: { borderRadius: 12, offset: 22 },
       animated: e.provenance === 'session',
       style: baseStyle,
       markerEnd: MarkerType.ArrowClosed,
       data: { edge: e } satisfies FlowEdgeData,
     }
+    if (!labelText) {
+      return {
+        ...commonEdge,
+        label: undefined,
+      }
+    }
+    return {
+      ...commonEdge,
+      label: labelText,
+      labelStyle: {
+        fill: theme.text,
+        fontSize: '10px',
+        fontWeight: 600,
+        fontFamily:
+          graphPayload.level === 3
+            ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+            : 'inherit',
+        opacity: dimmed ? 0.14 : 1,
+      },
+      labelBgStyle: {
+        fill: theme.fill,
+        fillOpacity: dimmed ? 0.2 : 0.96,
+        stroke: theme.stroke,
+        strokeWidth: 0.9,
+      },
+      labelBgPadding: [7, 3],
+      labelBgBorderRadius: 6,
+    }
   })
 
   return { nodes, edges }
+}
+
+export function extractServerDatabases(
+  node: GraphNode
+): Array<{ id: string; name: string; state: string }> {
+  const raw = node.data?.databases
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((item) => {
+      const r = item as Record<string, unknown>
+      return {
+        id: typeof r.id === 'string' ? r.id : '',
+        name: typeof r.name === 'string' ? r.name : '',
+        state: typeof r.state === 'string' ? r.state : '',
+      }
+    })
+    .filter((d) => d.id && d.name)
 }
 
 export function provenanceBadgeClass(provenance: string): string {

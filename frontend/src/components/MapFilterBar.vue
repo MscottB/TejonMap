@@ -1,13 +1,12 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Search, Sparkles } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
-import type { EngineKind, GraphFilter, SearchObjectHit } from '../types/api'
+import type { DBObjectRecord, EngineKind, GraphFilter, SearchObjectHit } from '../types/api'
 
-defineProps<{
+const props = defineProps<{
   level: 1 | 2 | 3
   filter: GraphFilter
-  focusId: string
-  allDatabases: Array<{ id: string; name: string; serverLabel: string }>
   showPrincipals: boolean
   hideSystemPrincipals: boolean
   hideIsolatedNodes: boolean
@@ -16,6 +15,9 @@ defineProps<{
   erSearchQuery: string
   erSearchHits: SearchObjectHit[]
   selectedObjectIds: string[]
+  selectedObjectLabels: Record<string, string>
+  dbCatalogObjects: DBObjectRecord[]
+  activeDbName: string
 }>()
 
 const emit = defineEmits<{
@@ -27,10 +29,11 @@ const emit = defineEmits<{
   (e: 'update:hideSystemPrincipals', val: boolean): void
   (e: 'update:hideIsolatedNodes', val: boolean): void
   (e: 'update:erSearchQuery', val: string): void
-  (e: 'drill-db', dbId: string, dbName: string): void
   (e: 'search-er'): void
   (e: 'add-er-hit', hit: SearchObjectHit): void
+  (e: 'toggle-er-object', obj: { id: string; database_id: string; label: string }): void
   (e: 'remove-er-object', id: string): void
+  (e: 'clear-er-objects'): void
   (e: 'add-er-basket'): void
 }>()
 
@@ -45,6 +48,16 @@ const engineChoices: Array<{ value: EngineKind; label: string }> = [
 ]
 
 const provenanceChoices = ['catalog', 'code', 'session', 'manual']
+
+const quickPickTables = computed(() =>
+  props.dbCatalogObjects
+    .filter((obj) => !obj.parent_object_id)
+    .map((obj) => ({
+      id: obj.id,
+      database_id: obj.database_id,
+      label: obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name,
+    }))
+)
 </script>
 
 <template>
@@ -122,20 +135,6 @@ const provenanceChoices = ['catalog', 'code', 'session', 'manual']
       v-if="level === 2"
       class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-100/70 px-3 py-2 text-xs"
     >
-      <div v-if="allDatabases.length > 0" class="flex flex-wrap items-center gap-2">
-        <span class="font-semibold text-slate-700">{{ t('map.activeDbLabel') }}</span>
-        <select
-          :value="focusId"
-          data-testid="level2-db-select"
-          class="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs"
-          @change="emit('drill-db', ($event.target as HTMLSelectElement).value, ($event.target as HTMLSelectElement).selectedOptions[0]?.text || '')"
-        >
-          <option v-for="db in allDatabases" :key="db.id" :value="db.id">
-            {{ db.serverLabel }} / {{ db.name }}
-          </option>
-        </select>
-      </div>
-
       <div class="flex flex-wrap items-center gap-3">
         <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
           <input
@@ -162,6 +161,8 @@ const provenanceChoices = ['catalog', 'code', 'session', 'manual']
           {{ t('map.hideSystemPrincipals') }}
         </label>
       </div>
+
+      <span class="text-[11px] text-slate-500">{{ t('map.dblClickHintLevel2') }}</span>
     </div>
 
     <div
@@ -173,16 +174,27 @@ const provenanceChoices = ['catalog', 'code', 'session', 'manual']
           <span class="font-semibold text-tejon-navy">{{ t('map.erFocusedPrefix') }}</span>
           {{ t('map.erFocusedDesc') }}
         </p>
-        <button
-          v-if="hasPayloadNodes"
-          type="button"
-          data-testid="add-er-to-basket-btn"
-          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E]"
-          @click="emit('add-er-basket')"
-        >
-          <Sparkles class="h-3.5 w-3.5" />
-          {{ t('map.addErBasketBtn') }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            v-if="selectedObjectIds.length > 0"
+            type="button"
+            data-testid="clear-er-objects-btn"
+            class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+            @click="emit('clear-er-objects')"
+          >
+            {{ t('map.erClearSelection') }}
+          </button>
+          <button
+            v-if="hasPayloadNodes"
+            type="button"
+            data-testid="add-er-to-basket-btn"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E]"
+            @click="emit('add-er-basket')"
+          >
+            <Sparkles class="h-3.5 w-3.5" />
+            {{ t('map.addErBasketBtn') }}
+          </button>
+        </div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -208,13 +220,40 @@ const provenanceChoices = ['catalog', 'code', 'session', 'manual']
         <span
           v-for="oid in selectedObjectIds"
           :key="oid"
-          class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800 border border-indigo-200"
+          :data-testid="`er-selected-chip-${oid}`"
+          class="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800"
         >
-          {{ oid }}
+          {{ selectedObjectLabels[oid] || oid }}
           <button type="button" class="text-indigo-500 hover:text-indigo-900" @click="emit('remove-er-object', oid)">
             ×
           </button>
         </span>
+      </div>
+
+      <div
+        v-if="quickPickTables.length > 0"
+        class="space-y-1 border-t border-slate-100 pt-2"
+      >
+        <p class="text-[11px] font-semibold text-slate-600">
+          {{ t('map.erQuickTablesLabel', { db: activeDbName }) }}
+        </p>
+        <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
+          <button
+            v-for="obj in quickPickTables"
+            :key="obj.id"
+            type="button"
+            :data-testid="`er-quick-table-${obj.id}`"
+            class="rounded border px-2 py-0.5 text-[11px] transition"
+            :class="
+              selectedObjectIds.includes(obj.id)
+                ? 'border-tejon-emerald-dark bg-emerald-50 font-semibold text-tejon-emerald-dark'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-tejon-emerald hover:bg-emerald-50/50'
+            "
+            @click="emit('toggle-er-object', obj)"
+          >
+            {{ selectedObjectIds.includes(obj.id) ? '✓ ' : '+ ' }}{{ obj.label }}
+          </button>
+        </div>
       </div>
 
       <div v-if="erSearchHits.length > 0" class="flex flex-wrap gap-1.5 pt-1">

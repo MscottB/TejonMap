@@ -124,6 +124,22 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
       routines: [],
       annotations: [],
     }),
+    listDatabaseCatalog: vi.fn().mockResolvedValue({
+      database: {
+        id: 'db-1',
+        server_id: 'srv-1',
+        name: 'CoreERP',
+        state: 'ONLINE',
+        accessible: true,
+        owner: 'sa',
+        collation: '',
+        size_mb: 120,
+        metadata_json: '{}',
+        last_seen_at: '',
+      },
+      objects: [],
+      routines: [],
+    }),
     eventsOn: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
@@ -544,5 +560,145 @@ describe('Task 11: MapView', () => {
     await dirBtn.trigger('click')
     await flushPromises()
     expect(dirBtn.text()).toContain('TB')
+  })
+
+  it('navigates cleanly across levels via quick DB selector, breadcrumb, catalog quick tables, and double-click', async () => {
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 2) {
+        return {
+          level: 2,
+          nodes: [
+            { id: 'db-1', type: 'database', label: 'CoreERP', engine: '', provenance: 'catalog', data: { database_id: 'db-1' } },
+            { id: 'obj-orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { object_id: 'obj-orders', database_id: 'db-1' } },
+          ],
+          edges: [],
+        }
+      }
+      if (lvl === 3) {
+        return {
+          level: 3,
+          nodes: [
+            { id: 'obj-orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { object_id: 'obj-orders', database_id: 'db-1', selected: true, columns: [] } },
+          ],
+          edges: [],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: { server_id: 'srv-1', databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true }] },
+          },
+        ],
+        edges: [],
+      }
+    })
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({
+      database: { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 100, metadata_json: '{}', last_seen_at: '' },
+      objects: [
+        { id: 'obj-orders', database_id: 'db-1', schema_name: 'dbo', name: 'Orders', object_type: 'table', parent_object_id: '', row_estimate: 50, description: '', is_encrypted: false, metadata_json: '{}', content_hash: 'h1', last_seen_at: '' },
+        { id: 'obj-part', database_id: 'db-1', schema_name: 'dbo', name: 'Orders_2025', object_type: 'table', parent_object_id: 'obj-orders', row_estimate: 5, description: '', is_encrypted: false, metadata_json: '{}', content_hash: 'h2', last_seen_at: '' },
+      ],
+      routines: [],
+    })
+    setApiOverride(createMockApi({ getGraph, listDatabaseCatalog }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    // Quick DB dropdown is already usable from Level 1
+    await wrapper.find('[data-testid="level2-db-select"]').setValue('db-1')
+    await flushPromises()
+    expect(getGraph).toHaveBeenCalledWith(2, 'db-1', [], expect.any(Object))
+    expect(wrapper.find('[data-testid="map-breadcrumb"]').text()).toContain('CoreERP')
+
+    // Switching Level 2 -> Level 3 keeps active DB and shows human-readable quick-pick tables
+    await wrapper.find('[data-testid="level-btn-3"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="er-quick-table-obj-orders"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-quick-table-obj-part"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="er-quick-table-obj-orders"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="er-selected-chip-obj-orders"]').text()).toContain('dbo.Orders')
+
+    // Breadcrumb returns directly to Level 1 Topology
+    await wrapper.find('[data-testid="breadcrumb-level1"]').trigger('click')
+    await flushPromises()
+    expect(getGraph).toHaveBeenLastCalledWith(1, '', [], expect.any(Object))
+
+    // Drill back to Level 2 and double-click table node to open Level 3 ER
+    await wrapper.find('[data-testid="level2-db-select"]').setValue('db-1')
+    await flushPromises()
+    await wrapper.find('[data-testid="map-node-obj-orders"]').trigger('dblclick')
+    await flushPromises()
+    expect(getGraph).toHaveBeenLastCalledWith(3, 'db-1', ['obj-orders'], expect.any(Object))
+  })
+
+  it('opens node context menu via right-click and visible menu button with Escape dismissal', async () => {
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 2) {
+        return {
+          level: 2,
+          nodes: [
+            { id: 'db-1', type: 'database', label: 'CoreERP', engine: '', provenance: 'catalog', data: { database_id: 'db-1' } },
+            { id: 'obj-orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { object_id: 'obj-orders', database_id: 'db-1' } },
+          ],
+          edges: [],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: {
+              server_id: 'srv-1',
+              databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true }],
+            },
+          },
+        ],
+        edges: [],
+      }
+    })
+    setApiOverride(createMockApi({ getGraph }))
+
+    const wrapper = mount(MapView)
+    const basket = useContextBasketStore()
+    await flushPromises()
+
+    // Right-click server opens context menu listing its databases
+    await wrapper.find('[data-testid="map-node-srv-1"]').trigger('contextmenu')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="ctx-action-db-db-1"]').trigger('click')
+    await flushPromises()
+    expect(getGraph).toHaveBeenCalledWith(2, 'db-1', [], expect.any(Object))
+
+    // Visible menu button on Level 2 table adds object to basket and closes on Escape
+    await wrapper.find('[data-testid="node-menu-btn-obj-orders"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="ctx-action-add-object-basket"]').trigger('click')
+    await flushPromises()
+    expect(basket.objectIds).toEqual(['obj-orders'])
+    expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(false)
+
+    // Reopen and verify Escape closes cleanly
+    await wrapper.find('[data-testid="node-menu-btn-obj-orders"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="map-context-menu"]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(false)
   })
 })

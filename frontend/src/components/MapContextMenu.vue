@@ -1,0 +1,188 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from '../i18n'
+
+export interface ContextMenuAction {
+  id: string
+  label: string
+  sublabel?: string
+  tone?: 'default' | 'primary' | 'danger'
+  disabled?: boolean
+  onSelect: () => void
+}
+
+export interface ContextMenuSection {
+  title?: string
+  scrollable?: boolean
+  items: ContextMenuAction[]
+}
+
+const props = defineProps<{
+  open: boolean
+  x: number
+  y: number
+  title: string
+  subtitle?: string
+  sections: ContextMenuSection[]
+}>()
+
+const emit = defineEmits<{
+  (e: 'close'): void
+}>()
+
+const { t } = useI18n()
+const menuRef = ref<HTMLElement | null>(null)
+const menuSize = ref<{ width: number; height: number }>({ width: 260, height: 300 })
+
+const clampedPosition = computed(() => {
+  const margin = 8
+  const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800
+  const maxX = Math.max(margin, vw - menuSize.value.width - margin)
+  const maxY = Math.max(margin, vh - menuSize.value.height - margin)
+  return {
+    left: `${Math.min(Math.max(margin, props.x), maxX)}px`,
+    top: `${Math.min(Math.max(margin, props.y), maxY)}px`,
+  }
+})
+
+function enabledButtons(): HTMLButtonElement[] {
+  if (!menuRef.value) return []
+  return Array.from(menuRef.value.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'))
+}
+
+function measureAndFocusFirst(): void {
+  if (!menuRef.value) return
+  const rect = menuRef.value.getBoundingClientRect()
+  if (rect.width > 0 && rect.height > 0) {
+    menuSize.value = { width: rect.width, height: rect.height }
+  }
+  const items = enabledButtons()
+  items[0]?.focus()
+}
+
+watch(
+  () => [props.open, props.x, props.y] as const,
+  ([isOpen]) => {
+    if (!isOpen) return
+    void nextTick(() => {
+      measureAndFocusFirst()
+    })
+  }
+)
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (!props.open) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('close')
+    return
+  }
+
+  const items = enabledButtons()
+  if (items.length === 0) return
+  const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement)
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0
+    items[nextIdx]?.focus()
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    const prevIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1
+    items[prevIdx]?.focus()
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    items[0]?.focus()
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    items[items.length - 1]?.focus()
+  }
+}
+
+function handleOutsidePointer(event: Event): void {
+  if (!props.open || !menuRef.value) return
+  const target = event.target as globalThis.Node | null
+  if (target && menuRef.value.contains(target)) return
+  emit('close')
+}
+
+function handleViewportChange(): void {
+  if (props.open) emit('close')
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', handleOutsidePointer, true)
+  window.addEventListener('resize', handleViewportChange)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('pointerdown', handleOutsidePointer, true)
+  window.removeEventListener('resize', handleViewportChange)
+})
+
+function triggerAction(item: ContextMenuAction): void {
+  if (item.disabled) return
+  emit('close')
+  item.onSelect()
+}
+</script>
+
+<template>
+  <div
+    v-if="open"
+    ref="menuRef"
+    role="menu"
+    data-testid="map-context-menu"
+    :aria-label="t('mapMenu.ariaLabel')"
+    :style="clampedPosition"
+    class="fixed z-50 w-64 rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
+    @keydown="handleKeydown"
+    @contextmenu.prevent
+  >
+    <div class="border-b border-slate-100 px-3 py-1.5">
+      <p class="truncate font-bold text-tejon-navy" :title="title">{{ title }}</p>
+      <p v-if="subtitle" class="truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
+        {{ subtitle }}
+      </p>
+    </div>
+
+    <template v-for="(section, sIdx) in sections" :key="`sec-${sIdx}`">
+      <div
+        v-if="section.items.length > 0"
+        :class="sIdx > 0 ? 'mt-1 border-t border-slate-100 pt-1' : 'pt-1'"
+      >
+        <p
+          v-if="section.title"
+          class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+        >
+          {{ section.title }}
+        </p>
+        <div :class="section.scrollable ? 'max-h-44 overflow-y-auto' : ''">
+          <button
+            v-for="item in section.items"
+            :key="item.id"
+            type="button"
+            role="menuitem"
+            tabindex="-1"
+            :data-testid="`ctx-action-${item.id}`"
+            :disabled="item.disabled"
+            class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition focus:bg-slate-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+            :class="
+              item.tone === 'danger'
+                ? 'text-red-700 hover:bg-red-50 focus:bg-red-50'
+                : item.tone === 'primary'
+                  ? 'font-semibold text-tejon-emerald-dark hover:bg-emerald-50 focus:bg-emerald-50'
+                  : 'text-slate-700 hover:bg-slate-100'
+            "
+            @click="triggerAction(item)"
+          >
+            <span class="truncate">{{ item.label }}</span>
+            <span v-if="item.sublabel" class="shrink-0 text-[10px] text-slate-400">{{ item.sublabel }}</span>
+          </button>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
