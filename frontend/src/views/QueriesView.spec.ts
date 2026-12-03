@@ -156,7 +156,7 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect(wrapper.find('[data-testid="saved-query-item-sq-27"]').exists()).toBe(true)
   })
 
-  it('opens QueryRunnerModal on Run, auto-executes RO query, streams full file export, and allows cancelling export', async () => {
+  it('opens QueryRunnerModal on Run without auto-executing, enforces explicit Run, cancels active runs, guards SQL draft edits vs export, and streams exports', async () => {
     let resolveExport!: (val: { export_id: string; file_path: string; format: string; row_count: number; duration_ms: number; database: string; cancelled: boolean }) => void
     const exportReadOnlyQueryToFile = vi
       .fn()
@@ -176,24 +176,55 @@ describe('QueriesView (full-width scalable library & modals)', () => {
           })
       )
     const cancelQueryExport = vi.fn().mockResolvedValue(undefined)
-    const executeReadOnlyQuery = vi.fn().mockResolvedValue(execResultFixture)
+    const cancelReadOnlyQuery = vi.fn().mockResolvedValue(undefined)
+    let rejectPendingRun!: (err: Error) => void
+    const executeReadOnlyQuery = vi
+      .fn()
+      .mockResolvedValueOnce(execResultFixture)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, rej) => {
+            rejectPendingRun = rej
+          })
+      )
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
       configurable: true,
     })
 
-    setApiOverride(makeMockApi({ exportReadOnlyQueryToFile, cancelQueryExport, executeReadOnlyQuery }))
+    setApiOverride(makeMockApi({ exportReadOnlyQueryToFile, cancelQueryExport, cancelReadOnlyQuery, executeReadOnlyQuery }))
     const basket = useContextBasketStore()
     const wrapper = mount(QueriesView)
     await flushPromises()
 
-    // Clicking Run opens runner modal and auto-executes
+    // Clicking Run opens runner modal WITHOUT auto-executing; shows audit badge + live-data notice
     await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="runner-audit-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="runner-live-data-warning"]').exists()).toBe(true)
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+
+    // Explicit click on Execute triggers run
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
     expect(executeReadOnlyQuery).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="query-results-panel"]').text()).toContain('ABCD12')
+
+    // Editing SQL draft disables file export until re-run
+    await wrapper.find('[data-testid="runner-toggle-sql"]').trigger('click')
+    await wrapper.find('[data-testid="runner-sql-textarea"]').setValue('SELECT 999 AS changed')
+    await flushPromises()
+    expect(
+      (wrapper.find('[data-testid="results-save-csv"]').element as HTMLButtonElement).disabled
+    ).toBe(true)
+    // Restore executed SQL to re-enable export
+    await wrapper.find('[data-testid="runner-sql-textarea"]').setValue(savedQueryFixture.sql_text)
+    await flushPromises()
+    expect(
+      (wrapper.find('[data-testid="results-save-csv"]').element as HTMLButtonElement).disabled
+    ).toBe(false)
 
     // Uncheck 'patente' column -> excluded from rendered table & passed to streaming export
     await wrapper.find('[data-testid="result-col-checkbox-patente"]').setValue(false)
@@ -234,13 +265,38 @@ describe('QueriesView (full-width scalable library & modals)', () => {
 
     await wrapper.find('[data-testid="results-copy-json"]').trigger('click')
     await flushPromises()
-    expect(JSON.parse(writeText.mock.calls[0][0])).toEqual([
+    expect(JSON.parse(String(writeText.mock.calls[0]?.[0] ?? '[]'))).toEqual([
       { ticket_id: 101, monto: 2500 },
       { ticket_id: 102, monto: 5000 },
     ])
 
     await wrapper.find('[data-testid="runner-add-basket-btn"]').trigger('click')
     expect(basket.savedQueryIds).toEqual(['sq-1'])
+
+    // Second Run stays cancellable in-flight
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-execute-cancel-btn"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="query-execute-cancel-btn"]').trigger('click')
+    expect(cancelReadOnlyQuery).toHaveBeenCalledTimes(1)
+    rejectPendingRun(new Error('cancelled'))
+    await flushPromises()
+  })
+
+  it('blocks live execution inside QueryRunnerModal when server audit is amber or none', async () => {
+    const amberSrv: ServerView = { ...serverFixture, last_audit_status: 'amber', ro_override_allowed: true }
+    const executeReadOnlyQuery = vi.fn()
+    setApiOverride(makeMockApi({ listServers: vi.fn().mockResolvedValue([amberSrv]), executeReadOnlyQuery }))
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="runner-audit-block-banner"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
   })
 
   it('creates and edits queries in QueryFormModal', async () => {
@@ -332,10 +388,13 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     await flushPromises()
     expect(deleteSavedQuery).toHaveBeenCalledWith('sq-1')
 
-    // Import JSON modal refreshes list
+    // Import JSON modal requires explicit server selection before applying and refreshes list
     await wrapper.find('[data-testid="query-import-lib-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="query-import-modal"]').exists()).toBe(true)
     await wrapper.find('[data-testid="query-import-textarea"]').setValue('[{"title":"Consulta Importada","sql_text":"SELECT 1"}]')
+    expect((wrapper.find('[data-testid="query-import-apply-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('#import-target-srv').setValue('srv-sql')
+    expect((wrapper.find('[data-testid="query-import-apply-btn"]').element as HTMLButtonElement).disabled).toBe(false)
     await wrapper.find('[data-testid="query-import-apply-btn"]').trigger('click')
     await flushPromises()
     expect(importSavedQueriesJSON).toHaveBeenCalledTimes(1)
@@ -361,5 +420,136 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(true)
     expect((wrapper.find('[data-testid="query-title-input"]').element as HTMLInputElement).value).toBe('Consulta dbo.sp_Cierre')
     expect((wrapper.find('[data-testid="query-account-input"]').element as HTMLInputElement).value).toBe('app_parking_ro')
+  })
+
+  it('paginates >50 result rows and >12 columns in QueryResultsPanel while keeping full export data', async () => {
+    const manyCols = Array.from({ length: 14 }, (_, i) => `col_${i + 1}`)
+    const manyRows = Array.from({ length: 55 }, (_, r) => manyCols.map((c) => `${c}_r${r + 1}`))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    setApiOverride(
+      makeMockApi({
+        executeReadOnlyQuery: vi.fn().mockResolvedValue({
+          columns: manyCols,
+          rows: manyRows,
+          row_count: 55,
+          truncated: false,
+          max_rows: 500,
+          duration_ms: 8,
+          database: 'GSYS_Estacionamientos',
+        }),
+      })
+    )
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="results-row-pagination"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="results-col-pagination"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="query-results-panel"] table').text()).toContain('col_1_r1')
+    expect(wrapper.find('[data-testid="query-results-panel"] table').text()).not.toContain('col_14')
+
+    await wrapper.find('[data-testid="results-rows-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-results-panel"] table').text()).toContain('col_1_r51')
+
+    await wrapper.find('[data-testid="results-cols-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-results-panel"] table').text()).toContain('col_14_r51')
+
+    // Full JSON copy still serializes all 55 rows and 14 columns.
+    await wrapper.find('[data-testid="results-copy-json"]').trigger('click')
+    await flushPromises()
+    const copied = JSON.parse(String(writeText.mock.calls[0]?.[0] ?? '[]'))
+    expect(copied).toHaveLength(55)
+    expect(Object.keys(copied[0])).toHaveLength(14)
+
+    // B4: paginator buttons carry accessible aria-labels
+    expect(wrapper.find('[data-testid="results-rows-prev"]').attributes('aria-label')).toBeTruthy()
+    expect(wrapper.find('[data-testid="results-rows-next"]').attributes('aria-label')).toBeTruthy()
+    expect(wrapper.find('[data-testid="results-cols-prev"]').attributes('aria-label')).toBeTruthy()
+    expect(wrapper.find('[data-testid="results-cols-next"]').attributes('aria-label')).toBeTruthy()
+  })
+
+  it('B3/B6: unlocks executing when runner resets mid-flight and exports executedSql', async () => {
+    const { default: QueryRunnerModal } = await import('../components/QueryRunnerModal.vue')
+    let resolveExec!: (res: ReadOnlyQueryResult) => void
+    const executeReadOnlyQuery = vi
+      .fn()
+      .mockResolvedValueOnce(execResultFixture)
+      .mockImplementationOnce(
+        () => new Promise<ReadOnlyQueryResult>((r) => {
+          resolveExec = r
+        })
+      )
+    const exportReadOnlyQueryToFile = vi.fn().mockResolvedValue({
+      export_id: 'exp-1',
+      file_path: 'C:/tmp/out.csv',
+      format: 'csv',
+      row_count: 2,
+      truncated: false,
+      duration_ms: 5,
+      database: 'GSYS_Estacionamientos',
+      cancelled: false,
+    })
+
+    setApiOverride(makeMockApi({ executeReadOnlyQuery, exportReadOnlyQueryToFile }))
+    const runnerWrapper = mount(QueryRunnerModal, {
+      props: { open: true, query: savedQueryFixture, server: serverFixture, autoRun: false },
+    })
+    await flushPromises()
+
+    await runnerWrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+    await runnerWrapper.find('[data-testid="results-save-csv"]').trigger('click')
+    await flushPromises()
+    expect(exportReadOnlyQueryToFile).toHaveBeenCalledWith(
+      expect.objectContaining({ sql_text: savedQueryFixture.sql_text })
+    )
+
+    // Trigger pending second run, then close modal prop to run clearSensitiveRunnerState mid-flight
+    await runnerWrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    expect((runnerWrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await runnerWrapper.setProps({ open: false })
+    await flushPromises()
+    await runnerWrapper.setProps({ open: true })
+    await flushPromises()
+    expect((runnerWrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    resolveExec(execResultFixture)
+    await flushPromises()
+  })
+
+  it('B4: prunes selectedServerFilter and importTargetServerId on catalogVersion reload when server is deleted', async () => {
+    const { useServersStore } = await import('../stores/servers')
+    const listServers = vi
+      .fn()
+      .mockResolvedValueOnce([serverFixture])
+      .mockResolvedValueOnce([])
+    setApiOverride(makeMockApi({ listServers }))
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-server-filter"]').setValue('srv-sql')
+    await wrapper.find('[data-testid="query-import-lib-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('#import-target-srv').setValue('srv-sql')
+    await flushPromises()
+
+    const serversStore = useServersStore()
+    serversStore.bumpCatalogVersion()
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="query-server-filter"]').element as HTMLSelectElement).value).toBe('')
+    expect((wrapper.find('#import-target-srv').element as HTMLSelectElement).value).toBe('')
   })
 })

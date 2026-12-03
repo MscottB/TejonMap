@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { VueFlow, type Edge, type EdgeMouseEvent, type Node } from '@vue-flow/core'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { VueFlow, type Edge, type Node } from '@vue-flow/core'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Database, Layers, RefreshCw, Server } from 'lucide-vue-next'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapCanvasToolbar from '../components/MapCanvasToolbar.vue'
-import MapContextMenu, { type ContextMenuSection } from '../components/MapContextMenu.vue'
+import MapContextMenu from '../components/MapContextMenu.vue'
 import MapFilterBar from '../components/MapFilterBar.vue'
 import MapInspectorCard from '../components/MapInspectorCard.vue'
 import MapNavBar from '../components/MapNavBar.vue'
 import MapNodeCard from '../components/MapNodeCard.vue'
+import { useErFocus } from '../composables/useErFocus'
+import { useMapContextMenu } from '../composables/useMapContextMenu'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
+import { useServersStore } from '../stores/servers'
 import {
+  applyGraphFocusStyles,
   extractServerDatabases,
   filterGraphForView,
   layoutGraphWithDagre,
@@ -19,11 +24,6 @@ import {
   type FlowNodeData,
   type LayoutDirection,
 } from '../utils/graphLayout'
-import {
-  buildEdgeContextMenuSections,
-  buildNodeContextMenuSections,
-  buildPaneContextMenuSections,
-} from '../utils/mapContextActions'
 import {
   api,
   type BindManualLinkRequest,
@@ -33,10 +33,10 @@ import {
   type GraphFilter,
   type GraphNode,
   type GraphPayload,
-  type SearchObjectHit,
 } from '../types/api'
 
 const basket = useContextBasketStore()
+const serversStore = useServersStore()
 const { t } = useI18n()
 
 const level = ref<1 | 2 | 3>(1)
@@ -77,13 +77,15 @@ const manualModalOpen = ref(false)
 const manualModalNode = ref<GraphNode | null>(null)
 const manualSaving = ref(false)
 const manualError = ref<string | null>(null)
+const deleteLinkTargetId = ref<string | null>(null)
+const deletingLink = ref(false)
+const deleteLinkError = ref<string | null>(null)
 const knownServers = ref<ServerOption[]>([])
-const erSearchQuery = ref('')
-const erSearchHits = ref<SearchObjectHit[]>([])
 
 let loadSeq = 0
-let erSearchSeq = 0
 let catalogSeq = 0
+const isViewActive = ref(true)
+let loadedCatalogVersion = 0
 
 function callViewport(fn: (() => Promise<boolean> | void) | undefined): void {
   try {
@@ -141,12 +143,18 @@ function applyLayout(refit = false): void {
   if (refit) void nextTick(() => safeFitView())
 }
 
+function applyFocusOnly(): void {
+  const styled = applyGraphFocusStyles(flowNodes.value, flowEdges.value, selectedNode.value?.id ?? null)
+  flowNodes.value = styled.nodes
+  flowEdges.value = styled.edges
+}
+
 watch([showPrincipals, hideSystemPrincipals, hideIsolatedNodes, direction], () => {
   if (!loading.value) applyLayout(true)
 })
 
 watch(selectedNode, () => {
-  if (!loading.value) applyLayout(false)
+  if (!loading.value) applyFocusOnly()
 })
 
 async function loadDatabaseCatalog(dbId: string): Promise<void> {
@@ -180,8 +188,8 @@ watch([level, focusId], ([lvl, fId]) => {
   }
 })
 
-function captureServerOptions(graphPayload: GraphPayload): void {
-  if (graphPayload.level !== 1 || (filter.engines.length > 0 && knownServers.value.length > 0)) return
+function captureServerOptions(graphPayload: GraphPayload, force = false): void {
+  if (graphPayload.level !== 1 || (!force && filter.engines.length > 0 && knownServers.value.length > 0)) return
   knownServers.value = graphPayload.nodes
     .filter((n) => n.type === 'server')
     .map((n) => ({
@@ -189,6 +197,35 @@ function captureServerOptions(graphPayload: GraphPayload): void {
       label: n.label,
       databases: extractServerDatabases(n).map((d) => ({ id: d.id, name: d.name })),
     }))
+}
+
+async function reloadOnCatalogChange(): Promise<void> {
+  if (level.value >= 2) {
+    try {
+      const top = await api.getGraph(1, '', [], {
+        engines: [],
+        provenances: [],
+        show_session_bridges: false,
+        show_unmapped_nodes: false,
+      })
+      captureServerOptions(top, true)
+      if (focusId.value) {
+        const dbStillExists = knownServers.value.some((s) =>
+          s.databases.some((d) => d.id === focusId.value)
+        )
+        if (!dbStillExists) {
+          goLevel1()
+          return
+        }
+      }
+    } catch {
+      // Fall through to normal loadGraph if level-1 refresh fails
+    }
+    if (focusId.value) {
+      void loadDatabaseCatalog(focusId.value)
+    }
+  }
+  await loadGraph()
 }
 
 async function loadGraph(): Promise<void> {
@@ -227,7 +264,33 @@ async function loadGraph(): Promise<void> {
   }
 }
 
-onMounted(() => { void loadGraph() })
+onMounted(() => {
+  loadedCatalogVersion = serversStore.catalogVersion
+  void loadGraph()
+})
+
+onActivated(() => {
+  isViewActive.value = true
+  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+    loadedCatalogVersion = serversStore.catalogVersion
+    void reloadOnCatalogChange()
+  }
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
+  closeContextMenu()
+})
+
+watch(
+  () => serversStore.catalogVersion,
+  (ver) => {
+    if (isViewActive.value && ver !== loadedCatalogVersion) {
+      loadedCatalogVersion = ver
+      void reloadOnCatalogChange()
+    }
+  }
+)
 
 const mapNotice = ref<string | null>(null)
 let mapNoticeTimer: ReturnType<typeof setTimeout> | null = null
@@ -290,14 +353,34 @@ async function handleSaveManualLink(req: BindManualLinkRequest): Promise<void> {
   }
 }
 
-async function handleDeleteManualLink(manualLinkId: string): Promise<void> {
+function requestDeleteManualLink(manualLinkId: string): void {
+  deleteLinkError.value = null
+  deleteLinkTargetId.value = manualLinkId
+}
+
+function cancelDeleteManualLink(): void {
+  if (deletingLink.value) return
+  deleteLinkTargetId.value = null
+  deleteLinkError.value = null
+}
+
+async function confirmDeleteManualLink(): Promise<void> {
+  const manualLinkId = deleteLinkTargetId.value
+  if (!manualLinkId) return
+  deletingLink.value = true
+  deleteLinkError.value = null
   error.value = null
   try {
     await api.deleteManualLink(manualLinkId)
+    deleteLinkTargetId.value = null
     selectedEdge.value = null
     await loadGraph()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    const msg = err instanceof Error ? err.message : String(err)
+    deleteLinkError.value = msg
+    error.value = msg
+  } finally {
+    deletingLink.value = false
   }
 }
 
@@ -379,19 +462,37 @@ function handleNavClearDb(): void {
   void loadGraph()
 }
 
-function drillToER(objectId: string, label?: string): void {
-  if (!objectId) return
-  closeContextMenu()
-  if (label) selectedObjectLabels.value = { ...selectedObjectLabels.value, [objectId]: label }
-  if (!selectedObjectIds.value.includes(objectId)) {
-    selectedObjectIds.value = [...selectedObjectIds.value, objectId]
-  }
-  level.value = 3
-  direction.value = 'TB'
-  selectedNode.value = null
-  selectedEdge.value = null
-  void loadGraph()
-}
+const {
+  erSearchQuery,
+  erSearchHits,
+  searchERObjects,
+  addERFocusObject,
+  toggleERObject,
+  removeERFocusObject,
+  clearERFocusObjects,
+  drillToER,
+  addVisibleERToBasket,
+} = useErFocus({
+  level,
+  focusId,
+  focusLabel,
+  selectedNode,
+  selectedEdge,
+  selectedObjectIds,
+  selectedObjectLabels,
+  payload,
+  direction,
+  findDbName,
+  loadGraph,
+  closeContextMenu: () => closeContextMenu(),
+  onError: (msg) => {
+    error.value = msg
+  },
+  onAddErBasket: (ids, labelMap) => {
+    basket.addObjects(ids, labelMap)
+    showMapNotice(t('map.basketAddedNotice', { label: `${ids.length}`, count: basket.totalCount }))
+  },
+})
 
 function switchToLevel(target: 1 | 2 | 3): void {
   closeContextMenu()
@@ -425,58 +526,6 @@ function switchToLevel(target: 1 | 2 | 3): void {
   void loadGraph()
 }
 
-async function searchERObjects(): Promise<void> {
-  const seq = ++erSearchSeq
-  const q = erSearchQuery.value.trim()
-  if (!q) {
-    erSearchHits.value = []
-    return
-  }
-  try {
-    const res = await api.searchCatalog(q)
-    if (seq === erSearchSeq) erSearchHits.value = res.objects ?? []
-  } catch (err) {
-    if (seq === erSearchSeq) error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
-function selectErTableItem(id: string, databaseId: string, label: string, dbName: string): void {
-  selectedObjectLabels.value = { ...selectedObjectLabels.value, [id]: label }
-  if (selectedObjectIds.value.includes(id)) return
-  if (selectedObjectIds.value.length === 0) {
-    focusId.value = databaseId
-    focusLabel.value = dbName
-  } else if (focusId.value && databaseId !== focusId.value) {
-    focusId.value = ''
-    focusLabel.value = ''
-  }
-  selectedObjectIds.value = [...selectedObjectIds.value, id]
-  void loadGraph()
-}
-
-function addERFocusObject(hit: SearchObjectHit): void {
-  const label = hit.schema_name ? `${hit.schema_name}.${hit.name}` : hit.name
-  selectErTableItem(hit.id, hit.database_id, label, hit.database_name)
-}
-
-function toggleERObject(obj: { id: string; database_id: string; label: string }): void {
-  if (selectedObjectIds.value.includes(obj.id)) {
-    removeERFocusObject(obj.id)
-    return
-  }
-  selectErTableItem(obj.id, obj.database_id, obj.label, findDbName(obj.database_id) || focusLabel.value)
-}
-
-function removeERFocusObject(id: string): void {
-  selectedObjectIds.value = selectedObjectIds.value.filter((item) => item !== id)
-  void loadGraph()
-}
-
-function clearERFocusObjects(): void {
-  selectedObjectIds.value = []
-  void loadGraph()
-}
-
 function addBasketItem(kind: 'server' | 'database' | 'object' | 'routine' | 'link', id: string, label: string): void {
   const map = label ? { [id]: label } : undefined
   if (kind === 'server') basket.addServers([id], map)
@@ -485,13 +534,6 @@ function addBasketItem(kind: 'server' | 'database' | 'object' | 'routine' | 'lin
   else if (kind === 'routine') basket.addRoutines([id], map)
   else basket.addLinks([id], map)
   showMapNotice(t('map.basketAddedNotice', { label: label || id, count: basket.totalCount }))
-}
-
-function addVisibleERToBasket(): void {
-  const ids = payload.value.nodes.map((n) => n.id)
-  const labelMap = Object.fromEntries(payload.value.nodes.map((n) => [n.id, n.label]))
-  basket.addObjects(ids, labelMap)
-  showMapNotice(t('map.basketAddedNotice', { label: `${ids.length}`, count: basket.totalCount }))
 }
 
 async function copyToClipboard(text: string): Promise<void> {
@@ -506,101 +548,44 @@ async function copyToClipboard(text: string): Promise<void> {
   }
 }
 
-const ctxMenu = reactive<{
-  open: boolean
-  x: number
-  y: number
-  title: string
-  subtitle: string
-  targetNodeId: string | null
-  sections: ContextMenuSection[]
-}>({ open: false, x: 0, y: 0, title: '', subtitle: '', targetNodeId: null, sections: [] })
-
-function closeContextMenu(): void {
-  ctxMenu.open = false
-  ctxMenu.targetNodeId = null
-}
-
-function openNodeContextMenuAt(x: number, y: number, node: GraphNode): void {
-  ctxMenu.x = x
-  ctxMenu.y = y
-  ctxMenu.title = node.label
-  ctxMenu.subtitle = node.engine ? `${node.type} · ${node.engine}` : node.type
-  ctxMenu.targetNodeId = node.id
-  ctxMenu.sections = buildNodeContextMenuSections(node, {
-    t,
-    level: level.value,
-    selectedNodeId: selectedNode.value?.id ?? null,
-    selectedObjectIds: selectedObjectIds.value,
-    serverDatabases: extractServerDatabases(node).map((d) => ({ id: d.id, name: d.name })),
-    onDrillDb: drillToDatabase,
-    onDrillEr: drillToER,
-    onRemoveFromEr: removeERFocusObject,
-    onGoLevel1: goLevel1,
-    onSwitchLevel3: () => switchToLevel(3),
-    onFocusNode: focusAndCenterNode,
-    onClearFocus: onVueFlowPaneClick,
-    onOpenManualLink: openManualLinkModal,
-    onAddServerBasket: (id, lbl) => addBasketItem('server', id, lbl),
-    onAddDatabaseBasket: (id, lbl) => addBasketItem('database', id, lbl),
-    onAddObjectBasket: (id, lbl) => addBasketItem('object', id, lbl),
-    onAddRoutineBasket: (id, lbl) => addBasketItem('routine', id, lbl),
-    onAddLinkBasket: (id, lbl) => addBasketItem('link', id, lbl),
-    onCopyText: (txt) => void copyToClipboard(txt),
-  })
-  ctxMenu.open = true
-}
-
-function openNodeContextMenuFromButton(event: MouseEvent, node: GraphNode): void {
-  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect()
-  openNodeContextMenuAt(rect ? rect.left : event.clientX, rect ? rect.bottom + 4 : event.clientY, node)
-}
-
-function onVueFlowEdgeContextMenu(evt: EdgeMouseEvent): void {
-  evt.event.preventDefault?.()
-  const gEdge = (evt.edge?.data as FlowEdgeData | undefined)?.edge
-  if (!gEdge) return
-  ctxMenu.x = 'clientX' in evt.event ? evt.event.clientX : 240
-  ctxMenu.y = 'clientY' in evt.event ? evt.event.clientY : 200
-  ctxMenu.title = gEdge.label || gEdge.id
-  ctxMenu.subtitle = `${gEdge.provenance} · ${nodeLabelsById.value[gEdge.source] || gEdge.source} → ${nodeLabelsById.value[gEdge.target] || gEdge.target}`
-  ctxMenu.targetNodeId = null
-  ctxMenu.sections = buildEdgeContextMenuSections(gEdge, {
-    t,
-    onInspectEdge: selectGraphEdge,
-    onAddLinkBasket: (id, lbl) => addBasketItem('link', id, lbl),
-    onDeleteManualLink: (id) => void handleDeleteManualLink(id),
-    onCopyText: (txt) => void copyToClipboard(txt),
-  })
-  ctxMenu.open = true
-}
-
-function onVueFlowPaneContextMenu(event: MouseEvent): void {
-  event.preventDefault()
-  ctxMenu.x = event.clientX
-  ctxMenu.y = event.clientY
-  ctxMenu.title = t('map.title')
-  ctxMenu.subtitle = t(`map.level${level.value}Btn`)
-  ctxMenu.targetNodeId = null
-  ctxMenu.sections = buildPaneContextMenuSections({
-    t,
-    level: level.value,
-    hasFocus: Boolean(selectedNode.value),
-    servers: knownServers.value,
-    onSwitchLevel: switchToLevel,
-    onFitView: safeFitView,
-    onToggleDirection: () => { direction.value = direction.value === 'LR' ? 'TB' : 'LR' },
-    onRefreshGraph: () => void loadGraph(),
-    onClearFocus: onVueFlowPaneClick,
-  })
-  ctxMenu.open = true
-}
+const {
+  ctxMenu,
+  closeContextMenu,
+  openNodeContextMenuAt,
+  openNodeContextMenuFromButton,
+  onVueFlowEdgeContextMenu,
+  onVueFlowPaneContextMenu,
+} = useMapContextMenu({
+  t,
+  level,
+  direction,
+  selectedNode,
+  selectedObjectIds,
+  knownServers,
+  nodeLabelsById,
+  findDbName,
+  drillToDatabase,
+  drillToER,
+  removeERFocusObject,
+  goLevel1,
+  switchToLevel,
+  focusAndCenterNode,
+  clearFocus: onVueFlowPaneClick,
+  openManualLinkModal,
+  selectGraphEdge,
+  requestDeleteManualLink,
+  addBasketItem,
+  copyToClipboard,
+  fitView: safeFitView,
+  refreshGraph: () => void loadGraph(),
+})
 
 function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
   const kind = (node.type || '').toLowerCase()
   if (kind === 'server') {
     const dbs = extractServerDatabases(node)
-    if (dbs.length === 1) drillToDatabase(dbs[0].id, dbs[0].name)
+    const onlyDb = dbs[0]
+    if (dbs.length === 1 && onlyDb) drillToDatabase(onlyDb.id, onlyDb.name)
     else if (dbs.length > 1) openNodeContextMenuAt(event.clientX, event.clientY, node)
     return
   }
@@ -765,7 +750,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
         @open-manual-link="openManualLinkModal"
         @drill-db="drillToDatabase"
         @drill-er="drillToER"
-        @delete-manual-link="handleDeleteManualLink"
+        @delete-manual-link="requestDeleteManualLink"
         @add-server-basket="(id, lbl) => addBasketItem('server', id, lbl)"
         @add-database-basket="(id, lbl) => addBasketItem('database', id, lbl)"
         @add-object-basket="(id, lbl) => addBasketItem('object', id, lbl)"
@@ -792,6 +777,21 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       :error="manualError"
       @close="manualModalOpen = false"
       @save="handleSaveManualLink"
+    />
+
+    <ConfirmDialog
+      :open="Boolean(deleteLinkTargetId)"
+      :title="t('map.deleteLinkTitle')"
+      :message="t('map.deleteLinkBody')"
+      :confirm-label="t('mapMenu.deleteManualLink')"
+      :loading="deletingLink"
+      :error="deleteLinkError"
+      variant="danger"
+      test-id="delete-manual-link-modal"
+      confirm-test-id="confirm-delete-manual-link-btn"
+      cancel-test-id="cancel-delete-manual-link-btn"
+      @confirm="confirmDeleteManualLink"
+      @cancel="cancelDeleteManualLink"
     />
   </section>
 </template>

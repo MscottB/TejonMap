@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -54,6 +55,7 @@ func (s *Scanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (s
 	report.Warnings = append(report.Warnings, dbWarnings...)
 
 	report.Status = computeAuditStatus(report.Issues)
+	report.AuditedAt = time.Now().UTC().Format(time.RFC3339)
 	report.RecommendedROScript = s.GenerateReadOnlyScript(cfg, report)
 	return report, nil
 }
@@ -86,6 +88,7 @@ func (s *Scanner) AuditDatabase(ctx context.Context, cfg scanner.ServerConfig, d
 	report.Warnings = append(report.Warnings, dbWarnings...)
 
 	report.Status = computeAuditStatus(report.Issues)
+	report.AuditedAt = time.Now().UTC().Format(time.RFC3339)
 	scriptCfg := cfg
 	scriptCfg.DefaultDB = targetDB
 	report.RecommendedROScript = s.GenerateReadOnlyScript(scriptCfg, report)
@@ -105,7 +108,8 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 	b.WriteString("-- TejonMap least-privilege read-only setup for PostgreSQL\n")
 	b.WriteString("-- Always targets dedicated role \"tejonmap_ro\"; the currently connected audited account is NOT altered.\n")
 	if report.EngineVersion != "" {
-		fmt.Fprintf(&b, "-- Target PostgreSQL version: %s (major %d)\n", report.EngineVersion, report.EngineMajorVersion)
+		fmt.Fprintf(&b, "-- Target PostgreSQL version: %s (major %d)\n",
+			scanner.SanitizeSQLComment(report.EngineVersion), report.EngineMajorVersion)
 	}
 	fmt.Fprintf(&b, "CREATE ROLE %s WITH LOGIN PASSWORD '<CHANGE_ME_STRONG_PASSWORD>';\n", quotedRole)
 	fmt.Fprintf(&b, "ALTER ROLE %s SET default_transaction_read_only = on;\n", quotedRole)
@@ -127,7 +131,8 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 		b.WriteString("\n-- Remediation for detected excessive privileges:\n")
 		for _, issue := range report.Issues {
 			if issue.Severity == string(storage.AuditAmber) {
-				fmt.Fprintf(&b, "-- Review and revoke: %s (%s)\n", issue.Message, issue.Detail)
+				fmt.Fprintf(&b, "-- Review and revoke: %s (%s)\n",
+					scanner.SanitizeSQLComment(issue.Message), scanner.SanitizeSQLComment(issue.Detail))
 			}
 		}
 	}

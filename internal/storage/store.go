@@ -144,7 +144,7 @@ func buildSQLiteDSN(dbPath string) (dsn string, isMemory bool) {
 	if abs, err := filepath.Abs(trimmed); err == nil {
 		absOrPath = abs
 	}
-	return "file:" + filepath.ToSlash(absOrPath) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)", false
+	return "file:" + filepath.ToSlash(absOrPath) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate", false
 }
 
 // Close closes the underlying SQLite connection.
@@ -199,7 +199,7 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 			_ = tx.Rollback()
 			return fmt.Errorf("exec migration %s: %w", version, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
 			version, nowUTC()); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("record migration %s: %w", version, err)
@@ -329,12 +329,31 @@ func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
 	return out, rows.Err()
 }
 
-// DeleteServer removes a server and all cascading catalog data.
+// DeleteServer removes a server, its server-scoped annotations/dependencies, and cascading catalog data atomically.
 func (s *Store) DeleteServer(ctx context.Context, id string) error {
-	if _, err := s.exec().ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("delete server: %w", err)
+	if strings.TrimSpace(id) == "" {
+		return errors.New("server id must not be empty")
 	}
-	return nil
+	prefix := id + "/"
+	return s.withTx(ctx, "DeleteServer", func(tx sqlExecutor) error {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM annotations
+			WHERE target_key = ? OR substr(target_key, 1, length(?)) = ?`,
+			id, prefix, prefix); err != nil {
+			return fmt.Errorf("delete server annotations: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM catalog_dependencies
+			WHERE source_key = ? OR substr(source_key, 1, length(?)) = ?
+			   OR target_key = ? OR substr(target_key, 1, length(?)) = ?`,
+			id, prefix, prefix, id, prefix, prefix); err != nil {
+			return fmt.Errorf("delete server dependencies: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("delete server: %w", err)
+		}
+		return nil
+	})
 }
 
 // UpdateServerLastScannedAt updates servers.last_scanned_at for serverID.
@@ -471,6 +490,86 @@ func (s *Store) UpsertAnnotation(ctx context.Context, ann AnnotationRecord) (Ann
 		return AnnotationRecord{}, err
 	}
 	return ann, nil
+}
+
+// UpsertAIDraftAnnotationsTx inserts missing AI drafts or updates existing 'ai_draft'
+// entries inside a single transaction, never overwriting human-authored annotations.
+func (s *Store) UpsertAIDraftAnnotationsTx(ctx context.Context, drafts []AnnotationRecord) ([]AnnotationRecord, error) {
+	if len(drafts) == 0 {
+		return []AnnotationRecord{}, nil
+	}
+	now := nowUTC()
+	saved := make([]AnnotationRecord, 0, len(drafts))
+	err := s.withTx(ctx, "UpsertAIDraftAnnotationsTx", func(tx sqlExecutor) error {
+		for _, d := range drafts {
+			notesEnc := d.Notes
+			if err := encryptStrings(s.vault, &notesEnc); err != nil {
+				return fmt.Errorf("encrypt ai draft note: %w", err)
+			}
+			updatedAt := d.UpdatedAt
+			if updatedAt == "" {
+				updatedAt = now
+			}
+			var existingID, existingSource string
+			var existingRev int
+			qErr := tx.QueryRowContext(ctx,
+				`SELECT id, source, revision FROM annotations WHERE target_kind = ? AND target_key = ?`,
+				d.TargetKind, d.TargetKey).Scan(&existingID, &existingSource, &existingRev)
+			switch {
+			case qErr == nil:
+				if existingSource != "ai_draft" {
+					continue
+				}
+				res, err := tx.ExecContext(ctx, `
+					UPDATE annotations SET notes = ?, revision = revision + 1, updated_at = ?
+					WHERE target_kind = ? AND target_key = ? AND source = 'ai_draft'`,
+					notesEnc, updatedAt, d.TargetKind, d.TargetKey)
+				if err != nil {
+					return fmt.Errorf("update ai draft annotation: %w", err)
+				}
+				rowsAffected, _ := res.RowsAffected()
+				if rowsAffected == 0 {
+					continue
+				}
+				saved = append(saved, AnnotationRecord{
+					ID:         existingID,
+					TargetKind: d.TargetKind,
+					TargetKey:  d.TargetKey,
+					Notes:      d.Notes,
+					Source:     "ai_draft",
+					Revision:   existingRev + 1,
+					UpdatedAt:  updatedAt,
+				})
+			case errors.Is(qErr, sql.ErrNoRows):
+				id := d.ID
+				if id == "" {
+					id = uuid.NewString()
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO annotations (id, target_kind, target_key, notes, source, revision, updated_at)
+					VALUES (?, ?, ?, ?, 'ai_draft', 1, ?)`,
+					id, d.TargetKind, d.TargetKey, notesEnc, updatedAt); err != nil {
+					return fmt.Errorf("insert ai draft annotation: %w", err)
+				}
+				saved = append(saved, AnnotationRecord{
+					ID:         id,
+					TargetKind: d.TargetKind,
+					TargetKey:  d.TargetKey,
+					Notes:      d.Notes,
+					Source:     "ai_draft",
+					Revision:   1,
+					UpdatedAt:  updatedAt,
+				})
+			default:
+				return fmt.Errorf("lookup ai draft annotation: %w", qErr)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return saved, nil
 }
 
 // GetAnnotation retrieves and decrypts a single annotation by (target_kind, target_key).

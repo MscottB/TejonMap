@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-vue-next'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import QueryFormModal from '../components/QueryFormModal.vue'
 import QueryLibraryList from '../components/QueryLibraryList.vue'
 import QueryRunnerModal from '../components/QueryRunnerModal.vue'
@@ -21,11 +21,16 @@ import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
+import { useServersStore } from '../stores/servers'
 import { api, type SavedQueryRecord, type ServerView } from '../types/api'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
+const serversStore = useServersStore()
 const { t } = useI18n()
+
+const isViewActive = ref(true)
+let loadedCatalogVersion = 0
 
 const servers = ref<ServerView[]>([])
 const queries = ref<SavedQueryRecord[]>([])
@@ -191,7 +196,7 @@ function openDuplicateModal(rec: SavedQueryRecord): void {
   formDraft.value = {
     ...rec,
     id: '',
-    title: rec.title ? `${rec.title} (copia)` : '',
+    title: rec.title ? t('queries.copySuffix', { title: rec.title }) : '',
   }
   formError.value = null
   showFormModal.value = true
@@ -227,8 +232,11 @@ async function fetchInitial(): Promise<void> {
     ])
     servers.value = srvList ?? []
     queries.value = qList ?? []
-    if (!importTargetServerId.value && servers.value.length > 0) {
-      importTargetServerId.value = servers.value[0].id
+    if (importTargetServerId.value && !servers.value.some((s) => s.id === importTargetServerId.value)) {
+      importTargetServerId.value = ''
+    }
+    if (selectedServerFilter.value && !servers.value.some((s) => s.id === selectedServerFilter.value)) {
+      selectedServerFilter.value = ''
     }
     applyPendingDraftIfPresent()
   } catch (err) {
@@ -239,8 +247,33 @@ async function fetchInitial(): Promise<void> {
 }
 
 onMounted(() => {
+  loadedCatalogVersion = serversStore.catalogVersion
   void fetchInitial()
 })
+
+onActivated(() => {
+  isViewActive.value = true
+  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+    loadedCatalogVersion = serversStore.catalogVersion
+    void fetchInitial()
+  } else {
+    applyPendingDraftIfPresent()
+  }
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
+})
+
+watch(
+  () => serversStore.catalogVersion,
+  (ver) => {
+    if (isViewActive.value && ver !== loadedCatalogVersion) {
+      loadedCatalogVersion = ver
+      void fetchInitial()
+    }
+  }
+)
 
 watch(
   () => appStore.pendingQueryDraft,
@@ -311,16 +344,48 @@ async function handleExportJSON(ids: string[], defaultFilename: string): Promise
   }
 }
 
+const importJsonPreview = computed(() => {
+  const raw = importRawJSON.value.trim()
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { queries?: unknown[] }).queries)
+        ? (parsed as { queries: unknown[] }).queries
+        : null
+    if (!list) return { valid: false, count: 0, dbs: '' }
+    const dbNames = Array.from(
+      new Set(
+        list
+          .map((item) =>
+            item && typeof item === 'object' && typeof (item as { database_name?: unknown }).database_name === 'string'
+              ? (item as { database_name: string }).database_name.trim()
+              : ''
+          )
+          .filter(Boolean)
+      )
+    )
+    return {
+      valid: true,
+      count: list.length,
+      dbs: dbNames.length > 0 ? dbNames.join(', ') : t('queries.databasePlaceholder'),
+    }
+  } catch {
+    return { valid: false, count: 0, dbs: '' }
+  }
+})
+
 async function handleImportLibrary(): Promise<void> {
-  if (!importRawJSON.value.trim()) return
+  if (!importTargetServerId.value || !importRawJSON.value.trim()) return
   importing.value = true
   error.value = null
   try {
-    const defaultSrv = importTargetServerId.value || selectedServerFilter.value || servers.value[0]?.id || ''
-    const imported = await api.importSavedQueriesJSON(importRawJSON.value, defaultSrv)
+    const imported = await api.importSavedQueriesJSON(importRawJSON.value, importTargetServerId.value)
     queries.value = await api.listSavedQueries('', '', '', '', false, '')
     showImportModal.value = false
     importRawJSON.value = ''
+    importTargetServerId.value = ''
     notice.value = t('queries.importedNotice', { count: imported.length })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -520,7 +585,7 @@ async function confirmDelete(): Promise<void> {
       :page="page"
       :page-size="pageSize"
       :total-filtered="filteredQueries.length"
-      @run="openRunnerModal($event, true)"
+      @run="openRunnerModal($event, false)"
       @inspect="openRunnerModal($event, false)"
       @edit="openEditModal"
       @duplicate="openDuplicateModal"
@@ -562,27 +627,43 @@ async function confirmDelete(): Promise<void> {
       v-if="showImportModal"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="query-import-modal-title"
       data-testid="query-import-modal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
       @click.self="!importing && (showImportModal = false)"
     >
       <div ref="importModalRef" tabindex="-1" class="w-full max-w-lg space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
         <div class="flex items-center justify-between">
-          <h3 class="text-sm font-bold text-tejon-navy">{{ t('queries.importTitle') }}</h3>
-          <button type="button" :disabled="importing" class="rounded p-1 text-slate-400 hover:text-slate-700" @click="showImportModal = false">
-            <X class="h-4 w-4" />
+          <h3 id="query-import-modal-title" class="text-sm font-bold text-tejon-navy">{{ t('queries.importTitle') }}</h3>
+          <button
+            type="button"
+            :disabled="importing"
+            :aria-label="t('common.close')"
+            class="rounded p-1 text-slate-500 hover:text-slate-700 disabled:opacity-45"
+            @click="showImportModal = false"
+          >
+            <X class="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         <div class="text-xs">
           <label for="import-target-srv" class="block font-semibold text-slate-700">{{ t('queries.importTargetServerLabel') }}</label>
           <select id="import-target-srv" v-model="importTargetServerId" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
+            <option value="">{{ t('queries.importSelectServerOption') }}</option>
             <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }} ({{ srv.engine }})</option>
           </select>
         </div>
+        <p v-if="importJsonPreview" class="text-[11px]" :class="importJsonPreview.valid ? 'text-slate-600' : 'text-amber-700'">
+          {{
+            importJsonPreview.valid
+              ? t('queries.importPreviewSummary', { count: importJsonPreview.count, dbs: importJsonPreview.dbs })
+              : t('queries.importPreviewInvalid')
+          }}
+        </p>
         <textarea
           v-model="importRawJSON"
           rows="8"
           data-testid="query-import-textarea"
+          :aria-label="t('queries.importPlaceholder')"
           :placeholder="t('queries.importPlaceholder')"
           class="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-xs focus:border-tejon-emerald focus:outline-none"
         />
@@ -593,7 +674,7 @@ async function confirmDelete(): Promise<void> {
           <button
             type="button"
             data-testid="query-import-apply-btn"
-            :disabled="importing || !importRawJSON.trim()"
+            :disabled="importing || !importTargetServerId || !importRawJSON.trim()"
             class="rounded-lg bg-tejon-emerald-dark px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
             @click="handleImportLibrary"
           >
@@ -607,12 +688,13 @@ async function confirmDelete(): Promise<void> {
       v-if="deleteTarget"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="query-delete-modal-title"
       data-testid="query-delete-modal"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
       @click.self="!deleting && (deleteTarget = null)"
     >
       <div ref="deleteModalRef" tabindex="-1" class="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-        <h3 class="text-sm font-bold text-tejon-navy">{{ t('queries.deleteConfirmTitle') }}</h3>
+        <h3 id="query-delete-modal-title" class="text-sm font-bold text-tejon-navy">{{ t('queries.deleteConfirmTitle') }}</h3>
         <p class="text-xs text-slate-600">{{ t('queries.deleteConfirmBody', { title: deleteTarget.title }) }}</p>
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" :disabled="deleting" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="deleteTarget = null">

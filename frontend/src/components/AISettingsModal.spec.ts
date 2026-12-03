@@ -65,9 +65,14 @@ describe('AISettingsModal', () => {
       'https://api.anthropic.com/v1'
     )
     expect((wrapper.find('[data-testid="ai-model-input"]').element as HTMLInputElement).value).toBe(
-      'claude-3-7-sonnet-latest'
+      'claude-sonnet-5-5'
     )
     expect(wrapper.find('[data-testid="ai-delete-key-btn"]').exists()).toBe(false)
+
+    // Switch to OpenRouter -> stale claude-3.7-sonnet is absent
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('openrouter')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('claude-3.7-sonnet')
 
     // Switch to Ollama -> local preset shows optional key notice
     await wrapper.find('[data-testid="ai-provider-select"]').setValue('ollama')
@@ -127,7 +132,7 @@ describe('AISettingsModal', () => {
     expect(listAIModels).toHaveBeenCalledTimes(1)
     const chips = wrapper.findAll('[data-testid="ai-discovered-models"] button')
     expect(chips.map((c) => c.text())).toEqual(['gpt-4o-mini', 'o4-mini'])
-    await chips[1].trigger('click')
+    await chips[1]!.trigger('click')
     expect((wrapper.find('[data-testid="ai-model-input"]').element as HTMLInputElement).value).toBe('o4-mini')
 
     await wrapper.find('[data-testid="ai-delete-key-btn"]').trigger('click')
@@ -150,5 +155,78 @@ describe('AISettingsModal', () => {
       }),
       ''
     )
+  })
+
+  it('clears transient api_key and switches base_url/model cleanly on preset change including empty azure URL', async () => {
+    const wrapper = mount(AISettingsModal, {
+      props: { open: true },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="ai-apikey-input"]').setValue('secret-openai-key')
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('custom')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-apikey-input"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="ai-base-url-input"]').element as HTMLInputElement).value).toBe('')
+
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('azure')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-base-url-input"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).toContain('openai.azure.com')
+    expect(wrapper.text()).toContain('esquema')
+  })
+
+  it('resets testing and loadingModels flags immediately on preset change or modal close and discards stale responses', async () => {
+    let resolveModels!: (models: string[]) => void
+    let resolveTest!: (res: Awaited<ReturnType<NonNullable<TejonApi['testAIConnection']>>>) => void
+    const listAIModels = vi.fn().mockImplementation(
+      () => new Promise<string[]>((r) => {
+        resolveModels = r
+      })
+    )
+    const testAIConnection = vi.fn().mockImplementation(
+      () => new Promise<Awaited<ReturnType<NonNullable<TejonApi['testAIConnection']>>>>((r) => {
+        resolveTest = r
+      })
+    )
+    setApiOverride(makeMockApi({ listAIModels, testAIConnection }))
+
+    const wrapper = mount(AISettingsModal, { props: { open: true } })
+    await flushPromises()
+
+    // Start Detect Models then switch preset before it resolves
+    await wrapper.find('[data-testid="ai-load-models-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="ai-load-models-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('anthropic')
+    await flushPromises()
+    // Flag must immediately reset even though prior request never settled
+    expect((wrapper.find('[data-testid="ai-load-models-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Resolving old OpenAI model list must NOT inject into Anthropic chips
+    resolveModels(['gpt-stale-only'])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('gpt-stale-only')
+
+    // Start Test Connection then close modal before it settles
+    await wrapper.find('[data-testid="ai-test-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    resolveTest({
+      ok: true,
+      latency_ms: 10,
+      provider_id: 'anthropic',
+      endpoint: 'https://api.anthropic.com/v1/models',
+      model: 'claude-sonnet-5-5',
+      model_verified: true,
+      available_models: [],
+      message: 'Stale test result',
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale test result')
   })
 })

@@ -219,13 +219,21 @@ func (s *Service) GetObjectDetail(objectID string) (ObjectDetail, error) {
 	if err != nil {
 		return ObjectDetail{}, err
 	}
+	colKeys := make(map[string]string, len(cols))
+	for _, col := range cols {
+		if k := storage.AnnotationKeyColumn(srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name); k != "" {
+			colKeys[col.Name] = k
+		}
+	}
 	return ObjectDetail{
-		Object:      obj,
-		Database:    db,
-		Server:      s.toServerView(srv, 0),
-		Columns:     cols,
-		ForeignKeys: fks,
-		Annotations: anns,
+		Object:               obj,
+		Database:             db,
+		Server:               s.toServerView(srv, 0),
+		Columns:              cols,
+		ForeignKeys:          fks,
+		Annotations:          anns,
+		AnnotationKey:        storage.AnnotationKeyObject(srv.ID, db.Name, obj.SchemaName, obj.Name),
+		ColumnAnnotationKeys: colKeys,
 	}, nil
 }
 
@@ -536,6 +544,17 @@ func (s *Service) ListAnnotations(targetKind, targetKeyPrefix string) ([]storage
 	return s.store.ListAnnotations(s.baseContext(), targetKind, targetKeyPrefix)
 }
 
+// DeleteAnnotation removes a stored annotation by ID (used e.g. to discard an AI draft).
+func (s *Service) DeleteAnnotation(id string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return errors.New("annotation id must not be empty")
+	}
+	return s.store.DeleteAnnotation(s.baseContext(), id)
+}
+
 // ImportAnnotationDraftsJSON parses pasted LLM JSON output and saves drafts with source="ai_draft".
 func (s *Service) ImportAnnotationDraftsJSON(rawJSON string) ([]storage.AnnotationRecord, error) {
 	if err := s.requireUnlocked(); err != nil {
@@ -550,27 +569,16 @@ func (s *Service) ImportAnnotationDraftsJSON(rawJSON string) ([]storage.Annotati
 
 func (s *Service) saveAnnotationDrafts(drafts []ai.AnnotationDraft) ([]storage.AnnotationRecord, error) {
 	ctx := s.baseContext()
-	saved := make([]storage.AnnotationRecord, 0, len(drafts))
+	records := make([]storage.AnnotationRecord, 0, len(drafts))
 	for _, d := range drafts {
-		existing, found, err := s.store.GetAnnotation(ctx, d.TargetKind, d.TargetKey)
-		if err != nil {
-			return nil, err
-		}
-		if found && existing.Source != "ai_draft" {
-			continue
-		}
-		rec, err := s.store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+		records = append(records, storage.AnnotationRecord{
 			TargetKind: d.TargetKind,
 			TargetKey:  d.TargetKey,
 			Notes:      d.Notes,
 			Source:     "ai_draft",
 		})
-		if err != nil {
-			return nil, err
-		}
-		saved = append(saved, rec)
 	}
-	return saved, nil
+	return s.store.UpsertAIDraftAnnotationsTx(ctx, records)
 }
 
 func (s *Service) matchingObjectAnnotations(
@@ -583,12 +591,9 @@ func (s *Service) matchingObjectAnnotations(
 	if err != nil {
 		return nil, err
 	}
-	qualifiedObj := obj.Name
-	if obj.SchemaName != "" {
-		qualifiedObj = obj.SchemaName + "." + obj.Name
-	}
+	qualifiedObj := storage.QualifiedObjectName(obj.SchemaName, obj.Name)
 
-	scopedBases := make([]string, 0, 10)
+	scopedBases := make([]string, 0, 8)
 	addBase := func(parts ...string) {
 		for _, p := range parts {
 			if strings.TrimSpace(p) == "" {
@@ -600,18 +605,15 @@ func (s *Service) matchingObjectAnnotations(
 	if obj.ID != "" {
 		scopedBases = append(scopedBases, strings.ToLower(obj.ID))
 	}
-	addBase(srv.ID, db.Name, qualifiedObj)
+	if k := storage.AnnotationKeyObject(srv.ID, db.Name, obj.SchemaName, obj.Name); k != "" {
+		scopedBases = append(scopedBases, strings.ToLower(k))
+	}
 	addBase(srv.ID, db.ID, qualifiedObj)
 	addBase(srv.Name, db.Name, qualifiedObj)
-	addBase(db.Name, qualifiedObj)
-	if db.Name != "" && qualifiedObj != "" {
-		scopedBases = append(scopedBases, strings.ToLower(db.Name+"."+qualifiedObj))
-	}
 	if obj.SchemaName != "" {
 		addBase(srv.ID, db.Name, obj.SchemaName, obj.Name)
 		addBase(srv.ID, db.ID, obj.SchemaName, obj.Name)
 		addBase(srv.Name, db.Name, obj.SchemaName, obj.Name)
-		addBase(db.Name, obj.SchemaName, obj.Name)
 	}
 
 	objKeyCandidates := make(map[string]bool, len(scopedBases))

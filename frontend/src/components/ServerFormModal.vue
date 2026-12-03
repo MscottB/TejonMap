@@ -32,7 +32,7 @@ const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
   open: () => props.open,
   containerRef: modalRef,
-  dismissible: true,
+  dismissible: () => !props.saving && !testingConnection.value,
   onClose: () => emit('close'),
 })
 
@@ -48,10 +48,21 @@ const form = reactive<SaveServerRequest>({
   username: '',
   password: '',
   tls_mode: 'true',
-  trust_server_cert: true,
+  trust_server_cert: false,
   save_password: true,
   ro_override_allowed: false,
 })
+
+const initialTarget = ref<{
+  engine: EngineKind
+  host: string
+  port: number
+  instance_name: string
+  auth_mode: AuthMode
+  username: string
+  tls_mode: TLSMode
+  trust_server_cert: boolean
+} | null>(null)
 
 const testingConnection = ref(false)
 const testResult = ref<AuditReport | null>(null)
@@ -61,12 +72,20 @@ const testResultSummary = computed(() =>
   testResult.value ? summarizeAuditReport(testResult.value.status, testResult.value, t) : null
 )
 
+function clearSecretsAndTest(): void {
+  form.password = ''
+  testResult.value = null
+  testError.value = null
+}
+
 watch(
   () => [props.open, props.server] as const,
   ([isOpen, srv]) => {
-    if (!isOpen) return
-    testResult.value = null
-    testError.value = null
+    clearSecretsAndTest()
+    if (!isOpen) {
+      initialTarget.value = null
+      return
+    }
     if (srv) {
       form.id = srv.id
       form.name = srv.name
@@ -78,11 +97,22 @@ watch(
       form.auth_mode = srv.auth_mode
       form.username = srv.username
       form.password = ''
-      form.tls_mode = srv.tls_mode || 'disable'
+      form.tls_mode = srv.tls_mode || 'true'
       form.trust_server_cert = srv.trust_server_cert
       form.save_password = srv.save_password
       form.ro_override_allowed = srv.ro_override_allowed
+      initialTarget.value = {
+        engine: srv.engine,
+        host: srv.host,
+        port: srv.port,
+        instance_name: srv.instance_name,
+        auth_mode: srv.auth_mode,
+        username: srv.username,
+        tls_mode: srv.tls_mode || 'true',
+        trust_server_cert: Boolean(srv.trust_server_cert),
+      }
     } else {
+      initialTarget.value = null
       form.id = ''
       form.name = ''
       form.engine = 'mssql'
@@ -94,12 +124,21 @@ watch(
       form.username = ''
       form.password = ''
       form.tls_mode = 'true'
-      form.trust_server_cert = true
+      form.trust_server_cert = false
       form.save_password = true
       form.ro_override_allowed = false
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => props.saving,
+  (isSaving, wasSaving) => {
+    if (wasSaving && !isSaving && !props.error) {
+      clearSecretsAndTest()
+    }
+  }
 )
 
 const authModesForEngine = computed<Array<{ value: AuthMode; label: string }>>(() => {
@@ -141,11 +180,28 @@ function onInstanceNameInput(): void {
 
 const needsCredentials = computed(() => form.auth_mode !== 'windows_sspi')
 
+const targetChangedRequiringPassword = computed(() => {
+  if (!props.server || !props.server.has_saved_password || !initialTarget.value) return false
+  if (!needsCredentials.value || !form.save_password) return false
+  const orig = initialTarget.value
+  const changed =
+    form.engine !== orig.engine ||
+    form.host.trim().toLowerCase() !== orig.host.trim().toLowerCase() ||
+    (Number(form.port) || 0) !== (Number(orig.port) || 0) ||
+    form.instance_name.trim().toLowerCase() !== orig.instance_name.trim().toLowerCase() ||
+    form.auth_mode !== orig.auth_mode ||
+    form.username.trim() !== orig.username.trim() ||
+    (form.tls_mode || 'true') !== (orig.tls_mode || 'true') ||
+    Boolean(form.trust_server_cert) !== Boolean(orig.trust_server_cert)
+  return changed && form.password.trim() === ''
+})
+
 function buildPayload(): SaveServerRequest {
   return { ...form, port: Number(form.port) || 0 }
 }
 
 async function handleTestConnection(): Promise<void> {
+  if (targetChangedRequiringPassword.value) return
   testingConnection.value = true
   testResult.value = null
   testError.value = null
@@ -159,6 +215,7 @@ async function handleTestConnection(): Promise<void> {
 }
 
 function submit(): void {
+  if (targetChangedRequiringPassword.value) return
   emit('save', buildPayload())
 }
 </script>
@@ -184,15 +241,21 @@ function submit(): void {
             {{ server ? t('serverForm.editTitle') : t('serverForm.newTitle') }}
           </h2>
         </div>
-        <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
+        <button
+          type="button"
+          :disabled="saving || testingConnection"
+          class="text-xs text-slate-300 hover:text-white disabled:opacity-45"
+          @click="emit('close')"
+        >
           {{ t('common.close') }}
         </button>
       </div>
 
       <div class="grid grid-cols-1 gap-4 p-6 sm:grid-cols-2">
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.nameLabel') }}</label>
+          <label for="server-form-name" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.nameLabel') }}</label>
           <input
+            id="server-form-name"
             v-model="form.name"
             required
             data-testid="server-name-input"
@@ -202,8 +265,9 @@ function submit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.engineLabel') }}</label>
+          <label for="server-form-engine" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.engineLabel') }}</label>
           <select
+            id="server-form-engine"
             :value="form.engine"
             data-testid="server-engine-select"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -215,8 +279,9 @@ function submit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.hostLabel') }}</label>
+          <label for="server-form-host" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.hostLabel') }}</label>
           <input
+            id="server-form-host"
             v-model="form.host"
             required
             data-testid="server-host-input"
@@ -227,8 +292,9 @@ function submit(): void {
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.portLabel') }}</label>
+            <label for="server-form-port" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.portLabel') }}</label>
             <input
+              id="server-form-port"
               v-model.number="form.port"
               type="number"
               min="0"
@@ -244,8 +310,9 @@ function submit(): void {
             </p>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.defaultDbLabel') }}</label>
+            <label for="server-form-default-db" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.defaultDbLabel') }}</label>
             <input
+              id="server-form-default-db"
               v-model="form.default_db"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
               placeholder="master / postgres"
@@ -254,8 +321,9 @@ function submit(): void {
         </div>
 
         <div v-if="form.engine === 'mssql'">
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.instanceLabel') }}</label>
+          <label for="server-form-instance" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.instanceLabel') }}</label>
           <input
+            id="server-form-instance"
             v-model="form.instance_name"
             data-testid="server-instance-input"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -265,8 +333,9 @@ function submit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.authModeLabel') }}</label>
+          <label for="server-form-auth-mode" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.authModeLabel') }}</label>
           <select
+            id="server-form-auth-mode"
             v-model="form.auth_mode"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
           >
@@ -278,8 +347,9 @@ function submit(): void {
 
         <template v-if="needsCredentials">
           <div>
-            <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.userLabel') }}</label>
+            <label for="server-form-username" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.userLabel') }}</label>
             <input
+              id="server-form-username"
               v-model="form.username"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
               placeholder="tejon_ro"
@@ -287,21 +357,33 @@ function submit(): void {
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-700">
-              {{ t('serverForm.passwordLabel') }} {{ server?.has_saved_password ? t('serverForm.passwordKeepHint') : '' }}
+            <label for="server-form-password" class="block text-xs font-semibold text-slate-700">
+              {{ t('serverForm.passwordLabel') }} {{ server?.has_saved_password && !targetChangedRequiringPassword ? t('serverForm.passwordKeepHint') : '' }}
             </label>
             <input
+              id="server-form-password"
               v-model="form.password"
               type="password"
+              data-testid="server-password-input"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
               placeholder="••••••••"
             />
           </div>
         </template>
 
+        <p
+          v-if="targetChangedRequiringPassword"
+          role="alert"
+          data-testid="password-reentry-warning"
+          class="sm:col-span-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+        >
+          {{ t('servers.passwordReentryRequired') }}
+        </p>
+
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('serverForm.tlsModeLabel') }}</label>
+          <label for="server-form-tls-mode" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.tlsModeLabel') }}</label>
           <select
+            id="server-form-tls-mode"
             v-model="form.tls_mode"
             data-testid="server-tls-select"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -313,16 +395,19 @@ function submit(): void {
         </div>
 
         <div class="flex flex-col justify-end gap-2">
-          <label class="flex items-center gap-2 text-xs text-slate-700">
+          <label for="server-form-trust-cert" class="flex items-center gap-2 text-xs text-slate-700">
             <input
+              id="server-form-trust-cert"
               v-model="form.trust_server_cert"
               type="checkbox"
+              data-testid="server-trust-cert-checkbox"
               class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             />
             {{ t('serverForm.trustCert') }}
           </label>
-          <label v-if="needsCredentials" class="flex items-center gap-2 text-xs text-slate-700">
+          <label v-if="needsCredentials" for="server-form-save-password" class="flex items-center gap-2 text-xs text-slate-700">
             <input
+              id="server-form-save-password"
               v-model="form.save_password"
               type="checkbox"
               class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
@@ -425,7 +510,7 @@ function submit(): void {
         <button
           type="button"
           data-testid="test-connection-btn"
-          :disabled="testingConnection || saving || !form.host.trim()"
+          :disabled="testingConnection || saving || !form.host.trim() || targetChangedRequiringPassword"
           class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-4 py-2 text-sm font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-50"
           @click="handleTestConnection"
         >
@@ -436,7 +521,8 @@ function submit(): void {
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            :disabled="saving || testingConnection"
+            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             @click="emit('close')"
           >
             {{ t('common.cancel') }}
@@ -444,7 +530,7 @@ function submit(): void {
           <button
             type="submit"
             data-testid="server-save-btn"
-            :disabled="saving"
+            :disabled="saving || testingConnection || targetChangedRequiringPassword"
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
             {{ saving ? t('common.saving') : t('serverForm.saveBtn') }}

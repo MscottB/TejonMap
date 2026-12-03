@@ -38,10 +38,11 @@ func (s *Scanner) StreamReadOnlyQuery(
 	defer ro.Close()
 
 	guardedSQL := sessionGuardrailsPrefix + strings.TrimSpace(sqlText)
-	rows, err := ro.QueryContext(ctx, guardedSQL)
+	rows, txCleanup, err := ro.QueryInRollbackTx(ctx, guardedSQL)
 	if err != nil {
 		return "", 0, err
 	}
+	defer txCleanup()
 	defer rows.Close()
 
 	cols, err := rows.Columns()
@@ -117,10 +118,11 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 
 	start := time.Now()
 	guardedSQL := sessionGuardrailsPrefix + strings.TrimSpace(sqlText)
-	rows, err := ro.QueryContext(qCtx, guardedSQL)
+	rows, txCleanup, err := ro.QueryInRollbackTx(qCtx, guardedSQL)
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
 	}
+	defer txCleanup()
 	defer rows.Close()
 
 	cols, err := rows.Columns()

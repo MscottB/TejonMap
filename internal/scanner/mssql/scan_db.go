@@ -167,6 +167,7 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -178,6 +179,7 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			snap.ConstraintsFailed = true
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
 			return nil
 		}
@@ -197,6 +199,7 @@ func (s *Scanner) scanDBColumnsAndChecks(ctx context.Context, ro *scanner.ReadOn
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
 	}
 	return nil
@@ -276,7 +279,7 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 		routineIdxByKey[objectMapKey(schemaName, name)] = idx
 
 		if cleanDef != "" {
-			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, cleanDef)
+			refs := analyzer.ParseCodeReferencesForEngine(storage.EngineMSSQL, "", schemaName+"."+name, rType, cleanDef)
 			for i := range refs {
 				refs[i].ID = makeStableID("ref", serverKey, dbName, refs[i].ID)
 			}

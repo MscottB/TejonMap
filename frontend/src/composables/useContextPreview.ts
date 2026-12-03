@@ -1,0 +1,157 @@
+import { computed, ref, type Ref } from 'vue'
+import type { useI18n } from '../i18n'
+import { useContextBasketStore } from '../stores/contextBasket'
+
+type TranslateFn = ReturnType<typeof useI18n>['t']
+import { api, type ExportResult } from '../types/api'
+import {
+  computeTokenBudget,
+  formatContextWithTemplate,
+  getPromptTemplatePrefix,
+  type PromptTemplateId,
+} from '../utils/contextPrompts'
+
+export function useContextPreview(
+  t: TranslateFn,
+  error: Ref<string | null>,
+  statusNotice: Ref<string | null>
+) {
+  const basket = useContextBasketStore()
+  const preview = ref<ExportResult | null>(null)
+  const previewLoading = ref(false)
+  const previewFailed = ref(false)
+  const selectedTemplate = ref<PromptTemplateId>('pure')
+  const tokenBudgetLimit = ref<number>(32000)
+  const lastPreviewSignature = ref('')
+
+  let inFlightPreview: Promise<void> | null = null
+  let previewRequestSeq = 0
+
+  const tokenBudget = computed(() =>
+    computeTokenBudget(preview.value?.estimated_tokens ?? 0, tokenBudgetLimit.value)
+  )
+
+  const formattedPreviewContent = computed(() =>
+    formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
+  )
+
+  function currentPreviewSignature(): string {
+    return JSON.stringify(basket.toExportRequest())
+  }
+
+  function isPreviewStale(): boolean {
+    return currentPreviewSignature() !== lastPreviewSignature.value
+  }
+
+  async function refreshPreview(): Promise<void> {
+    const sig = currentPreviewSignature()
+    const seq = ++previewRequestSeq
+    previewLoading.value = true
+    error.value = null
+    const run = (async () => {
+      try {
+        const res = await api.previewAIContext(basket.toExportRequest())
+        if (seq === previewRequestSeq) {
+          preview.value = res
+          previewFailed.value = false
+          lastPreviewSignature.value = sig
+        }
+      } catch (err) {
+        if (seq === previewRequestSeq) {
+          previewFailed.value = true
+          error.value = err instanceof Error ? err.message : String(err)
+        }
+      } finally {
+        if (seq === previewRequestSeq) {
+          previewLoading.value = false
+          inFlightPreview = null
+        }
+      }
+    })()
+    inFlightPreview = run
+    return run
+  }
+
+  async function ensureFreshPreview(): Promise<ExportResult | null> {
+    const sig = currentPreviewSignature()
+    if (inFlightPreview && lastPreviewSignature.value !== sig) {
+      await inFlightPreview
+    }
+    if (currentPreviewSignature() !== lastPreviewSignature.value || !preview.value) {
+      await refreshPreview()
+    } else if (inFlightPreview) {
+      await inFlightPreview
+    }
+    if (currentPreviewSignature() !== lastPreviewSignature.value || !preview.value) {
+      return null
+    }
+    return preview.value
+  }
+
+  async function copyTextWithOptionalClear(text: string, label: string): Promise<void> {
+    const autoCleared = await basket.copyWithAutoClear(text)
+    statusNotice.value = autoCleared
+      ? t('context.copiedAutoClear', { label })
+      : t('context.copiedSimple', { label })
+  }
+
+  async function handleCopyContext(): Promise<void> {
+    error.value = null
+    try {
+      const fresh = await ensureFreshPreview()
+      if (!fresh) return
+      const payloadText = formatContextWithTemplate(fresh.content, selectedTemplate.value, t)
+      await copyTextWithOptionalClear(payloadText, t('context.contextLabel'))
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function handleSaveFile(): Promise<void> {
+    error.value = null
+    try {
+      const fresh = await ensureFreshPreview()
+      if (!fresh) return
+      const req = {
+        ...basket.toExportRequest(),
+        prompt_prefix: getPromptTemplatePrefix(selectedTemplate.value, t),
+      }
+      const path = await api.saveAIContextFile(req)
+      if (path) {
+        statusNotice.value = t('context.fileSavedNotice', { path })
+      }
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function handleCopyInferencePrompt(): Promise<void> {
+    error.value = null
+    try {
+      const fresh = await ensureFreshPreview()
+      if (!fresh) return
+      const prompt = await api.buildManualInferencePrompt(basket.toExportRequest())
+      await copyTextWithOptionalClear(prompt, t('context.promptLabel'))
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  return {
+    preview,
+    previewLoading,
+    previewFailed,
+    selectedTemplate,
+    tokenBudgetLimit,
+    tokenBudget,
+    formattedPreviewContent,
+    lastPreviewSignature,
+    currentPreviewSignature,
+    isPreviewStale,
+    refreshPreview,
+    ensureFreshPreview,
+    handleCopyContext,
+    handleSaveFile,
+    handleCopyInferencePrompt,
+  }
+}

@@ -77,6 +77,9 @@ func buildChatEndpoint(baseURL, protocol string) (string, error) {
 	p := strings.TrimRight(u.Path, "/")
 	switch protocol {
 	case "anthropic":
+		if p == "" {
+			p = "/v1"
+		}
 		if !strings.HasSuffix(p, "/messages") {
 			u.Path = p + "/messages"
 		}
@@ -103,6 +106,9 @@ func buildModelsEndpoint(baseURL, protocol string) (string, error) {
 	p := strings.TrimRight(u.Path, "/")
 	p = strings.TrimSuffix(p, "/chat/completions")
 	p = strings.TrimSuffix(p, "/messages")
+	if protocol == "anthropic" && p == "" {
+		p = "/v1"
+	}
 	if protocol == "azure" {
 		q := u.Query()
 		if strings.TrimSpace(q.Get("api-version")) == "" {
@@ -258,7 +264,7 @@ func listModelsWithProtocol(
 	}
 	applyAuthHeaders(req, protocol, apiKey)
 
-	client := &http.Client{Timeout: timeout}
+	client := newAIHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, modelsURL, errors.New(redactSecret(err.Error(), apiKey))
@@ -326,7 +332,7 @@ func probeChatEndpoint(
 	req.Header.Set("Content-Type", "application/json")
 	applyAuthHeaders(req, protocol, apiKey)
 
-	client := &http.Client{Timeout: timeout}
+	client := newAIHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, chatURL, errors.New(redactSecret(err.Error(), apiKey))

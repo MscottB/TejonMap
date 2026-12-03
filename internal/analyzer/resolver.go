@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"strconv"
 	"strings"
 
 	"tejonmap/internal/storage"
@@ -83,7 +84,7 @@ func ResolveLinks(
 				if targetDBName == "" {
 					targetDBName = matchedLink.TargetDB
 				}
-			} else if srvID := matchServerByTarget(resolved.TargetServerRaw, sourceServerID, servers, false); srvID != "" {
+			} else if srvID := matchServerByTarget(resolved.TargetServerRaw, "", sourceServerID, servers, false); srvID != "" {
 				resolved.ResolvedServerID = srvID
 			}
 			if resolved.ResolvedServerID != "" && targetDBName != "" {
@@ -100,7 +101,7 @@ func resolveServerForLink(lnk storage.ExternalLinkRecord, servers []storage.Serv
 	isODBCDSN := strings.EqualFold(strings.TrimSpace(lnk.Provider), "MSDASQL")
 
 	if lnk.TargetHost != "" {
-		if id := matchServerByTarget(lnk.TargetHost, lnk.SourceServerID, servers, true); id != "" {
+		if id := matchServerByTarget(lnk.TargetHost, lnk.Provider, lnk.SourceServerID, servers, true); id != "" {
 			return id
 		}
 		// An ODBC DSN (MSDASQL) references an OS-level DSN name rather than a resolvable host/IP.
@@ -114,17 +115,77 @@ func resolveServerForLink(lnk storage.ExternalLinkRecord, servers []storage.Serv
 	}
 
 	if !isODBCDSN && lnk.TargetHost == "" && lnk.Name != "" {
-		return matchServerByTarget(lnk.Name, lnk.SourceServerID, servers, false)
+		return matchServerByTarget(lnk.Name, lnk.Provider, lnk.SourceServerID, servers, false)
 	}
 	return ""
 }
 
-func matchServerByTarget(target, sourceServerID string, servers []storage.ServerRecord, hostOnly bool) string {
-	normTarget := normalizeHostTarget(target)
-	if normTarget == "" {
+type hostEndpoint struct {
+	host     string
+	port     int
+	instance string
+}
+
+func parseHostEndpoint(raw string) hostEndpoint {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return hostEndpoint{}
+	}
+	var ep hostEndpoint
+	// Handle MSSQL host,port syntax
+	if idx := strings.IndexByte(s, ','); idx >= 0 {
+		if p, err := strconv.Atoi(strings.TrimSpace(s[idx+1:])); err == nil && p > 0 {
+			ep.port = p
+		}
+		s = s[:idx]
+	}
+	// Handle bracketed IPv6 [::1]:port
+	if strings.HasPrefix(s, "[") {
+		if closeIdx := strings.IndexByte(s, ']'); closeIdx > 0 {
+			if rest := s[closeIdx+1:]; strings.HasPrefix(rest, ":") {
+				if p, err := strconv.Atoi(strings.TrimSpace(rest[1:])); err == nil && p > 0 {
+					ep.port = p
+				}
+			}
+			s = s[1:closeIdx]
+		}
+	} else if strings.Count(s, ":") == 1 {
+		if idx := strings.IndexByte(s, ':'); idx >= 0 {
+			if p, err := strconv.Atoi(strings.TrimSpace(s[idx+1:])); err == nil && p > 0 {
+				ep.port = p
+			}
+			s = s[:idx]
+		}
+	}
+	// Handle MSSQL host\instance syntax
+	if idx := strings.IndexByte(s, '\\'); idx >= 0 {
+		ep.instance = strings.TrimSpace(s[idx+1:])
+		s = s[:idx]
+	}
+	ep.host = strings.TrimSpace(s)
+	return ep
+}
+
+func preferredEngineForProvider(provider string) storage.EngineKind {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch {
+	case p == "":
+		return ""
+	case strings.Contains(p, "postgres"), strings.Contains(p, "fdw"), strings.Contains(p, "pg"):
+		return storage.EnginePostgres
+	case strings.Contains(p, "sqlncli"), strings.Contains(p, "msoledbsql"), strings.Contains(p, "sqloledb"), strings.Contains(p, "mssql"):
+		return storage.EngineMSSQL
+	default:
 		return ""
 	}
-	if isLoopbackTarget(normTarget) {
+}
+
+func matchServerByTarget(target, provider, sourceServerID string, servers []storage.ServerRecord, hostOnly bool) string {
+	ep := parseHostEndpoint(target)
+	if ep.host == "" {
+		return ""
+	}
+	if isLoopbackTarget(ep.host) {
 		for _, srv := range servers {
 			if srv.ID == sourceServerID {
 				return srv.ID
@@ -133,16 +194,60 @@ func matchServerByTarget(target, sourceServerID string, servers []storage.Server
 		return ""
 	}
 
+	var hostMatches []storage.ServerRecord
 	for _, srv := range servers {
-		if normalizeHostTarget(srv.Host) == normTarget {
-			return srv.ID
+		srvEP := parseHostEndpoint(srv.Host)
+		if srvEP.host != ep.host {
+			continue
 		}
+		if ep.instance != "" {
+			srvInst := strings.ToLower(strings.TrimSpace(srv.InstanceName))
+			if srvInst == "" {
+				srvInst = srvEP.instance
+			}
+			if srvInst != ep.instance {
+				continue
+			}
+		}
+		if ep.port > 0 {
+			srvPort := srv.Port
+			if srvPort == 0 {
+				srvPort = srvEP.port
+			}
+			if srvPort != ep.port {
+				continue
+			}
+		}
+		hostMatches = append(hostMatches, srv)
 	}
+	if len(hostMatches) == 1 {
+		return hostMatches[0].ID
+	}
+	if len(hostMatches) > 1 {
+		if wantEngine := preferredEngineForProvider(provider); wantEngine != "" {
+			var engineFiltered []storage.ServerRecord
+			for _, srv := range hostMatches {
+				if srv.Engine == wantEngine {
+					engineFiltered = append(engineFiltered, srv)
+				}
+			}
+			if len(engineFiltered) == 1 {
+				return engineFiltered[0].ID
+			}
+		}
+		// Ambiguous candidates remain unresolved rather than guessing wrong server.
+		return ""
+	}
+
 	if !hostOnly {
+		var nameMatches []storage.ServerRecord
 		for _, srv := range servers {
 			if strings.EqualFold(strings.TrimSpace(srv.Name), strings.TrimSpace(target)) {
-				return srv.ID
+				nameMatches = append(nameMatches, srv)
 			}
+		}
+		if len(nameMatches) == 1 {
+			return nameMatches[0].ID
 		}
 	}
 	return ""

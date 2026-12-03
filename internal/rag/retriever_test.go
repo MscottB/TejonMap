@@ -121,3 +121,79 @@ func TestRetrieveWithFTS5GraphAndBudget(t *testing.T) {
 		t.Fatalf("expected budget enforcement, got tokens=%d items=%d", capped.EstimatedTokens, len(capped.Items))
 	}
 }
+
+func TestRetrievePrioritizesTitleOverBodyWithCorrectedBM25Weights(t *testing.T) {
+	ds := Dataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL-1"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-1", ServerID: "srv-1", Name: "ERP"}},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-body-only", DatabaseID: "db-1", SchemaName: "dbo", Name: "MiscLog", ObjectType: "table", Description: "Notas mencionan cobranza en el cuerpo solamente"},
+			{ID: "obj-title-hit", DatabaseID: "db-1", SchemaName: "dbo", Name: "Cobranza", ObjectType: "table", Description: "Registro principal"},
+			{ID: "obj-unrelated-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "Clientes", ObjectType: "table", Description: "Maestro de clientes"},
+			{ID: "obj-unrelated-2", DatabaseID: "db-1", SchemaName: "dbo", Name: "Productos", ObjectType: "table", Description: "Catalogo de productos"},
+			{ID: "obj-unrelated-3", DatabaseID: "db-1", SchemaName: "dbo", Name: "Sucursales", ObjectType: "table", Description: "Lista de sucursales"},
+		},
+	}
+	res, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:              "Cobranza",
+		TokenBudget:        4000,
+		IncludeFKNeighbors: false,
+		IncludeRoutines:    false,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve: %v", err)
+	}
+	if len(res.Items) < 2 || res.Items[0].ID != "obj-title-hit" {
+		t.Fatalf("expected title match obj-title-hit to rank first ahead of body match, got items=%+v", res.Items)
+	}
+	if res.Items[0].Score <= res.Items[1].Score {
+		t.Fatalf("expected higher BM25 score on title hit (%v) than body hit (%v)", res.Items[0].Score, res.Items[1].Score)
+	}
+}
+
+func TestRetrieveMatchesDependencyNoteOnBothSourceAndTarget(t *testing.T) {
+	ds := Dataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL_ERP"},
+			{ID: "srv-2", Name: "PG_BI"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "SalesDB"},
+			{ID: "db-2", ServerID: "srv-2", Name: "WarehouseDB"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-src", DatabaseID: "db-1", SchemaName: "dbo", Name: "AlphaOrders", ObjectType: "table"},
+			{ID: "obj-dst", DatabaseID: "db-2", SchemaName: "public", Name: "BetaLedger", ObjectType: "table"},
+		},
+		Dependencies: []storage.CatalogDependencyRecord{
+			{
+				ID:         "dep-concil",
+				SourceKind: "object",
+				SourceKey:  storage.AnnotationKeyObject("srv-1", "SalesDB", "dbo", "AlphaOrders"),
+				TargetKind: "object",
+				TargetKey:  storage.AnnotationKeyObject("srv-2", "WarehouseDB", "public", "BetaLedger"),
+				Notes:      "Sincronización nocturna kxconciliacion hacia tablero financiero",
+			},
+		},
+	}
+
+	res, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:              "kxconciliacion",
+		IncludeFKNeighbors: false,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve failed: %v", err)
+	}
+	hasSrc, hasDst := false, false
+	for _, id := range res.ObjectIDs {
+		if id == "obj-src" {
+			hasSrc = true
+		}
+		if id == "obj-dst" {
+			hasDst = true
+		}
+	}
+	if !hasSrc || !hasDst {
+		t.Fatalf("expected dependency note query to retrieve both source and target objects, got ObjectIDs=%v", res.ObjectIDs)
+	}
+}

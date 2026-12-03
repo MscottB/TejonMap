@@ -12,25 +12,32 @@ Al igual que el tejón excava y construye extensas redes de túneles subterráne
 
 ## Características principales (v1)
 
-- **Descubrimiento estrictamente en solo lectura:** Sin superficie para ejecutar SQL arbitrario; únicamente plantillas `SELECT` fijas validables mediante el cortafuegos por dialecto (`ReadOnlyGuard`), sin métodos `Exec` y con parámetros read-only de sesión.
-- **Auditoría Previa (*Pre-Flight Audit*):** Verifica roles y permisos efectivos (incluido `CONTROL SERVER` y escritura a nivel de esquema en SQL Server) antes de escanear y genera scripts SQL mínimos para crear la cuenta dedicada `tejonmap_ro` sin tocar la cuenta conectada.
-- **Protección de carga y sesión:** Límites estrictos de concurrencia (`MaxOpenConns=2`), `READ UNCOMMITTED` / `READ ONLY`, `LOCK_TIMEOUT` / `statement_timeout`, TLS seguro por defecto (con opción explícita `legacy_tls10`), cancelación inmediata y compatibilidad desde **SQL Server 2008 R2+** y **PostgreSQL 9.5+**.
+- **Descubrimiento de catálogo:** Plantillas `SELECT` fijas y validables mediante el guardián por dialecto (`ReadOnlyGuard`), sin métodos `Exec` y con parámetros read-only de sesión.
+- **Consultas ad-hoc de solo lectura (opcionales):** Se validan mediante `ReadOnlyGuard` (filtro léxico de sentencias y funciones por dialecto, de mejor esfuerzo), requieren auditoría previa sin permisos de escritura (**VERDE** o **ROJO**; quedan bloqueadas en servidores sin auditar y en servidores **ÁMBAR** incluso con la excepción de catálogo activa) y corren dentro de una transacción `READ ONLY` (PostgreSQL) o una transacción con `ROLLBACK` forzado (SQL Server). La defensa real ante el motor proviene de operar con una cuenta dedicada de privilegios mínimos sin permisos de escritura y transacciones read-only/rollback; los resultados reales se muestran o exportan únicamente por acción explícita del usuario y nunca se guardan en SQLite, paquetes ni contexto de IA.
+- **Auditoría Previa (*Pre-Flight Audit*):** Verifica roles y permisos efectivos (incluido `CONTROL SERVER`, `ALTER ANY LOGIN/DATABASE`, `IMPERSONATE ANY LOGIN` y escritura a nivel de objeto en SQL Server) antes de escanear y genera scripts SQL mínimos para crear la cuenta dedicada `tejonmap_ro` sin tocar la cuenta conectada.
+- **Protección de carga y sesión:** Límites estrictos de concurrencia (`MaxOpenConns=2`), `READ UNCOMMITTED` / `READ ONLY`, `LOCK_TIMEOUT` / `statement_timeout`, TLS seguro por defecto (`tls_mode=true` y verificación de certificado; opción explícita `legacy_tls10`), cancelación inmediata y compatibilidad desde **SQL Server 2008 R2+** y **PostgreSQL 9.5+**.
 - **Caché local offline cifrada en reposo:** Persistencia en `%APPDATA%\TejonMap\tejonmap.db` (SQLite puro Go con `modernc.org/sqlite` en modo WAL) con cifrado **AES-256-GCM**, sello mediante **Windows DPAPI**, **Windows Credential Manager** y bloqueo opcional con frase maestra **Argon2id** (que elimina el respaldo automático en Windows al activarse).
 - **Multi-idioma extensible (i18n):** Interfaz de escritorio y mensajes de escaneo disponibles en **Español (`es`)** e **Inglés (`en`)**, con arquitectura basada en registro de diccionarios para sumar nuevos idiomas fácilmente.
-- **Cero telemetría:** Sin salidas automáticas a internet ni envío de datos de negocio (el proveedor IA opcional exige HTTPS para hosts remotos y admite `http://` solo en loopback para Ollama).
+- **Cero telemetría:** Sin salidas automáticas a internet ni envío de datos de negocio (el proveedor IA opcional exige HTTPS para hosts remotos, admite `http://` solo en loopback para Ollama/LM Studio, deshabilita redirecciones HTTP y vincula cada API key a la URL normalizada del proveedor).
 - **Mapa interactivo, Explorador y Constructor de Contexto IA:** Visualización en 3 niveles con `@vue-flow/core`, análisis de reglas condicionales en SPs/triggers, anotaciones por servidor/base protegidas frente a sobrescritura por borradores IA, paquetes versionados `.tejonbundle.json` atómicos y exportación sanitizada.
+
+## Bitácora y preguntas a la IA
+
+La vista **Bitácora** centraliza el conocimiento operativo en una jerarquía de cuatro niveles (`Servidor -> Base -> Tabla/Vista/SP -> Columna`) y cinco tipos de entidad (`server`, `database`, `object`, `column` y `routine` en `annotations`, protegiendo las notas humanas frente a `ai_draft`) junto con dependencias declaradas (`catalog_dependencies`) entre objetos del catálogo o destinos externos. Todo se almacena cifrado en la base SQLite local y viaja en los paquetes `.tejonbundle.json` mediante fusión atómica y conservación de borradores humanos.
+
+El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ejecuta cuando el usuario lo solicita explícitamente: arma contexto con la selección actual o el buscador local, permite activar o desactivar el enmascaramiento de nombres de servidor/host (`redact_hosts`) antes de enviarlo al proveedor configurado por HTTPS (o loopback HTTP local), muestra la respuesta siempre como texto plano sin ejecutar código ni HTML y ofrece abrir bloques `SELECT` sugeridos en el corredor ad-hoc de solo lectura (nunca los ejecuta de forma automática ni los guarda en SQLite).
 
 ## Compilación y versionado Git (Windows)
 
 ### Requisitos
 
-- **Go** `1.25+` (`CGO_ENABLED=0`)
+- **Go** `1.27+` (`CGO_ENABLED=0`)
 - **Node.js** `20+` y `npm`
 - **Wails CLI** `v2` (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`) y WebView2 Runtime en Windows 10/11
 
 ### Compilación con versión automática desde Git
 
-El script `scripts/build.ps1` toma la versión directamente de `git describe --tags --always --dirty`, el commit corto y la fecha UTC, los inyecta en `tejonmap/internal/buildinfo` mediante `-ldflags` y sincroniza la versión numérica del `.exe` sin dejar cambios pendientes en `wails.json`:
+El script `scripts/build.ps1` toma la versión base de [`VERSION`](./VERSION) junto con el estado de Git (`git rev-parse --short HEAD`, `git status --porcelain --untracked-files=no` y `git tag --points-at HEAD`): en una etiqueta limpia `vX.Y.Z` usa `X.Y.Z` sin sufijo, y en commits no etiquetados formatea `<VERSION>-<sha>` (o `<VERSION>-<sha>-dirty`), inyectándolo en `tejonmap/internal/buildinfo` mediante `-trimpath -ldflags` y sincronizando temporalmente `wails.json` sin dejar cambios pendientes:
 
 ```powershell
 # Compilar frontend + ejecutable Windows con versión Git inyectada
@@ -52,13 +59,14 @@ git push --tags
 ### Comandos habituales de prueba
 
 ```powershell
-# Validar backend Go
-$env:CGO_ENABLED="0"; go vet -buildvcs=false ./...
-$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 ./...
+# Validar backend Go (omitiendo herramientas JS en frontend/node_modules)
+$env:CGO_ENABLED="0"; go vet -buildvcs=false . ./internal/...
+$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 . ./internal/...
 
-# Validar frontend y sitio web estático
+# Validar frontend, paridad de bindings Wails y sitio web estático
 npm.cmd --prefix frontend run lint
 npm.cmd --prefix frontend test
+node frontend/scripts/check-wails-bindings.mjs --from-go
 node scripts/validate-site.mjs
 ```
 
@@ -81,16 +89,19 @@ El directorio `site/` contiene el sitio web estático multi-idioma de TejonMap. 
 
 ### Pruebas de integración en vivo con Docker (secuenciales)
 
-Las pruebas reales contra motores en contenedor son opcionales (se omiten automáticamente si no se definen sus variables de entorno) y están pensadas para ejecutarse **de a un contenedor por vez**:
+Las pruebas reales contra motores en contenedor son opcionales (se omiten automáticamente si no se definen sus variables de entorno), usan puertos dedicados (`15433` y `11433`) para **no colisionar** con el playground de `docker/playground/` (`15432` y `14333`) y están pensadas para ejecutarse **de a un contenedor por vez**:
 
 ```powershell
-# Fase A: PostgreSQL mínimo (256 MB RAM)
-docker run -d --name tejonmap-test-pg --memory=256m --cpus=0.5 -e POSTGRES_PASSWORD=TejonTestPg123! -p 127.0.0.1:15432:5432 postgres:16-alpine postgres -c shared_buffers=32MB -c max_connections=20
-$env:CGO_ENABLED="0"; $env:TEJONMAP_TEST_PG_PORT="15432"; go test -buildvcs=false -count=1 -v ./internal/scanner/postgres -run TestLivePostgresDocker
+# Fase A: PostgreSQL mínimo (256 MB RAM) + seed de pruebas
+docker run -d --name tejonmap-test-pg --memory=256m --cpus=0.5 -e POSTGRES_PASSWORD=TejonTestPg123! -p 127.0.0.1:15433:5432 postgres:16.8-alpine postgres -c shared_buffers=32MB -c max_connections=20
+Get-Content docker/playground/integration-seed/seed-postgres-integration.sql -Raw | docker exec -i tejonmap-test-pg psql -U postgres -d postgres -v ON_ERROR_STOP=1
+$env:CGO_ENABLED="0"; $env:TEJONMAP_TEST_PG_PORT="15433"; go test -buildvcs=false -count=1 -v ./internal/scanner/postgres -run TestLivePostgresDocker
 docker rm -f tejonmap-test-pg
 
-# Fase B: SQL Server Express mínimo (ejecutar solo después de eliminar PostgreSQL)
-docker run -d --name tejonmap-test-mssql --memory=2g --cpus=1 -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e MSSQL_MEMORY_LIMIT_MB=1024 -e MSSQL_SA_PASSWORD=TejonTestSql123! -p 127.0.0.1:11433:1433 mcr.microsoft.com/mssql/server:2022-latest
+# Fase B: SQL Server 2022 Express mínimo (ejecutar solo después de eliminar PostgreSQL) + seed de pruebas
+docker run -d --name tejonmap-test-mssql --memory=2g --cpus=1 -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e MSSQL_MEMORY_LIMIT_MB=1024 -e MSSQL_SA_PASSWORD=TejonTestSql123! -p 127.0.0.1:11433:1433 mcr.microsoft.com/mssql/server:2022-CU18-ubuntu-22.04
+docker cp docker/playground/integration-seed/seed-mssql-integration.sql tejonmap-test-mssql:/tmp/seed-mssql-integration.sql
+docker exec tejonmap-test-mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P TejonTestSql123! -b -i /tmp/seed-mssql-integration.sql
 $env:CGO_ENABLED="0"; $env:TEJONMAP_TEST_MSSQL_PORT="11433"; go test -buildvcs=false -count=1 -v ./internal/scanner/mssql -run TestLiveMSSQLDocker
 docker rm -f tejonmap-test-mssql
 ```

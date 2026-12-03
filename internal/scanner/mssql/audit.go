@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -38,6 +39,7 @@ func (s *Scanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (s
 	report.Warnings = append(report.Warnings, dbWarnings...)
 
 	report.Status = computeAuditStatus(report.Issues)
+	report.AuditedAt = time.Now().UTC().Format(time.RFC3339)
 	report.RecommendedROScript = s.GenerateReadOnlyScript(cfg, report)
 	return report, nil
 }
@@ -64,6 +66,7 @@ func (s *Scanner) AuditDatabase(ctx context.Context, cfg scanner.ServerConfig, d
 	report.Warnings = append(report.Warnings, dbWarnings...)
 
 	report.Status = computeAuditStatus(report.Issues)
+	report.AuditedAt = time.Now().UTC().Format(time.RFC3339)
 
 	scriptCfg := cfg
 	scriptCfg.DefaultDB = targetDB
@@ -83,11 +86,14 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 	b.WriteString("-- TejonMap least-privilege read-only setup for SQL Server\n")
 	b.WriteString("-- Always targets dedicated login [tejonmap_ro]; the currently connected audited account is NOT altered.\n")
 	if report.EngineVersion != "" {
-		fmt.Fprintf(&b, "-- Target SQL Server version: %s (major %d)\n", report.EngineVersion, report.EngineMajorVersion)
+		fmt.Fprintf(&b, "-- Target SQL Server version: %s (major %d)\n",
+			scanner.SanitizeSQLComment(report.EngineVersion), report.EngineMajorVersion)
 	}
 	b.WriteString("USE [master];\n")
 	if cfg.AuthMode == storage.AuthWindowsSSPI || cfg.AuthMode == storage.AuthWindowsNTLM {
-		fmt.Fprintf(&b, "CREATE LOGIN %s FROM WINDOWS;\n", quotedLogin)
+		const winLogin = "[DOMINIO\\usuario_ro]"
+		fmt.Fprintf(&b, "CREATE LOGIN %s FROM WINDOWS;\n", winLogin)
+		quotedLogin = winLogin
 	} else {
 		fmt.Fprintf(&b, "CREATE LOGIN %s WITH PASSWORD = N'<CHANGE_ME_STRONG_PASSWORD>', CHECK_POLICY = ON;\n", quotedLogin)
 	}
@@ -108,13 +114,18 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 	b.WriteString("\n-- Optional (for SQL Agent job step inspection):\n")
 	b.WriteString("USE [msdb];\n")
 	fmt.Fprintf(&b, "CREATE USER %s FOR LOGIN %s;\n", quotedLogin, quotedLogin)
-	fmt.Fprintf(&b, "EXEC sp_addrolemember N'SQLAgentReaderRole', N'%s';\n", escapeTSQLString(loginName))
+	if cfg.AuthMode == storage.AuthWindowsSSPI || cfg.AuthMode == storage.AuthWindowsNTLM {
+		b.WriteString("EXEC sp_addrolemember N'SQLAgentReaderRole', N'DOMINIO\\usuario_ro';\n")
+	} else {
+		fmt.Fprintf(&b, "EXEC sp_addrolemember N'SQLAgentReaderRole', N'%s';\n", escapeTSQLString(loginName))
+	}
 
 	if report.Status == storage.AuditAmber {
 		b.WriteString("\n-- Remediation for detected excessive privileges:\n")
 		for _, issue := range report.Issues {
 			if issue.Severity == string(storage.AuditAmber) {
-				fmt.Fprintf(&b, "-- Review and revoke: %s (%s)\n", issue.Message, issue.Detail)
+				fmt.Fprintf(&b, "-- Review and revoke: %s (%s)\n",
+					scanner.SanitizeSQLComment(issue.Message), scanner.SanitizeSQLComment(issue.Detail))
 			}
 		}
 	}
@@ -144,10 +155,12 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 	var (
 		sysadmin, serveradmin, securityadmin, dbcreator, bulkadmin int
 		viewServerState, viewAnyDef, controlServer                 int
+		alterAnyLogin, alterAnyDB, impersonateAnyLogin             int
 	)
 	if err := ro.QueryRowContext(qCtx, queryServerAudit).Scan(
 		&sysadmin, &serveradmin, &securityadmin, &dbcreator, &bulkadmin,
 		&viewServerState, &viewAnyDef, &controlServer,
+		&alterAnyLogin, &alterAnyDB, &impersonateAnyLogin,
 	); err != nil {
 		return nil, nil, fmt.Errorf("audit mssql server privileges: %w", err)
 	}
@@ -172,13 +185,23 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 			})
 		}
 	}
-	if controlServer == 1 {
-		issues = append(issues, scanner.AuditIssue{
-			Code:     "EXCESSIVE_SERVER_PERMISSION",
-			Severity: string(storage.AuditAmber),
-			Message:  "Login holds CONTROL SERVER permission",
-			Detail:   "TejonMap recommends a dedicated read-only login without CONTROL SERVER permission.",
-		})
+	for _, perm := range []struct {
+		name string
+		flag int
+	}{
+		{"CONTROL SERVER", controlServer},
+		{"ALTER ANY LOGIN", alterAnyLogin},
+		{"ALTER ANY DATABASE", alterAnyDB},
+		{"IMPERSONATE ANY LOGIN", impersonateAnyLogin},
+	} {
+		if perm.flag == 1 {
+			issues = append(issues, scanner.AuditIssue{
+				Code:     "EXCESSIVE_SERVER_PERMISSION",
+				Severity: string(storage.AuditAmber),
+				Message:  fmt.Sprintf("Login holds %s permission", perm.name),
+				Detail:   fmt.Sprintf("TejonMap recommends a dedicated read-only login without %s permission.", perm.name),
+			})
+		}
 	}
 
 	if viewServerState != 1 {
@@ -208,12 +231,12 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro *scanner.ReadOnlyDB,
 	var (
 		dbOwner, dbDatawriter, dbDDLAdmin, dbSecurityAdmin, dbAccessAdmin int
 		viewDef, canInsert, canUpdate, canDelete, canAlter                int
-		hasControlDB, hasSchemaWrite                                      int
+		hasControlDB, hasSchemaWrite, hasObjectWrite                      int
 	)
 	if err := ro.QueryRowContext(qCtx, queryDatabaseAudit).Scan(
 		&dbOwner, &dbDatawriter, &dbDDLAdmin, &dbSecurityAdmin, &dbAccessAdmin,
 		&viewDef, &canInsert, &canUpdate, &canDelete, &canAlter,
-		&hasControlDB, &hasSchemaWrite,
+		&hasControlDB, &hasSchemaWrite, &hasObjectWrite,
 	); err != nil {
 		return nil, nil, fmt.Errorf("audit mssql database %q privileges: %w", dbName, err)
 	}
@@ -252,6 +275,7 @@ func (s *Scanner) auditDBPrivileges(ctx context.Context, ro *scanner.ReadOnlyDB,
 			{"ALTER", canAlter},
 			{"CONTROL", hasControlDB},
 			{"SCHEMA WRITE/DDL", hasSchemaWrite},
+			{"OBJECT WRITE/DDL", hasObjectWrite},
 		} {
 			if p.flag == 1 {
 				issues = append(issues, scanner.AuditIssue{

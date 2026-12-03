@@ -61,7 +61,8 @@ func TestValidateReadOnlyQueryBlocksDestructiveSQL(t *testing.T) {
 		{"quoted_pg_cancel_backend", `SELECT pg_catalog."pg_cancel_backend"(123)`},
 		{"quoted_set_config", `SELECT "set_config"('log_statement', 'none', false)`},
 		{"quoted_lo_export", `SELECT "lo_export"(1234, '/tmp/out')`},
-		{"quoted_forbidden_keyword", `SELECT "delete" FROM t`},
+		{"quoted_dblink", `SELECT "dblink"('conn', 'DELETE FROM t')`},
+		{"quoted_pg_sleep", `SELECT "pg_sleep"(1)`},
 		{"comment_stacked_delete", "SELECT 1 /* ok */; DELETE FROM t"},
 		{"cr_line_comment_delete", "SELECT 1 -- ok\rDELETE FROM t"},
 		{"non_allowlisted_pragma", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1"},
@@ -199,7 +200,38 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 		{"mssql_named_dollar_tag_smuggling", storage.EngineMSSQL, "SELECT $tag$ ; DROP TABLE t -- $tag$"},
 		{"mssql_e_string_backslash_smuggling", storage.EngineMSSQL, `SELECT E'\'; DELETE FROM t --'`},
 		{"mssql_bracket_forbidden_sp_executesql", storage.EngineMSSQL, "SELECT [SP_EXECUTESQL]"},
-		{"mssql_bracket_forbidden_delete", storage.EngineMSSQL, "SELECT [delete] FROM t"},
+		{"mssql_waitfor", storage.EngineMSSQL, "SELECT 1 WAITFOR DELAY '0:0:19'"},
+		{"mssql_declare_while_set", storage.EngineMSSQL, "SELECT 1 DECLARE @i BIGINT=0 WHILE 1=1 SET @i+=1"},
+		{"mssql_begin_tran_updlock_waitfor", storage.EngineMSSQL, "SELECT 1 BEGIN TRAN SELECT * FROM dbo.t WITH (UPDLOCK,HOLDLOCK) WAITFOR DELAY '0:0:19'"},
+		{"mssql_next_value", storage.EngineMSSQL, "SELECT NEXT VALUE FOR dbo.Seq"},
+		{"mssql_disable_trigger", storage.EngineMSSQL, "SELECT 1 DISABLE TRIGGER ALL ON dbo.t"},
+		{"mssql_receive", storage.EngineMSSQL, "SELECT 1 RECEIVE TOP(1) * FROM dbo.q"},
+		{"mssql_openquery", storage.EngineMSSQL, "SELECT * FROM OPENQUERY(LS,'DELETE FROM x')"},
+		{"mssql_openrowset", storage.EngineMSSQL, "SELECT * FROM OPENROWSET('SQLNCLI', 'Server=a;', 'DELETE FROM x')"},
+		{"mssql_opendatasource", storage.EngineMSSQL, "SELECT * FROM OPENDATASOURCE('SQLNCLI', 'Data Source=a;').db.dbo.t"},
+		{"mssql_openxml", storage.EngineMSSQL, "SELECT * FROM OPENXML(1, '/root', 1)"},
+		{"mssql_tablockx", storage.EngineMSSQL, "SELECT * FROM big WITH (TABLOCKX)"},
+		{"mssql_fetch_last", storage.EngineMSSQL, "SELECT 1 FETCH LAST FROM cur"},
+		{"mssql_fetch_cursor", storage.EngineMSSQL, "SELECT 1 FETCH cur INTO @x"},
+		{"mssql_trailing_fetch", storage.EngineMSSQL, "SELECT 1 FETCH"},
+		{"pg_ident_dollar_smuggling", storage.EnginePostgres, "SELECT 1 AS a$x$, pg_terminate_backend(pid) AS b$x$ FROM pg_stat_activity"},
+		{"pg_ident_dollar_dollar_smuggling", storage.EnginePostgres, "SELECT 1 AS a$$, pg_sleep(5) AS b$$"},
+		{"pg_unicode_escaped_ident", storage.EnginePostgres, `SELECT U&"pg\005fterminate\005fbackend"(pid) FROM pg_stat_activity`},
+		{"pg_unicode_escaped_string", storage.EnginePostgres, `SELECT U&'test\0027; DELETE FROM t'`},
+		{"pg_dblink", storage.EnginePostgres, "SELECT * FROM dblink('dbname=erp', 'DELETE FROM t') AS x(id int)"},
+		{"pg_dblink_exec", storage.EnginePostgres, "SELECT dblink_exec('dbname=erp', 'DELETE FROM t')"},
+		{"pg_pg_sleep", storage.EnginePostgres, "SELECT pg_sleep(1)"},
+		{"pg_advisory_lock", storage.EnginePostgres, "SELECT pg_advisory_lock(1)"},
+		{"pg_try_advisory_xact_lock", storage.EnginePostgres, "SELECT pg_try_advisory_xact_lock(1)"},
+		{"pg_read_file", storage.EnginePostgres, "SELECT pg_read_file('/etc/passwd')"},
+		{"pg_ls_dir", storage.EnginePostgres, "SELECT pg_ls_dir('.')"},
+		{"pg_query_to_xml", storage.EnginePostgres, "SELECT query_to_xml('DELETE FROM t', false, true, '')"},
+		{"pg_notify", storage.EnginePostgres, "SELECT pg_notify('ch', 'payload')"},
+		{"pg_reload_conf", storage.EnginePostgres, "SELECT pg_reload_conf()"},
+		{"pg_lo_creat", storage.EnginePostgres, "SELECT lo_creat(-1)"},
+		{"pg_lowrite", storage.EnginePostgres, "SELECT lowrite(0, 'x')"},
+		{"pg_nextval", storage.EnginePostgres, "SELECT nextval('public.tickets_id_seq')"},
+		{"pg_setval", storage.EnginePostgres, "SELECT setval('public.tickets_id_seq', 100)"},
 		{"pg_bracket_array_smuggling", storage.EnginePostgres, "SELECT a[1]; DELETE FROM t; SELECT a[2]"},
 		{"pg_bracket_forbidden_exec", storage.EnginePostgres, "SELECT [EXEC]"},
 		{"untyped_dollar_semicolon_smuggling", "", "SELECT $$ ; DELETE FROM t -- $$"},
@@ -216,7 +248,7 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 		})
 	}
 
-	// Valid dialect-native queries must succeed.
+	// Valid dialect-native queries must succeed (including quoted statement words and OFFSET/FETCH pagination).
 	allowedByEngine := []struct {
 		name   string
 		engine storage.EngineKind
@@ -224,6 +256,10 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 	}{
 		{"mssql_bracket_identifiers", storage.EngineMSSQL, "SELECT [dbo].[Orders].[id] FROM [dbo].[Orders]"},
 		{"mssql_bracket_escaped_closing", storage.EngineMSSQL, "SELECT [col]]name] FROM [dbo].[Orders]"},
+		{"mssql_quoted_statement_names", storage.EngineMSSQL, `SELECT [open], "close", "delete", [update], [fetch] FROM dbo.Orders`},
+		{"mssql_offset_fetch_next", storage.EngineMSSQL, "SELECT id, name FROM dbo.Orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 20 ROWS ONLY"},
+		{"mssql_offset_fetch_first", storage.EngineMSSQL, "SELECT id, name FROM dbo.Orders ORDER BY id OFFSET 0 ROWS FETCH FIRST 1 ROWS ONLY"},
+		{"pg_quoted_statement_names", storage.EnginePostgres, `SELECT "open", "close", "delete" FROM public.orders`},
 		{"pg_array_subscript", storage.EnginePostgres, "SELECT a[1], b[2:3] FROM pg_catalog.pg_class"},
 		{"pg_dollar_quote_with_semicolon", storage.EnginePostgres, "SELECT $$ ; DELETE FROM t -- $$ AS literal"},
 		{"pg_e_string_escaped_quote", storage.EnginePostgres, `SELECT E'it\'s ok' AS txt`},
@@ -236,18 +272,33 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 		})
 	}
 
-	// Every forbidden keyword must be blocked in bare, double-quoted, and (MSSQL) bracketed forms.
-	for kw := range forbiddenKeywords {
+	// Embedded statement checks: every banned statement/hint word is blocked unquoted after SELECT 1.
+	for kw := range forbiddenStatements {
 		for _, engine := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres} {
-			if err := ValidateReadOnlyQueryForEngine(engine, "SELECT "+kw+" FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
-				t.Fatalf("keyword %s bypassed bare check on engine %q: %v", kw, engine, err)
-			}
-			if err := ValidateReadOnlyQueryForEngine(engine, `SELECT "`+kw+`" FROM t`); !errors.Is(err, ErrWriteQueryBlocked) {
-				t.Fatalf("keyword %s bypassed double-quoted check on engine %q: %v", kw, engine, err)
+			if err := ValidateReadOnlyQueryForEngine(engine, "SELECT 1 "+kw+" FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("statement %s bypassed embedded check on engine %q: %v", kw, engine, err)
 			}
 		}
-		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT ["+kw+"] FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
-			t.Fatalf("keyword %s bypassed bracketed check on MSSQL: %v", kw, err)
+	}
+	for kw := range mssqlForbiddenStatements {
+		for _, engine := range []storage.EngineKind{"", storage.EngineMSSQL} {
+			if err := ValidateReadOnlyQueryForEngine(engine, "SELECT 1 "+kw+" FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("MSSQL statement/hint %s bypassed embedded check on engine %q: %v", kw, engine, err)
+			}
+		}
+	}
+	// Every forbidden function must be blocked in embedded bare, double-quoted, and (MSSQL) bracketed forms.
+	for fn := range forbiddenFunctions {
+		for _, engine := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres} {
+			if err := ValidateReadOnlyQueryForEngine(engine, "SELECT 1 "+fn+"() FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("function %s bypassed embedded bare check on engine %q: %v", fn, engine, err)
+			}
+			if err := ValidateReadOnlyQueryForEngine(engine, `SELECT "`+fn+`"() FROM t`); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("function %s bypassed double-quoted check on engine %q: %v", fn, engine, err)
+			}
+		}
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT ["+fn+"] FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("function %s bypassed bracketed check on MSSQL: %v", fn, err)
 		}
 	}
 
@@ -265,6 +316,52 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 	if err := roMSSQL.QueryRowContext(context.Background(), "SELECT [SP_EXECUTESQL]").Err(); !errors.Is(err, ErrWriteQueryBlocked) {
 		t.Fatalf("WrapReadOnlyDBForEngine(MSSQL) expected ErrWriteQueryBlocked on [SP_EXECUTESQL], got %v", err)
 	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestReadOnlyDBQueryInRollbackTx(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	ro := WrapReadOnlyDBForEngine(db, storage.EngineMSSQL)
+
+	// Invalid SQL must be rejected BEFORE BeginTx is called.
+	if _, cleanup, err := ro.QueryInRollbackTx(context.Background(), "DELETE FROM dbo.Orders"); !errors.Is(err, ErrWriteQueryBlocked) {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatalf("expected ErrWriteQueryBlocked before BeginTx, got %v", err)
+	}
+
+	// Valid SQL runs inside BeginTx -> QueryContext -> Rollback cleanup (idempotent).
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT 1`).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
+	mock.ExpectRollback()
+
+	rows, cleanup, err := ro.QueryInRollbackTx(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatalf("QueryInRollbackTx: %v", err)
+	}
+	if !rows.Next() {
+		t.Fatal("expected 1 row")
+	}
+	rows.Close()
+	cleanup()
+	cleanup() // Must be idempotent via sync.Once.
+
+	// Query error must roll back immediately.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT fail`).WillReturnError(errors.New("boom"))
+	mock.ExpectRollback()
+	if _, _, err := ro.QueryInRollbackTx(context.Background(), "SELECT fail"); err == nil {
+		t.Fatal("expected query error")
+	}
+
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}

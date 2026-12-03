@@ -287,6 +287,7 @@ type ServerMetaSnapshot struct {
 	PrincipalsFailed      bool
 	PermissionsFailed     bool
 	LinksFailed           bool
+	JobStepsFailed        bool
 	SessionsFailed        bool
 	PreserveSecurity      bool
 	PruneMissingDatabases bool
@@ -294,20 +295,21 @@ type ServerMetaSnapshot struct {
 
 // DatabaseSnapshot holds database-level metadata replaced atomically after a scan.
 type DatabaseSnapshot struct {
-	ServerID         string
-	Objects          []DBObjectRecord
-	Columns          []ColumnRecord
-	ForeignKeys      []ForeignKeyRecord
-	Routines         []RoutineRecord
-	Principals       []PrincipalRecord
-	Memberships      []MembershipRecord
-	Permissions      []PermissionRecord
-	ExternalLinks    []ExternalLinkRecord
-	CodeReferences   []CodeReferenceRecord
-	RoutinesFailed   bool
-	SecurityFailed   bool
-	LinksFailed      bool
-	PreserveSecurity bool
+	ServerID          string
+	Objects           []DBObjectRecord
+	Columns           []ColumnRecord
+	ForeignKeys       []ForeignKeyRecord
+	Routines          []RoutineRecord
+	Principals        []PrincipalRecord
+	Memberships       []MembershipRecord
+	Permissions       []PermissionRecord
+	ExternalLinks     []ExternalLinkRecord
+	CodeReferences    []CodeReferenceRecord
+	ConstraintsFailed bool
+	RoutinesFailed    bool
+	SecurityFailed    bool
+	LinksFailed       bool
+	PreserveSecurity  bool
 }
 
 // SearchDBObjectRow represents a database object search match with server and database context.

@@ -41,6 +41,11 @@ func resolveAppDataDir() (string, error) {
 	return appDir, nil
 }
 
+func newDiagnosticLogWriter(primary, fallback io.Writer) io.Writer {
+	// Write to the log file first so an invalid console/stderr handle never stops file logging.
+	return io.MultiWriter(primary, fallback)
+}
+
 func initDiagnosticLog(appDir string) (*os.File, error) {
 	logPath := filepath.Join(appDir, "tejonmap.log")
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
@@ -51,7 +56,7 @@ func initDiagnosticLog(appDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(newDiagnosticLogWriter(f, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	return f, nil
 }
@@ -109,6 +114,9 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 30, G: 43, B: 60, A: 255},
 		OnStartup:        svc.Startup,
 		OnShutdown:       svc.Shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.tejonmap.desktop.singleinstance",
+		},
 		Bind: []any{
 			svc,
 		},

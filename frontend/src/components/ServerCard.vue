@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import {
   Activity,
   AlertOctagon,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import AuditResultPanel from './AuditResultPanel.vue'
+import ServerScanStatusPanel from './ServerScanStatusPanel.vue'
 import { useI18n } from '../i18n'
 import type {
   AuditReport,
@@ -38,6 +40,7 @@ const props = defineProps<{
   scanProgress?: ScanProgressEvent
   scanWarnings?: ScanWarningEvent[]
   lastScanDone?: ScanDoneEvent
+  scanError?: string | null
   ephemeralPassword: string
   serverError?: string | null
   serverNotice?: string | null
@@ -45,6 +48,7 @@ const props = defineProps<{
   justAddedBasket: boolean
   expanded: boolean
   scriptExpanded: boolean
+  serverNote?: string
 }>()
 
 const emit = defineEmits<{
@@ -54,7 +58,9 @@ const emit = defineEmits<{
   (e: 'edit'): void
   (e: 'delete'): void
   (e: 'add-basket'): void
+  (e: 'open-logbook'): void
   (e: 'toggle-override', allowed: boolean): void
+  (e: 'request-amber-override'): void
   (e: 'refresh-script'): void
   (e: 'open-help'): void
   (e: 'open-script'): void
@@ -106,6 +112,19 @@ function onDetailsToggle(event: Event): void {
   const el = event.target as HTMLDetailsElement | null
   if (el) {
     emit('update:expanded', el.open)
+  }
+}
+
+function handleAmberCheckboxChange(event: Event): void {
+  const input = event.target as HTMLInputElement | null
+  if (!input) return
+  const wantsEnable = input.checked
+  // Always keep DOM aligned with store truth until confirmed and saved.
+  input.checked = props.server.ro_override_allowed
+  if (wantsEnable) {
+    emit('request-amber-override')
+  } else {
+    emit('toggle-override', false)
   }
 }
 </script>
@@ -184,7 +203,7 @@ function onDetailsToggle(event: Event): void {
               :data-testid="`legacy-tls-badge-${server.id}`"
               class="rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900"
             >
-              TLS: legacy_tls10
+              {{ t('servers.tlsLegacyBadge') }}
             </span>
           </div>
 
@@ -198,6 +217,15 @@ function onDetailsToggle(event: Event): void {
             <span :data-testid="`last-scanned-${server.id}`" class="text-[11px] text-slate-500">
               {{ lastScannedLabel }}
             </span>
+          </p>
+
+          <p
+            v-if="serverNote"
+            :data-testid="`server-note-${server.id}`"
+            class="flex items-center gap-1.5 text-[11px] text-slate-700"
+          >
+            <BookOpen class="h-3 w-3 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
+            <span class="truncate">{{ serverNote }}</span>
           </p>
         </div>
 
@@ -239,6 +267,16 @@ function onDetailsToggle(event: Event): void {
 
           <button
             type="button"
+            :data-testid="`open-server-logbook-${server.id}`"
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            @click="emit('open-logbook')"
+          >
+            <BookOpen class="h-3.5 w-3.5 text-tejon-navy" />
+            {{ t('servers.openInLogbookBtn') }}
+          </button>
+
+          <button
+            type="button"
             :data-testid="`add-server-basket-${server.id}`"
             class="inline-flex items-center gap-1 rounded-lg border border-tejon-emerald-dark bg-white px-2.5 py-1.5 text-xs font-semibold text-tejon-emerald-dark transition hover:bg-emerald-50"
             @click="emit('add-basket')"
@@ -249,20 +287,24 @@ function onDetailsToggle(event: Event): void {
 
           <button
             type="button"
-            class="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100"
+            :disabled="busy || server.scanning"
+            :aria-label="t('servers.editAria', { name: server.name })"
+            class="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
             :title="t('servers.editTitle')"
             @click="emit('edit')"
           >
-            <Pencil class="h-3.5 w-3.5" />
+            <Pencil class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             :data-testid="`delete-btn-${server.id}`"
-            class="rounded-lg border border-slate-200 p-1.5 text-red-600 hover:bg-red-50"
+            :disabled="busy || server.scanning"
+            :aria-label="t('servers.deleteAria', { name: server.name })"
+            class="rounded-lg border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-45"
             :title="t('servers.deleteTitle')"
             @click="emit('delete')"
           >
-            <Trash2 class="h-3.5 w-3.5" />
+            <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -364,13 +406,18 @@ function onDetailsToggle(event: Event): void {
           </div>
         </div>
 
-        <label class="flex cursor-pointer items-start gap-2 rounded-md border border-black/10 bg-white/90 px-2.5 py-2">
+        <label
+          class="flex items-start gap-2 rounded-md border border-black/10 bg-white/90 px-2.5 py-2"
+          :class="busy || server.scanning || (!report && !server.ro_override_allowed) ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'"
+          :title="!report && !server.ro_override_allowed ? t('servers.amberRequiresAudit') : undefined"
+        >
           <input
             type="checkbox"
             :checked="server.ro_override_allowed"
+            :disabled="busy || server.scanning || (!report && !server.ro_override_allowed)"
             :data-testid="`ro-override-${server.id}`"
-            class="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
-            @change="emit('toggle-override', ($event.target as HTMLInputElement).checked)"
+            class="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 disabled:cursor-not-allowed"
+            @change="handleAmberCheckboxChange"
           />
           <span class="font-medium text-slate-800">
             {{ t('audit.overrideLabel') }}
@@ -459,66 +506,13 @@ function onDetailsToggle(event: Event): void {
         />
       </div>
 
-      <!-- Live scan progress / result -->
-      <div
-        v-if="server.scanning || scanProgress || lastScanDone || scanWarnings?.length"
-        class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
-      >
-        <template v-if="server.scanning || scanProgress">
-          <div class="flex items-center justify-between font-medium text-slate-700">
-            <span>{{ scanProgress?.message || t('servers.scanningFallback') }}</span>
-            <span>{{ scanProgress?.percent ?? 0 }}%</span>
-          </div>
-          <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-            <div
-              class="h-full bg-tejon-emerald transition-all"
-              :style="{ width: `${scanProgress?.percent ?? 0}%` }"
-            />
-          </div>
-        </template>
-
-        <details
-          v-if="scanWarnings?.length"
-          :open="scanWarnings.length <= 2"
-          :data-testid="`scan-warnings-details-${server.id}`"
-          class="group rounded border border-amber-200 bg-amber-50/75 px-2.5 py-1.5 text-[11px] text-amber-900"
-        >
-          <summary class="flex cursor-pointer list-none items-center gap-1 font-semibold">
-            <ChevronRight class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-            <span>{{ t('servers.scanWarningsTitle', { count: scanWarnings.length }) }}</span>
-          </summary>
-          <ul class="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto pr-1">
-            <li v-for="(w, idx) in scanWarnings" :key="idx">
-              ⚠ {{ w.database ? `[${w.database}] ` : '' }}{{ w.warning }}
-            </li>
-          </ul>
-        </details>
-
-        <p
-          v-if="lastScanDone && !server.scanning"
-          class="text-[11px] font-medium"
-          :class="{
-            'text-red-700': lastScanDone.status === 'failed',
-            'text-amber-800': lastScanDone.status === 'partial' || lastScanDone.status === 'cancelled',
-            'text-emerald-800': lastScanDone.status === 'completed',
-          }"
-        >
-          {{
-            t('servers.scanDoneSummary', {
-              status: lastScanDone.status,
-              dbs: lastScanDone.db_count,
-              objs: lastScanDone.object_count,
-              routines: lastScanDone.routine_count,
-            })
-          }}
-          <span
-            v-if="lastScanDone.status === 'failed' && lastScanDone.error_message"
-            class="ml-1 font-semibold text-red-700"
-          >
-            — {{ lastScanDone.error_message }}
-          </span>
-        </p>
-      </div>
+      <ServerScanStatusPanel
+        :server="server"
+        :scan-progress="scanProgress"
+        :scan-warnings="scanWarnings"
+        :last-scan-done="lastScanDone"
+        :scan-error="scanError"
+      />
 
       <!-- Zone C: Collapsible audit & script disclosure -->
       <details

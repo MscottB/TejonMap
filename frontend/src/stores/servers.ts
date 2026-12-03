@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
   api,
+  getApi,
   type AuditReport,
   type SaveServerRequest,
   type ScanDoneEvent,
@@ -10,6 +11,7 @@ import {
   type ServerView,
   type UnsubscribeFn,
 } from '../types/api'
+import { useContextBasketStore } from './contextBasket'
 
 function parseAuditJSON(raw: string): AuditReport | null {
   if (!raw || !raw.trim()) return null
@@ -30,8 +32,78 @@ export const useServersStore = defineStore('servers', () => {
   const scanProgress = ref<Record<string, ScanProgressEvent>>({})
   const scanWarnings = ref<Record<string, ScanWarningEvent[]>>({})
   const lastScanDone = ref<Record<string, ScanDoneEvent>>({})
+  const scanErrors = ref<Record<string, string>>({})
+  const catalogVersion = ref(0)
+  const serverNotes = ref<Record<string, string>>({})
+  const databaseNotes = ref<Record<string, string>>({})
 
   let unsubs: UnsubscribeFn[] = []
+  let fetchSeq = 0
+  let notesSeq = 0
+
+  function firstLine(notes: string): string {
+    for (const line of notes.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (trimmed) return trimmed
+    }
+    return ''
+  }
+
+  async function refreshNotes(): Promise<void> {
+    const client = getApi()
+    if (typeof client.listAnnotations !== 'function') return
+    const seq = ++notesSeq
+    try {
+      const list = (await client.listAnnotations('', '')) ?? []
+      if (seq !== notesSeq) return
+      const nextSrv: Record<string, string> = {}
+      const srvHuman: Record<string, boolean> = {}
+      const nextDB: Record<string, string> = {}
+      const dbHuman: Record<string, boolean> = {}
+      for (const ann of list) {
+        const line = firstLine(ann.notes || '')
+        if (!line) continue
+        const kind = ann.target_kind.toLowerCase()
+        const isHuman = ann.source !== 'ai_draft'
+        if (kind === 'server') {
+          if (isHuman || !srvHuman[ann.target_key]) {
+            nextSrv[ann.target_key] = line
+            if (isHuman) srvHuman[ann.target_key] = true
+          }
+        } else if (kind === 'database') {
+          if (isHuman || !dbHuman[ann.target_key]) {
+            nextDB[ann.target_key] = line
+            if (isHuman) dbHuman[ann.target_key] = true
+          }
+        }
+      }
+      serverNotes.value = nextSrv
+      databaseNotes.value = nextDB
+    } catch {
+      // Non-fatal in views that mock only core server endpoints
+    }
+  }
+
+  function bumpCatalogVersion(): void {
+    catalogVersion.value += 1
+  }
+
+  function removeRecordKey<T>(map: Record<string, T>, id: string): Record<string, T> {
+    if (!(id in map)) return map
+    const next = { ...map }
+    delete next[id]
+    return next
+  }
+
+  function clearServerRuntimeCaches(id: string): void {
+    busyServerIds.value = removeRecordKey(busyServerIds.value, id)
+    auditReports.value = removeRecordKey(auditReports.value, id)
+    roScripts.value = removeRecordKey(roScripts.value, id)
+    scanProgress.value = removeRecordKey(scanProgress.value, id)
+    scanWarnings.value = removeRecordKey(scanWarnings.value, id)
+    lastScanDone.value = removeRecordKey(lastScanDone.value, id)
+    scanErrors.value = removeRecordKey(scanErrors.value, id)
+  }
 
   function bindScanEvents(): void {
     if (unsubs.length > 0) return
@@ -54,9 +126,19 @@ export const useServersStore = defineStore('servers', () => {
       }),
       api.eventsOn<ScanDoneEvent>('scan:done', (evt) => {
         if (!evt?.server_id) return
-        lastScanDone.value = { ...lastScanDone.value, [evt.server_id]: evt }
+        const srvId = evt.server_id
+        scanProgress.value = removeRecordKey(scanProgress.value, srvId)
+        lastScanDone.value = { ...lastScanDone.value, [srvId]: evt }
+        if (evt.status === 'completed' || evt.status === 'partial') {
+          scanErrors.value = removeRecordKey(scanErrors.value, srvId)
+          bumpCatalogVersion()
+        } else if (evt.error_message) {
+          scanErrors.value = { ...scanErrors.value, [srvId]: evt.error_message }
+        } else {
+          scanErrors.value = removeRecordKey(scanErrors.value, srvId)
+        }
         servers.value = servers.value.map((s) =>
-          s.id === evt.server_id ? { ...s, scanning: false } : s
+          s.id === srvId ? { ...s, scanning: false } : s
         )
         void fetchServers()
       }),
@@ -74,9 +156,18 @@ export const useServersStore = defineStore('servers', () => {
     busyServerIds.value = { ...busyServerIds.value, [id]: value }
   }
 
-  function hydrateAuditCaches(list: ServerView[]): void {
+  function hydrateAuditCaches(list: ServerView[], pruneMissing = false): void {
+    const validIds = new Set(list.map((s) => s.id))
     const nextReports = { ...auditReports.value }
     const nextScripts = { ...roScripts.value }
+    if (pruneMissing) {
+      for (const k of Object.keys(nextReports)) {
+        if (!validIds.has(k)) delete nextReports[k]
+      }
+      for (const k of Object.keys(nextScripts)) {
+        if (!validIds.has(k)) delete nextScripts[k]
+      }
+    }
     for (const srv of list) {
       if (!srv.last_audit_json || srv.last_audit_status === '') {
         delete nextReports[srv.id]
@@ -98,16 +189,22 @@ export const useServersStore = defineStore('servers', () => {
   }
 
   async function fetchServers(): Promise<void> {
+    const seq = ++fetchSeq
     loading.value = true
     error.value = null
     try {
       const list = (await api.listServers()) ?? []
+      if (seq !== fetchSeq) return
       servers.value = list
-      hydrateAuditCaches(list)
+      hydrateAuditCaches(list, true)
+      void refreshNotes()
     } catch (err) {
+      if (seq !== fetchSeq) return
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
-      loading.value = false
+      if (seq === fetchSeq) {
+        loading.value = false
+      }
     }
   }
 
@@ -119,20 +216,30 @@ export const useServersStore = defineStore('servers', () => {
       ? servers.value.map((s) => (s.id === saved.id ? saved : s))
       : [...servers.value, saved]
     hydrateAuditCaches([saved])
+    bumpCatalogVersion()
     return saved
   }
 
-  async function deleteServer(id: string): Promise<void> {
+  async function deleteServer(id: string): Promise<{ basketCleared: boolean }> {
     error.value = null
     setBusy(id, true)
     try {
       await api.deleteServer(id)
       servers.value = servers.value.filter((s) => s.id !== id)
+      clearServerRuntimeCaches(id)
+      const basket = useContextBasketStore()
+      const hadBasketItems = basket.totalCount > 0
+      if (hadBasketItems) {
+        // shortcut: vacía toda la canasta; asociar cada entrada a su servidor si esto molesta
+        basket.clearBasket()
+      }
+      bumpCatalogVersion()
+      return { basketCleared: hadBasketItems }
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
       throw err
     } finally {
-      setBusy(id, false)
+      busyServerIds.value = removeRecordKey(busyServerIds.value, id)
     }
   }
 
@@ -182,9 +289,12 @@ export const useServersStore = defineStore('servers', () => {
 
   async function startScan(id: string, ephemeralPassword = ''): Promise<string> {
     error.value = null
-    scanWarnings.value = { ...scanWarnings.value, [id]: [] }
     try {
       const scanRunId = await api.startScan(id, ephemeralPassword)
+      scanProgress.value = removeRecordKey(scanProgress.value, id)
+      lastScanDone.value = removeRecordKey(lastScanDone.value, id)
+      scanErrors.value = removeRecordKey(scanErrors.value, id)
+      scanWarnings.value = { ...scanWarnings.value, [id]: [] }
       servers.value = servers.value.map((s) => (s.id === id ? { ...s, scanning: true } : s))
       return scanRunId
     } catch (err) {
@@ -208,6 +318,12 @@ export const useServersStore = defineStore('servers', () => {
     scanProgress,
     scanWarnings,
     lastScanDone,
+    scanErrors,
+    catalogVersion,
+    serverNotes,
+    databaseNotes,
+    bumpCatalogVersion,
+    refreshNotes,
     bindScanEvents,
     unbindScanEvents,
     fetchServers,

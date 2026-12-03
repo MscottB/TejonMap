@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"tejonmap/internal/scanner"
@@ -79,6 +81,9 @@ func (s *Service) SaveSavedQuery(rec storage.SavedQueryRecord) (storage.SavedQue
 	if rec.SQLText == "" {
 		return storage.SavedQueryRecord{}, errors.New("sql_text is required")
 	}
+	if len(rec.SQLText) > MaxQuerySQLLength {
+		return storage.SavedQueryRecord{}, errors.New(msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
+	}
 
 	ctx := s.baseContext()
 	srv, err := s.store.GetServer(ctx, rec.ServerID)
@@ -106,6 +111,20 @@ func (s *Service) DeleteSavedQuery(id string) error {
 
 // ExecuteReadOnlyQuery runs a bounded (max 500 rows) read-only SQL query against a registered server.
 // Returned row data stays strictly in memory and is never persisted to SQLite, bundles, or AI exports.
+func (s *Service) requireAdHocQueryAllowed(srv storage.ServerRecord) error {
+	switch srv.LastAuditStatus {
+	case storage.AuditNone:
+		return errors.New(msg(s.currentLocale(), "query.blocked_unaudited"))
+	case storage.AuditAmber:
+		// Intentionally ignore ROOverrideAllowed: elevated accounts may scan catalog metadata with opt-in, never ad-hoc SQL.
+		return errors.New(msg(s.currentLocale(), "query.blocked_amber"))
+	case storage.AuditGreen, storage.AuditRed:
+		return nil
+	default:
+		return errors.New(msg(s.currentLocale(), "query.blocked_unaudited"))
+	}
+}
+
 func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner.ReadOnlyQueryResult, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
@@ -118,6 +137,12 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	srv, err := s.store.GetServer(ctx, srvID)
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
+	}
+	if err := s.requireAdHocQueryAllowed(srv); err != nil {
+		return scanner.ReadOnlyQueryResult{}, err
+	}
+	if len(req.SQLText) > MaxQuerySQLLength {
+		return scanner.ReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
 		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
@@ -136,12 +161,52 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
 	}
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		runID = uuid.NewString()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, scanner.DefaultAdHocQueryTimeout)
+	defer cancel()
+
+	s.mu.Lock()
+	if s.activeQueries == nil {
+		s.activeQueries = make(map[string]context.CancelFunc)
+	}
+	s.activeQueries[runID] = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.activeQueries, runID)
+		s.mu.Unlock()
+	}()
+
 	cfg := scanner.ServerConfigFromRecord(srv, pw, scanner.DefaultAdHocQueryTimeout)
-	res, err := exec.ExecuteReadOnlyQuery(ctx, cfg, strings.TrimSpace(req.DatabaseName), req.SQLText, req.MaxRows)
+	res, err := exec.ExecuteReadOnlyQuery(runCtx, cfg, strings.TrimSpace(req.DatabaseName), req.SQLText, req.MaxRows)
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, errors.New(scanner.SanitizeSecrets(err.Error()))
 	}
 	return res, nil
+}
+
+// CancelReadOnlyQuery cancels an in-flight ExecuteReadOnlyQuery call by runID (or all active runs if empty).
+func (s *Service) CancelReadOnlyQuery(runID string) error {
+	id := strings.TrimSpace(runID)
+	s.mu.Lock()
+	var cancels []context.CancelFunc
+	if id == "" {
+		for _, fn := range s.activeQueries {
+			if fn != nil {
+				cancels = append(cancels, fn)
+			}
+		}
+	} else if fn, ok := s.activeQueries[id]; ok && fn != nil {
+		cancels = append(cancels, fn)
+	}
+	s.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return nil
 }
 
 type savedQueriesEnvelope struct {
@@ -192,6 +257,9 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 	if trimmed == "" {
 		return nil, errors.New("import JSON must not be empty")
 	}
+	if len(trimmed) > MaxImportQueriesJSONBytes {
+		return nil, errors.New(msg(s.currentLocale(), "query.import_too_large", MaxImportQueriesJSONBytes))
+	}
 	var items []storage.SavedQueryRecord
 	var env savedQueriesEnvelope
 	if json.Unmarshal([]byte(trimmed), &env) == nil && len(env.Queries) > 0 {
@@ -210,25 +278,44 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 		srvByID[srv.ID] = srv
 	}
 
-	saved := make([]storage.SavedQueryRecord, 0, len(items))
+	defSrvID := strings.TrimSpace(defaultServerID)
+	prepared := make([]storage.SavedQueryRecord, 0, len(items))
 	for i, item := range items {
-		if strings.TrimSpace(item.ServerID) == "" {
-			item.ServerID = strings.TrimSpace(defaultServerID)
+		item.Title = strings.TrimSpace(item.Title)
+		item.SQLText = strings.TrimSpace(item.SQLText)
+		if item.Title == "" {
+			return nil, fmt.Errorf("query[%d]: title is required", i)
 		}
-		if _, ok := srvByID[item.ServerID]; !ok {
-			if _, defOK := srvByID[defaultServerID]; defOK {
-				item.ServerID = defaultServerID
+		if item.SQLText == "" {
+			return nil, fmt.Errorf("query[%d] (%q): sql_text is required", i, item.Title)
+		}
+		if len(item.SQLText) > MaxQuerySQLLength {
+			return nil, fmt.Errorf("query[%d] (%q): %s", i, item.Title, msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
+		}
+		item.ServerID = strings.TrimSpace(item.ServerID)
+		targetSrv, ok := srvByID[item.ServerID]
+		if !ok {
+			if defSrv, defOK := srvByID[defSrvID]; defOK && defSrvID != "" {
+				item.ServerID = defSrvID
+				targetSrv = defSrv
 			} else {
 				return nil, fmt.Errorf("query[%d] (%q): target server %q not found", i, item.Title, item.ServerID)
 			}
 		}
-		rec, err := s.SaveSavedQuery(item)
-		if err != nil {
-			return nil, fmt.Errorf("query[%d] (%q): %w", i, item.Title, err)
+		if err := scanner.ValidateReadOnlyQueryForEngine(targetSrv.Engine, item.SQLText); err != nil {
+			return nil, fmt.Errorf("query[%d] (%q): %s (%w)", i, item.Title, msg(s.currentLocale(), "query.blocked_write"), err)
 		}
-		saved = append(saved, rec)
+		if item.DatabaseName == "" && strings.TrimSpace(item.DatabaseID) != "" {
+			if db, dbErr := s.store.GetDatabase(ctx, item.DatabaseID); dbErr == nil {
+				item.DatabaseName = db.Name
+			}
+		}
+		// Always regenerate IDs on import so an external file cannot overwrite existing saved queries.
+		item.ID = uuid.NewString()
+		item.CreatedAt = ""
+		prepared = append(prepared, item)
 	}
-	return saved, nil
+	return s.store.SaveSavedQueriesTx(ctx, prepared)
 }
 
 // SaveTextExportFile prompts for a save destination (or writes targetPath in headless tests) for CSV/JSON/MD exports.

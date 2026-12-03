@@ -1,44 +1,37 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import {
   Bot,
   Copy,
   Download,
-  GitBranch,
-  Plus,
-  Search,
   Settings2,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-vue-next'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ContextBasketCard from '../components/ContextBasketCard.vue'
 import ContextCatalogBrowser from '../components/ContextCatalogBrowser.vue'
 import ContextPresetsCard from '../components/ContextPresetsCard.vue'
 import SmartContextPanel from '../components/SmartContextPanel.vue'
+import { useContextPreview } from '../composables/useContextPreview'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
+import { useServersStore } from '../stores/servers'
 import {
   api,
   getApi,
   type AIConfigView,
   type ContextPresetRecord,
-  type ExportResult,
   type SearchResults,
   type SmartContextResult,
 } from '../types/api'
-import {
-  CONTEXT_BUDGET_TIERS,
-  computeTokenBudget,
-  formatContextWithTemplate,
-  type PromptTemplateId,
-} from '../utils/contextPrompts'
+import { CONTEXT_BUDGET_TIERS } from '../utils/contextPrompts'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
+const serversStore = useServersStore()
 const { t } = useI18n()
 
-const preview = ref<ExportResult | null>(null)
-const previewLoading = ref(false)
 const error = ref<string | null>(null)
 const statusNotice = ref<string | null>(null)
 
@@ -47,68 +40,53 @@ const inferringAI = ref(false)
 
 const presets = ref<ContextPresetRecord[]>([])
 const savingPreset = ref(false)
+const deletePresetTarget = ref<ContextPresetRecord | null>(null)
+const deletingPreset = ref(false)
+const deletePresetError = ref<string | null>(null)
 
 const quickQuery = ref('')
 const quickResults = ref<SearchResults | null>(null)
-const selectedTemplate = ref<PromptTemplateId>('pure')
-const tokenBudgetLimit = ref<number>(32000)
 
-const tokenBudget = computed(() =>
-  computeTokenBudget(preview.value?.estimated_tokens ?? 0, tokenBudgetLimit.value)
-)
-
-const formattedPreviewContent = computed(() =>
-  formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
-)
-
-let inFlightPreview: Promise<void> | null = null
-let previewRequestSeq = 0
+const isViewActive = ref(true)
+let loadedCatalogVersion = 0
 let quickSearchSeq = 0
-const lastPreviewSignature = ref('')
 
-function currentPreviewSignature(): string {
-  return JSON.stringify(basket.toExportRequest())
-}
+const {
+  preview,
+  previewLoading,
+  previewFailed,
+  selectedTemplate,
+  tokenBudgetLimit,
+  tokenBudget,
+  formattedPreviewContent,
+  isPreviewStale,
+  refreshPreview,
+  ensureFreshPreview,
+  handleCopyContext,
+  handleSaveFile,
+  handleCopyInferencePrompt,
+} = useContextPreview(t, error, statusNotice)
 
-async function refreshPreview(): Promise<void> {
-  const sig = currentPreviewSignature()
-  const seq = ++previewRequestSeq
-  previewLoading.value = true
-  error.value = null
-  const run = (async () => {
-    try {
-      const res = await api.previewAIContext(basket.toExportRequest())
-      if (seq === previewRequestSeq) {
-        preview.value = res
-        lastPreviewSignature.value = sig
-      }
-    } catch (err) {
-      if (seq === previewRequestSeq) {
-        error.value = err instanceof Error ? err.message : String(err)
-      }
-    } finally {
-      if (seq === previewRequestSeq) {
-        previewLoading.value = false
-        inFlightPreview = null
-      }
-    }
-  })()
-  inFlightPreview = run
-  return run
-}
-
-async function ensureFreshPreview(): Promise<ExportResult | null> {
-  const sig = currentPreviewSignature()
-  if (inFlightPreview && lastPreviewSignature.value !== sig) {
-    await inFlightPreview
+const privacyBarText = computed(() => {
+  if (!preview.value || previewFailed.value || isPreviewStale()) {
+    return t('context.privacyBarUnknown')
   }
-  if (currentPreviewSignature() !== lastPreviewSignature.value || !preview.value) {
-    await refreshPreview()
-  } else if (inFlightPreview) {
-    await inFlightPreview
+  const s = preview.value.privacy_summary
+  const rows = s.row_data_included ? t('context.privacyRowsWarn') : t('context.privacyZeroRows')
+  const secrets = s.secrets_redacted ? t('context.privacySecretsRedacted') : t('context.privacySecretsWarn')
+  const state = s.hosts_anonymized ? t('context.stateOn') : t('context.stateOff')
+  return t('context.privacyBarLive', { rows, secrets, state })
+})
+
+const targetAiHost = computed(() => {
+  const raw = aiConfig.value?.base_url?.trim() ?? ''
+  if (!raw) return '—'
+  try {
+    return new URL(raw).host || raw
+  } catch {
+    return raw
   }
-  return preview.value
-}
+})
 
 async function loadInitial(): Promise<void> {
   try {
@@ -122,8 +100,33 @@ async function loadInitial(): Promise<void> {
 }
 
 onMounted(() => {
+  loadedCatalogVersion = serversStore.catalogVersion
   void loadInitial()
 })
+
+onActivated(() => {
+  isViewActive.value = true
+  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+    loadedCatalogVersion = serversStore.catalogVersion
+    void loadInitial()
+  } else if (isPreviewStale()) {
+    void refreshPreview()
+  }
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
+})
+
+watch(
+  () => serversStore.catalogVersion,
+  (ver) => {
+    if (isViewActive.value && ver !== loadedCatalogVersion) {
+      loadedCatalogVersion = ver
+      void loadInitial()
+    }
+  }
+)
 
 watch(
   () => appStore.showAISettingsModal,
@@ -151,6 +154,7 @@ watch(
     basket.redactHosts,
   ],
   () => {
+    if (!isViewActive.value) return
     void refreshPreview()
   },
   { deep: true }
@@ -185,29 +189,6 @@ async function handleExpandRoutines(): Promise<void> {
   }
 }
 
-async function copyTextWithOptionalClear(text: string, label: string): Promise<void> {
-  const autoCleared = await basket.copyWithAutoClear(text)
-  if (autoCleared) {
-    statusNotice.value = t('context.copiedAutoClear', { label })
-  } else {
-    statusNotice.value = t('context.copiedSimple', { label })
-  }
-}
-
-async function handleCopyContext(): Promise<void> {
-  error.value = null
-  try {
-    const fresh = await ensureFreshPreview()
-    if (!fresh?.content) return
-    await copyTextWithOptionalClear(
-      formatContextWithTemplate(fresh.content, selectedTemplate.value, t),
-      t('context.contextLabel')
-    )
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
 async function expandDatabaseInBasket(dbId: string): Promise<void> {
   const client = getApi()
   if (typeof client.listDatabaseCatalog !== 'function') return
@@ -235,34 +216,13 @@ async function expandDatabaseInBasket(dbId: string): Promise<void> {
   }
 }
 
-async function handleSaveFile(): Promise<void> {
-  error.value = null
-  try {
-    const path = await api.saveAIContextFile(basket.toExportRequest(), '')
-    if (path) {
-      statusNotice.value = t('context.fileSavedNotice', { path })
-    }
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
-async function handleCopyInferencePrompt(): Promise<void> {
-  error.value = null
-  try {
-    await ensureFreshPreview()
-    const prompt = await api.buildManualInferencePrompt(basket.toExportRequest())
-    await copyTextWithOptionalClear(prompt, t('context.promptLabel'))
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
 async function handleInferWithAI(): Promise<void> {
   if (!aiConfig.value?.enabled) return
   inferringAI.value = true
   error.value = null
   try {
+    const fresh = await ensureFreshPreview()
+    if (!fresh) return
     const drafts = await api.inferDescriptionsWithAI(basket.toExportRequest())
     statusNotice.value =
       drafts.length > 0
@@ -299,13 +259,35 @@ async function handleSavePreset(name: string): Promise<void> {
   }
 }
 
-async function handleDeletePreset(id: string): Promise<void> {
+function requestDeletePreset(id: string): void {
+  const target = presets.value.find((p) => p.id === id)
+  if (!target) return
+  deletePresetError.value = null
+  deletePresetTarget.value = target
+}
+
+function cancelDeletePreset(): void {
+  if (deletingPreset.value) return
+  deletePresetTarget.value = null
+  deletePresetError.value = null
+}
+
+async function confirmDeletePreset(): Promise<void> {
+  const target = deletePresetTarget.value
+  if (!target) return
+  deletingPreset.value = true
+  deletePresetError.value = null
   error.value = null
   try {
-    await api.deletePreset(id)
-    presets.value = presets.value.filter((p) => p.id !== id)
+    await api.deletePreset(target.id)
+    presets.value = presets.value.filter((p) => p.id !== target.id)
+    deletePresetTarget.value = null
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    const msg = err instanceof Error ? err.message : String(err)
+    deletePresetError.value = msg
+    error.value = msg
+  } finally {
+    deletingPreset.value = false
   }
 }
 
@@ -341,12 +323,29 @@ async function runQuickSearch(): Promise<void> {
         data-testid="privacy-summary-bar"
         class="inline-flex items-center gap-2 rounded-full border border-tejon-emerald/40 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-900"
       >
-        <ShieldCheck class="h-4 w-4 text-tejon-emerald" />
+        <ShieldCheck class="h-4 w-4 text-tejon-emerald-dark" />
         <span>
-          {{ t('context.privacyBar', { state: basket.redactHosts ? 'ON' : 'OFF' }) }}
+          {{ privacyBarText }}
         </span>
       </div>
     </header>
+
+    <div
+      v-if="aiConfig?.enabled"
+      data-testid="context-ai-host-notice"
+      class="rounded-lg border px-4 py-2 text-xs"
+      :class="
+        basket.redactHosts
+          ? 'border-slate-200 bg-slate-50 text-slate-700'
+          : 'border-amber-300 bg-amber-50 text-amber-950'
+      "
+    >
+      {{
+        basket.redactHosts
+          ? t('context.aiTargetHostNotice', { host: targetAiHost })
+          : t('context.aiTargetHostUnredactedWarning', { host: targetAiHost })
+      }}
+    </div>
 
     <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
       {{ error }}
@@ -363,230 +362,22 @@ async function runQuickSearch(): Promise<void> {
           @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
         />
 
-        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-bold text-tejon-navy">
-              {{ t('context.basketTitle', { count: basket.totalCount }) }}
-            </h3>
-            <button
-              v-if="basket.totalCount > 0"
-              type="button"
-              class="text-xs text-slate-500 hover:text-red-600"
-              @click="basket.clearBasket()"
-            >
-              {{ t('context.clearBasket') }}
-            </button>
-          </div>
-
-          <div class="flex gap-2">
-            <input
-              v-model="quickQuery"
-              type="text"
-              data-testid="basket-quick-search"
-              :placeholder="t('context.quickSearchPlaceholder')"
-              class="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
-              @keyup.enter="runQuickSearch"
-            />
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50"
-              @click="runQuickSearch"
-            >
-              <Search class="h-3.5 w-3.5" />
-              {{ t('common.search') }}
-            </button>
-          </div>
-
-          <div v-if="quickResults" class="space-y-1 rounded-lg border border-slate-100 bg-slate-50 p-2 text-xs">
-            <button
-              v-for="obj in quickResults.objects"
-              :key="obj.id"
-              type="button"
-              class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
-              @click="basket.addObject(obj.id, obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name)"
-            >
-              <span>{{ t('context.quickTablePrefix') }} {{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
-              <Plus class="h-3.5 w-3.5 text-tejon-emerald" />
-            </button>
-            <button
-              v-for="rt in quickResults.routines"
-              :key="rt.id"
-              type="button"
-              class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
-              @click="basket.addRoutine(rt.id, rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name)"
-            >
-              <span>{{ t('context.quickRoutinePrefix') }} {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}</span>
-              <Plus class="h-3.5 w-3.5 text-tejon-emerald" />
-            </button>
-          </div>
-
-          <div class="space-y-2 text-xs">
-            <div v-if="basket.serverIds.length > 0" data-testid="basket-chips-servers" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.chipsServers', { count: basket.serverIds.length }) }}</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.serverIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 font-medium text-tejon-navy"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`remove-server-${id}`"
-                    class="text-slate-500 hover:text-red-600"
-                    @click="basket.removeServer(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="basket.databaseIds.length > 0" data-testid="basket-chips-databases" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.chipsDatabases', { count: basket.databaseIds.length }) }}</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.databaseIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-900"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`expand-db-${id}`"
-                    :title="t('context.expandDbTooltip')"
-                    class="ml-0.5 rounded px-1 font-bold text-emerald-700 hover:bg-emerald-200"
-                    @click="expandDatabaseInBasket(id)"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    :data-testid="`remove-database-${id}`"
-                    class="text-emerald-600 hover:text-red-600"
-                    @click="basket.removeDatabase(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="basket.objectIds.length > 0" data-testid="basket-chips-objects" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.chipsObjects', { count: basket.objectIds.length }) }}</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.objectIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-tejon-navy"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`remove-object-${id}`"
-                    class="text-slate-400 hover:text-red-600"
-                    @click="basket.removeObject(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="basket.routineIds.length > 0" data-testid="basket-chips-routines" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.chipsRoutines', { count: basket.routineIds.length }) }}</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.routineIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`remove-routine-${id}`"
-                    class="text-indigo-400 hover:text-red-600"
-                    @click="basket.removeRoutine(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="basket.linkIds.length > 0" data-testid="basket-chips-links" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.chipsLinks', { count: basket.linkIds.length }) }}</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.linkIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-900"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`remove-link-${id}`"
-                    class="text-amber-600 hover:text-red-600"
-                    @click="basket.removeLink(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            <div v-if="basket.savedQueryIds.length > 0" data-testid="basket-chips-queries" class="space-y-1">
-              <p class="font-semibold text-slate-600">{{ t('context.savedQueriesGroup') }} ({{ basket.savedQueryIds.length }})</p>
-              <div class="flex flex-wrap gap-1.5">
-                <span
-                  v-for="id in basket.savedQueryIds"
-                  :key="id"
-                  class="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 font-medium text-teal-900"
-                >
-                  {{ basket.labelFor(id) }}
-                  <button
-                    type="button"
-                    :data-testid="`remove-saved-query-${id}`"
-                    class="text-teal-600 hover:text-red-600"
-                    @click="basket.removeSavedQuery(id)"
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-2 border-t border-slate-200 pt-3 text-xs">
-            <button
-              type="button"
-              data-testid="expand-fk-btn"
-              :disabled="basket.objectIds.length === 0"
-              class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-45"
-              @click="handleExpandFK"
-            >
-              <GitBranch class="h-3.5 w-3.5" />
-              {{ t('context.expandFkBtn') }}
-            </button>
-            <button
-              type="button"
-              data-testid="expand-routines-btn"
-              :disabled="basket.objectIds.length === 0"
-              class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-45"
-              @click="handleExpandRoutines"
-            >
-              <Sparkles class="h-3.5 w-3.5" />
-              {{ t('context.expandRoutinesBtn') }}
-            </button>
-          </div>
-        </div>
+        <ContextBasketCard
+          v-model:quick-query="quickQuery"
+          :quick-results="quickResults"
+          @quick-search="runQuickSearch"
+          @expand-db="expandDatabaseInBasket"
+          @expand-fk="handleExpandFK"
+          @expand-routines="handleExpandRoutines"
+        />
 
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
           <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.optionsTitle') }}</h3>
 
           <div>
-            <label class="block font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
+            <label for="context-format-select" class="block font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
             <select
+              id="context-format-select"
               v-model="basket.format"
               data-testid="format-select"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
@@ -598,8 +389,9 @@ async function runQuickSearch(): Promise<void> {
           </div>
 
           <div>
-            <label class="block font-semibold text-slate-700">{{ t('context.templateLabel') }}</label>
+            <label for="context-template-select" class="block font-semibold text-slate-700">{{ t('context.templateLabel') }}</label>
             <select
+              id="context-template-select"
               v-model="selectedTemplate"
               data-testid="prompt-template-select"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
@@ -648,7 +440,7 @@ async function runQuickSearch(): Promise<void> {
           :saving="savingPreset"
           @save="handleSavePreset"
           @apply="(p) => basket.applyPreset(p)"
-          @delete="handleDeletePreset"
+          @delete="requestDeletePreset"
         />
       </div>
 
@@ -780,5 +572,24 @@ async function runQuickSearch(): Promise<void> {
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="Boolean(deletePresetTarget)"
+      :title="t('context.deletePresetTitle')"
+      :message="
+        deletePresetTarget
+          ? t('context.deletePresetBody', { name: deletePresetTarget.name })
+          : ''
+      "
+      :confirm-label="t('context.deletePresetTitle')"
+      :loading="deletingPreset"
+      :error="deletePresetError"
+      variant="danger"
+      test-id="delete-preset-confirm-modal"
+      confirm-test-id="confirm-delete-preset-btn"
+      cancel-test-id="cancel-delete-preset-btn"
+      @confirm="confirmDeletePreset"
+      @cancel="cancelDeletePreset"
+    />
   </section>
 </template>

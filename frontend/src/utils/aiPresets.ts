@@ -7,7 +7,9 @@ export interface AIProviderPreset {
   requiresApiKey: boolean
   isLocal: boolean
   apiKeyPlaceholder: string
+  apiKeyPlaceholderKey?: 'ai.placeholderAzureKey' | 'ai.placeholderOllamaKey' | 'ai.placeholderLmStudioKey'
   baseUrlPlaceholder: string
+  baseUrlPlaceholderKey?: 'ai.placeholderAzureUrl' | 'ai.placeholderCustomUrl'
   hintKey?: 'ai.azureHint' | 'ai.keyOptionalHint'
 }
 
@@ -38,8 +40,8 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     id: 'anthropic',
     labelKey: 'ai.providerAnthropic',
     baseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-3-7-sonnet-latest',
-    suggestedModels: ['claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-sonnet-5-5',
+    suggestedModels: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
     requiresApiKey: true,
     isLocal: false,
     apiKeyPlaceholder: 'sk-ant-...',
@@ -48,13 +50,15 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
   {
     id: 'azure',
     labelKey: 'ai.providerAzure',
-    baseUrl: 'https://TU-RECURSO.openai.azure.com/openai/deployments/TU-DEPLOYMENT',
+    baseUrl: '',
     defaultModel: 'gpt-4o-mini',
     suggestedModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1'],
     requiresApiKey: true,
     isLocal: false,
     apiKeyPlaceholder: 'Azure API key',
+    apiKeyPlaceholderKey: 'ai.placeholderAzureKey',
     baseUrlPlaceholder: 'https://<recurso>.openai.azure.com/openai/deployments/<deployment>?api-version=2024-10-21',
+    baseUrlPlaceholderKey: 'ai.placeholderAzureUrl',
     hintKey: 'ai.azureHint',
   },
   {
@@ -62,7 +66,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     labelKey: 'ai.providerOpenrouter',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'openai/gpt-4o-mini',
-    suggestedModels: ['openai/gpt-4o-mini', 'anthropic/claude-3.7-sonnet', 'google/gemini-2.5-flash'],
+    suggestedModels: ['openai/gpt-4o-mini', 'google/gemini-2.5-flash'],
     requiresApiKey: true,
     isLocal: false,
     apiKeyPlaceholder: 'sk-or-...',
@@ -77,6 +81,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     requiresApiKey: false,
     isLocal: true,
     apiKeyPlaceholder: 'ollama (opcional)',
+    apiKeyPlaceholderKey: 'ai.placeholderOllamaKey',
     baseUrlPlaceholder: 'http://localhost:11434/v1',
     hintKey: 'ai.keyOptionalHint',
   },
@@ -89,6 +94,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     requiresApiKey: false,
     isLocal: true,
     apiKeyPlaceholder: 'lm-studio (opcional)',
+    apiKeyPlaceholderKey: 'ai.placeholderLmStudioKey',
     baseUrlPlaceholder: 'http://localhost:1234/v1',
     hintKey: 'ai.keyOptionalHint',
   },
@@ -102,6 +108,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     isLocal: false,
     apiKeyPlaceholder: 'sk-...',
     baseUrlPlaceholder: 'https://tu-endpoint.com/v1',
+    baseUrlPlaceholderKey: 'ai.placeholderCustomUrl',
   },
 ]
 

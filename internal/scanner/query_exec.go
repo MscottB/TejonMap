@@ -2,8 +2,13 @@ package scanner
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -11,6 +16,9 @@ import (
 const (
 	DefaultMaxQueryRows        = 500
 	MaxAllowedQueryRows        = 500
+	MaxQueryCellBytes          = 64 * 1024
+	cellTruncatedSuffix        = "... [truncated]"
+	maxSafeJSInteger           = int64(1<<53) - 1
 	DefaultAdHocQueryTimeout   = 20 * time.Second
 	MaxAdHocQueryTimeout       = 30 * time.Second
 	DefaultStreamExportTimeout = 5 * time.Minute
@@ -83,6 +91,10 @@ func EffectiveQueryTimeout(requested time.Duration) time.Duration {
 
 // NormalizeQueryCell converts database driver values into clean JSON-safe primitives.
 func NormalizeQueryCell(v any) any {
+	return normalizeQueryCellDepth(v, 0)
+}
+
+func normalizeQueryCellDepth(v any, depth int) any {
 	if v == nil {
 		return nil
 	}
@@ -93,17 +105,82 @@ func NormalizeQueryCell(v any) any {
 		return formatUUIDBytes(val[:])
 	case []byte:
 		if utf8.Valid(val) {
-			return string(val)
+			return truncateQueryCellText(string(val))
 		}
 		if len(val) == 16 {
 			return formatUUIDBytes(val)
 		}
-		return "0x" + hex.EncodeToString(val)
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string:
+		return truncateQueryCellText("0x" + hex.EncodeToString(val))
+	case string:
+		return truncateQueryCellText(val)
+	case bool, int, int8, int16, int32, uint, uint8, uint16, uint32:
 		return val
-	default:
-		return fmt.Sprint(val)
+	case int64:
+		if val > maxSafeJSInteger || val < -maxSafeJSInteger {
+			return strconv.FormatInt(val, 10)
+		}
+		return val
+	case uint64:
+		if val > uint64(maxSafeJSInteger) {
+			return strconv.FormatUint(val, 10)
+		}
+		return val
+	case float32:
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return strconv.FormatFloat(f, 'g', -1, 32)
+		}
+		return val
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return strconv.FormatFloat(val, 'g', -1, 64)
+		}
+		return val
+	case []any, map[string]any:
+		if b, err := json.Marshal(val); err == nil {
+			return truncateQueryCellText(string(b))
+		}
+		return truncateQueryCellText(fmt.Sprint(val))
 	}
+
+	if depth == 0 {
+		if valuer, ok := v.(driver.Valuer); ok {
+			if dv, err := valuer.Value(); err == nil {
+				return normalizeQueryCellDepth(dv, depth+1)
+			}
+		}
+	}
+	if marshaler, ok := v.(json.Marshaler); ok {
+		if raw, err := marshaler.MarshalJSON(); err == nil {
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed == "null" {
+				return nil
+			}
+			var decodedStr string
+			if strings.HasPrefix(trimmed, "\"") && json.Unmarshal(raw, &decodedStr) == nil {
+				return truncateQueryCellText(decodedStr)
+			}
+			return truncateQueryCellText(trimmed)
+		}
+	}
+	if stringer, ok := v.(fmt.Stringer); ok {
+		return truncateQueryCellText(stringer.String())
+	}
+	return truncateQueryCellText(fmt.Sprint(v))
+}
+
+func truncateQueryCellText(s string) string {
+	if len(s) <= MaxQueryCellBytes {
+		return s
+	}
+	cut := MaxQueryCellBytes - len(cellTruncatedSuffix)
+	if cut < 0 {
+		cut = 0
+	}
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cellTruncatedSuffix
 }
 
 func formatUUIDBytes(b []byte) string {

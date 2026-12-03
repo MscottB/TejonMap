@@ -3,7 +3,15 @@ import { ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
 import { api, getApi, type AppStatus } from '../types/api'
 
-export type NavTab = 'map' | 'explorer' | 'queries' | 'servers' | 'context'
+export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context'
+
+export interface LogbookTargetIntent {
+  kind: 'server' | 'database' | 'object' | 'column'
+  serverId: string
+  databaseId?: string
+  objectId?: string
+  columnName?: string
+}
 
 export interface QueryDraftIntent {
   serverId: string
@@ -14,6 +22,8 @@ export interface QueryDraftIntent {
   recommendedAccount?: string
   sqlText?: string
 }
+
+export type VaultModalMode = 'unlock' | 'setup' | 'change' | 'disable' | null
 
 export const useAppStore = defineStore('app', () => {
   const status = ref<AppStatus>({
@@ -33,8 +43,10 @@ export const useAppStore = defineStore('app', () => {
   const showAISettingsModal = ref(false)
   const showBundleModal = ref(false)
   const showPassphraseSetup = ref(false)
+  const vaultModalMode = ref<VaultModalMode>(null)
   const showHelpModal = ref(false)
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
+  const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
 
   async function loadStatus(): Promise<void> {
     loading.value = true
@@ -103,6 +115,53 @@ export const useAppStore = defineStore('app', () => {
       await api.setMasterPassphrase(passphrase)
       status.value = await api.getAppStatus()
       showPassphraseSetup.value = false
+      vaultModalMode.value = null
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function lockVault(): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+      await api.lockVault()
+      status.value = await api.getAppStatus()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function changeMasterPassphrase(currentPass: string, newPass: string): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+      await api.changeMasterPassphrase(currentPass, newPass)
+      status.value = await api.getAppStatus()
+      showPassphraseSetup.value = false
+      vaultModalMode.value = null
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function disableMasterPassphrase(currentPass: string): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+      await api.disableMasterPassphrase(currentPass)
+      status.value = await api.getAppStatus()
+      showPassphraseSetup.value = false
+      vaultModalMode.value = null
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
       throw err
@@ -126,6 +185,17 @@ export const useAppStore = defineStore('app', () => {
     return d
   }
 
+  function openInLogbook(target: LogbookTargetIntent): void {
+    pendingLogbookTarget.value = target
+    activeTab.value = 'logbook'
+  }
+
+  function consumePendingLogbookTarget(): LogbookTargetIntent | null {
+    const target = pendingLogbookTarget.value
+    pendingLogbookTarget.value = null
+    return target
+  }
+
   return {
     status,
     loaded,
@@ -135,15 +205,22 @@ export const useAppStore = defineStore('app', () => {
     showAISettingsModal,
     showBundleModal,
     showPassphraseSetup,
+    vaultModalMode,
     showHelpModal,
     pendingQueryDraft,
+    pendingLogbookTarget,
     loadStatus,
     setLocale,
     acceptDisclaimer,
     unlockVault,
     setMasterPassphrase,
+    lockVault,
+    changeMasterPassphrase,
+    disableMasterPassphrase,
     setActiveTab,
     openNewQueryDraft,
     consumePendingQueryDraft,
+    openInLogbook,
+    consumePendingLogbookTarget,
   }
 })

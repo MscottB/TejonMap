@@ -123,7 +123,7 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 		if ctx.Err() != nil {
 			return scanner.ServerMeta{}, ctx.Err()
 		}
-		meta.LinksFailed = true
+		meta.JobStepsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job steps skipped: %v", err))
 	}
 

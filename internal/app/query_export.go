@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -22,6 +25,15 @@ const (
 	queryExportEventName       = "query_export:progress"
 	queryExportProgressEvery   = int64(500)
 	queryExportProgressMinWait = 250 * time.Millisecond
+	MaxExportRows              = int64(1_000_000)
+	MaxExportBytes             = int64(256 * 1024 * 1024)
+	MaxQuerySQLLength          = 256 * 1024
+	MaxImportQueriesJSONBytes  = 5 * 1024 * 1024
+)
+
+var (
+	errExportLimitReached = errors.New("streaming export limit reached")
+	signedNumericRe       = regexp.MustCompile(`^[+-]?\d+(?:[.,]\d+)?$`)
 )
 
 type exportFormatSpec struct {
@@ -114,6 +126,12 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	if err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
 	}
+	if err := s.requireAdHocQueryAllowed(srv); err != nil {
+		return ExportReadOnlyQueryResult{}, err
+	}
+	if len(req.SQLText) > MaxQuerySQLLength {
+		return ExportReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
+	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
 	}
@@ -150,6 +168,15 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	}
 	targetPath = filepath.Clean(targetPath)
 
+	if s.exportSem != nil {
+		select {
+		case s.exportSem <- struct{}{}:
+			defer func() { <-s.exportSem }()
+		default:
+			return ExportReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.export_already_running"))
+		}
+	}
+
 	exportID := strings.TrimSpace(req.ExportID)
 	if exportID == "" {
 		exportID = uuid.NewString()
@@ -185,11 +212,23 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		s.mu.Unlock()
 	}()
 
-	bw := bufio.NewWriterSize(tmpFile, 64*1024)
+	maxRows := s.maxExportRows
+	if maxRows <= 0 {
+		maxRows = MaxExportRows
+	}
+	maxBytes := s.maxExportBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxExportBytes
+	}
+	cw := &countingWriter{w: tmpFile}
+	bw := bufio.NewWriterSize(cw, 64*1024)
 	sink := &streamFileSink{
 		spec:     spec,
+		cw:       cw,
 		bw:       bw,
 		exportID: exportID,
+		maxRows:  maxRows,
+		maxBytes: maxBytes,
 		emit:     s.emitEvent,
 	}
 
@@ -206,7 +245,12 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		sink.writeRow,
 	)
 
-	if streamErr == nil {
+	truncated := false
+	if errors.Is(streamErr, errExportLimitReached) {
+		truncated = true
+		rowCount = sink.rows
+		streamErr = sink.finish(rowCount)
+	} else if streamErr == nil {
 		streamErr = sink.finish(rowCount)
 	}
 	if streamErr != nil {
@@ -227,7 +271,6 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("close export file: %w", err)
 	}
 	tmpFile = nil
-	_ = os.Remove(targetPath)
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("finalize export file: %w", err)
 	}
@@ -239,20 +282,46 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		FilePath:   targetPath,
 		Format:     spec.norm,
 		RowCount:   rowCount,
+		Truncated:  truncated,
 		DurationMS: time.Since(start).Milliseconds(),
 		Database:   dbUsed,
 	}, nil
 }
 
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
 type streamFileSink struct {
 	spec     exportFormatSpec
+	cw       *countingWriter
 	bw       *bufio.Writer
 	csvW     *csv.Writer
 	cols     []selectedColIdx
 	exportID string
+	maxRows  int64
+	maxBytes int64
 	emit     func(name string, data ...any)
 	rows     int64
 	lastEmit time.Time
+}
+
+func (s *streamFileSink) approxBytesWritten() int64 {
+	var n int64
+	if s.cw != nil {
+		n += s.cw.n
+	}
+	if s.bw != nil {
+		n += int64(s.bw.Buffered())
+	}
+	return n
 }
 
 func (s *streamFileSink) initColumns(allCols, requested []string) error {
@@ -263,11 +332,14 @@ func (s *streamFileSink) initColumns(allCols, requested []string) error {
 	s.cols = cols
 	switch s.spec.norm {
 	case "csv":
+		if _, err := s.bw.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+			return err
+		}
 		s.csvW = csv.NewWriter(s.bw)
 		s.csvW.UseCRLF = true
 		hdr := make([]string, len(cols))
 		for i, c := range cols {
-			hdr[i] = c.name
+			hdr[i] = sanitizeCSVFormulaValue(c.name)
 		}
 		return s.csvW.Write(hdr)
 	case "json":
@@ -288,12 +360,18 @@ func (s *streamFileSink) initColumns(allCols, requested []string) error {
 }
 
 func (s *streamFileSink) writeRow(row []any) error {
+	if s.maxRows > 0 && s.rows >= s.maxRows {
+		return errExportLimitReached
+	}
+	if s.maxBytes > 0 && s.approxBytesWritten() >= s.maxBytes {
+		return errExportLimitReached
+	}
 	switch s.spec.norm {
 	case "csv":
 		rec := make([]string, len(s.cols))
 		for i, c := range s.cols {
 			if c.idx < len(row) {
-				rec[i] = formatCellText(row[c.idx])
+				rec[i] = sanitizeCSVFormulaCell(row[c.idx])
 			}
 		}
 		if err := s.csvW.Write(rec); err != nil {
@@ -389,9 +467,55 @@ func formatCellText(v any) string {
 	return fmt.Sprint(v)
 }
 
+func sanitizeCSVFormulaCell(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return fmt.Sprint(v)
+	}
+	return sanitizeCSVFormulaValue(fmt.Sprint(v))
+}
+
+func sanitizeCSVFormulaValue(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if signedNumericRe.MatchString(raw) {
+		return raw
+	}
+	if isCSVFormulaStart(raw[0]) {
+		return "'" + raw
+	}
+	left := strings.TrimLeftFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+	if len(left) > 0 && isCSVFormulaStart(left[0]) {
+		return "'" + raw
+	}
+	return raw
+}
+
+func isCSVFormulaStart(b byte) bool {
+	switch b {
+	case '=', '+', '-', '@', '\t', '\r', '\n':
+		return true
+	default:
+		return false
+	}
+}
+
+var mdEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`|`, `\|`,
+	"`", "\\`",
+	`<`, `\<`,
+	`>`, `\>`,
+	"\r", " ",
+	"\n", " ",
+)
+
 func escapeMDCell(raw string) string {
-	s := strings.ReplaceAll(raw, "|", `\|`)
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return s
+	return mdEscaper.Replace(raw)
 }

@@ -30,7 +30,7 @@ const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
   open: () => props.open && Boolean(props.unmappedNode),
   containerRef: modalRef,
-  dismissible: true,
+  dismissible: () => !props.saving,
   onClose: () => emit('close'),
 })
 
@@ -116,7 +116,12 @@ function handleSubmit(): void {
             </p>
           </div>
         </div>
-        <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
+        <button
+          type="button"
+          :disabled="saving"
+          class="text-xs text-slate-300 hover:text-white disabled:opacity-45"
+          @click="emit('close')"
+        >
           {{ t('common.close') }}
         </button>
       </div>
@@ -131,8 +136,9 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetServerLabel') }}</label>
+          <label for="manual-link-target-server" class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetServerLabel') }}</label>
           <select
+            id="manual-link-target-server"
             v-model="form.target_server_id"
             required
             data-testid="manual-link-target-server"
@@ -146,8 +152,9 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetDbLabel') }}</label>
+          <label for="manual-link-target-db" class="block text-xs font-semibold text-slate-700">{{ t('manualLink.targetDbLabel') }}</label>
           <select
+            id="manual-link-target-db"
             v-model="form.target_database_id"
             data-testid="manual-link-target-db"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -160,8 +167,9 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.linkLabel') }}</label>
+          <label for="manual-link-label" class="block text-xs font-semibold text-slate-700">{{ t('manualLink.linkLabel') }}</label>
           <input
+            id="manual-link-label"
             v-model="form.label"
             data-testid="manual-link-label"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
@@ -170,8 +178,9 @@ function handleSubmit(): void {
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-700">{{ t('manualLink.notesLabel') }}</label>
+          <label for="manual-link-notes" class="block text-xs font-semibold text-slate-700">{{ t('manualLink.notesLabel') }}</label>
           <textarea
+            id="manual-link-notes"
             v-model="form.notes"
             rows="2"
             data-testid="manual-link-notes"
@@ -186,7 +195,8 @@ function handleSubmit(): void {
       <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
         <button
           type="button"
-          class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          :disabled="saving"
+          class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
           @click="emit('close')"
         >
           {{ t('common.cancel') }}

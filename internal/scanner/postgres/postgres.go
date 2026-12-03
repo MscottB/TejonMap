@@ -398,11 +398,11 @@ func isSystemSchema(schema string) bool {
 }
 
 func objectMapKey(schemaName, name string) string {
-	return strings.ToLower(schemaName) + "." + strings.ToLower(name)
+	return schemaName + "." + name
 }
 
 func columnMapKey(schemaName, tableName, colName string) string {
-	return strings.ToLower(schemaName) + "." + strings.ToLower(tableName) + "." + strings.ToLower(colName)
+	return schemaName + "." + tableName + "." + colName
 }
 
 func makeStableID(prefix string, parts ...string) string {

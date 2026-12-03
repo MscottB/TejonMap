@@ -326,3 +326,78 @@ func TestCorrelateSessionBridgesFiltersTejonMapAndLocalhost(t *testing.T) {
 	}
 }
 
+func TestOpenRowsetPositionalCredentialsAndThreePartGuards(t *testing.T) {
+	sqlTSQL := `
+SELECT T.c.value('(a)[1]', 'int'), s.t.col
+FROM [ERP_A].dbo.Orders o
+JOIN [ERP_B].dbo.Items i ON i.OrderID = o.ID;
+SELECT * FROM OPENROWSET('SQLNCLI', '10.20.30.40';'sa';'RowsetSecret!', 'SELECT 1');
+`
+	refs := ParseCodeReferences("db-1", "dbo.sp_test", "procedure", sqlTSQL)
+	var sawOpenRowset, sawOrders, sawItems bool
+	for _, r := range refs {
+		if strings.Contains(r.TargetServerRaw+r.TargetDBRaw+r.TargetObjectRaw, "RowsetSecret") || strings.Contains(r.TargetServerRaw, ";") {
+			t.Fatalf("OPENROWSET leaked credentials or full semicolon target: %+v", r)
+		}
+		if r.RefKind == "openrowset" && r.TargetServerRaw == "10.20.30.40" {
+			sawOpenRowset = true
+		}
+		if r.RefKind == "3part" && r.TargetDBRaw == "ERP_A" && r.TargetObjectRaw == "Orders" {
+			sawOrders = true
+		}
+		if r.RefKind == "3part" && r.TargetDBRaw == "ERP_B" && r.TargetObjectRaw == "Items" {
+			sawItems = true
+		}
+		if r.RefKind == "3part" && (r.TargetDBRaw == "T" || r.TargetDBRaw == "s") {
+			t.Fatalf("false positive 3-part ref detected in XML method or select expression: %+v", r)
+		}
+	}
+	if !sawOpenRowset || !sawOrders || !sawItems {
+		t.Fatalf("missing expected refs (openrowset=%v orders=%v items=%v): %+v", sawOpenRowset, sawOrders, sawItems, refs)
+	}
+}
+
+func TestResolveLinksInstancePortAndEngineTiebreak(t *testing.T) {
+	servers := []storage.ServerRecord{
+		{ID: "srv-mssql-def", Name: "SQL-DEF", Engine: storage.EngineMSSQL, Host: "db-shared.corp", Port: 1433},
+		{ID: "srv-mssql-bi", Name: "SQL-BI", Engine: storage.EngineMSSQL, Host: "db-shared.corp", InstanceName: "BI"},
+		{ID: "srv-pg-5432", Name: "PG-MAIN", Engine: storage.EnginePostgres, Host: "10.50.0.10", Port: 5432},
+		{ID: "srv-mssql-1433", Name: "SQL-MAIN", Engine: storage.EngineMSSQL, Host: "10.50.0.10", Port: 1433},
+		{ID: "srv-pg-dup1", Name: "PG-DUP-1", Engine: storage.EnginePostgres, Host: "10.60.0.1", Port: 5432},
+		{ID: "srv-pg-dup2", Name: "PG-DUP-2", Engine: storage.EnginePostgres, Host: "10.60.0.1", Port: 5432},
+	}
+	links := []storage.ExternalLinkRecord{
+		{ID: "l-inst", SourceServerID: "src", LinkType: "linked_server", Name: "LS_BI", Provider: "MSOLEDBSQL", TargetHost: `db-shared.corp\BI`},
+		{ID: "l-port-pg", SourceServerID: "src", LinkType: "linked_server", Name: "LS_PG", Provider: "MSDASQL", TargetHost: "10.50.0.10,5432"},
+		{ID: "l-engine-pg", SourceServerID: "src", LinkType: "postgres_fdw", Name: "FDW_PG", Provider: "postgres_fdw", TargetHost: "10.50.0.10"},
+		{ID: "l-ambig", SourceServerID: "src", LinkType: "postgres_fdw", Name: "FDW_AMBIG", Provider: "postgres_fdw", TargetHost: "10.60.0.1"},
+	}
+	// Allow target host on MSDASQL only by using MSOLEDBSQL/SQLNCLI in port test or testing postgres_fdw:
+	links[1].Provider = "SQLNCLI"
+	resolved, _, unmapped := ResolveLinks(servers, nil, links, nil)
+	byID := map[string]storage.ExternalLinkRecord{}
+	for _, r := range resolved {
+		byID[r.ID] = r
+	}
+	if byID["l-inst"].ResolvedServerID != "srv-mssql-bi" {
+		t.Fatalf("expected instance match srv-mssql-bi, got %q", byID["l-inst"].ResolvedServerID)
+	}
+	if byID["l-port-pg"].ResolvedServerID != "srv-pg-5432" {
+		t.Fatalf("expected port match srv-pg-5432, got %q", byID["l-port-pg"].ResolvedServerID)
+	}
+	if byID["l-engine-pg"].ResolvedServerID != "srv-pg-5432" {
+		t.Fatalf("expected provider-engine match srv-pg-5432, got %q", byID["l-engine-pg"].ResolvedServerID)
+	}
+	if byID["l-ambig"].ResolvedServerID != "" || len(unmapped) == 0 {
+		t.Fatalf("expected ambiguous host with same engine/port to stay unmapped, got %+v", byID["l-ambig"])
+	}
+
+	pgRefs := ParseCodeReferencesForEngine(storage.EnginePostgres, "db-pg", "public.fn_calc", "function",
+		`SELECT a.b.c, rec..field FROM public.orders o WHERE o.status = 'OPEN';`)
+	for _, r := range pgRefs {
+		if r.RefKind == "3part" {
+			t.Fatalf("postgres code analyzer must not report 3-part refs, got %+v", pgRefs)
+		}
+	}
+}
+

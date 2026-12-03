@@ -474,3 +474,237 @@ func TestRedactorRegisterHostAndScopedAnnotations(t *testing.T) {
 		t.Fatalf("unexpected JSON routine target_key: %+v", payload.Routines)
 	}
 }
+
+func TestRedactorOverlappingHostsSrvVsFQDNAndLinkPreRegistration(t *testing.T) {
+	r := NewRedactor([]storage.ServerRecord{
+		{ID: "s1", Name: "srv", Host: "srv"},
+	}, nil)
+	r.RegisterHost("srv.corp.local")
+
+	text := "SELECT * FROM OPENQUERY(srv, 'SELECT 1'); EXEC [srv.corp.local].ERP.dbo.SyncData"
+	scrubbed := r.RedactText(text)
+	aliasShort := r.AnonymizeHost("srv")
+	aliasFQDN := r.AnonymizeHost("srv.corp.local")
+	if aliasShort == aliasFQDN {
+		t.Fatalf("expected distinct aliases for srv (%s) and srv.corp.local (%s)", aliasShort, aliasFQDN)
+	}
+	if strings.Contains(scrubbed, "srv.corp.local") || strings.Contains(scrubbed, "corp.local") {
+		t.Fatalf("expected full FQDN srv.corp.local redacted cleanly without partial domain leak, got: %s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, aliasShort) || !strings.Contains(scrubbed, aliasFQDN) {
+		t.Fatalf("expected both %s and %s in scrubbed SQL, got: %s", aliasShort, aliasFQDN, scrubbed)
+	}
+
+	// End-to-end Export pre-registers linked target host srv.corp.local before scrubbing routine SQL.
+	ds := ExportDataset{
+		Servers:   []storage.ServerRecord{{ID: "s1", Name: "srv", Engine: storage.EngineMSSQL, Host: "srv"}},
+		Databases: []storage.DatabaseRecord{{ID: "d1", ServerID: "s1", Name: "ERP"}},
+		Routines: []storage.RoutineRecord{{
+			ID: "r1", DatabaseID: "d1", SchemaName: "dbo", Name: "sp_Call", RoutineType: "procedure",
+			Definition: "CREATE PROCEDURE dbo.sp_Call AS SELECT * FROM [srv.corp.local].ERP.dbo.T; SELECT * FROM [srv].ERP.dbo.L",
+		}},
+		Links: []storage.ExternalLinkRecord{{
+			ID: "l1", SourceServerID: "s1", LinkType: "linked_server", TargetHost: "srv.corp.local",
+		}},
+	}
+	exp, err := Render(ExportRequest{
+		RoutineIDs:  []string{"r1"},
+		LinkIDs:     []string{"l1"},
+		Format:      FormatMarkdown,
+		RedactHosts: true,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render overlapping hosts failed: %v", err)
+	}
+	if strings.Contains(exp.Content, "corp.local") {
+		t.Fatalf("linked FQDN leaked domain suffix when overlapping short host srv exists:\n%s", exp.Content)
+	}
+}
+
+func TestRedactorEnmiendaA3AndScrubbedMetadata(t *testing.T) {
+	// 1. Pre-registration via NewRedactorWithTargets + IPv6, UNC, connection strings, left-side FQDN extension.
+	r := NewRedactorWithTargets(
+		[]storage.ServerRecord{
+			{ID: "s1", Name: "ERPProdSQL", Host: "srv.corp.local"},
+			{ID: "s2", Name: "srv", Host: "srv"},
+		},
+		nil,
+		[]storage.ExternalLinkRecord{
+			{ID: "l-unsel", SourceServerID: "s1", Name: "ORA-PROD01", TargetHost: "ORA-PROD01"},
+		},
+		[]storage.CodeReferenceRecord{
+			{ID: "cr-1", TargetServerRaw: "sqlstage.corp.local,1433"},
+		},
+	)
+
+	sqlBody := strings.Join([]string{
+		"SELECT * FROM [ORA-PROD01].ERP.dbo.Invoices;",
+		"SELECT * FROM [sqlstage.corp.local,1433].dbo.T;",
+		"EXEC xp_cmdshell 'dir \\\\filesrv01\\backups';",
+		"SELECT 'Server=sqlconn01,1433;Data Source=sqlconn02\\INST2;host=pgprod.corp.local;Endpoint=https://[2001:db8::1]:443';",
+		"SELECT 'mail.srv.corp.local' AS fqdn_left;",
+		"SELECT * FROM srv.db.dbo.Orders;",
+	}, "\n")
+
+	scrubbed := r.RedactText(sqlBody)
+	for _, secretHost := range []string{
+		"ORA-PROD01",
+		"sqlstage.corp.local",
+		"filesrv01",
+		"sqlconn01",
+		"sqlconn02\\INST2",
+		"pgprod.corp.local",
+		"2001:db8::1",
+		"mail.srv.corp.local",
+		"corp.local",
+	} {
+		if strings.Contains(strings.ToLower(scrubbed), strings.ToLower(secretHost)) {
+			t.Fatalf("expected %q to be redacted, got:\n%s", secretHost, scrubbed)
+		}
+	}
+	if strings.Contains(scrubbed, "mail.") {
+		t.Fatalf("left-side FQDN label 'mail.' leaked in redacted text:\n%s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, r.AnonymizeHost("srv")+".db.dbo.Orders") {
+		t.Fatalf("expected short 4-part SQL prefix anonymized preserving .db.dbo.Orders, got:\n%s", scrubbed)
+	}
+
+	// 2. Render Markdown & JSON pre-register AllLinks/CodeReferences even when LinkIDs is empty, and scrub Provider/Title/GroupName/Tags.
+	ds := ExportDataset{
+		Servers:   []storage.ServerRecord{{ID: "s1", Name: "ERPProdSQL", Engine: storage.EngineMSSQL, Host: "10.10.0.20"}},
+		Databases: []storage.DatabaseRecord{{ID: "d1", ServerID: "s1", Name: "ERP"}},
+		Routines: []storage.RoutineRecord{{
+			ID: "r1", DatabaseID: "d1", SchemaName: "dbo", Name: "sp_Sync", RoutineType: "procedure",
+			Definition: "CREATE PROCEDURE dbo.sp_Sync AS SELECT * FROM [ORA-PROD01].db.dbo.t",
+		}},
+		Links: []storage.ExternalLinkRecord{{
+			ID: "l1", SourceServerID: "s1", Name: "Link ERPProdSQL", LinkType: "linked_server",
+			Provider: "MSOLEDBSQL@ERPProdSQL", TargetHost: "ORA-PROD01",
+		}},
+		AllLinks: []storage.ExternalLinkRecord{{
+			ID: "l1", SourceServerID: "s1", Name: "Link ERPProdSQL", LinkType: "linked_server",
+			Provider: "MSOLEDBSQL@ERPProdSQL", TargetHost: "ORA-PROD01",
+		}},
+		CodeReferences: []storage.CodeReferenceRecord{{
+			ID: "cr1", SourceDatabaseID: "d1", TargetServerRaw: "10.10.0.99",
+		}},
+		SavedQueries: []storage.SavedQueryRecord{{
+			ID: "sq1", ServerID: "s1", DatabaseID: "d1", DatabaseName: "ERP",
+			Title:     "Ventas ERPProdSQL 10.10.0.20",
+			GroupName: "Grupo 10.10.0.20",
+			Tags:      []string{"prod", "ERPProdSQL"},
+			SQLText:   "SELECT 1 FROM dbo.Orders",
+		}},
+	}
+	for _, fmtKind := range []ExportFormat{FormatMarkdown, FormatJSON} {
+		out, err := Render(ExportRequest{
+			RoutineIDs:    []string{"r1"},
+			LinkIDs:       []string{"l1"},
+			SavedQueryIDs: []string{"sq1"},
+			Format:        fmtKind,
+			RedactHosts:   true,
+		}, ds)
+		if err != nil {
+			t.Fatalf("Render(%s): %v", fmtKind, err)
+		}
+		for _, leaked := range []string{"ORA-PROD01", "ERPProdSQL", "10.10.0.20"} {
+			if strings.Contains(out.Content, leaked) {
+				t.Fatalf("Format %s leaked %q:\n%s", fmtKind, leaked, out.Content)
+			}
+		}
+	}
+}
+
+func TestD3ServerDBAnnotationsAndDeclaredDependenciesWithAnonymization(t *testing.T) {
+	ds := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-src-uuid", Name: "SQL-VENTAS-REAL", Engine: storage.EngineMSSQL, Host: "10.50.1.10"},
+			{ID: "srv-dst-uuid", Name: "PG-COBRO-REAL", Engine: storage.EnginePostgres, Host: "10.50.2.20"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-src", ServerID: "srv-src-uuid", Name: "VentasDB", State: "ONLINE"},
+			{ID: "db-dst", ServerID: "srv-dst-uuid", Name: "CobrosDB", State: "ONLINE"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-ped", DatabaseID: "db-src", SchemaName: "dbo", Name: "Pedidos", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "col-total", ObjectID: "obj-ped", OrdinalPos: 1, Name: "Total", DataType: "decimal"},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{ID: "a-srv", TargetKind: "server", TargetKey: "srv-src-uuid", Notes: "Servidor principal de ventas", Source: "human"},
+			{ID: "a-db", TargetKind: "database", TargetKey: "srv-src-uuid/VentasDB", Notes: "BD operativa de pedidos", Source: "human"},
+		},
+		Dependencies: []storage.CatalogDependencyRecord{
+			{
+				ID:         "d-db",
+				SourceKind: "database",
+				SourceKey:  "srv-src-uuid/VentasDB",
+				TargetKind: "database",
+				TargetKey:  "srv-dst-uuid/CobrosDB",
+				Notes:      "Replica conciliación hacia PG-COBRO-REAL (10.50.2.20)",
+				Source:     "human",
+			},
+			{
+				ID:         "d-obj",
+				SourceKind: "object",
+				SourceKey:  "srv-src-uuid/VentasDB/dbo.Pedidos",
+				TargetKind: "object",
+				TargetKey:  "srv-dst-uuid/CobrosDB/public.facturas",
+				Notes:      "Alimenta facturas por ETL nocturno",
+				Source:     "human",
+			},
+			{
+				ID:         "d-col",
+				SourceKind: "column",
+				SourceKey:  "srv-src-uuid/VentasDB/dbo.Pedidos.Total",
+				TargetKind: "external",
+				TargetKey:  "ERP Externo 10.50.2.20",
+				Notes:      "Tarifa enviada desde PG-COBRO-REAL",
+				Source:     "human",
+			},
+		},
+	}
+
+	req := ExportRequest{
+		ServerIDs:   []string{"srv-src-uuid"},
+		DatabaseIDs: []string{"db-src"},
+		ObjectIDs:   []string{"obj-ped"},
+		Format:      FormatMarkdown,
+		RedactHosts: false,
+	}
+	mdPlain, err := Render(req, ds)
+	if err != nil {
+		t.Fatalf("Render plain Markdown: %v", err)
+	}
+	for _, want := range []string{
+		"Servidor principal de ventas",
+		"BD operativa de pedidos",
+		"Depende de: PG-COBRO-REAL / CobrosDB — Replica conciliación",
+		"Depende de: PG-COBRO-REAL / CobrosDB / public.facturas — Alimenta facturas por ETL nocturno",
+		"Depende de: ERP Externo 10.50.2.20 — Tarifa enviada",
+	} {
+		if !strings.Contains(mdPlain.Content, want) {
+			t.Fatalf("expected %q in plain markdown:\n%s", want, mdPlain.Content)
+		}
+	}
+	if strings.Contains(mdPlain.Content, "Depende de: srv-dst-uuid") {
+		t.Fatalf("dependency target must render readable server name, not UUID:\n%s", mdPlain.Content)
+	}
+
+	// With RedactHosts=true, neither real hosts nor real server names may appear in Markdown or JSON dependencies.
+	for _, fmtKind := range []ExportFormat{FormatMarkdown, FormatJSON} {
+		reqAnon := req
+		reqAnon.Format = fmtKind
+		reqAnon.RedactHosts = true
+		outAnon, err := Render(reqAnon, ds)
+		if err != nil {
+			t.Fatalf("Render anonymized %s: %v", fmtKind, err)
+		}
+		for _, leaked := range []string{"SQL-VENTAS-REAL", "PG-COBRO-REAL", "10.50.1.10", "10.50.2.20", "srv-dst-uuid"} {
+			if strings.Contains(outAnon.Content, leaked) {
+				t.Fatalf("anonymized %s leaked %q:\n%s", fmtKind, leaked, outAnon.Content)
+			}
+		}
+	}
+}

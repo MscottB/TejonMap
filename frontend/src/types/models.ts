@@ -67,6 +67,7 @@ export interface AuditIssue {
 
 export interface AuditReport {
   status: AuditStatus
+  audited_at?: string
   engine_version: string
   engine_major_version: number
   engine_edition: string
@@ -149,6 +150,8 @@ export interface DiffSummary {
   annotations_updated: number
   manual_links_added: number
   presets_added: number
+  dependencies_added?: number
+  dependencies_updated?: number
 }
 
 export interface ImportConflict {
@@ -361,6 +364,8 @@ export interface ObjectDetail {
   columns: ColumnRecord[]
   foreign_keys: ForeignKeyRecord[]
   annotations: AnnotationRecord[]
+  annotation_key?: string
+  column_annotation_keys?: Record<string, string>
 }
 
 export interface RoutineHit {
@@ -415,6 +420,7 @@ export interface ExportRequest {
   include_permissions: boolean
   format: ExportFormat
   redact_hosts: boolean
+  prompt_prefix?: string
 }
 
 export interface SavedQueryRecord {
@@ -435,6 +441,7 @@ export interface SavedQueryRecord {
 }
 
 export interface ExecuteReadOnlyQueryRequest {
+  run_id?: string
   server_id: string
   database_name: string
   sql_text: string
@@ -468,6 +475,7 @@ export interface ExportReadOnlyQueryResult {
   file_path: string
   format: string
   row_count: number
+  truncated?: boolean
   duration_ms: number
   database: string
   cancelled: boolean
@@ -553,6 +561,47 @@ export interface ContextPresetRecord {
   redact_hosts: boolean
   created_at: string
   updated_at: string
+}
+
+export interface CatalogDependencyRecord {
+  id: string
+  source_kind: 'database' | 'object' | 'column' | string
+  source_key: string
+  target_kind: 'server' | 'database' | 'object' | 'column' | 'external' | string
+  target_key: string
+  notes: string
+  source: string
+  updated_at: string
+}
+
+export interface UpsertCatalogDependencyRequest {
+  source_kind: string
+  source_key: string
+  target_kind: string
+  target_key: string
+  notes: string
+}
+
+export interface AskAIRequest {
+  question: string
+  server_id: string
+  database_id: string
+  selection?: ExportRequest
+  redact_hosts: boolean
+}
+
+export interface AskAIUsedEntity {
+  kind: string
+  id: string
+  label: string
+}
+
+export interface AskAIResult {
+  answer: string
+  used: AskAIUsedEntity[]
+  privacy_summary: PrivacySummary
+  target_host: string
+  truncated: boolean
 }
 
 export type UnsubscribeFn = () => void

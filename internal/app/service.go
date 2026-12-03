@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -49,21 +50,29 @@ type Service struct {
 	saveDialog         SaveFileDialogFunc
 	openDialog         OpenFileDialogFunc
 	aiInfer            AIInferFunc
+	aiAsk              AIAskFunc
 	aiTest             AITestFunc
 	aiListModels       AIListModelsFunc
 	scanThrottleDelay  time.Duration
 
 	mu                 sync.Mutex
 	activeScans        map[string]*activeScan
+	activeQueries      map[string]context.CancelFunc
 	activeQueryExports map[string]context.CancelFunc
-	allowedImportPaths map[string]bool
+	exportSem          chan struct{}
+	maxExportRows      int64
+	maxExportBytes     int64
+	maxAIRequestTokens int
+	selectedBundlePath string
 	locale             string
 }
 
 // NewService constructs a Wails-bindable application service.
 func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Registry) *Service {
 	if store != nil {
-		_ = store.MarkInterruptedScanRuns(context.Background())
+		if err := store.MarkInterruptedScanRuns(context.Background()); err != nil {
+			log.Printf("app: mark interrupted scan runs on init: %s", scanner.SanitizeSecrets(err.Error()))
+		}
 	}
 	return &Service{
 		store:              store,
@@ -71,8 +80,9 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		registry:           registry,
 		scanThrottleDelay:  defaultScanThrottleDelay,
 		activeScans:        make(map[string]*activeScan),
+		activeQueries:      make(map[string]context.CancelFunc),
 		activeQueryExports: make(map[string]context.CancelFunc),
-		allowedImportPaths: make(map[string]bool),
+		exportSem:          make(chan struct{}, 1),
 	}
 }
 
@@ -86,7 +96,9 @@ func (s *Service) Startup(ctx context.Context) {
 		if markCtx == nil {
 			markCtx = context.Background()
 		}
-		_ = s.store.MarkInterruptedScanRuns(markCtx)
+		if err := s.store.MarkInterruptedScanRuns(markCtx); err != nil {
+			log.Printf("app: mark interrupted scan runs on startup: %s", scanner.SanitizeSecrets(err.Error()))
+		}
 	}
 }
 
@@ -295,6 +307,60 @@ func (s *Service) SetMasterPassphrase(pass string) error {
 	return s.vault.SetMasterPassphrase(pass)
 }
 
+// LockVault cancels in-flight scans/exports/queries and clears the in-memory DEK.
+func (s *Service) LockVault() error {
+	if s.vault == nil {
+		return errors.New("vault is not initialized")
+	}
+	if !s.vault.IsPassphraseEnabled() {
+		return errors.New("master passphrase is not enabled")
+	}
+	_ = s.CancelScan("")
+	_ = s.CancelQueryExport("")
+	_ = s.CancelReadOnlyQuery("")
+	s.vault.Lock()
+	return nil
+}
+
+// ChangeMasterPassphrase verifies currentPass and re-wraps the vault DEK with newPass.
+func (s *Service) ChangeMasterPassphrase(currentPass, newPass string) error {
+	if s.vault == nil {
+		return errors.New("vault is not initialized")
+	}
+	return s.vault.ChangeMasterPassphrase(currentPass, newPass)
+}
+
+// DisableMasterPassphrase verifies currentPass and removes master passphrase protection.
+func (s *Service) DisableMasterPassphrase(currentPass string) error {
+	if s.vault == nil {
+		return errors.New("vault is not initialized")
+	}
+	return s.vault.DisableMasterPassphrase(currentPass)
+}
+
+func sameConnectionTarget(existing storage.ServerRecord, req SaveServerRequest) bool {
+	existingTLS := existing.TLSMode
+	if existingTLS == "" {
+		existingTLS = storage.TLSTrue
+	}
+	reqTLS := req.TLSMode
+	if reqTLS == "" {
+		reqTLS = storage.TLSTrue
+	}
+	return existing.Engine == req.Engine &&
+		strings.EqualFold(strings.TrimSpace(existing.Host), strings.TrimSpace(req.Host)) &&
+		existing.Port == req.Port &&
+		strings.EqualFold(strings.TrimSpace(existing.InstanceName), strings.TrimSpace(req.InstanceName)) &&
+		existing.AuthMode == req.AuthMode &&
+		strings.TrimSpace(existing.Username) == strings.TrimSpace(req.Username) &&
+		existingTLS == reqTLS &&
+		existing.TrustServerCert == req.TrustServerCert
+}
+
+func authModeUsesPassword(mode storage.AuthMode) bool {
+	return mode == storage.AuthSQL || mode == storage.AuthPGPassword || mode == storage.AuthWindowsNTLM
+}
+
 // ListServers returns all registered servers without exposing passwords.
 func (s *Service) ListServers() ([]ServerView, error) {
 	if err := s.requireUnlocked(); err != nil {
@@ -410,6 +476,8 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 			if err := s.vault.SaveServerPassword(rec.ID, req.Password); err != nil {
 				return ServerView{}, fmt.Errorf("save server password: %w", err)
 			}
+		} else if isUpdate && existing.SavePassword && !sameConnectionTarget(existing, req) && authModeUsesPassword(req.AuthMode) {
+			return ServerView{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
 		}
 	} else {
 		if err := s.vault.DeleteServerPassword(rec.ID); err != nil {
@@ -452,10 +520,13 @@ func (s *Service) DeleteServer(id string) error {
 			}
 		}
 	}
+	if err := s.store.DeleteServer(s.baseContext(), id); err != nil {
+		return err
+	}
 	if err := s.vault.DeleteServerPassword(id); err != nil {
 		return fmt.Errorf("delete server password: %w", err)
 	}
-	return s.store.DeleteServer(s.baseContext(), id)
+	return nil
 }
 
 // TestAndAuditServer verifies read-only permissions and persists the resulting AuditReport.
@@ -526,12 +597,22 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 	pw := req.Password
 	id := strings.TrimSpace(req.ID)
 	if id != "" && pw == "" && req.SavePassword && s.vault != nil {
-		savedPW, err := s.vault.GetServerPassword(id)
-		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return scanner.AuditReport{}, fmt.Errorf("read saved server password: %w", err)
+		existing, srvErr := s.store.GetServer(s.baseContext(), id)
+		if srvErr != nil {
+			return scanner.AuditReport{}, fmt.Errorf("load server: %w", srvErr)
 		}
-		if err == nil {
-			pw = savedPW
+		if !sameConnectionTarget(existing, req) {
+			if existing.SavePassword && authModeUsesPassword(req.AuthMode) {
+				return scanner.AuditReport{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
+			}
+		} else {
+			savedPW, err := s.vault.GetServerPassword(id)
+			if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+				return scanner.AuditReport{}, fmt.Errorf("read saved server password: %w", err)
+			}
+			if err == nil {
+				pw = savedPW
+			}
 		}
 	}
 

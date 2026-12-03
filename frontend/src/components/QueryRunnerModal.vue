@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, Copy, Pencil, Play, Sparkles, X } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, onDeactivated, ref, watch } from 'vue'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import {
@@ -32,52 +32,132 @@ const sqlExpanded = ref(true)
 const maxRows = ref(500)
 const ephemeralPassword = ref('')
 const executing = ref(false)
+const streamingExport = ref(false)
+const activeRunId = ref('')
+const executedSql = ref('')
+const executedDb = ref('')
 const error = ref<string | null>(null)
 const result = ref<ReadOnlyQueryResult | null>(null)
+
+let runSeq = 0
+
+const draftModifiedSinceRun = computed(() =>
+  Boolean(result.value && sqlDraft.value !== executedSql.value)
+)
 
 const needsEphemeralPassword = computed(
   () => Boolean(props.server && !props.server.save_password && props.server.auth_mode !== 'windows_sspi')
 )
+const auditStatus = computed<'green' | 'amber' | 'red' | 'none'>(() => {
+  const st = props.server?.last_audit_status
+  if (st === 'green' || st === 'amber' || st === 'red') return st
+  return 'none'
+})
+const auditExecutionBlocked = computed(() => auditStatus.value === 'amber' || auditStatus.value === 'none')
+const auditBlockMessage = computed(() => {
+  if (auditStatus.value === 'amber') return t('queries.auditBlockedAmber')
+  if (auditStatus.value === 'none') return t('queries.auditBlockedNone')
+  return ''
+})
+const auditBadgeClass = computed(() => {
+  switch (auditStatus.value) {
+    case 'green':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+    case 'red':
+      return 'border-red-200 bg-red-50 text-red-800'
+    case 'amber':
+      return 'border-amber-200 bg-amber-50 text-amber-800'
+    default:
+      return 'border-slate-200 bg-slate-100 text-slate-700'
+  }
+})
 
 useModalA11y({
   open: () => props.open,
   containerRef: modalRef,
-  dismissible: () => !executing.value,
+  dismissible: () => !executing.value && !streamingExport.value,
   onClose: () => emit('close'),
 })
 
+function clearSensitiveRunnerState(): void {
+  const prevRunId = activeRunId.value
+  runSeq++
+  executing.value = false
+  activeRunId.value = ''
+  executedSql.value = ''
+  executedDb.value = ''
+  ephemeralPassword.value = ''
+  result.value = null
+  error.value = null
+  streamingExport.value = false
+  if (prevRunId && typeof api.cancelReadOnlyQuery === 'function') {
+    void api.cancelReadOnlyQuery(prevRunId).catch(() => {})
+  }
+}
+
+async function cancelQueryRun(): Promise<void> {
+  const targetId = activeRunId.value
+  runSeq++
+  executing.value = false
+  activeRunId.value = ''
+  if (targetId && typeof api.cancelReadOnlyQuery === 'function') {
+    try {
+      await api.cancelReadOnlyQuery(targetId)
+    } catch {
+      // Ignore cancellation race if query already finished
+    }
+  }
+}
+
+onDeactivated(() => {
+  clearSensitiveRunnerState()
+})
+
 async function runQuery(): Promise<void> {
-  if (!props.query || !sqlDraft.value.trim()) return
+  if (!props.query || !sqlDraft.value.trim() || auditExecutionBlocked.value) return
+  const seq = ++runSeq
+  const ranSql = sqlDraft.value
+  const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  activeRunId.value = runId
   executing.value = true
   error.value = null
   try {
     const res = await api.executeReadOnlyQuery({
+      run_id: runId,
       server_id: props.query.server_id,
       database_name: props.query.database_name,
-      sql_text: sqlDraft.value,
+      sql_text: ranSql,
       ephemeral_password: ephemeralPassword.value,
       max_rows: maxRows.value,
     })
+    if (seq !== runSeq) return
     result.value = res
+    executedSql.value = ranSql
+    executedDb.value = res.database || props.query.database_name
     sqlExpanded.value = false
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-    sqlExpanded.value = true
+    if (seq === runSeq) {
+      error.value = err instanceof Error ? err.message : String(err)
+      sqlExpanded.value = true
+    }
   } finally {
-    executing.value = false
+    if (seq === runSeq) {
+      executing.value = false
+      activeRunId.value = ''
+    }
   }
 }
 
 watch(
   () => [props.open, props.query, props.autoRun] as const,
   ([isOpen, q, auto]) => {
-    if (!isOpen || !q) return
+    clearSensitiveRunnerState()
+    if (!isOpen || !q) {
+      return
+    }
     sqlDraft.value = q.sql_text
     sqlExpanded.value = !auto
-    error.value = null
-    result.value = null
-    ephemeralPassword.value = ''
-    if (auto && !needsEphemeralPassword.value) {
+    if (auto && !needsEphemeralPassword.value && !auditExecutionBlocked.value) {
       void runQuery()
     } else if (auto) {
       sqlExpanded.value = true
@@ -92,9 +172,10 @@ watch(
     v-if="open && query"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="query-runner-modal-title"
     data-testid="query-runner-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
-    @click.self="!executing && emit('close')"
+    @click.self="!executing && !streamingExport && emit('close')"
   >
     <div
       ref="modalRef"
@@ -103,9 +184,17 @@ watch(
     >
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
         <div class="min-w-0">
-          <h3 class="truncate text-base font-bold text-tejon-navy">{{ query.title }}</h3>
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 id="query-runner-modal-title" class="truncate text-base font-bold text-tejon-navy">{{ query.title }}</h3>
+            <span
+              data-testid="runner-audit-badge"
+              :class="['rounded-full border px-2 py-0.5 text-[11px] font-semibold', auditBadgeClass]"
+            >
+              {{ t(`queries.auditBadge_${auditStatus}`) }}
+            </span>
+          </div>
           <p class="text-xs text-slate-500">
-            {{ server?.name || query.server_id }}
+            <span v-if="server?.engine" class="uppercase font-medium">{{ server.engine }} · </span>{{ server?.name || query.server_id }}
             <span v-if="query.database_name"> · {{ query.database_name }}</span>
             <span v-if="query.recommended_account"> · {{ query.recommended_account }}</span>
           </p>
@@ -139,17 +228,27 @@ watch(
           </button>
           <button
             type="button"
-            :disabled="executing"
-            class="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            :disabled="executing || streamingExport"
+            :aria-label="t('common.close')"
+            class="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-45"
             @click="emit('close')"
           >
-            <X class="h-4 w-4" />
+            <X class="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       <div class="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
         <p v-if="query.description" class="text-slate-600">{{ query.description }}</p>
+
+        <p
+          v-if="auditExecutionBlocked"
+          role="alert"
+          data-testid="runner-audit-block-banner"
+          class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 font-medium text-amber-950"
+        >
+          {{ auditBlockMessage }}
+        </p>
 
         <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -177,12 +276,22 @@ watch(
               <button
                 type="button"
                 data-testid="query-execute-btn"
-                :disabled="executing || !sqlDraft.trim()"
+                :disabled="executing || !sqlDraft.trim() || auditExecutionBlocked"
                 class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
                 @click="runQuery"
               >
                 <Play class="h-3.5 w-3.5" />
                 {{ executing ? t('queries.executingBtn') : t('queries.executeBtn') }}
+              </button>
+              <button
+                v-if="executing"
+                type="button"
+                data-testid="query-execute-cancel-btn"
+                class="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 font-semibold text-red-700 hover:bg-red-50"
+                @click="cancelQueryRun"
+              >
+                <X class="h-3.5 w-3.5" />
+                {{ t('queries.cancelRunBtn') }}
               </button>
             </div>
           </div>
@@ -210,19 +319,37 @@ watch(
           </div>
         </div>
 
+        <p
+          data-testid="runner-live-data-warning"
+          class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600"
+        >
+          {{ t('queries.liveDataWarning') }}
+        </p>
+
         <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
           {{ error }}
+        </p>
+
+        <p
+          v-if="draftModifiedSinceRun"
+          role="status"
+          data-testid="runner-draft-changed-warning"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900"
+        >
+          {{ t('queries.draftChangedExportNotice') }}
         </p>
 
         <QueryResultsPanel
           :result="result"
           :title="query.title"
+          :export-disabled="draftModifiedSinceRun"
           :export-context="{
             serverId: query.server_id,
-            databaseName: query.database_name,
-            sqlText: sqlDraft,
+            databaseName: executedDb || query.database_name,
+            sqlText: executedSql || sqlDraft,
             ephemeralPassword,
           }"
+          @exporting-change="streamingExport = $event"
         />
       </div>
     </div>

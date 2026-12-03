@@ -62,14 +62,16 @@ function submitSave(): void {
           class="text-left font-medium text-tejon-navy hover:text-tejon-emerald"
           @click="emit('apply', p)"
         >
-          {{ p.name }} <span class="text-[10px] text-slate-400">({{ p.format }})</span>
+          {{ p.name }} <span class="text-[10px] text-slate-600">({{ p.format }})</span>
         </button>
         <button
           type="button"
-          class="text-slate-400 hover:text-red-600"
+          :data-testid="`delete-preset-${p.id}`"
+          :aria-label="`${t('context.deletePresetTitle')}: ${p.name}`"
+          class="text-slate-600 hover:text-red-700"
           @click="emit('delete', p.id)"
         >
-          <Trash2 class="h-3.5 w-3.5" />
+          <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
     </div>

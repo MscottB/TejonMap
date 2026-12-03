@@ -11,54 +11,47 @@ Push-Location $RepoRoot
 try {
     function Invoke-Git {
         param([string[]]$ArgsList)
-        $prevPref = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        try {
-            $out = & git -c "safe.directory=$RepoRoot" @ArgsList 2>$null
-            if ($LASTEXITCODE -ne 0) {
-                return ""
-            }
-            return ($out | Out-String).Trim()
-        } finally {
-            $ErrorActionPreference = $prevPref
+        $out = & git -c "safe.directory=$RepoRoot" @ArgsList
+        if ($LASTEXITCODE -ne 0) {
+            $detail = ($out | Out-String).Trim()
+            throw "git $($ArgsList -join ' ') failed (exit $LASTEXITCODE): $detail"
         }
+        return ($out | Out-String).Trim()
     }
 
     # Compute Git metadata BEFORE touching wails.json temporarily.
     $versionFilePath = Join-Path $RepoRoot "VERSION"
-    $baseVersion = "1.0.0"
-    if (Test-Path $versionFilePath) {
-        $rawVerFile = ([System.IO.File]::ReadAllText($versionFilePath, [System.Text.Encoding]::UTF8)).Trim()
-        if ($rawVerFile -match "^\d+\.\d+\.\d+$") {
-            $baseVersion = $rawVerFile
-        }
+    if (-not (Test-Path $versionFilePath)) {
+        throw "VERSION file not found at $versionFilePath"
     }
+    $rawVerFile = ([System.IO.File]::ReadAllText($versionFilePath, [System.Text.Encoding]::UTF8)).Trim()
+    if ($rawVerFile -notmatch "^\d+\.\d+\.\d+$") {
+        throw "Invalid VERSION format '$rawVerFile' (expected MAJOR.MINOR.PATCH)"
+    }
+    $baseVersion = $rawVerFile
 
     $gitCommit = Invoke-Git @("rev-parse", "--short", "HEAD")
     if (-not $gitCommit) {
-        $gitCommit = "unknown"
+        throw "git rev-parse --short HEAD returned empty commit SHA"
     }
 
-    $dirtyStatus = Invoke-Git @("status", "--porcelain")
+    $dirtyStatus = Invoke-Git @("status", "--porcelain", "--untracked-files=no")
     $isDirty = [bool]($dirtyStatus)
 
     $gitVersion = $VersionOverride.Trim()
     if (-not $gitVersion) {
         $exactTag = (Invoke-Git @("tag", "--points-at", "HEAD") -split "`r?`n" | Select-Object -First 1).Trim()
-        if ($exactTag -match "^v?(\d+\.\d+\.\d+.*)$") {
+        if (-not $isDirty -and $exactTag -match "^v(\d+\.\d+\.\d+)$") {
+            # Exact clean vX.Y.Z tag uses X.Y.Z without commit suffix per AGENTS.md.
             $gitVersion = $Matches[1]
         } else {
-            $gitVersion = $baseVersion
-        }
-        if ($gitCommit -ne "unknown") {
+            $gitVersion = if ($exactTag -match "^v?(\d+\.\d+\.\d+.*)$") { $Matches[1] } else { $baseVersion }
             if (-not $gitVersion.Contains($gitCommit)) {
                 $gitVersion = "$gitVersion-$gitCommit"
             }
-        } elseif ($gitVersion -match "^\d+\.\d+\.\d+$") {
-            $gitVersion = "$gitVersion-dev"
-        }
-        if ($isDirty -and -not $gitVersion.EndsWith("-dirty")) {
-            $gitVersion = "$gitVersion-dirty"
+            if ($isDirty -and -not $gitVersion.EndsWith("-dirty")) {
+                $gitVersion = "$gitVersion-dirty"
+            }
         }
     } else {
         if ($gitVersion -match "^v(\d+\.\d+\.\d+.*)$") {
@@ -115,7 +108,7 @@ try {
             [System.IO.File]::WriteAllText($wailsJsonPath, $updatedJson, [System.Text.UTF8Encoding]::new($false))
         }
 
-        $wailsArgs = @("build", "-ldflags", $ldflags)
+        $wailsArgs = @("build", "-trimpath", "-ldflags", $ldflags)
         if ($SkipFrontend) {
             $wailsArgs += "-s"
         }

@@ -20,15 +20,17 @@ const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
   open: () => props.open,
   containerRef: modalRef,
-  dismissible: true,
+  dismissible: () => !saving.value && !testing.value && !loadingModels.value && !deletingKey.value,
   onClose: () => emit('close'),
 })
+
+const defaultPreset = AI_PRESET_MAP.openai!
 
 const form = reactive({
   enabled: false,
   provider_id: 'openai',
-  base_url: AI_PRESET_MAP.openai.baseUrl,
-  model: AI_PRESET_MAP.openai.defaultModel,
+  base_url: defaultPreset.baseUrl,
+  model: defaultPreset.defaultModel,
   timeout_seconds: 120,
   response_language: 'auto',
   api_key: '',
@@ -46,8 +48,25 @@ const notice = ref<string | null>(null)
 const testResult = ref<AIConnectionTestResult | null>(null)
 const discoveredModels = ref<string[]>([])
 
-const activePreset = computed(() => AI_PRESET_MAP[form.provider_id] ?? AI_PRESET_MAP.custom)
+let testSeq = 0
+let modelsSeq = 0
+
+const activePreset = computed(() => AI_PRESET_MAP[form.provider_id] ?? AI_PRESET_MAP.custom ?? defaultPreset)
 const hasApiKeyForSelected = computed(() => savedKeyProviders.value.includes(form.provider_id))
+const baseUrlPlaceholder = computed(() =>
+  activePreset.value.baseUrlPlaceholderKey ? t(activePreset.value.baseUrlPlaceholderKey) : activePreset.value.baseUrlPlaceholder
+)
+const apiKeyPlaceholder = computed(() =>
+  activePreset.value.apiKeyPlaceholderKey ? t(activePreset.value.apiKeyPlaceholderKey) : activePreset.value.apiKeyPlaceholder
+)
+const privacyTargetHost = computed(() => {
+  const raw = form.base_url.trim() || baseUrlPlaceholder.value
+  try {
+    return new URL(raw).host || raw
+  } catch {
+    return raw || '—'
+  }
+})
 const suggestedModels = computed<string[]>(() => {
   const merged = new Set<string>(discoveredModels.value)
   for (const m of activePreset.value.suggestedModels) {
@@ -70,13 +89,20 @@ function buildDraftPayload() {
 watch(
   () => props.open,
   async (isOpen) => {
-    if (!isOpen) return
+    form.api_key = ''
+    showApiKey.value = false
+    if (!isOpen) {
+      testSeq++
+      modelsSeq++
+      testing.value = false
+      loadingModels.value = false
+      return
+    }
     loading.value = true
     error.value = null
     notice.value = null
     testResult.value = null
     discoveredModels.value = []
-    showApiKey.value = false
     try {
       const cfg = await api.getAIConfig()
       form.enabled = cfg.enabled
@@ -88,7 +114,7 @@ watch(
             ? rawProvider
             : 'custom'
       form.provider_id = normalizedProvider
-      const preset = AI_PRESET_MAP[normalizedProvider] ?? AI_PRESET_MAP.openai
+      const preset = AI_PRESET_MAP[normalizedProvider] ?? defaultPreset
       form.base_url = cfg.base_url || preset.baseUrl
       form.model = cfg.model || preset.defaultModel
       form.timeout_seconds = cfg.timeout_seconds && cfg.timeout_seconds > 0 ? cfg.timeout_seconds : 120
@@ -109,12 +135,16 @@ watch(
 )
 
 function applyPreset(providerId: string): void {
+  testSeq++
+  modelsSeq++
+  testing.value = false
+  loadingModels.value = false
   form.provider_id = providerId
   const p = AI_PRESET_MAP[providerId]
-  if (p && p.baseUrl) {
-    form.base_url = p.baseUrl
-    form.model = p.defaultModel
-  }
+  form.base_url = p?.baseUrl ?? ''
+  form.model = p?.defaultModel ?? ''
+  form.api_key = ''
+  showApiKey.value = false
   testResult.value = null
   discoveredModels.value = []
   error.value = null
@@ -122,41 +152,55 @@ function applyPreset(providerId: string): void {
 }
 
 async function handleTestConnection(): Promise<void> {
+  const seq = ++testSeq
   testing.value = true
   error.value = null
   notice.value = null
   try {
     const res = await api.testAIConnection(buildDraftPayload(), form.api_key)
+    if (seq !== testSeq) return
     testResult.value = res
     if (Array.isArray(res.available_models) && res.available_models.length > 0) {
       discoveredModels.value = res.available_models
-      if (!form.model.trim()) {
-        form.model = res.available_models[0]
+      const firstModel = res.available_models[0]
+      if (!form.model.trim() && firstModel) {
+        form.model = firstModel
       }
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq === testSeq) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    testing.value = false
+    if (seq === testSeq) {
+      testing.value = false
+    }
   }
 }
 
 async function handleDetectModels(): Promise<void> {
+  const seq = ++modelsSeq
   loadingModels.value = true
   error.value = null
   notice.value = null
   try {
     const models = await api.listAIModels(buildDraftPayload(), form.api_key)
+    if (seq !== modelsSeq) return
     discoveredModels.value = models ?? []
+    const firstModel = discoveredModels.value[0]
     if (discoveredModels.value.length === 0) {
       notice.value = t('ai.modelsEmptyError')
-    } else if (!form.model.trim()) {
-      form.model = discoveredModels.value[0]
+    } else if (!form.model.trim() && firstModel) {
+      form.model = firstModel
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq === modelsSeq) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    loadingModels.value = false
+    if (seq === modelsSeq) {
+      loadingModels.value = false
+    }
   }
 }
 
@@ -208,7 +252,6 @@ async function handleSave(): Promise<void> {
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
   >
     <form
-      aria-labelledby="ai-settings-modal-title"
       class="flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl"
       @submit.prevent="handleSave"
     >
@@ -228,7 +271,12 @@ async function handleSave(): Promise<void> {
             <p class="text-xs text-slate-300">{{ t('ai.subtitle') }}</p>
           </div>
         </div>
-        <button type="button" class="text-xs text-slate-300 hover:text-white" @click="emit('close')">
+        <button
+          type="button"
+          :disabled="saving || testing || loadingModels || deletingKey"
+          class="text-xs text-slate-300 hover:text-white disabled:opacity-45"
+          @click="emit('close')"
+        >
           {{ t('common.close') }}
         </button>
       </div>
@@ -236,7 +284,10 @@ async function handleSave(): Promise<void> {
       <div class="space-y-4 overflow-y-auto p-6 text-sm">
         <div class="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
           <ShieldCheck class="mt-0.5 h-4 w-4 shrink-0 text-tejon-emerald-dark" />
-          <p>{{ t('ai.privacyNotice') }}</p>
+          <div class="space-y-0.5">
+            <p>{{ t('ai.privacyNotice') }}</p>
+            <p class="font-medium">{{ t('ai.privacyTargetHostNotice', { host: privacyTargetHost }) }}</p>
+          </div>
         </div>
 
         <label
@@ -298,7 +349,7 @@ async function handleSave(): Promise<void> {
             aria-describedby="ai-base-url-hint"
             data-testid="ai-base-url-input"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-tejon-emerald focus:outline-none"
-            :placeholder="activePreset.baseUrlPlaceholder"
+            :placeholder="baseUrlPlaceholder"
           />
           <p id="ai-base-url-hint" class="mt-1 text-[11px] text-slate-500">
             {{ activePreset.hintKey === 'ai.azureHint' ? t('ai.azureHint') : t('ai.baseUrlHint') }}
@@ -389,7 +440,7 @@ async function handleSave(): Promise<void> {
               spellcheck="false"
               data-testid="ai-apikey-input"
               class="w-full rounded-lg border border-slate-300 py-2 pl-3 pr-10 text-sm focus:border-tejon-emerald focus:outline-none"
-              :placeholder="hasApiKeyForSelected ? t('ai.apiKeyStoredPlaceholder') : activePreset.apiKeyPlaceholder"
+              :placeholder="hasApiKeyForSelected ? t('ai.apiKeyStoredPlaceholder') : apiKeyPlaceholder"
             />
             <button
               type="button"
@@ -508,7 +559,8 @@ async function handleSave(): Promise<void> {
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            :disabled="saving || testing || loadingModels || deletingKey"
+            class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
             @click="emit('close')"
           >
             {{ t('common.close') }}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,25 +55,48 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 	return s.executeReadOnlyQueryWithOpener(ctx, cfg, dbName, sqlText, maxRows, defaultAdHocPGQuery)
 }
 
+type pgxReadOnlyConn interface {
+	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
+	Close(ctx context.Context) error
+}
+
+func openPGReadOnlyTxQuery(ctx context.Context, conn pgxReadOnlyConn, sqlText string) (adHocRows, func(), error) {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(context.Background())
+		return nil, nil, err
+	}
+	rows, err := tx.Query(ctx, sqlText)
+	if err != nil {
+		_ = tx.Rollback(context.Background())
+		_ = conn.Close(context.Background())
+		return nil, nil, err
+	}
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			rows.Close()
+			_ = tx.Rollback(context.Background())
+			_ = conn.Close(context.Background())
+		})
+	}
+	return pgxAdHocRows{rows: rows}, cleanup, nil
+}
+
+func openPGReadOnlyConn(ctx context.Context, connCfg *pgx.ConnConfig, sqlText string) (adHocRows, func(), error) {
+	conn, err := pgx.ConnectConfig(ctx, connCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return openPGReadOnlyTxQuery(ctx, conn, sqlText)
+}
+
 func defaultAdHocPGQuery(ctx context.Context, cfg scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error) {
 	connCfg, err := BuildConnConfig(cfg, dbName)
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := pgx.ConnectConfig(ctx, connCfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := conn.Query(ctx, sqlText)
-	if err != nil {
-		_ = conn.Close(context.Background())
-		return nil, nil, err
-	}
-	cleanup := func() {
-		rows.Close()
-		_ = conn.Close(context.Background())
-	}
-	return pgxAdHocRows{rows: rows}, cleanup, nil
+	return openPGReadOnlyConn(ctx, connCfg, sqlText)
 }
 
 func (s *Scanner) executeReadOnlyQueryWithOpener(
@@ -110,6 +134,8 @@ func (s *Scanner) executeReadOnlyQueryWithOpener(
 	for rows.Next() {
 		if len(outRows) >= limit {
 			truncated = true
+			// Cancel before cleanup/rows.Close so pgx aborts draining remaining network rows on truncation.
+			cancel()
 			break
 		}
 		vals, err := rows.Values()
@@ -124,8 +150,10 @@ func (s *Scanner) executeReadOnlyQueryWithOpener(
 		}
 		outRows = append(outRows, rowVals)
 	}
-	if err := rows.Err(); err != nil {
-		return scanner.ReadOnlyQueryResult{}, err
+	if !truncated {
+		if err := rows.Err(); err != nil {
+			return scanner.ReadOnlyQueryResult{}, err
+		}
 	}
 
 	return scanner.ReadOnlyQueryResult{
@@ -157,20 +185,7 @@ func defaultStreamPGQuery(ctx context.Context, cfg scanner.ServerConfig, dbName,
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := pgx.ConnectConfig(ctx, connCfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := conn.Query(ctx, sqlText)
-	if err != nil {
-		_ = conn.Close(context.Background())
-		return nil, nil, err
-	}
-	cleanup := func() {
-		rows.Close()
-		_ = conn.Close(context.Background())
-	}
-	return pgxAdHocRows{rows: rows}, cleanup, nil
+	return openPGReadOnlyConn(ctx, connCfg, sqlText)
 }
 
 // StreamReadOnlyQuery enforces the read-only SQL firewall and streams all rows without truncation.

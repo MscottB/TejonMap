@@ -3,6 +3,8 @@ import { Play, Save, Star, X } from 'lucide-vue-next'
 import { reactive, ref, watch } from 'vue'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
 import {
   api,
   type DatabaseRecord,
@@ -27,6 +29,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 const modalRef = ref<HTMLElement | null>(null)
 const databases = ref<DatabaseRecord[]>([])
 let dbSeq = 0
@@ -154,6 +157,7 @@ function handleSubmit(runAfter: boolean): void {
     v-if="open"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="query-form-modal-title"
     data-testid="query-form-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
     @click.self="!saving && emit('close')"
@@ -164,16 +168,17 @@ function handleSubmit(runAfter: boolean): void {
       class="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl"
     >
       <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-        <h3 class="text-sm font-bold text-tejon-navy">
+        <h3 id="query-form-modal-title" class="text-sm font-bold text-tejon-navy">
           {{ editing ? t('queries.editTitle') : t('queries.createTitle') }}
         </h3>
         <button
           type="button"
           :disabled="saving"
-          class="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          :aria-label="t('common.close')"
+          class="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-45"
           @click="emit('close')"
         >
-          <X class="h-4 w-4" />
+          <X class="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -230,7 +235,14 @@ function handleSubmit(runAfter: boolean): void {
               @change="onDbChange(($event.target as HTMLSelectElement).value)"
             >
               <option value="">{{ t('queries.databasePlaceholder') }}</option>
-              <option v-for="db in databases" :key="db.id" :value="db.id">{{ db.name }}</option>
+              <option
+                v-for="db in databases"
+                :key="db.id"
+                :value="db.id"
+                :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
+              >
+                {{ db.name }}
+              </option>
             </select>
           </div>
           <div>

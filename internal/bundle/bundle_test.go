@@ -770,4 +770,119 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Import preserves local sessions and refuses anonymized overwrite of locally scanned routines/links unless force_overwrite", func(t *testing.T) {
+		store := openTestStore(t)
+		ds := sampleDataset()
+		// Seed local scan for srv-1 + db-1 with real session and real local routine/link.
+		if err := store.UpsertServer(ctx, storage.ServerRecord{
+			ID: "srv-1", Name: "RealProdSQL", Engine: storage.EngineMSSQL, Host: "10.20.30.40", Port: 1433, AuthMode: storage.AuthSQL, TLSMode: storage.TLSTrue,
+		}); err != nil {
+			t.Fatalf("UpsertServer: %v", err)
+		}
+		if err := store.CreateScanRun(ctx, storage.ScanRun{ID: "run-keep", ServerID: "srv-1", StartedAt: "2026-12-01T10:00:00Z", Status: "completed"}); err != nil {
+			t.Fatalf("CreateScanRun: %v", err)
+		}
+		if err := store.ReplaceServerMeta(ctx, "srv-1", storage.ServerMetaSnapshot{
+			Databases: ds.Databases,
+			Sessions: []storage.SessionSnapshotRecord{
+				{ID: "sess-keep", ScanRunID: "run-keep", ServerID: "srv-1", ClientHost: "APP-01", SessionCount: 4},
+			},
+		}); err != nil {
+			t.Fatalf("ReplaceServerMeta: %v", err)
+		}
+		if err := store.ReplaceDatabaseSnapshot(ctx, "db-1", storage.DatabaseSnapshot{
+			ServerID: "srv-1",
+			Objects:  ds.Objects,
+			Columns:  ds.Columns,
+			Routines: []storage.RoutineRecord{{ID: "rt-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Real", RoutineType: "procedure", Definition: "SELECT * FROM [10.99.99.99].Fin.dbo.Ledger"}},
+		}); err != nil {
+			t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+		}
+
+		anonDS := sampleDataset()
+		anonDS.Routines = []storage.RoutineRecord{{ID: "rt-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Real", RoutineType: "procedure", Definition: "SELECT * FROM [HOST_01].Fin.dbo.Ledger"}}
+		raw, err := ExportBundle(anonDS, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		if err != nil {
+			t.Fatalf("ExportBundle anon: %v", err)
+		}
+		preview, parsed, err := PreviewImport(raw, "", LocalState{
+			ExistingServers:  map[string]storage.ServerRecord{"srv-1": {ID: "srv-1"}},
+			ExistingObjects:  map[string]bool{anonDS.Objects[0].ID: true},
+			ExistingRoutines: map[string]bool{anonDS.Routines[0].ID: true},
+		})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		if preview.DiffSummary.ObjectsUpdated != 1 || preview.DiffSummary.ObjectsAdded != 0 || preview.DiffSummary.RoutinesUpdated != 1 {
+			t.Fatalf("expected real diff counts for existing objects/routines, got %+v", preview.DiffSummary)
+		}
+
+		if err := ApplyImport(ctx, store, preview, parsed, ConflictKeepNewer); err != nil {
+			t.Fatalf("ApplyImport keep_newer: %v", err)
+		}
+		sess, err := store.ListSessionSnapshots(ctx, "srv-1")
+		if err != nil || len(sess) != 1 || sess[0].ID != "sess-keep" {
+			t.Fatalf("expected local session snapshots preserved across import, got %+v err=%v", sess, err)
+		}
+		rts, err := store.ListRoutines(ctx, "db-1")
+		if err != nil || len(rts) != 1 || !strings.Contains(rts[0].Definition, "10.99.99.99") {
+			t.Fatalf("expected anonymized bundle not to overwrite local scanned routine under keep_newer, got %+v err=%v", rts, err)
+		}
+	})
+
+	t.Run("D2: round-trips catalog dependencies with human-over-ai merge and imports legacy bundles missing dependencies", func(t *testing.T) {
+		store := openTestStore(t)
+		ds := sampleDataset()
+		ds.Dependencies = []storage.CatalogDependencyRecord{
+			{
+				ID:         "dep-1",
+				SourceKind: "object",
+				SourceKey:  "srv-1/ERP/dbo.Orders",
+				TargetKind: "external",
+				TargetKey:  "CRM 10.20.30.40",
+				Notes:      "Alimentado desde ERP password=HiddenDepPwd!",
+				Source:     "human",
+				UpdatedAt:  "2026-12-03T10:00:00Z",
+			},
+		}
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		if err != nil {
+			t.Fatalf("ExportBundle with deps: %v", err)
+		}
+		if bytes.Contains(raw, []byte("HiddenDepPwd!")) || bytes.Contains(raw, []byte("10.20.30.40")) {
+			t.Fatalf("bundle leaked secret or IP in dependency")
+		}
+		preview, env, err := PreviewImport(raw, "", LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		if preview.DiffSummary.DependenciesAdded != 1 {
+			t.Fatalf("expected DependenciesAdded=1, got %+v", preview.DiffSummary)
+		}
+		if err := ApplyImport(ctx, store, preview, env, ConflictKeepNewer); err != nil {
+			t.Fatalf("ApplyImport with deps: %v", err)
+		}
+		gotDeps, err := store.ListCatalogDependencies(ctx, "")
+		if err != nil || len(gotDeps) != 1 || gotDeps[0].Source != "human" {
+			t.Fatalf("expected 1 human dependency after round-trip, got %+v err=%v", gotDeps, err)
+		}
+
+		// Legacy bundle without "dependencies" JSON field imports cleanly without error.
+		legacyDS := sampleDataset()
+		legacyRaw, err := ExportBundle(legacyDS, ExportOptions{ExportedBy: "alice"})
+		if err != nil {
+			t.Fatalf("ExportBundle legacy: %v", err)
+		}
+		if bytes.Contains(legacyRaw, []byte(`"dependencies"`)) {
+			t.Fatalf("expected empty dependencies to be omitted from JSON for legacy SHA compatibility")
+		}
+		legacyPreview, legacyEnv, err := PreviewImport(legacyRaw, "", LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport legacy: %v", err)
+		}
+		if err := ApplyImport(ctx, openTestStore(t), legacyPreview, legacyEnv, ConflictKeepNewer); err != nil {
+			t.Fatalf("ApplyImport legacy: %v", err)
+		}
+	})
 }

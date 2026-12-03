@@ -33,6 +33,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const menuSize = ref<{ width: number; height: number }>({ width: 260, height: 300 })
+let triggerElement: HTMLElement | null = null
 
 const clampedPosition = computed(() => {
   const margin = 8
@@ -61,13 +62,33 @@ function measureAndFocusFirst(): void {
   items[0]?.focus()
 }
 
+function restoreTriggerFocus(): void {
+  const target = triggerElement
+  triggerElement = null
+  if (!target || !target.isConnected || typeof target.focus !== 'function') return
+  const active = document.activeElement as HTMLElement | null
+  if (!active || active === document.body || menuRef.value?.contains(active)) {
+    target.focus()
+  }
+}
+
 watch(
   () => [props.open, props.x, props.y] as const,
-  ([isOpen]) => {
-    if (!isOpen) return
-    void nextTick(() => {
-      measureAndFocusFirst()
-    })
+  ([isOpen], prev) => {
+    const wasOpen = prev?.[0] ?? false
+    if (isOpen && !wasOpen && typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null
+      triggerElement = active && active !== document.body ? active : null
+    }
+    if (isOpen) {
+      void nextTick(() => {
+        measureAndFocusFirst()
+      })
+    } else if (wasOpen) {
+      void nextTick(() => {
+        restoreTriggerFocus()
+      })
+    }
   }
 )
 
@@ -137,7 +158,7 @@ function triggerAction(item: ContextMenuAction): void {
     data-testid="map-context-menu"
     :aria-label="t('mapMenu.ariaLabel')"
     :style="clampedPosition"
-    class="fixed z-50 w-64 rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
+    class="fixed z-50 max-h-[calc(100vh-2rem)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
     @keydown="handleKeydown"
     @contextmenu.prevent
   >

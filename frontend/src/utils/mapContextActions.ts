@@ -11,6 +11,7 @@ export interface NodeMenuCallbacks {
   selectedNodeId: string | null
   selectedObjectIds: string[]
   serverDatabases: Array<{ id: string; name: string }>
+  resolveDbName?: (dbId: string) => string
   onDrillDb: (dbId: string, dbName: string) => void
   onDrillEr: (objectId: string, label?: string) => void
   onRemoveFromEr: (objectId: string) => void
@@ -54,7 +55,7 @@ export function buildNodeContextMenuSections(
         ? cb.serverDatabases.map((db) => ({
             id: `db-${db.id}`,
             label: db.name,
-            sublabel: 'Nivel 2 →',
+            sublabel: cb.t('mapMenu.level2Arrow'),
             tone: 'primary' as const,
             onSelect: () => cb.onDrillDb(db.id, db.name),
           }))
@@ -105,10 +106,11 @@ export function buildNodeContextMenuSections(
         })
       }
       if (dbId) {
+        const resolvedDbName = getStr(node.data, 'database_name') || cb.resolveDbName?.(dbId) || ''
         navItems.push({
           id: 'open-db-level2',
           label: cb.t('mapMenu.openDbLevel2'),
-          onSelect: () => cb.onDrillDb(dbId, dbId),
+          onSelect: () => cb.onDrillDb(dbId, resolvedDbName),
         })
       }
     } else {
@@ -141,11 +143,12 @@ export function buildNodeContextMenuSections(
   } else if (dbId || cb.level > 1) {
     const navItems = []
     if (dbId) {
+      const resolvedDbName = getStr(node.data, 'database_name') || cb.resolveDbName?.(dbId) || ''
       navItems.push({
         id: 'open-db-level2',
         label: cb.t('mapMenu.openDbLevel2'),
         tone: 'primary' as const,
-        onSelect: () => cb.onDrillDb(dbId, dbId),
+        onSelect: () => cb.onDrillDb(dbId, resolvedDbName),
       })
     }
     if (cb.level > 1) {

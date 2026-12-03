@@ -16,7 +16,10 @@ const (
 	ISNULL(IS_SRVROLEMEMBER('bulkadmin'), 0) AS is_bulkadmin,
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), 0) AS has_view_server_state,
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'), 0) AS has_view_any_definition,
-	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER'), 0) AS has_control_server`
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER'), 0) AS has_control_server,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN'), 0) AS has_alter_any_login,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE'), 0) AS has_alter_any_database,
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'IMPERSONATE ANY LOGIN'), 0) AS has_impersonate_any_login`
 
 	queryDatabaseAudit = sessionGuardrailsPrefix + `SELECT
 	ISNULL(IS_MEMBER('db_owner'), 0) AS is_db_owner,
@@ -30,7 +33,8 @@ const (
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'DELETE'), 0) AS has_delete,
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER'), 0) AS has_alter,
 	ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CONTROL'), 0) AS has_control_db,
-	CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest') AND s.schema_id < 16384 AND (ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL'), 0) = 1)) THEN 1 ELSE 0 END AS INT) AS has_schema_write`
+	CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest') AND s.schema_id < 16384 AND (ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER'), 0) = 1 OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL'), 0) = 1)) THEN 1 ELSE 0 END AS INT) AS has_schema_write,
+	CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.database_permissions dp WHERE dp.class = 1 AND dp.state IN ('G','W') AND dp.permission_name IN ('INSERT','UPDATE','DELETE','ALTER','CONTROL','TAKE OWNERSHIP') AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(dp.major_id)) + N'.' + QUOTENAME(OBJECT_NAME(dp.major_id)), 'OBJECT', dp.permission_name), 0) = 1) THEN 1 ELSE 0 END AS INT) AS has_object_write`
 
 	queryDatabases = sessionGuardrailsPrefix + `SELECT
 	ISNULL(d.name, '') AS name,

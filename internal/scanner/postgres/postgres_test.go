@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -1297,13 +1301,16 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 	}
 
 	closed := false
+	var openerCtx context.Context
+	var ctxCancelledBeforeCleanup bool
 	res, err := s.executeReadOnlyQueryWithOpener(
 		context.Background(),
 		scanner.ServerConfig{DefaultDB: "postgres"},
 		"erp",
 		"SELECT id, code FROM public.tickets",
 		2,
-		func(_ context.Context, _ scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error) {
+		func(ctx context.Context, _ scanner.ServerConfig, dbName, sqlText string) (adHocRows, func(), error) {
+			openerCtx = ctx
 			if dbName != "erp" || !strings.Contains(sqlText, "FROM public.tickets") {
 				t.Fatalf("unexpected db/sql passed to opener: %q / %q", dbName, sqlText)
 			}
@@ -1314,14 +1321,17 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 					{2, []byte("T-2")},
 					{3, "T-3"},
 				},
-			}, func() { closed = true }, nil
+			}, func() {
+				ctxCancelledBeforeCleanup = errors.Is(openerCtx.Err(), context.Canceled)
+				closed = true
+			}, nil
 		},
 	)
 	if err != nil {
 		t.Fatalf("executeReadOnlyQueryWithOpener failed: %v", err)
 	}
-	if !closed || res.RowCount != 2 || !res.Truncated || res.MaxRows != 2 || res.Database != "erp" {
-		t.Fatalf("unexpected bounded result: closed=%v res=%+v", closed, res)
+	if !closed || !ctxCancelledBeforeCleanup || res.RowCount != 2 || !res.Truncated || res.MaxRows != 2 || res.Database != "erp" {
+		t.Fatalf("unexpected bounded result: closed=%v ctxCancelledBeforeCleanup=%v res=%+v", closed, ctxCancelledBeforeCleanup, res)
 	}
 	if res.Rows[1][1] != "T-2" {
 		t.Fatalf("expected byte slice normalized to 'T-2', got %#v", res.Rows[1][1])
@@ -1389,5 +1399,152 @@ func TestStreamReadOnlyQueryBlocksWritesAndStreamsAllRows(t *testing.T) {
 	}
 	if !closed || dbUsed != "erp" || rowCount != 650 || streamed != 650 {
 		t.Fatalf("expected 650 streamed rows, closed=%v db=%q rowCount=%d streamed=%d", closed, dbUsed, rowCount, streamed)
+	}
+}
+
+type fakePGReadOnlyConn struct {
+	gotTxOpts  pgx.TxOptions
+	rolledBack bool
+	connClosed bool
+	rowsClosed bool
+	queryErr   error
+}
+
+type fakePGReadOnlyTx struct {
+	pgx.Tx
+	conn *fakePGReadOnlyConn
+}
+
+type fakePGReadOnlyRows struct {
+	pgx.Rows
+	conn *fakePGReadOnlyConn
+}
+
+func (r *fakePGReadOnlyRows) Close() { r.conn.rowsClosed = true }
+
+func (f *fakePGReadOnlyConn) BeginTx(_ context.Context, txOptions pgx.TxOptions) (pgx.Tx, error) {
+	f.gotTxOpts = txOptions
+	return &fakePGReadOnlyTx{conn: f}, nil
+}
+
+func (f *fakePGReadOnlyConn) Close(context.Context) error {
+	f.connClosed = true
+	return nil
+}
+
+func (t *fakePGReadOnlyTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	if t.conn.queryErr != nil {
+		return nil, t.conn.queryErr
+	}
+	return &fakePGReadOnlyRows{conn: t.conn}, nil
+}
+
+func (t *fakePGReadOnlyTx) Rollback(context.Context) error {
+	t.conn.rolledBack = true
+	return nil
+}
+
+func TestPGOpenQueryInReadOnlyTxEnforcesReadOnlyAndRollback(t *testing.T) {
+	conn := &fakePGReadOnlyConn{}
+	rows, cleanup, err := openPGReadOnlyTxQuery(context.Background(), conn, "SELECT 1")
+	if err != nil {
+		t.Fatalf("openPGReadOnlyTxQuery: %v", err)
+	}
+	if rows == nil {
+		t.Fatal("expected rows wrapper")
+	}
+	if conn.gotTxOpts.AccessMode != pgx.ReadOnly {
+		t.Fatalf("expected pgx.ReadOnly access mode, got %q", conn.gotTxOpts.AccessMode)
+	}
+	cleanup()
+	if !conn.rowsClosed || !conn.rolledBack || !conn.connClosed {
+		t.Fatalf("expected cleanup to close rows, rollback tx, and close conn: %+v", conn)
+	}
+
+	errConn := &fakePGReadOnlyConn{queryErr: errors.New("syntax err")}
+	if _, _, err := openPGReadOnlyTxQuery(context.Background(), errConn, "SELECT broken"); err == nil {
+		t.Fatal("expected query error")
+	}
+	if !errConn.rolledBack || !errConn.connClosed {
+		t.Fatalf("expected rollback and close on query error: %+v", errConn)
+	}
+
+	numCell := scanner.NormalizeQueryCell(pgtype.Numeric{Int: big.NewInt(12345), Exp: -2, Valid: true})
+	if numCell != "123.45" {
+		t.Fatalf("expected pgtype.Numeric normalized to '123.45', got %#v", numCell)
+	}
+	ivCell := scanner.NormalizeQueryCell(pgtype.Interval{Microseconds: 3661_000_000, Valid: true})
+	if ivStr, ok := ivCell.(string); !ok || ivStr == "" || strings.Contains(ivStr, "{") {
+		t.Fatalf("expected pgtype.Interval serialized cleanly (not struct dump), got %#v", ivCell)
+	}
+}
+
+func TestPGROScriptSanitizationCaseSensitiveMapsAndAuditedAt(t *testing.T) {
+	if objectMapKey("public", "Orders") == objectMapKey("public", "orders") {
+		t.Fatalf("expected PG objectMapKey to be case-sensitive for Orders vs orders")
+	}
+	if columnMapKey("public", "Orders", "Id") == columnMapKey("public", "orders", "Id") {
+		t.Fatalf("expected PG columnMapKey to be case-sensitive")
+	}
+
+	sc := New()
+	script := sc.GenerateReadOnlyScript(
+		scanner.ServerConfig{DefaultDB: "erp"},
+		scanner.AuditReport{
+			Status:        storage.AuditAmber,
+			EngineVersion: "16.2\nDROP DATABASE erp;",
+			Issues: []scanner.AuditIssue{
+				{Code: "EXCESSIVE", Severity: "amber", Message: "Msg\r\nCREATE ROLE evil;", Detail: "Det"},
+			},
+		},
+	)
+	for _, line := range strings.Split(script, "\n") {
+		if !strings.HasPrefix(line, "--") && (strings.Contains(line, "DROP DATABASE") || strings.Contains(line, "CREATE ROLE evil")) {
+			t.Fatalf("newline in comment data injected SQL line %q in:\n%s", line, script)
+		}
+	}
+
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{match: func(s string) bool { return strings.Contains(s, "server_version_num") }, rows: [][]any{{"16.2", 160002, "PostgreSQL 16.2", "tejonmap_ro"}}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") }, rows: [][]any{{false, false, false, false, false, true}}},
+			{match: func(s string) bool { return strings.Contains(s, "has_database_privilege") }, rows: [][]any{{false, true}}},
+			{match: func(s string) bool { return strings.Contains(s, "aclexplode") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "has_table_privilege") }, rows: [][]any{{false, false, false, false}}},
+		},
+	}
+	auditedSc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) { return runner, nil })
+	rep, err := auditedSc.TestAndAudit(context.Background(), scanner.ServerConfig{DefaultDB: "postgres"})
+	if err != nil {
+		t.Fatalf("TestAndAudit failed: %v", err)
+	}
+	if _, err := time.Parse(time.RFC3339, rep.AuditedAt); err != nil {
+		t.Fatalf("expected RFC3339 AuditedAt in PG TestAndAudit, got %q (%v)", rep.AuditedAt, err)
+	}
+
+	// Check constraint query error sets ConstraintsFailed without failing the database scan.
+	scanRunner := &mockRunner{
+		expectations: []queryExpectation{
+			{match: func(s string) bool { return strings.Contains(s, "server_version_num") }, rows: [][]any{{"16.2", 160002, "PostgreSQL 16.2", "tejonmap_ro"}}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_class c") && strings.Contains(s, "reltuples") }, rows: [][]any{{"public", "orders", "r", "", "", int64(10), "", ""}}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_attribute a") }, rows: [][]any{{"public", "orders", 1, "status", "text", false, false, "", "", uint32(25)}}},
+			{match: func(s string) bool { return strings.Contains(s, "contype = 'c'") }, err: errors.New("permission denied")},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "contype = 'f'") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_proc p") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_trigger tg") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_foreign_server") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_roles r") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_auth_members") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "schema_name") && strings.Contains(s, "has_schema_privilege") }, rows: [][]any{}},
+		},
+	}
+	scScan := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) { return scanRunner, nil })
+	snap, err := scScan.ScanDatabase(context.Background(), scanner.ServerConfig{DefaultDB: "postgres"}, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase failed: %v", err)
+	}
+	if !snap.ConstraintsFailed {
+		t.Fatalf("expected ConstraintsFailed=true when CHECK query failed, got %+v", snap)
 	}
 }

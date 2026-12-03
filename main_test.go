@@ -1,12 +1,30 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+type failingStderrWriter struct{}
+
+func (failingStderrWriter) Write([]byte) (int, error) {
+	return 0, errors.New("invalid stderr handle")
+}
+
+func TestInitDiagnosticLogContinuesWhenFallbackFails(t *testing.T) {
+	var fileBuf bytes.Buffer
+	w := newDiagnosticLogWriter(&fileBuf, failingStderrWriter{})
+	logger := log.New(w, "", 0)
+	logger.Println("tejonmap diagnostic event")
+	if !strings.Contains(fileBuf.String(), "tejonmap diagnostic event") {
+		t.Fatalf("expected primary file writer to receive log even when stderr fails, got %q", fileBuf.String())
+	}
+}
 
 func TestInitDiagnosticLogCreatesAndTruncatesLargeFile(t *testing.T) {
 	origOut := log.Writer()

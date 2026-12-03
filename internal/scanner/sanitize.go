@@ -30,14 +30,24 @@ var openRowsetPositionalPattern = regexp.MustCompile(
 	`(?is)(\bOPENROWSET\s*\(\s*[Nn]?'(?:''|[^'])*'\s*,\s*[Nn]?'(?:''|[^'])*'\s*;\s*[Nn]?'(?:''|[^'])*'\s*;\s*)([Nn]?)'(?:''|[^'])*'`,
 )
 
+// positional OPENROWSET credentials with "***REDACTED***".
+var (
+	kvAPIKeyColonPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?api_?key)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s;'"]+)`)
+	jsonSecretPattern    = regexp.MustCompile(`(?i)("([^"]*(?:password|pwd|secret|token|api_?key|access_key)[^"]*)"\s*:\s*)"([^"]*)"`)
+	yamlSecretPattern    = regexp.MustCompile(`(?im)^([ \t-]*(?:[A-Za-z0-9_]*_)?(?:password|passwd|pass|pwd|secret|token|api_?key|access_key)[ \t]*:[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s#\r\n]+)`)
+)
+
 // SanitizeSecrets masks password=..., pwd=..., secret=..., token=..., SQL PASSWORD/IDENTIFIED BY
-// clauses, URI userinfo credentials, and positional OPENROWSET credentials with "***REDACTED***".
+// clauses, URI userinfo credentials, JSON/YAML secrets, and positional OPENROWSET credentials with "***REDACTED***".
 func SanitizeSecrets(input string) string {
 	if input == "" {
 		return ""
 	}
 	input = openRowsetPositionalPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
 	input = uriUserinfoPattern.ReplaceAllString(input, "${1}"+redactedValue+"${2}")
+	input = jsonSecretPattern.ReplaceAllString(input, `${1}"`+redactedValue+`"`)
+	input = yamlSecretPattern.ReplaceAllString(input, "${1}"+redactedValue)
+	input = kvAPIKeyColonPattern.ReplaceAllString(input, "${1}${2}="+redactedValue)
 
 	var b strings.Builder
 	b.Grow(len(input))
@@ -107,6 +117,27 @@ func consumeSecretValue(s string, start int) (int, string) {
 		}
 		return len(s), "{" + redactedValue + "}"
 	default:
+		// Do not redact SQL variable references (e.g., token = @t) or function calls (e.g., COALESCE(...)).
+		if s[start] == '@' {
+			i := start + 1
+			for i < len(s) && isIdentTokenByte(s[i]) {
+				i++
+			}
+			return i, s[start:i]
+		}
+		if isIdentStartTokenByte(s[start]) {
+			j := start
+			for j < len(s) && isIdentTokenByte(s[j]) {
+				j++
+			}
+			k := j
+			for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+				k++
+			}
+			if k < len(s) && s[k] == '(' {
+				return j, s[start:j]
+			}
+		}
 		i := start
 		for i < len(s) {
 			ch := s[i]
@@ -118,6 +149,28 @@ func consumeSecretValue(s string, start int) (int, string) {
 		}
 		return i, redactedValue
 	}
+}
+
+func isIdentStartTokenByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+func isIdentTokenByte(b byte) bool {
+	return isIdentStartTokenByte(b) || (b >= '0' && b <= '9') || b == '$' || b == '@' || b == '#'
+}
+
+// SanitizeSQLComment collapses CR/LF and ASCII control bytes so untrusted database names
+// or version strings embedded inside '-- ...' comment lines cannot break onto new SQL lines.
+func SanitizeSQLComment(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 func consumeSingleQuoted(s string, start int) (int, string) {

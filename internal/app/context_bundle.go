@@ -18,6 +18,9 @@ import (
 	"tejonmap/internal/storage"
 )
 
+// MaxBundleFileBytes caps the maximum size read from disk when previewing or importing a bundle.
+const MaxBundleFileBytes int64 = 64 << 20 // 64 MiB
+
 // ExpandOneHopFK returns objectIDs plus all direct 1-hop foreign-key neighbor object IDs.
 func (s *Service) ExpandOneHopFK(objectIDs []string) ([]string, error) {
 	if err := s.requireUnlocked(); err != nil {
@@ -95,9 +98,12 @@ func (s *Service) PreviewAIContext(req exporter.ExportRequest) (exporter.ExportR
 	return exporter.Render(req, ds)
 }
 
-// SaveAIContextFile renders the AI context export and writes it to targetPath (or prompts via native save dialog).
-// In desktop runtime mode (s.ctx != nil), the native save dialog is always shown and any JS-supplied path is ignored.
-func (s *Service) SaveAIContextFile(req exporter.ExportRequest, targetPath string) (string, error) {
+// SaveAIContextFile renders the AI context export and writes it via the native save dialog.
+func (s *Service) SaveAIContextFile(req exporter.ExportRequest) (string, error) {
+	return s.saveAIContextFileToPath(req, "")
+}
+
+func (s *Service) saveAIContextFileToPath(req exporter.ExportRequest, targetPath string) (string, error) {
 	res, err := s.PreviewAIContext(req)
 	if err != nil {
 		return "", err
@@ -132,7 +138,11 @@ func (s *Service) SaveAIContextFile(req exporter.ExportRequest, targetPath strin
 			return "", fmt.Errorf("create export directory: %w", err)
 		}
 	}
-	if err := os.WriteFile(path, []byte(res.Content), 0o600); err != nil {
+	content := res.Content
+	if prefix := strings.TrimSpace(req.PromptPrefix); prefix != "" {
+		content = prefix + "\n\n" + content
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("write AI context file: %w", err)
 	}
 	return path, nil
@@ -176,7 +186,8 @@ func (s *Service) DeletePreset(id string) error {
 	return s.store.DeleteContextPreset(s.baseContext(), id)
 }
 
-// SelectBundleFile opens the native file picker for .tejonbundle.json files and allowlists the chosen path.
+// SelectBundleFile opens the native file picker for .tejonbundle.json files, records the
+// chosen path server-side, and returns only the file's basename to the frontend.
 func (s *Service) SelectBundleFile() (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
@@ -195,17 +206,17 @@ func (s *Service) SelectBundleFile() (string, error) {
 	}
 	clean := filepath.Clean(chosen)
 	s.mu.Lock()
-	if s.allowedImportPaths == nil {
-		s.allowedImportPaths = make(map[string]bool)
-	}
-	s.allowedImportPaths[clean] = true
+	s.selectedBundlePath = clean
 	s.mu.Unlock()
-	return clean, nil
+	return filepath.Base(clean), nil
 }
 
-// ExportTeamBundle exports sanitized catalog, annotations, links, and presets to a .tejonbundle.json file.
-// In desktop runtime mode (s.ctx != nil), the native save dialog is always shown and any JS-supplied path is ignored.
-func (s *Service) ExportTeamBundle(req ExportBundleRequest, targetPath string) (string, error) {
+// ExportTeamBundle exports sanitized catalog, annotations, links, and presets via the native save dialog.
+func (s *Service) ExportTeamBundle(req ExportBundleRequest) (string, error) {
+	return s.exportTeamBundleToPath(req, "")
+}
+
+func (s *Service) exportTeamBundleToPath(req ExportBundleRequest, targetPath string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
@@ -251,17 +262,25 @@ func (s *Service) ExportTeamBundle(req ExportBundleRequest, targetPath string) (
 	return path, nil
 }
 
-// PreviewTeamBundle inspects a .tejonbundle.json file against local state without modifying SQLite.
-func (s *Service) PreviewTeamBundle(filePath, passphrase string) (bundle.ImportPreview, error) {
+// PreviewTeamBundle inspects the natively selected .tejonbundle.json file against local state without modifying SQLite.
+func (s *Service) PreviewTeamBundle(passphrase string) (bundle.ImportPreview, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return bundle.ImportPreview{}, err
 	}
-	if s.hasDesktopContext() && !s.isAllowedImportPath(filePath) {
+	selected := s.currentSelectedBundlePath()
+	if selected == "" {
 		return bundle.ImportPreview{}, errors.New("el archivo debe seleccionarse usando el selector nativo")
 	}
-	raw, err := os.ReadFile(filepath.Clean(strings.TrimSpace(filePath)))
+	return s.previewTeamBundleFromPath(selected, passphrase)
+}
+
+func (s *Service) previewTeamBundleFromPath(filePath, passphrase string) (bundle.ImportPreview, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return bundle.ImportPreview{}, err
+	}
+	raw, err := readBundleFileBounded(filePath)
 	if err != nil {
-		return bundle.ImportPreview{}, fmt.Errorf("read team bundle: %w", err)
+		return bundle.ImportPreview{}, err
 	}
 	local, err := s.buildBundleLocalState(s.baseContext())
 	if err != nil {
@@ -271,18 +290,30 @@ func (s *Service) PreviewTeamBundle(filePath, passphrase string) (bundle.ImportP
 	return preview, err
 }
 
-// ImportTeamBundle merges a .tejonbundle.json file into local SQLite under the chosen conflict policy.
-func (s *Service) ImportTeamBundle(filePath, passphrase string, policy string) (bundle.ImportPreview, error) {
+// ImportTeamBundle merges the natively selected .tejonbundle.json file after verifying its preview SHA-256.
+func (s *Service) ImportTeamBundle(passphrase string, policy string, expectedSHA256 string) (bundle.ImportPreview, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return bundle.ImportPreview{}, err
 	}
-	if s.hasDesktopContext() && !s.isAllowedImportPath(filePath) {
+	selected := s.currentSelectedBundlePath()
+	if selected == "" {
 		return bundle.ImportPreview{}, errors.New("el archivo debe seleccionarse usando el selector nativo")
 	}
+	return s.importTeamBundleFromPath(selected, passphrase, policy, expectedSHA256)
+}
+
+func (s *Service) importTeamBundleFromPath(filePath, passphrase, policy, expectedSHA256 string) (bundle.ImportPreview, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return bundle.ImportPreview{}, err
+	}
+	wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if wantSHA == "" {
+		return bundle.ImportPreview{}, errors.New("previsualiza el paquete antes de importar (content_sha256 requerido)")
+	}
 	ctx := s.baseContext()
-	raw, err := os.ReadFile(filepath.Clean(strings.TrimSpace(filePath)))
+	raw, err := readBundleFileBounded(filePath)
 	if err != nil {
-		return bundle.ImportPreview{}, fmt.Errorf("read team bundle: %w", err)
+		return bundle.ImportPreview{}, err
 	}
 	local, err := s.buildBundleLocalState(ctx)
 	if err != nil {
@@ -291,6 +322,9 @@ func (s *Service) ImportTeamBundle(filePath, passphrase string, policy string) (
 	preview, bnd, err := bundle.PreviewImport(raw, passphrase, local)
 	if err != nil {
 		return preview, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(preview.ContentSHA256), wantSHA) {
+		return preview, fmt.Errorf("el archivo cambió respecto a la vista previa (%s != %s)", preview.ContentSHA256, wantSHA)
 	}
 	if preview.Status == "no_changes" {
 		return preview, nil
@@ -301,21 +335,35 @@ func (s *Service) ImportTeamBundle(filePath, passphrase string, policy string) (
 	return preview, nil
 }
 
+func readBundleFileBounded(filePath string) ([]byte, error) {
+	clean := filepath.Clean(strings.TrimSpace(filePath))
+	if clean == "" || clean == "." {
+		return nil, errors.New("bundle path must not be empty")
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return nil, fmt.Errorf("stat team bundle: %w", err)
+	}
+	if info.Size() > MaxBundleFileBytes {
+		return nil, fmt.Errorf("team bundle exceeds %d MiB size limit (%d bytes)", MaxBundleFileBytes/(1024*1024), info.Size())
+	}
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		return nil, fmt.Errorf("read team bundle: %w", err)
+	}
+	return raw, nil
+}
+
 func (s *Service) hasDesktopContext() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ctx != nil
 }
 
-func (s *Service) isAllowedImportPath(filePath string) bool {
-	trimmed := strings.TrimSpace(filePath)
-	if trimmed == "" {
-		return false
-	}
-	clean := filepath.Clean(trimmed)
+func (s *Service) currentSelectedBundlePath() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.allowedImportPaths[clean]
+	return s.selectedBundlePath
 }
 
 func (s *Service) promptOpenPath(opts runtime.OpenDialogOptions) (string, error) {
@@ -367,10 +415,15 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		dbByID[db.ID] = db
 	}
 
+	deps, err := s.store.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
 	ds := exporter.ExportDataset{
-		Servers:     servers,
-		Databases:   allDBs,
-		Annotations: anns,
+		Servers:      servers,
+		Databases:    allDBs,
+		Annotations:  anns,
+		Dependencies: deps,
 	}
 	if len(req.SavedQueryIDs) > 0 {
 		savedQueries, err := s.store.ListSavedQueries(ctx)
@@ -490,12 +543,25 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		}
 	}
 
-	if req.IncludePermissions {
-		for dbID := range relevantDBSet {
-			if db, ok := dbByID[dbID]; ok && db.ServerID != "" {
-				relevantSrvSet[db.ServerID] = struct{}{}
-			}
+	for dbID := range relevantDBSet {
+		if db, ok := dbByID[dbID]; ok && db.ServerID != "" {
+			relevantSrvSet[db.ServerID] = struct{}{}
 		}
+		refs, err := s.store.ListCodeReferences(ctx, dbID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.CodeReferences = append(ds.CodeReferences, refs...)
+	}
+	for _, srv := range servers {
+		links, err := s.store.ListExternalLinks(ctx, srv.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.AllLinks = append(ds.AllLinks, links...)
+	}
+
+	if req.IncludePermissions {
 		for srvID := range relevantSrvSet {
 			perms, err := s.store.ListPermissions(ctx, srvID)
 			if err != nil {
@@ -526,11 +592,16 @@ func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDatase
 	if err != nil {
 		return exporter.ExportDataset{}, err
 	}
+	deps, err := s.store.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
 
 	ds := exporter.ExportDataset{
-		Servers:     servers,
-		Databases:   dbs,
-		Annotations: anns,
+		Servers:      servers,
+		Databases:    dbs,
+		Annotations:  anns,
+		Dependencies: deps,
 	}
 
 	for _, srv := range servers {
@@ -551,6 +622,7 @@ func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDatase
 		ds.Snapshots = append(ds.Snapshots, snaps...)
 	}
 
+	allObjIDs := make([]string, 0)
 	for _, db := range dbs {
 		objs, err := s.store.ListDBObjects(ctx, db.ID)
 		if err != nil {
@@ -558,11 +630,7 @@ func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDatase
 		}
 		ds.Objects = append(ds.Objects, objs...)
 		for _, obj := range objs {
-			cols, err := s.store.ListColumns(ctx, obj.ID)
-			if err != nil {
-				return exporter.ExportDataset{}, err
-			}
-			ds.Columns = append(ds.Columns, cols...)
+			allObjIDs = append(allObjIDs, obj.ID)
 		}
 		fks, err := s.store.ListForeignKeys(ctx, db.ID)
 		if err != nil {
@@ -574,6 +642,13 @@ func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDatase
 			return exporter.ExportDataset{}, err
 		}
 		ds.Routines = append(ds.Routines, rts...)
+	}
+	if len(allObjIDs) > 0 {
+		cols, err := s.store.ListColumnsByObjectIDs(ctx, allObjIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Columns = append(ds.Columns, cols...)
 	}
 
 	return ds, nil
@@ -621,6 +696,7 @@ func (s *Service) buildBundleDataset(ctx context.Context) (bundle.BundleDataset,
 		ManualLinks:    manuals,
 		Presets:        presets,
 		Annotations:    expDS.Annotations,
+		Dependencies:   expDS.Dependencies,
 		ScanTimestamps: scanTS,
 	}, nil
 }
@@ -659,10 +735,66 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		annMap[ann.TargetKind+"|"+ann.TargetKey] = ann
 	}
 
+	deps, err := s.store.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	depMap := make(map[string]storage.CatalogDependencyRecord, len(deps))
+	for _, dep := range deps {
+		depKey := strings.ToLower(dep.SourceKind + "|" + dep.SourceKey + "|" + dep.TargetKind + "|" + dep.TargetKey)
+		depMap[depKey] = dep
+	}
+
+	dbs, err := s.store.ListAllDatabases(ctx)
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	existingObjs := make(map[string]bool)
+	existingRts := make(map[string]bool)
+	for _, db := range dbs {
+		objs, err := s.store.ListDBObjects(ctx, db.ID)
+		if err != nil {
+			return bundle.LocalState{}, err
+		}
+		for _, o := range objs {
+			existingObjs[o.ID] = true
+		}
+		rts, err := s.store.ListRoutinesMetadata(ctx, db.ID)
+		if err != nil {
+			return bundle.LocalState{}, err
+		}
+		for _, r := range rts {
+			existingRts[r.ID] = true
+		}
+	}
+
+	manuals, err := s.store.ListManualLinks(ctx)
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	existingManuals := make(map[string]bool, len(manuals))
+	for _, ml := range manuals {
+		existingManuals[ml.ID] = true
+	}
+
+	presets, err := s.store.ListContextPresets(ctx)
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	existingPresets := make(map[string]bool, len(presets))
+	for _, p := range presets {
+		existingPresets[p.ID] = true
+	}
+
 	return bundle.LocalState{
-		ImportedHashes:  hashes,
-		ServerScanTimes: scanTimes,
-		Annotations:     annMap,
-		ExistingServers: existingServers,
+		ImportedHashes:      hashes,
+		ServerScanTimes:     scanTimes,
+		Annotations:         annMap,
+		Dependencies:        depMap,
+		ExistingServers:     existingServers,
+		ExistingObjects:     existingObjs,
+		ExistingRoutines:    existingRts,
+		ExistingManualLinks: existingManuals,
+		ExistingPresets:     existingPresets,
 	}, nil
 }

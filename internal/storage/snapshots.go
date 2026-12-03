@@ -101,8 +101,14 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 		}
 
 		if !meta.LinksFailed {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM external_links WHERE source_server_id = ? AND source_database_id IS NULL`, serverID); err != nil {
-				return fmt.Errorf("clear server external links: %w", err)
+			if meta.JobStepsFailed {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM external_links WHERE source_server_id = ? AND source_database_id IS NULL AND link_type != 'job_step'`, serverID); err != nil {
+					return fmt.Errorf("clear non-job server external links: %w", err)
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM external_links WHERE source_server_id = ? AND source_database_id IS NULL`, serverID); err != nil {
+					return fmt.Errorf("clear server external links: %w", err)
+				}
 			}
 			if err := insertExternalLinks(ctx, tx, s.vault, serverID, "", meta.ExternalLinks); err != nil {
 				return err
@@ -138,6 +144,31 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 		serverID := snap.ServerID
 		if serverID == "" {
 			serverID = dbServerID
+		}
+
+		prevConstraints := make(map[string]string)
+		if snap.ConstraintsFailed {
+			cRows, err := tx.QueryContext(ctx, `
+				SELECT c.object_id, c.name, c.check_or_enum_values
+				FROM columns c
+				JOIN db_objects o ON o.id = c.object_id
+				WHERE o.database_id = ? AND c.check_or_enum_values != ''`, dbID)
+			if err != nil {
+				return fmt.Errorf("snapshot previous column constraints: %w", err)
+			}
+			for cRows.Next() {
+				var oid, colName, expr string
+				if err := cRows.Scan(&oid, &colName, &expr); err != nil {
+					_ = cRows.Close()
+					return fmt.Errorf("scan previous column constraint: %w", err)
+				}
+				prevConstraints[oid+"\x00"+colName] = expr
+			}
+			if err := cRows.Err(); err != nil {
+				_ = cRows.Close()
+				return fmt.Errorf("iterate previous column constraints: %w", err)
+			}
+			_ = cRows.Close()
 		}
 
 		for _, stmt := range []string{
@@ -207,6 +238,12 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 		}
 
 		for _, col := range snap.Columns {
+			checkExpr := col.CheckOrEnumValues
+			if snap.ConstraintsFailed && checkExpr == "" {
+				if prev := prevConstraints[col.ObjectID+"\x00"+col.Name]; prev != "" {
+					checkExpr = prev
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO columns (
 					id, object_id, ordinal_pos, name, data_type, is_nullable,
@@ -223,7 +260,7 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 					description = excluded.description,
 					check_or_enum_values = excluded.check_or_enum_values`,
 				col.ID, col.ObjectID, col.OrdinalPos, col.Name, col.DataType, boolToInt(col.IsNullable),
-				boolToInt(col.IsPK), col.DefaultExpr, col.Description, col.CheckOrEnumValues); err != nil {
+				boolToInt(col.IsPK), col.DefaultExpr, col.Description, checkExpr); err != nil {
 				return fmt.Errorf("insert column %s: %w", col.ID, err)
 			}
 		}
@@ -302,6 +339,23 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 
 		return nil
 	})
+}
+
+// HasDatabaseCatalog reports whether dbID already contains locally scanned objects or routines.
+func (s *Store) HasDatabaseCatalog(ctx context.Context, dbID string) (bool, error) {
+	if dbID == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.exec().QueryRowContext(ctx, `
+		SELECT CASE
+			WHEN EXISTS (SELECT 1 FROM db_objects WHERE database_id = ?)
+			  OR EXISTS (SELECT 1 FROM routines WHERE database_id = ?)
+			THEN 1 ELSE 0 END`, dbID, dbID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check database catalog presence %s: %w", dbID, err)
+	}
+	return exists == 1, nil
 }
 
 func upsertPrincipalsAndPruneMissing(ctx context.Context, tx sqlExecutor, serverID, dbID string, items []PrincipalRecord) error {

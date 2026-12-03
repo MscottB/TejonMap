@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GraphPayload } from '../types/api'
 import {
+  applyGraphFocusStyles,
   filterGraphForView,
   formatEdgeCanvasLabel,
   isSystemPrincipalName,
@@ -75,8 +76,8 @@ describe('graphLayout utilities', () => {
 
     // Parallel edges collapsed into 1 with grouped_labels preserved
     expect(laidOut.edges).toHaveLength(1)
-    expect(laidOut.edges[0].label).toContain('(+1)')
-    expect(laidOut.edges[0].data?.edge.data?.grouped_labels).toEqual(['SELECT', 'UPDATE'])
+    expect(laidOut.edges[0]?.label).toContain('(+1)')
+    expect(laidOut.edges[0]?.data?.edge.data?.grouped_labels).toEqual(['SELECT', 'UPDATE'])
 
     const spNode = laidOut.nodes.find((n) => n.id === 'sp1')!
     const isoNode = laidOut.nodes.find((n) => n.id === 'iso1')!
@@ -178,5 +179,31 @@ describe('graphLayout utilities', () => {
     expect(custEdge.label).toBe('customer_id → id (+1)')
     expect(custEdge.data?.edge.data?.grouped_labels).toHaveLength(2)
     expect(tenantEdge.label).toBe('tenant_id')
+  })
+
+  it('preserves manually dragged node coordinates when applyGraphFocusStyles updates focus opacity', () => {
+    const payload: GraphPayload = {
+      level: 1,
+      nodes: [
+        { id: 'n1', type: 'server', label: 'A', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'n2', type: 'server', label: 'B', engine: 'postgres', provenance: 'catalog', data: {} },
+        { id: 'n3', type: 'server', label: 'C', engine: 'mssql', provenance: 'catalog', data: {} },
+      ],
+      edges: [
+        { id: 'e1', source: 'n1', target: 'n2', label: 'link', provenance: 'catalog', dashed: false, data: {} },
+      ],
+    }
+
+    const laidOut = layoutGraphWithDagre(payload)
+    const draggedNodes = laidOut.nodes.map((n) =>
+      n.id === 'n1' ? { ...n, position: { x: 999, y: 777 } } : n
+    )
+    const restyled = applyGraphFocusStyles(draggedNodes, laidOut.edges, 'n1')
+
+    const n1 = restyled.nodes.find((n) => n.id === 'n1')!
+    const n3 = restyled.nodes.find((n) => n.id === 'n3')!
+    expect(n1.position).toEqual({ x: 999, y: 777 })
+    expect((n1.style as Record<string, number>).opacity).toBe(1)
+    expect((n3.style as Record<string, number>).opacity).toBeLessThan(0.5)
   })
 })

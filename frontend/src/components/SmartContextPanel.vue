@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { BrainCircuit, Search } from 'lucide-vue-next'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
 import {
   getApi,
   type DatabaseRecord,
@@ -14,6 +16,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 const queryText = ref('')
 const tokenBudget = ref(8000)
@@ -25,9 +28,12 @@ const searching = ref(false)
 const error = ref<string | null>(null)
 const result = ref<SmartContextResult | null>(null)
 
-const dbOptions = ref<Array<{ id: string; label: string; serverId: string }>>([])
+const dbOptions = ref<Array<{ id: string; label: string; serverId: string; dbName: string }>>([])
+let dbOptionsSeq = 0
+let searchSeq = 0
 
 async function loadDatabaseOptions(): Promise<void> {
+  const seq = ++dbOptionsSeq
   const client = getApi()
   if (typeof client.listServers !== 'function' || typeof client.listServerDatabases !== 'function') return
   try {
@@ -38,11 +44,14 @@ async function loadDatabaseOptions(): Promise<void> {
         return dbs.map((db) => ({
           id: db.id,
           serverId: srv.id,
+          dbName: db.name,
           label: `${srv.name} / ${db.name}`,
         }))
       })
     )
-    dbOptions.value = perSrv.flat()
+    if (seq === dbOptionsSeq) {
+      dbOptions.value = perSrv.flat()
+    }
   } catch {
     // Non-fatal in Smart Context selector
   }
@@ -52,20 +61,39 @@ onMounted(() => {
   void loadDatabaseOptions()
 })
 
+watch(
+  () => serversStore.catalogVersion,
+  () => {
+    void loadDatabaseOptions()
+  }
+)
+
+watch(
+  [queryText, selectedDbId, tokenBudget, includeFkNeighbors, includeRoutines, includeSavedQueries],
+  () => {
+    searchSeq++
+    searching.value = false
+    result.value = null
+    error.value = null
+  }
+)
+
 const selectedServerId = computed(() => {
   if (!selectedDbId.value) return ''
   return dbOptions.value.find((d) => d.id === selectedDbId.value)?.serverId ?? ''
 })
 
 async function runSmartSearch(): Promise<void> {
+  if (searching.value) return
   const client = getApi()
   if (typeof client.suggestSmartContext !== 'function') return
   const q = queryText.value.trim()
   if (!q) return
+  const seq = ++searchSeq
   searching.value = true
   error.value = null
   try {
-    result.value = await client.suggestSmartContext({
+    const res = await client.suggestSmartContext({
       query: q,
       server_id: selectedServerId.value,
       database_id: selectedDbId.value,
@@ -74,10 +102,18 @@ async function runSmartSearch(): Promise<void> {
       include_routines: includeRoutines.value,
       include_saved_queries: includeSavedQueries.value,
     })
+    if (seq === searchSeq) {
+      result.value = res
+    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq === searchSeq) {
+      result.value = null
+      error.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    searching.value = false
+    if (seq === searchSeq) {
+      searching.value = false
+    }
   }
 }
 
@@ -136,7 +172,12 @@ function reasonLabel(reason: string): string {
           class="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
         >
           <option value="">{{ t('smartContext.allDbsOption') }}</option>
-          <option v-for="opt in dbOptions" :key="opt.id" :value="opt.id">
+          <option
+            v-for="opt in dbOptions"
+            :key="opt.id"
+            :value="opt.id"
+            :title="serversStore.databaseNotes[annotationKeyDatabase(opt.serverId, opt.dbName)] || undefined"
+          >
             {{ opt.label }}
           </option>
         </select>

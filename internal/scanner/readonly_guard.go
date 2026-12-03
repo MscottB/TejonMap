@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 
 	"tejonmap/internal/storage"
@@ -26,46 +27,125 @@ var allowedStartTokens = map[string]struct{}{
 	"SHOW":   {},
 }
 
-var forbiddenKeywords = map[string]struct{}{
-	"INSERT":               {},
-	"UPDATE":               {},
-	"DELETE":               {},
-	"DROP":                 {},
-	"ALTER":                {},
-	"CREATE":               {},
-	"TRUNCATE":             {},
-	"MERGE":                {},
-	"EXEC":                 {},
-	"EXECUTE":              {},
-	"SP_EXECUTESQL":        {},
-	"GRANT":                {},
-	"REVOKE":               {},
-	"DENY":                 {},
-	"BACKUP":               {},
-	"RESTORE":              {},
-	"SHUTDOWN":             {},
-	"KILL":                 {},
-	"RECONFIGURE":          {},
-	"DBCC":                 {},
-	"BULK":                 {},
-	"WRITETEXT":            {},
-	"UPDATETEXT":           {},
-	"COPY":                 {},
-	"CALL":                 {},
-	"DO":                   {},
-	"VACUUM":               {},
-	"ANALYZE":              {},
-	"CLUSTER":              {},
-	"REINDEX":              {},
-	"REFRESH":              {},
-	"LOCK":                 {},
-	"INTO":                 {},
-	"PG_TERMINATE_BACKEND": {},
-	"PG_CANCEL_BACKEND":    {},
-	"SET_CONFIG":           {},
-	"LO_UNLINK":            {},
-	"LO_IMPORT":            {},
-	"LO_EXPORT":            {},
+var forbiddenStatements = map[string]struct{}{
+	"INSERT":      {},
+	"UPDATE":      {},
+	"DELETE":      {},
+	"DROP":        {},
+	"ALTER":       {},
+	"CREATE":      {},
+	"TRUNCATE":    {},
+	"MERGE":       {},
+	"EXEC":        {},
+	"EXECUTE":     {},
+	"GRANT":       {},
+	"REVOKE":      {},
+	"DENY":        {},
+	"BACKUP":      {},
+	"RESTORE":     {},
+	"SHUTDOWN":    {},
+	"KILL":        {},
+	"RECONFIGURE": {},
+	"DBCC":        {},
+	"BULK":        {},
+	"WRITETEXT":   {},
+	"UPDATETEXT":  {},
+	"COPY":        {},
+	"CALL":        {},
+	"DO":          {},
+	"VACUUM":      {},
+	"ANALYZE":     {},
+	"CLUSTER":     {},
+	"REINDEX":     {},
+	"REFRESH":     {},
+	"LOCK":        {},
+	"INTO":        {},
+}
+
+var mssqlForbiddenStatements = map[string]struct{}{
+	"SET":            {},
+	"DECLARE":        {},
+	"WHILE":          {},
+	"BEGIN":          {},
+	"COMMIT":         {},
+	"ROLLBACK":       {},
+	"SAVE":           {},
+	"WAITFOR":        {},
+	"USE":            {},
+	"GOTO":           {},
+	"PRINT":          {},
+	"RAISERROR":      {},
+	"THROW":          {},
+	"CHECKPOINT":     {},
+	"OPEN":           {},
+	"CLOSE":          {},
+	"DEALLOCATE":     {},
+	"READTEXT":       {},
+	"RECEIVE":        {},
+	"SEND":           {},
+	"ENABLE":         {},
+	"DISABLE":        {},
+	"REVERT":         {},
+	"SETUSER":        {},
+	"OPENQUERY":      {},
+	"OPENROWSET":     {},
+	"OPENDATASOURCE": {},
+	"OPENXML":        {},
+	"TABLOCK":        {},
+	"TABLOCKX":       {},
+	"XLOCK":          {},
+	"UPDLOCK":        {},
+	"HOLDLOCK":       {},
+	"PAGLOCK":        {},
+	"SERIALIZABLE":   {},
+	"REPEATABLEREAD": {},
+}
+
+var forbiddenFunctions = map[string]struct{}{
+	"SP_EXECUTESQL":           {},
+	"PG_TERMINATE_BACKEND":    {},
+	"PG_CANCEL_BACKEND":       {},
+	"SET_CONFIG":              {},
+	"LO_UNLINK":               {},
+	"LO_IMPORT":               {},
+	"LO_EXPORT":               {},
+	"LO_CREAT":                {},
+	"LO_CREATE":               {},
+	"LO_OPEN":                 {},
+	"LOWRITE":                 {},
+	"LO_PUT":                  {},
+	"LO_FROM_BYTEA":           {},
+	"LO_TRUNCATE":             {},
+	"DBLINK":                  {},
+	"DBLINK_EXEC":             {},
+	"DBLINK_CONNECT":          {},
+	"DBLINK_SEND_QUERY":       {},
+	"PG_SLEEP":                {},
+	"PG_SLEEP_FOR":            {},
+	"PG_SLEEP_UNTIL":          {},
+	"PG_READ_FILE":            {},
+	"PG_READ_BINARY_FILE":     {},
+	"PG_LS_DIR":               {},
+	"PG_STAT_FILE":            {},
+	"QUERY_TO_XML":            {},
+	"QUERY_TO_XML_AND_XMLSCHEMA": {},
+	"PG_LOGICAL_EMIT_MESSAGE": {},
+	"PG_NOTIFY":               {},
+	"PG_RELOAD_CONF":          {},
+	"PG_ROTATE_LOGFILE":       {},
+	"PG_SWITCH_WAL":           {},
+	"PG_SWITCH_XLOG":          {},
+	"PG_PROMOTE":              {},
+	"PG_STAT_RESET":           {},
+	"NEXTVAL":                 {},
+	"SETVAL":                  {},
+}
+
+func isForbiddenFunction(upperTok string) bool {
+	if _, bad := forbiddenFunctions[upperTok]; bad {
+		return true
+	}
+	return strings.HasPrefix(upperTok, "PG_ADVISORY_") || strings.HasPrefix(upperTok, "PG_TRY_ADVISORY_")
 }
 
 // ReadOnlyRow wraps *sql.Row or a pre-execution firewall error so QueryRowContext
@@ -139,6 +219,37 @@ func (r *ReadOnlyDB) QueryRowContext(ctx context.Context, query string, args ...
 	return &ReadOnlyRow{row: r.db.QueryRowContext(ctx, query, args...)}
 }
 
+// QueryInRollbackTx validates query and runs it in a local transaction that always rolls back; sequences and linked-server side effects are blocked by readonly_guard.go.
+func (r *ReadOnlyDB) QueryInRollbackTx(ctx context.Context, query string, args ...any) (*sql.Rows, func(), error) {
+	var engine storage.EngineKind
+	if r != nil {
+		engine = r.engine
+	}
+	if err := ValidateReadOnlyQueryForEngine(engine, query); err != nil {
+		return nil, func() {}, err
+	}
+	if r == nil || r.db == nil {
+		return nil, func() {}, errors.New("read-only db is nil")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, func() {}, err
+	}
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			_ = rows.Close()
+			_ = tx.Rollback()
+		})
+	}
+	return rows, cleanup, nil
+}
+
 // Close closes the underlying *sql.DB.
 func (r *ReadOnlyDB) Close() error {
 	if r == nil || r.db == nil {
@@ -196,9 +307,26 @@ func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) e
 		return fmt.Errorf("%w: statement must start directly with SELECT, WITH, or SHOW", ErrWriteQueryBlocked)
 	}
 
-	for _, tok := range tokens {
-		if _, bad := forbiddenKeywords[tok]; bad {
+	enforceMSSQL := engine == storage.EngineMSSQL || engine == ""
+	for i, tok := range tokens {
+		if _, bad := forbiddenStatements[tok]; bad {
 			return fmt.Errorf("%w: forbidden keyword %s", ErrWriteQueryBlocked, tok)
+		}
+		if isForbiddenFunction(tok) {
+			return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, tok)
+		}
+		if enforceMSSQL {
+			if _, bad := mssqlForbiddenStatements[tok]; bad {
+				return fmt.Errorf("%w: forbidden MSSQL keyword %s", ErrWriteQueryBlocked, tok)
+			}
+			if tok == "NEXT" && i+1 < len(tokens) && tokens[i+1] == "VALUE" {
+				return fmt.Errorf("%w: NEXT VALUE sequence increment is blocked", ErrWriteQueryBlocked)
+			}
+			if tok == "FETCH" {
+				if i+1 >= len(tokens) || (tokens[i+1] != "NEXT" && tokens[i+1] != "FIRST") {
+					return fmt.Errorf("%w: FETCH is allowed only in OFFSET ... FETCH NEXT/FIRST pagination", ErrWriteQueryBlocked)
+				}
+			}
 		}
 	}
 	return nil
@@ -211,6 +339,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 	allowDollarQuote := engine == storage.EnginePostgres || engine == ""
 	allowEBackslash := engine == storage.EnginePostgres
 	allowBrackets := engine == storage.EngineMSSQL || engine == ""
+	rejectUnicodeEscape := engine == storage.EnginePostgres || engine == ""
 
 	n := len(s)
 	for i := 0; i < n; {
@@ -278,8 +407,14 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			continue
 		}
 
-		// PostgreSQL dollar-quoted literal $tag$...$tag$
-		if ch == '$' && allowDollarQuote {
+		// Reject PostgreSQL U&"..." / U&'...' unicode-escaped identifiers and literals directly.
+		if rejectUnicodeEscape && (ch == 'u' || ch == 'U') && (i == 0 || !isIdentChar(s[i-1])) && i+2 < n && s[i+1] == '&' && (s[i+2] == '"' || s[i+2] == '\'') {
+			return "", errors.New("unicode-escaped literals/identifiers (U&\" / U&') are not allowed")
+		}
+
+		// PostgreSQL dollar-quoted literal $tag$...$tag$ (only when '$' is not continuing an identifier or another '$')
+		prevIsIdentOrDollar := i > 0 && (isIdentChar(s[i-1]) || s[i-1] == '$')
+		if ch == '$' && allowDollarQuote && !prevIsIdentOrDollar {
 			if tag, ok := parseDollarTag(s[i:]); ok {
 				bodyStart := i + len(tag)
 				endIdx := strings.Index(s[bodyStart:], tag)
@@ -322,7 +457,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("semicolon inside bracketed identifier is not allowed in strict mode")
 			}
 			upperIdent := strings.ToUpper(ident)
-			if _, forbidden := forbiddenKeywords[upperIdent]; forbidden {
+			if isForbiddenFunction(upperIdent) {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -355,7 +490,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("unterminated quoted identifier")
 			}
 			upperIdent := strings.ToUpper(identBuf.String())
-			if _, forbidden := forbiddenKeywords[upperIdent]; forbidden {
+			if isForbiddenFunction(upperIdent) {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')

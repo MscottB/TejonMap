@@ -301,4 +301,42 @@ describe('App shell', () => {
     expect(wrapper.find('[data-testid="help-modal"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('localizes vault rate-limit errors and clears parent error when switching UnlockModal mode', async () => {
+    setApiOverride(
+      createMockApi({
+        getAppStatus: vi.fn().mockResolvedValue({
+          disclaimer_accepted: true,
+          disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+          passphrase_enabled: true,
+          vault_unlocked: true,
+        }),
+        changeMasterPassphrase: vi.fn().mockRejectedValue(
+          new Error('too many failed passphrase attempts: retry in 15s')
+        ),
+      })
+    )
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const appStore = useAppStore()
+    appStore.vaultModalMode = 'change'
+    await flushPromises()
+
+    await wrapper.find('#unlock-current-pass').setValue('wrong-current')
+    await wrapper.find('#unlock-passphrase').setValue('new-passphrase-1')
+    await wrapper.find('#unlock-confirm-pass').setValue('new-passphrase-1')
+    await wrapper.find('[data-testid="unlock-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+
+    const modalText = wrapper.find('[data-testid="unlock-modal"]').text()
+    expect(modalText).toContain('15s')
+    expect(modalText.toLowerCase()).not.toContain('too many failed')
+
+    await wrapper.find('[data-testid="vault-switch-mode-btn"]').trigger('click')
+    await flushPromises()
+    expect(appStore.error).toBeNull()
+    expect(wrapper.find('[data-testid="unlock-modal"] [role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

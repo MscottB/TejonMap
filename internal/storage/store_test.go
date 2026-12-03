@@ -1349,3 +1349,106 @@ func TestSavedQueriesAndCatalogBookmarksLifecycle(t *testing.T) {
 		t.Fatalf("expected 0 bookmarks after delete, got %+v err=%v", afterDel, err)
 	}
 }
+
+func TestMigration003BookmarksSetNullDeleteServerCleansAnnotationsAndPreservesConstraints(t *testing.T) {
+	store, _, _ := openTestStore(t)
+	defer store.Close()
+
+	ctx := context.Background()
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID: "srv-m3", Name: "SQL-M3", Engine: EngineMSSQL, Host: "10.0.0.1", Port: 1433, AuthMode: AuthSQL, TLSMode: TLSTrue,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-m3", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{{ID: "db-m3", Name: "CoreERP", State: "ONLINE", Accessible: true}},
+		ExternalLinks: []ExternalLinkRecord{
+			{ID: "lnk-linked", SourceServerID: "srv-m3", LinkType: "linked_server", Name: "LS_1", TargetHost: "10.0.0.2"},
+			{ID: "lnk-job", SourceServerID: "srv-m3", LinkType: "job_step", Name: "Job_Nightly", TargetHost: "ERP"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta 1: %v", err)
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-m3", DatabaseSnapshot{
+		ServerID: "srv-m3",
+		Objects:  []DBObjectRecord{{ID: "obj-m3", SchemaName: "dbo", Name: "Orders", ObjectType: "table"}},
+		Columns:  []ColumnRecord{{ID: "col-m3", ObjectID: "obj-m3", OrdinalPos: 1, Name: "Status", DataType: "varchar(20)", CheckOrEnumValues: "('OPEN','CLOSED')"}},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot 1: %v", err)
+	}
+
+	// Bookmark with database_id must survive database pruning with database_id SET NULL.
+	if _, err := store.UpsertCatalogBookmark(ctx, CatalogBookmarkRecord{
+		TargetKind: "object",
+		TargetID:   "obj-m3",
+		ServerID:   "srv-m3",
+		DatabaseID: "db-m3",
+		Label:      "dbo.Orders",
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark: %v", err)
+	}
+
+	// ConstraintsFailed preserves previous check_or_enum_values.
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-m3", DatabaseSnapshot{
+		ServerID:          "srv-m3",
+		Objects:           []DBObjectRecord{{ID: "obj-m3", SchemaName: "dbo", Name: "Orders", ObjectType: "table"}},
+		Columns:           []ColumnRecord{{ID: "col-m3", ObjectID: "obj-m3", OrdinalPos: 1, Name: "Status", DataType: "varchar(20)", CheckOrEnumValues: ""}},
+		ConstraintsFailed: true,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot 2 ConstraintsFailed: %v", err)
+	}
+	cols, err := store.ListColumns(ctx, "obj-m3")
+	if err != nil || len(cols) != 1 || cols[0].CheckOrEnumValues != "('OPEN','CLOSED')" {
+		t.Fatalf("expected CheckOrEnumValues preserved on ConstraintsFailed, got %+v err=%v", cols, err)
+	}
+
+	// JobStepsFailed preserves job_step links while replacing linked_server links.
+	if err := store.ReplaceServerMeta(ctx, "srv-m3", ServerMetaSnapshot{
+		Databases:      []DatabaseRecord{{ID: "db-m3", Name: "CoreERP", State: "ONLINE", Accessible: true}},
+		ExternalLinks:  []ExternalLinkRecord{{ID: "lnk-linked-2", SourceServerID: "srv-m3", LinkType: "linked_server", Name: "LS_2", TargetHost: "10.0.0.3"}},
+		JobStepsFailed: true,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta 2 JobStepsFailed: %v", err)
+	}
+	links, err := store.ListExternalLinks(ctx, "srv-m3")
+	if err != nil || len(links) != 2 {
+		t.Fatalf("expected both new linked_server and preserved job_step link, got %+v err=%v", links, err)
+	}
+
+	// Prune missing database -> bookmark must remain with NULL database_id!
+	if err := store.ReplaceServerMeta(ctx, "srv-m3", ServerMetaSnapshot{
+		Databases:             nil,
+		PruneMissingDatabases: true,
+		PreserveSecurity:      true,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta prune DBs: %v", err)
+	}
+	bms, err := store.ListCatalogBookmarks(ctx)
+	if err != nil || len(bms) != 1 || bms[0].DatabaseID != "" {
+		t.Fatalf("expected bookmark preserved with empty DatabaseID after DB delete, got %+v err=%v", bms, err)
+	}
+
+	// Check indexes created by migration 003.
+	var idxCount int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_foreign_keys_src_object_id','idx_foreign_keys_dst_object_id','idx_catalog_bookmarks_database_id','idx_saved_queries_database_id','idx_external_links_resolved')`).Scan(&idxCount); err != nil || idxCount != 5 {
+		t.Fatalf("expected 5 migration 003 performance indexes, got %d (err=%v)", idxCount, err)
+	}
+
+	// DeleteServer removes server annotations in the same transaction.
+	if _, err := store.UpsertAnnotation(ctx, AnnotationRecord{TargetKind: "server", TargetKey: "srv-m3", Notes: "Srv note", Source: "human"}); err != nil {
+		t.Fatalf("UpsertAnnotation server: %v", err)
+	}
+	if _, err := store.UpsertAnnotation(ctx, AnnotationRecord{TargetKind: "object", TargetKey: "srv-m3/CoreERP/dbo.Orders", Notes: "Obj note", Source: "human"}); err != nil {
+		t.Fatalf("UpsertAnnotation obj: %v", err)
+	}
+	if _, err := store.UpsertAnnotation(ctx, AnnotationRecord{TargetKind: "object", TargetKey: "srv-other/CoreERP/dbo.Orders", Notes: "Keep other", Source: "human"}); err != nil {
+		t.Fatalf("UpsertAnnotation other: %v", err)
+	}
+	if err := store.DeleteServer(ctx, "srv-m3"); err != nil {
+		t.Fatalf("DeleteServer: %v", err)
+	}
+	anns, err := store.ListAnnotations(ctx, "", "")
+	if err != nil || len(anns) != 1 || anns[0].TargetKey != "srv-other/CoreERP/dbo.Orders" {
+		t.Fatalf("expected srv-m3 annotations cleaned on DeleteServer, remaining: %+v err=%v", anns, err)
+	}
+}

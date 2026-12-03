@@ -2,7 +2,12 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { AlertTriangle, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
-import { formatResultsCSV, formatResultsJSON, formatResultsMarkdown } from '../utils/queryExport'
+import {
+  formatResultsCSV,
+  formatResultsJSON,
+  formatResultsMarkdown,
+  stringifyCell,
+} from '../utils/queryExport'
 import {
   api,
   getApi,
@@ -17,16 +22,27 @@ interface ExportQueryContext {
   ephemeralPassword: string
 }
 
+const ROW_PAGE_SIZE = 50
+const COL_WINDOW_SIZE = 12
+const MAX_DISPLAY_CELL_CHARS = 240
+
 const props = defineProps<{
   result: ReadOnlyQueryResult | null
   title: string
   exportContext?: ExportQueryContext | null
+  exportDisabled?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'exporting-change', exporting: boolean): void
 }>()
 
 const { t } = useI18n()
 
 const selectedColumns = ref<string[]>([])
 const rowFilter = ref('')
+const rowPage = ref(1)
+const colPage = ref(1)
 const exportNotice = ref<string | null>(null)
 const exportError = ref<string | null>(null)
 const streamingExport = ref(false)
@@ -41,8 +57,13 @@ function cleanupProgressSub(): void {
   }
 }
 
+watch(streamingExport, (val) => {
+  emit('exporting-change', val)
+})
+
 onUnmounted(() => {
   cleanupProgressSub()
+  emit('exporting-change', false)
 })
 
 watch(
@@ -50,11 +71,21 @@ watch(
   (next) => {
     selectedColumns.value = next ? [...next.columns] : []
     rowFilter.value = ''
+    rowPage.value = 1
+    colPage.value = 1
     exportNotice.value = null
     exportError.value = null
   },
   { immediate: true }
 )
+
+watch([rowFilter, selectedColumns], () => {
+  rowPage.value = 1
+})
+
+watch(selectedColumns, () => {
+  colPage.value = 1
+})
 
 const visibleColumnIndices = computed<Array<{ idx: number; name: string }>>(() => {
   if (!props.result) return []
@@ -69,9 +100,45 @@ const filteredRows = computed(() => {
   const needle = rowFilter.value.trim().toLowerCase()
   if (!needle) return props.result.rows
   return props.result.rows.filter((row) =>
-    visibleColumnIndices.value.some(({ idx }) => String(row[idx] ?? '').toLowerCase().includes(needle))
+    visibleColumnIndices.value.some(({ idx }) => stringifyCell(row[idx]).toLowerCase().includes(needle))
   )
 })
+
+const totalRowPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / ROW_PAGE_SIZE)))
+const safeRowPage = computed(() => Math.min(Math.max(1, rowPage.value), totalRowPages.value))
+const paginatedRows = computed(() => {
+  const start = (safeRowPage.value - 1) * ROW_PAGE_SIZE
+  return filteredRows.value.slice(start, start + ROW_PAGE_SIZE)
+})
+const rowRange = computed(() => {
+  const total = filteredRows.value.length
+  if (total === 0) return { start: 0, end: 0, total: 0 }
+  const start = (safeRowPage.value - 1) * ROW_PAGE_SIZE + 1
+  const end = Math.min(start + ROW_PAGE_SIZE - 1, total)
+  return { start, end, total }
+})
+
+const totalColPages = computed(() => Math.max(1, Math.ceil(visibleColumnIndices.value.length / COL_WINDOW_SIZE)))
+const safeColPage = computed(() => Math.min(Math.max(1, colPage.value), totalColPages.value))
+const windowedColumns = computed(() => {
+  if (visibleColumnIndices.value.length <= COL_WINDOW_SIZE) return visibleColumnIndices.value
+  const start = (safeColPage.value - 1) * COL_WINDOW_SIZE
+  return visibleColumnIndices.value.slice(start, start + COL_WINDOW_SIZE)
+})
+const colRange = computed(() => {
+  const total = visibleColumnIndices.value.length
+  if (total === 0) return { start: 0, end: 0, total: 0 }
+  const start = (safeColPage.value - 1) * COL_WINDOW_SIZE + 1
+  const end = Math.min(start + COL_WINDOW_SIZE - 1, total)
+  return { start, end, total }
+})
+
+function formatCellDisplay(val: unknown): string {
+  if (val === null || val === undefined) return 'NULL'
+  const text = stringifyCell(val)
+  if (text.length <= MAX_DISPLAY_CELL_CHARS) return text
+  return `${text.slice(0, MAX_DISPLAY_CELL_CHARS)}…`
+}
 
 function toggleColumn(colName: string): void {
   if (selectedColumns.value.includes(colName)) {
@@ -81,11 +148,16 @@ function toggleColumn(colName: string): void {
   }
 }
 
-function buildExportContent(fmt: 'csv' | 'json' | 'md'): { content: string; ext: string; filterName: string } {
+function buildExportContent(
+  fmt: 'csv' | 'json' | 'md',
+  includeCsvBom = false
+): { content: string; ext: string; filterName: string } {
   if (!props.result) return { content: '', ext: 'txt', filterName: 'Files' }
   if (fmt === 'csv') {
     return {
-      content: formatResultsCSV(props.result.columns, filteredRows.value, selectedColumns.value),
+      content: formatResultsCSV(props.result.columns, filteredRows.value, selectedColumns.value, {
+        includeBom: includeCsvBom,
+      }),
       ext: 'csv',
       filterName: 'CSV Files (*.csv)',
     }
@@ -167,11 +239,17 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
       if (res.cancelled) {
         exportNotice.value = t('queries.exportCancelledNotice')
       } else if (res.file_path) {
-        exportNotice.value = t('queries.exportedFullNotice', {
-          rows: res.row_count,
-          path: res.file_path,
-          ms: res.duration_ms,
-        })
+        exportNotice.value = res.truncated
+          ? t('queries.exportedTruncatedNotice', {
+              rows: res.row_count,
+              path: res.file_path,
+              ms: res.duration_ms,
+            })
+          : t('queries.exportedFullNotice', {
+              rows: res.row_count,
+              path: res.file_path,
+              ms: res.duration_ms,
+            })
       }
     } catch (err) {
       exportError.value = err instanceof Error ? err.message : String(err)
@@ -183,7 +261,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
     return
   }
 
-  const { content, filterName } = buildExportContent(fmt)
+  const { content, filterName } = buildExportContent(fmt, true)
   if (!content) return
   try {
     const savedPath = await api.saveTextExportFile(filename, filterName, `*.${fmt}`, content)
@@ -294,7 +372,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
             :key="`save-${fmt}`"
             type="button"
             :data-testid="`results-save-${fmt}`"
-            :disabled="visibleColumnIndices.length === 0 || streamingExport"
+            :disabled="visibleColumnIndices.length === 0 || streamingExport || Boolean(exportDisabled)"
             class="inline-flex items-center gap-1 rounded bg-tejon-navy px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
             @click="saveExport(fmt)"
           >
@@ -331,23 +409,78 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
       {{ t('queries.resultsEmpty') }}
     </div>
 
-    <div v-else class="max-h-[46vh] overflow-auto rounded-lg border border-slate-200">
-      <table class="min-w-full border-collapse text-left text-xs">
-        <thead class="sticky top-0 bg-slate-100 text-[11px] font-semibold text-slate-700">
-          <tr>
-            <th v-for="col in visibleColumnIndices" :key="col.name" class="border-b border-slate-200 px-3 py-2 font-mono">
-              {{ col.name }}
-            </th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-100">
-          <tr v-for="(row, rIdx) in filteredRows" :key="rIdx" class="hover:bg-slate-50">
-            <td v-for="col in visibleColumnIndices" :key="`${rIdx}-${col.name}`" class="max-w-xs truncate px-3 py-1.5 font-mono text-[11px] text-slate-700">
-              {{ row[col.idx] === null || row[col.idx] === undefined ? 'NULL' : String(row[col.idx]) }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <div v-else class="space-y-2">
+      <div
+        v-if="totalRowPages > 1 || visibleColumnIndices.length > COL_WINDOW_SIZE"
+        class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
+      >
+        <div v-if="totalRowPages > 1" data-testid="results-row-pagination" class="flex items-center gap-1.5">
+          <span>{{ t('queries.resultsPageStatus', rowRange) }}</span>
+          <button
+            type="button"
+            data-testid="results-rows-prev"
+            :aria-label="t('queries.resultsRowsPrevAria')"
+            :disabled="safeRowPage <= 1"
+            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            @click="rowPage = safeRowPage - 1"
+          >
+            {{ t('queries.prevPage') }}
+          </button>
+          <button
+            type="button"
+            data-testid="results-rows-next"
+            :aria-label="t('queries.resultsRowsNextAria')"
+            :disabled="safeRowPage >= totalRowPages"
+            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            @click="rowPage = safeRowPage + 1"
+          >
+            {{ t('queries.nextPage') }}
+          </button>
+        </div>
+
+        <div v-if="visibleColumnIndices.length > COL_WINDOW_SIZE" data-testid="results-col-pagination" class="flex items-center gap-1.5">
+          <span>{{ t('queries.resultsColsWindow', colRange) }}</span>
+          <button
+            type="button"
+            data-testid="results-cols-prev"
+            :aria-label="t('queries.resultsColsPrevAria')"
+            :disabled="safeColPage <= 1"
+            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            @click="colPage = safeColPage - 1"
+          >
+            {{ t('queries.prevPage') }}
+          </button>
+          <button
+            type="button"
+            data-testid="results-cols-next"
+            :aria-label="t('queries.resultsColsNextAria')"
+            :disabled="safeColPage >= totalColPages"
+            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+            @click="colPage = safeColPage + 1"
+          >
+            {{ t('queries.nextPage') }}
+          </button>
+        </div>
+      </div>
+
+      <div class="max-h-[46vh] overflow-auto rounded-lg border border-slate-200">
+        <table class="min-w-full border-collapse text-left text-xs">
+          <thead class="sticky top-0 bg-slate-100 text-[11px] font-semibold text-slate-700">
+            <tr>
+              <th v-for="col in windowedColumns" :key="col.name" class="border-b border-slate-200 px-3 py-2 font-mono">
+                {{ col.name }}
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-for="(row, rIdx) in paginatedRows" :key="rIdx" class="hover:bg-slate-50">
+              <td v-for="col in windowedColumns" :key="`${rIdx}-${col.name}`" class="max-w-xs truncate px-3 py-1.5 font-mono text-[11px] text-slate-700">
+                {{ formatCellDisplay(row[col.idx]) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </template>

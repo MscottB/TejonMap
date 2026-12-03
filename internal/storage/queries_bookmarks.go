@@ -54,6 +54,32 @@ func unmarshalTagsJSON(raw string) []string {
 
 // SaveSavedQuery inserts or updates a read-only SQL query in SQLite, encrypting sql_text at rest.
 func (s *Store) SaveSavedQuery(ctx context.Context, rec SavedQueryRecord) (SavedQueryRecord, error) {
+	return s.saveSavedQueryWithExec(ctx, s.exec(), rec)
+}
+
+// SaveSavedQueriesTx inserts multiple saved queries inside a single atomic SQLite transaction.
+func (s *Store) SaveSavedQueriesTx(ctx context.Context, records []SavedQueryRecord) ([]SavedQueryRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin saved queries tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	out := make([]SavedQueryRecord, 0, len(records))
+	for _, rec := range records {
+		saved, err := s.saveSavedQueryWithExec(ctx, tx, rec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, saved)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit saved queries tx: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) saveSavedQueryWithExec(ctx context.Context, exec sqlExecutor, rec SavedQueryRecord) (SavedQueryRecord, error) {
 	rec.Title = strings.TrimSpace(rec.Title)
 	rec.ServerID = strings.TrimSpace(rec.ServerID)
 	rec.DatabaseID = strings.TrimSpace(rec.DatabaseID)
@@ -71,7 +97,7 @@ func (s *Store) SaveSavedQuery(ctx context.Context, rec SavedQueryRecord) (Saved
 	now := nowUTC()
 	if rec.CreatedAt == "" {
 		var existingCreated string
-		if err := s.exec().QueryRowContext(ctx, `SELECT created_at FROM saved_queries WHERE id = ?`, rec.ID).Scan(&existingCreated); err == nil && existingCreated != "" {
+		if err := exec.QueryRowContext(ctx, `SELECT created_at FROM saved_queries WHERE id = ?`, rec.ID).Scan(&existingCreated); err == nil && existingCreated != "" {
 			rec.CreatedAt = existingCreated
 		} else {
 			rec.CreatedAt = now
@@ -84,7 +110,7 @@ func (s *Store) SaveSavedQuery(ctx context.Context, rec SavedQueryRecord) (Saved
 		return SavedQueryRecord{}, fmt.Errorf("encrypt saved query sql: %w", err)
 	}
 
-	_, err := s.exec().ExecContext(ctx, `
+	_, err := exec.ExecContext(ctx, `
 		INSERT INTO saved_queries (
 			id, server_id, database_id, database_name, title, description, sql_text,
 			group_name, tags_json, is_favorite, related_routine_id, recommended_account,

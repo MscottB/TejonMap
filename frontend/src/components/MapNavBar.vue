@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronRight, Database, Layers, Server } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
 import type { ServerOption } from './ManualLinkModal.vue'
 
 const props = defineProps<{
@@ -19,6 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 function onDbChange(event: Event): void {
   const select = event.target as HTMLSelectElement
@@ -125,6 +128,7 @@ function onDbChange(event: Event): void {
               :key="db.id"
               :value="db.id"
               :data-dbname="db.name"
+              :title="serversStore.databaseNotes[annotationKeyDatabase(srv.id, db.name)] || undefined"
             >
               {{ srv.label }} / {{ db.name }}
             </option>

@@ -45,7 +45,7 @@
       <section class="hero">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow" data-i18n="hero.badge">Solo Lectura Garantizada · Windows 10/11</p>
+            <p class="eyebrow" data-i18n="hero.badge">Solo Lectura por Capas · Windows 10/11</p>
             <h1 data-i18n="hero.title">Mapea tus bases de datos sin riesgo de escritura ni fugas de datos</h1>
             <p class="hero-subtitle" data-i18n="hero.subtitle">
               Descubrimiento offline y seguro para SQL Server (2008 R2+) y PostgreSQL (9.5+). Visualiza relaciones entre instancias, tablas y stored procedures, audita permisos efectivos y prepara contexto sanitizado para IA.
@@ -95,15 +95,15 @@
 
           <div class="cards-grid three-cols">
             <article class="card">
-              <h3 data-i18n="why.point1Title">Zero-Write por diseño</h3>
+              <h3 data-i18n="why.point1Title">Solo Lectura por Capas</h3>
               <p data-i18n="why.point1Desc">
-                Nunca ejecuta consultas arbitrarias del usuario ni métodos Exec: todas las plantillas pasan por validación por dialecto y parámetros de sesión de solo lectura.
+                Combina plantillas fijas para inventariar catálogo y una biblioteca opcional de consultas solo lectura protegida por filtro léxico por dialecto de mejor esfuerzo, compuerta de auditoría previa, transacción READ ONLY o con ROLLBACK forzado y cuentas de privilegios mínimos como defensa real.
               </p>
             </article>
             <article class="card">
-              <h3 data-i18n="why.point2Title">Cero filas de negocio</h3>
+              <h3 data-i18n="why.point2Title">Cero filas en catálogo o IA</h3>
               <p data-i18n="why.point2Desc">
-                TejonMap inventaría estructura (tablas, columnas, FK, SPs, triggers, enlaces, roles y sesiones), jamás extrae datos sensibles de clientes o transacciones.
+                El inventario extrae solo metadatos de estructura; las consultas RO opcionales muestran o exportan filas únicamente bajo acción explícita del usuario sin persistirlas nunca en SQLite, paquetes ni contexto IA.
               </p>
             </article>
             <article class="card">
@@ -120,20 +120,20 @@
         <div class="container">
           <h2 data-i18n="security.title">Firewall de Solo Lectura en 4 Capas</h2>
           <p class="section-lead" data-i18n="security.subtitle">
-            Protección por capas aunque te conectes temporalmente con una cuenta que tenga privilegios elevados.
+            Protección por capas combinada con auditoría previa para operar con cuentas de privilegios mínimos.
           </p>
 
           <div class="cards-grid two-cols">
             <article class="card card-accent">
               <h3 data-i18n="security.layer1Title">1. Transacciones y sesiones Read-Only</h3>
               <p data-i18n="security.layer1Desc">
-                En PostgreSQL abre transacciones READ ONLY con statement_timeout; en SQL Server usa READ UNCOMMITTED y LOCK_TIMEOUT estrictos.
+                En PostgreSQL abre transacciones READ ONLY con statement_timeout; en SQL Server usa READ UNCOMMITTED, LOCK_TIMEOUT y transacción con ROLLBACK forzado en consultas ad-hoc RO.
               </p>
             </article>
             <article class="card card-accent">
-              <h3 data-i18n="security.layer2Title">2. Guarda por dialecto (ReadOnlyGuard)</h3>
+              <h3 data-i18n="security.layer2Title">2. Filtro léxico por dialecto (ReadOnlyGuard)</h3>
               <p data-i18n="security.layer2Desc">
-                Bloquea incondicionalmente DELETE, UPDATE, INSERT, MERGE, DROP, ALTER, CREATE y sentencias de escritura antes de tocar el driver SQL.
+                Filtro léxico de mejor esfuerzo que bloquea DELETE, UPDATE, INSERT, MERGE, DROP, ALTER, CREATE y funciones de riesgo antes de tocar el driver, respaldado por auditoría sin escritura y cuenta mínima.
               </p>
             </article>
             <article class="card card-accent">
@@ -198,7 +198,7 @@
             data-i18n-attr="aria-label:quickstart.codeAria"
           ><code>npm.cmd --prefix frontend install
 npm.cmd --prefix frontend run build
-$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 ./...
+$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 . ./internal/...
 npm.cmd --prefix frontend test
 ./scripts/build.ps1</code></pre>
         </div>
@@ -211,7 +211,7 @@ npm.cmd --prefix frontend test
             <details class="faq-item" open>
               <summary data-i18n="faq.q1">¿Puede TejonMap ejecutar DELETE o modificar datos por error?</summary>
               <p data-i18n="faq.a1">
-                No. La aplicación no expone una consola SQL arbitraria, aplica un guardián por dialecto que rechaza cualquier sentencia no permitida, abre sesiones de solo lectura y audita permisos antes de escanear.
+                Las consultas de inventario son plantillas fijas y las consultas RO opcionales pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.
               </p>
             </details>
             <details class="faq-item">

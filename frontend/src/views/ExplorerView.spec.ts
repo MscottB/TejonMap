@@ -713,4 +713,89 @@ describe('Task 11: ExplorerView', () => {
       })
     )
   })
+
+  it('matches canonical annotation hits strictly by server+db and never falls back to res.objects[0]', async () => {
+    const getObjectDetail = vi.fn().mockResolvedValue(makeObjectDetail())
+    const searchCatalog = vi.fn().mockResolvedValue({
+      query: 'Orders',
+      objects: [
+        {
+          id: 'obj-wrong-server',
+          database_id: 'db-other',
+          server_id: 'srv-other',
+          server_name: 'OTHER-SRV',
+          database_name: 'OtherDB',
+          schema_name: 'dbo',
+          name: 'Orders',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 10,
+          description: '',
+          is_encrypted: false,
+          metadata_json: '',
+          content_hash: '',
+          last_seen_at: '',
+        },
+      ],
+      columns: [],
+      routines: [],
+      annotations: [
+        {
+          id: 'ann-strict-1',
+          target_kind: 'object',
+          target_key: 'srv-1/CoreERP/dbo.Orders',
+          notes: 'Scoped note for srv-1 CoreERP only',
+          source: 'human',
+          revision: 1,
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    })
+    setApiOverride(createMockApi({ searchCatalog, getObjectDetail }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+
+    getObjectDetail.mockClear()
+    await wrapper.find('[data-testid="search-hit-ann-ann-strict-1"]').trigger('click')
+    await flushPromises()
+
+    // Must NOT fall back to res.objects[0] (srv-other / OtherDB)
+    expect(getObjectDetail).not.toHaveBeenCalled()
+  })
+
+  it('B4: preserves unsaved object and column note drafts on catalogVersion reload for the same object', async () => {
+    const { useServersStore } = await import('../stores/servers')
+    setApiOverride(createMockApi())
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="col-note-select"]').setValue('OrderId')
+    await wrapper.find('[data-testid="col-note-input"]').setValue('Borrador columna sin guardar')
+    await wrapper.find('[data-testid="obj-note-input"]').setValue('Borrador tabla sin guardar')
+    await flushPromises()
+
+    const serversStore = useServersStore()
+    serversStore.bumpCatalogVersion()
+    await flushPromises()
+
+    expect((wrapper.find('[data-testid="obj-note-input"]').element as HTMLTextAreaElement).value).toBe(
+      'Borrador tabla sin guardar'
+    )
+    expect((wrapper.find('[data-testid="col-note-select"]').element as HTMLSelectElement).value).toBe(
+      'OrderId'
+    )
+    expect((wrapper.find('[data-testid="col-note-input"]').element as HTMLInputElement).value).toBe(
+      'Borrador columna sin guardar'
+    )
+  })
 })

@@ -3,7 +3,6 @@ package bundle
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -12,42 +11,10 @@ import (
 	"tejonmap/internal/storage"
 )
 
-var (
-	kvAPIKeyRe   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?api_?key)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s;'"]+)`)
-	jsonSecretRe = regexp.MustCompile(`(?i)("([^"]*(?:password|pwd|secret|token|api_?key)[^"]*)"\s*:\s*)"([^"]*)"`)
-)
-
 func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload {
 	var redactor *exporter.Redactor
 	if anonymizeHosts {
-		redactor = exporter.NewRedactor(ds.Servers, nil)
-		// Pre-register all external link hosts and code-reference target servers before
-		// scrubbing routines, objects, columns, presets, and annotations so SQL bodies
-		// referencing uncataloged linked servers are anonymized deterministically.
-		linkHosts := make([]string, 0, len(ds.Links)*2+len(ds.Refs))
-		for _, lnk := range ds.Links {
-			if h := strings.TrimSpace(lnk.TargetHost); h != "" {
-				linkHosts = append(linkHosts, h)
-			}
-			if h := extractHostFromTargetRaw(lnk.TargetRaw); h != "" {
-				linkHosts = append(linkHosts, h)
-			}
-		}
-		for _, ref := range ds.Refs {
-			if h := strings.TrimSpace(ref.TargetServerRaw); h != "" {
-				linkHosts = append(linkHosts, h)
-			}
-		}
-		sort.Slice(linkHosts, func(i, j int) bool {
-			li, lj := strings.ToLower(linkHosts[i]), strings.ToLower(linkHosts[j])
-			if li != lj {
-				return li < lj
-			}
-			return linkHosts[i] < linkHosts[j]
-		})
-		for _, h := range linkHosts {
-			redactor.RegisterHost(h)
-		}
+		redactor = exporter.NewRedactorWithTargets(ds.Servers, nil, ds.Links, ds.Refs)
 	}
 
 	scrubText := func(s string) string {
@@ -167,25 +134,39 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		annotations[i].Notes = scrubText(annotations[i].Notes)
 	}
 
+	var dependencies []storage.CatalogDependencyRecord
+	if len(ds.Dependencies) > 0 {
+		dependencies = append([]storage.CatalogDependencyRecord(nil), ds.Dependencies...)
+		for i := range dependencies {
+			dependencies[i].Notes = scrubText(dependencies[i].Notes)
+			if strings.EqualFold(dependencies[i].TargetKind, "external") {
+				dependencies[i].TargetKey = scrubText(dependencies[i].TargetKey)
+			}
+		}
+	}
+
 	return BundlePayload{
-		Servers:        servers,
-		Databases:      databases,
-		Objects:        objects,
-		Columns:        columns,
-		ForeignKeys:    fks,
-		Routines:       routines,
-		Links:          links,
-		Refs:           refs,
-		ManualLinks:    manualLinks,
-		Presets:        presets,
-		Annotations:    annotations,
-		ScanTimestamps: scanTS,
+		AnonymizedHosts: anonymizeHosts,
+		Servers:         servers,
+		Databases:       databases,
+		Objects:         objects,
+		Columns:         columns,
+		ForeignKeys:     fks,
+		Routines:        routines,
+		Links:           links,
+		Refs:            refs,
+		ManualLinks:     manualLinks,
+		Presets:         presets,
+		Annotations:     annotations,
+		Dependencies:    dependencies,
+		ScanTimestamps:  scanTS,
 	}
 }
 
 func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 	cp := BundlePayload{
-		Servers:        nonNilSlice(p.Servers),
+		AnonymizedHosts: p.AnonymizedHosts,
+		Servers:         nonNilSlice(p.Servers),
 		Databases:      nonNilSlice(p.Databases),
 		Objects:        nonNilSlice(p.Objects),
 		Columns:        nonNilSlice(p.Columns),
@@ -197,6 +178,21 @@ func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 		Presets:        nonNilSlice(p.Presets),
 		Annotations:    nonNilSlice(p.Annotations),
 		ScanTimestamps: p.ScanTimestamps,
+	}
+	if len(p.Dependencies) > 0 {
+		cp.Dependencies = nonNilSlice(p.Dependencies)
+		sort.Slice(cp.Dependencies, func(i, j int) bool {
+			if cp.Dependencies[i].SourceKind != cp.Dependencies[j].SourceKind {
+				return cp.Dependencies[i].SourceKind < cp.Dependencies[j].SourceKind
+			}
+			if cp.Dependencies[i].SourceKey != cp.Dependencies[j].SourceKey {
+				return cp.Dependencies[i].SourceKey < cp.Dependencies[j].SourceKey
+			}
+			if cp.Dependencies[i].TargetKind != cp.Dependencies[j].TargetKind {
+				return cp.Dependencies[i].TargetKind < cp.Dependencies[j].TargetKind
+			}
+			return cp.Dependencies[i].TargetKey < cp.Dependencies[j].TargetKey
+		})
 	}
 	if cp.ScanTimestamps == nil {
 		cp.ScanTimestamps = map[string]string{}
@@ -236,10 +232,7 @@ func nonNilSlice[T any](in []T) []T {
 }
 
 func sanitizeBundleText(s string) string {
-	cleaned := scanner.SanitizeSecrets(s)
-	cleaned = kvAPIKeyRe.ReplaceAllString(cleaned, "${1}${2}=***REDACTED***")
-	cleaned = jsonSecretRe.ReplaceAllString(cleaned, `${1}"***REDACTED***"`)
-	return cleaned
+	return scanner.SanitizeSecrets(s)
 }
 
 func extractHostFromTargetRaw(raw string) string {

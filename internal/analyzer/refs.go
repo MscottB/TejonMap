@@ -35,6 +35,11 @@ var (
 // ParseCodeReferences strips SQL comments, ignores string literals outside external-query
 // calls, and extracts 4part, 3part, openquery, openrowset, and dblink references.
 func ParseCodeReferences(sourceDBID, sourceName, sourceType, sqlText string) []storage.CodeReferenceRecord {
+	return ParseCodeReferencesForEngine(storage.EngineMSSQL, sourceDBID, sourceName, sourceType, sqlText)
+}
+
+// ParseCodeReferencesForEngine behaves like ParseCodeReferences with dialect-aware 3-part filtering.
+func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceName, sourceType, sqlText string) []storage.CodeReferenceRecord {
 	cleaned := StripSQLComments(sqlText)
 	if strings.TrimSpace(cleaned) == "" {
 		return nil
@@ -101,21 +106,95 @@ func ParseCodeReferences(sourceDBID, sourceName, sourceType, sqlText string) []s
 		})
 	}
 
-	threeMatches := threePartRe.FindAllStringSubmatchIndex(neutral, -1)
-	for _, m := range threeMatches {
-		start, end := m[0], m[1]
-		if overlapsAny(start, end, fourSpans) || hasDotBoundary(neutral, start, end) {
-			continue
+	if engine != storage.EnginePostgres {
+		threeMatches := threePartRe.FindAllStringSubmatchIndex(neutral, -1)
+		for _, m := range threeMatches {
+			start, end := m[0], m[1]
+			if overlapsAny(start, end, fourSpans) || hasDotBoundary(neutral, start, end) {
+				continue
+			}
+			if isFollowedByOpenParen(neutral, end) || !hasTSQLObjectRefContext(neutral, start) {
+				continue
+			}
+			addRef(storage.CodeReferenceRecord{
+				RefKind:         "3part",
+				TargetDBRaw:     unquoteIdent(extractGroup(neutral, m, 1)),
+				TargetSchemaRaw: unquoteIdent(extractGroup(neutral, m, 2)),
+				TargetObjectRaw: unquoteIdent(extractGroup(neutral, m, 3)),
+			})
 		}
-		addRef(storage.CodeReferenceRecord{
-			RefKind:         "3part",
-			TargetDBRaw:     unquoteIdent(extractGroup(neutral, m, 1)),
-			TargetSchemaRaw: unquoteIdent(extractGroup(neutral, m, 2)),
-			TargetObjectRaw: unquoteIdent(extractGroup(neutral, m, 3)),
-		})
 	}
 
 	return refs
+}
+
+func isFollowedByOpenParen(s string, end int) bool {
+	i := end
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i < len(s) && s[i] == '('
+}
+
+func hasTSQLObjectRefContext(s string, start int) bool {
+	i := start
+	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\r' || s[i-1] == '\n') {
+		i--
+	}
+	if i == 0 {
+		return false
+	}
+	if isDirectTSQLRefKeyword(prevUpperWord(s, i)) {
+		return true
+	}
+	if s[i-1] != ',' {
+		return false
+	}
+	// Walk backward across preceding FROM-list items; accept if we encounter FROM/JOIN
+	// before another major clause keyword or statement boundary.
+	j := i - 1
+	for j > 0 {
+		if s[j-1] == ';' {
+			return false
+		}
+		if s[j-1] == ',' || s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r' || s[j-1] == '\n' {
+			j--
+			continue
+		}
+		if isIdentByte(s[j-1]) {
+			wordEnd := j
+			for j > 0 && isIdentByte(s[j-1]) {
+				j--
+			}
+			w := strings.ToUpper(s[j:wordEnd])
+			switch w {
+			case "FROM", "JOIN":
+				return true
+			case "SELECT", "WHERE", "ON", "SET", "HAVING", "GROUP", "ORDER", "VALUES", "BEGIN", "THEN", "ELSE", "WHEN", "UNION", "EXCEPT", "INTERSECT", "RETURNING":
+				return false
+			}
+			continue
+		}
+		j--
+	}
+	return false
+}
+
+func isDirectTSQLRefKeyword(word string) bool {
+	switch word {
+	case "FROM", "JOIN", "INTO", "UPDATE", "EXEC", "EXECUTE", "APPLY":
+		return true
+	default:
+		return false
+	}
+}
+
+func prevUpperWord(s string, end int) string {
+	j := end
+	for j > 0 && isIdentByte(s[j-1]) {
+		j--
+	}
+	return strings.ToUpper(s[j:end])
 }
 
 type spanKind int
@@ -221,7 +300,14 @@ func parseExternalCall(callName, rawArgs string) []storage.CodeReferenceRecord {
 		if strings.EqualFold(strings.TrimSpace(args[0]), "BULK") {
 			return nil
 		}
-		connArg := scanner.SanitizeSecrets(unquoteAny(args[1]))
+		// Positional OPENROWSET('provider', 'host';'user';'pass', ...) uses top-level ';' segments;
+		// keep only the first segment so credentials in segments 2/3 never enter TargetServerRaw.
+		rowsetTargetSegs := splitTopLevelSep(args[1], ';')
+		firstTargetSeg := args[1]
+		if len(rowsetTargetSegs) > 0 {
+			firstTargetSeg = rowsetTargetSegs[0]
+		}
+		connArg := scanner.SanitizeSecrets(unquoteAny(firstTargetSeg))
 		srv, db := extractConnInfoTargets(connArg)
 		if srv == "" {
 			srv = connArg
@@ -272,6 +358,10 @@ func extractConnInfoTargets(conn string) (server string, db string) {
 }
 
 func splitTopLevelArgs(s string) []string {
+	return splitTopLevelSep(s, ',')
+}
+
+func splitTopLevelSep(s string, sep byte) []string {
 	var args []string
 	depth := 0
 	start := 0
@@ -299,13 +389,11 @@ func splitTopLevelArgs(s string) []string {
 				depth--
 			}
 			i++
-		case ',':
-			if depth == 0 {
+		default:
+			if s[i] == sep && depth == 0 {
 				args = append(args, strings.TrimSpace(s[start:i]))
 				start = i + 1
 			}
-			i++
-		default:
 			i++
 		}
 	}

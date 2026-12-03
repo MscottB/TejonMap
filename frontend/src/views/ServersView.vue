@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
   ChevronsDownUp,
   ChevronsUpDown,
@@ -8,9 +8,9 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-vue-next'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ServerCard from '../components/ServerCard.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
-import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
@@ -29,13 +29,18 @@ const editingServer = ref<ServerView | null>(null)
 const formSaving = ref(false)
 const formError = ref<string | null>(null)
 const globalError = ref<string | null>(null)
+const globalNotice = ref<string | null>(null)
 
 const statusFilter = ref<StatusFilter>('all')
 const searchQuery = ref('')
 
 const deleteTarget = ref<ServerView | null>(null)
 const deletingServer = ref(false)
-const deleteModalRef = ref<HTMLElement | null>(null)
+const deleteDialogError = ref<string | null>(null)
+
+const amberConfirmTarget = ref<ServerView | null>(null)
+const amberConfirmSaving = ref(false)
+const amberConfirmError = ref<string | null>(null)
 
 const ephemeralPasswords = reactive<Record<string, string>>({})
 const serverErrors = reactive<Record<string, string>>({})
@@ -45,20 +50,34 @@ const scriptExpandedMap = reactive<Record<string, boolean>>({})
 
 const basketFeedbackId = ref<string | null>(null)
 let basketFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+let loadedCatalogVersion = 0
 
-useModalA11y({
-  open: () => Boolean(deleteTarget.value),
-  containerRef: deleteModalRef,
-  dismissible: () => !deletingServer.value,
-  onClose: cancelDelete,
-})
+function clearAllEphemeralPasswords(): void {
+  for (const key of Object.keys(ephemeralPasswords)) {
+    delete ephemeralPasswords[key]
+  }
+}
 
 onMounted(() => {
   store.bindScanEvents()
+  loadedCatalogVersion = store.catalogVersion
   void store.fetchServers()
 })
 
+onActivated(() => {
+  store.bindScanEvents()
+  if (store.catalogVersion !== loadedCatalogVersion) {
+    loadedCatalogVersion = store.catalogVersion
+    void store.fetchServers()
+  }
+})
+
+onDeactivated(() => {
+  clearAllEphemeralPasswords()
+})
+
 onUnmounted(() => {
+  clearAllEphemeralPasswords()
   if (basketFeedbackTimer !== null) {
     clearTimeout(basketFeedbackTimer)
     basketFeedbackTimer = null
@@ -85,17 +104,17 @@ const filterPills = computed<Array<{ id: StatusFilter; label: string; activeClas
   {
     id: 'green',
     label: t('servers.filterGreen', { count: statusCounts.value.green }),
-    activeClass: 'border-emerald-600 bg-emerald-600 text-white',
+    activeClass: 'border-emerald-700 bg-emerald-700 text-white',
   },
   {
     id: 'amber',
     label: t('servers.filterAmber', { count: statusCounts.value.amber }),
-    activeClass: 'border-amber-600 bg-amber-600 text-white',
+    activeClass: 'border-amber-800 bg-amber-800 text-white',
   },
   {
     id: 'red',
     label: t('servers.filterRed', { count: statusCounts.value.red }),
-    activeClass: 'border-red-600 bg-red-600 text-white',
+    activeClass: 'border-red-700 bg-red-700 text-white',
   },
   {
     id: 'none',
@@ -173,6 +192,9 @@ async function handleSaveServer(req: SaveServerRequest): Promise<void> {
   try {
     const saved = await store.saveServer(req)
     delete serverErrors[saved.id]
+    if (saved.save_password || saved.auth_mode === 'windows_sspi') {
+      delete ephemeralPasswords[saved.id]
+    }
     showFormModal.value = false
   } catch (err) {
     formError.value = err instanceof Error ? err.message : String(err)
@@ -183,6 +205,7 @@ async function handleSaveServer(req: SaveServerRequest): Promise<void> {
 
 function requestDelete(srv: ServerView): void {
   globalError.value = null
+  deleteDialogError.value = null
   delete serverErrors[srv.id]
   deleteTarget.value = srv
 }
@@ -190,23 +213,31 @@ function requestDelete(srv: ServerView): void {
 function cancelDelete(): void {
   if (deletingServer.value) return
   deleteTarget.value = null
+  deleteDialogError.value = null
 }
 
 async function confirmDelete(): Promise<void> {
   const srv = deleteTarget.value
   if (!srv) return
   deletingServer.value = true
+  deleteDialogError.value = null
   globalError.value = null
   try {
-    await store.deleteServer(srv.id)
+    const { basketCleared } = await store.deleteServer(srv.id)
+    loadedCatalogVersion = store.catalogVersion
     delete ephemeralPasswords[srv.id]
     delete serverErrors[srv.id]
     delete serverNotices[srv.id]
     delete expandedMap[srv.id]
     delete scriptExpandedMap[srv.id]
     deleteTarget.value = null
+    if (basketCleared) {
+      globalNotice.value = t('servers.basketClearedOnDelete')
+    }
   } catch (err) {
-    globalError.value = err instanceof Error ? err.message : String(err)
+    const msg = err instanceof Error ? err.message : String(err)
+    deleteDialogError.value = msg
+    globalError.value = msg
   } finally {
     deletingServer.value = false
   }
@@ -217,6 +248,7 @@ async function handleAudit(srv: ServerView): Promise<void> {
   delete serverNotices[srv.id]
   try {
     const report = await store.testAndAuditServer(srv.id, ephemeralPasswords[srv.id] ?? '')
+    delete ephemeralPasswords[srv.id]
     serverNotices[srv.id] = t('servers.noticeAuditDone', {
       status: formatAuditStatusLabel(report.status),
     })
@@ -230,6 +262,7 @@ async function handleScan(srv: ServerView): Promise<void> {
   delete serverNotices[srv.id]
   try {
     await store.startScan(srv.id, ephemeralPasswords[srv.id] ?? '')
+    delete ephemeralPasswords[srv.id]
   } catch (err) {
     serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
   }
@@ -251,6 +284,46 @@ async function handleToggleOverride(srv: ServerView, allowed: boolean): Promise<
     serverNotices[srv.id] = allowed ? t('servers.noticeOverrideOn') : t('servers.noticeOverrideOff')
   } catch (err) {
     serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
+  }
+}
+
+const amberConfirmReport = computed(() =>
+  amberConfirmTarget.value ? store.auditReports[amberConfirmTarget.value.id] ?? null : null
+)
+
+function requestAmberOverride(srv: ServerView): void {
+  const report = store.auditReports[srv.id]
+  if (!report) {
+    serverErrors[srv.id] = t('servers.amberRequiresAudit')
+    return
+  }
+  amberConfirmError.value = null
+  amberConfirmTarget.value = srv
+}
+
+function cancelAmberOverride(): void {
+  if (amberConfirmSaving.value) return
+  amberConfirmTarget.value = null
+  amberConfirmError.value = null
+}
+
+async function confirmAmberOverride(): Promise<void> {
+  const srv = amberConfirmTarget.value
+  const report = amberConfirmReport.value
+  if (!srv || !report || report.status !== 'amber' || !report.issues?.length) return
+  amberConfirmSaving.value = true
+  amberConfirmError.value = null
+  delete serverErrors[srv.id]
+  try {
+    await store.toggleROOverride(srv, true)
+    serverNotices[srv.id] = t('servers.noticeOverrideOn')
+    amberConfirmTarget.value = null
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    amberConfirmError.value = msg
+    serverErrors[srv.id] = msg
+  } finally {
+    amberConfirmSaving.value = false
   }
 }
 
@@ -337,6 +410,23 @@ function addServerToBasket(srv: ServerView): void {
           <X class="h-3.5 w-3.5" />
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="globalNotice"
+      role="status"
+      data-testid="servers-global-notice"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900"
+    >
+      <span>{{ globalNotice }}</span>
+      <button
+        type="button"
+        class="rounded p-1 text-emerald-800 hover:bg-emerald-100"
+        :aria-label="t('common.close')"
+        @click="globalNotice = null"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
     </div>
 
     <div
@@ -435,6 +525,8 @@ function addServerToBasket(srv: ServerView): void {
         :scan-progress="store.scanProgress[srv.id]"
         :scan-warnings="store.scanWarnings[srv.id]"
         :last-scan-done="store.lastScanDone[srv.id]"
+        :scan-error="store.scanErrors[srv.id] ?? null"
+        :server-note="store.serverNotes[srv.id]"
         :ephemeral-password="ephemeralPasswords[srv.id] ?? ''"
         :server-error="serverErrors[srv.id] ?? null"
         :server-notice="serverNotices[srv.id] ?? null"
@@ -448,7 +540,9 @@ function addServerToBasket(srv: ServerView): void {
         @edit="openEditModal(srv)"
         @delete="requestDelete(srv)"
         @add-basket="addServerToBasket(srv)"
+        @open-logbook="appStore.openInLogbook({ kind: 'server', serverId: srv.id })"
         @toggle-override="(allowed) => handleToggleOverride(srv, allowed)"
+        @request-amber-override="requestAmberOverride(srv)"
         @refresh-script="handleRefreshScript(srv)"
         @open-help="appStore.showHelpModal = true"
         @open-script="handleOpenScript(srv)"
@@ -468,49 +562,66 @@ function addServerToBasket(srv: ServerView): void {
       @save="handleSaveServer"
     />
 
-    <div
-      v-if="deleteTarget"
-      ref="deleteModalRef"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="delete-server-modal-title"
-      data-testid="delete-server-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+    <ConfirmDialog
+      :open="Boolean(deleteTarget)"
+      :title="t('servers.deleteModalTitle')"
+      :confirm-label="deletingServer ? t('servers.deleting') : t('servers.deleteModalTitle')"
+      :loading="deletingServer"
+      :error="deleteDialogError"
+      variant="danger"
+      test-id="delete-server-modal"
+      confirm-test-id="confirm-delete-server-btn"
+      cancel-test-id="cancel-delete-server-btn"
+      @confirm="confirmDelete"
+      @cancel="cancelDelete"
     >
-      <div class="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
-        <div class="border-b border-slate-200 px-6 py-4">
-          <h3 id="delete-server-modal-title" class="text-base font-bold text-tejon-navy">{{ t('servers.deleteModalTitle') }}</h3>
-        </div>
-        <div class="space-y-2 px-6 py-4 text-xs text-slate-700">
-          <p>
-            {{ t('servers.deleteConfirmQuestion') }}
-            <strong class="text-tejon-navy">{{ deleteTarget.name }}</strong>?
-          </p>
-          <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
-            {{ t('servers.deleteCascadeWarn') }}
-          </p>
-        </div>
-        <div class="flex justify-end gap-2 border-t border-slate-200 px-6 py-3">
-          <button
-            type="button"
-            data-testid="cancel-delete-server-btn"
-            :disabled="deletingServer"
-            class="rounded-lg border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            @click="cancelDelete"
-          >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            data-testid="confirm-delete-server-btn"
-            :disabled="deletingServer"
-            class="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-            @click="confirmDelete"
-          >
-            {{ deletingServer ? t('servers.deleting') : t('servers.deleteModalTitle') }}
-          </button>
-        </div>
+      <div v-if="deleteTarget" class="space-y-2 text-xs text-slate-700">
+        <p>
+          {{ t('servers.deleteConfirmQuestion') }}
+          <strong class="text-tejon-navy">{{ deleteTarget.name }}</strong>?
+        </p>
+        <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
+          {{ t('servers.deleteCascadeWarn') }}
+        </p>
       </div>
-    </div>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="Boolean(amberConfirmTarget)"
+      :title="t('servers.amberConfirmTitle')"
+      :message="
+        amberConfirmTarget
+          ? t('servers.amberConfirmIntro', { name: amberConfirmTarget.name })
+          : ''
+      "
+      :confirm-label="t('servers.amberConfirmBtn')"
+      :loading="amberConfirmSaving"
+      :confirm-disabled="!amberConfirmReport || amberConfirmReport.status !== 'amber' || !amberConfirmReport.issues?.length"
+      :error="amberConfirmError"
+      variant="amber"
+      test-id="amber-override-confirm-modal"
+      confirm-test-id="confirm-amber-override-btn"
+      cancel-test-id="cancel-amber-override-btn"
+      @confirm="confirmAmberOverride"
+      @cancel="cancelAmberOverride"
+    >
+      <div v-if="amberConfirmTarget" class="space-y-2 text-xs text-slate-700">
+        <p class="text-[11px] font-medium text-slate-600">
+          {{
+            t('servers.amberAuditDate', {
+              date: amberConfirmReport?.audited_at || t('common.unknownDate'),
+            })
+          }}
+        </p>
+        <ul
+          v-if="amberConfirmReport?.issues?.length"
+          class="max-h-40 list-disc space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-[11px] text-amber-950"
+        >
+          <li v-for="(issue, idx) in amberConfirmReport.issues" :key="`amber-issue-${idx}`">
+            <strong>[{{ issue.code }}]</strong> {{ issue.message }}
+          </li>
+        </ul>
+      </div>
+    </ConfirmDialog>
   </section>
 </template>

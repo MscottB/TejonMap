@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -89,10 +90,13 @@ type fakeScanner struct {
 	queryErr      error
 	queryCalls    int
 	lastQuerySQL  string
+	queryStarted  chan struct{}
+	queryBlock    chan struct{}
 	streamCols    []string
 	streamRows    [][]any
 	streamDelay   time.Duration
 	streamStarted chan struct{}
+	streamBlock   chan struct{}
 }
 
 func (f *fakeScanner) EngineType() storage.EngineKind {
@@ -160,15 +164,32 @@ func (f *fakeScanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig
 	return snap, nil
 }
 
-func (f *fakeScanner) ExecuteReadOnlyQuery(_ context.Context, _ scanner.ServerConfig, dbName, sqlText string, maxRows int) (scanner.ReadOnlyQueryResult, error) {
+func (f *fakeScanner) ExecuteReadOnlyQuery(ctx context.Context, _ scanner.ServerConfig, dbName, sqlText string, maxRows int) (scanner.ReadOnlyQueryResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.queryCalls++
 	f.lastQuerySQL = sqlText
-	if f.queryErr != nil {
-		return scanner.ReadOnlyQueryResult{}, f.queryErr
-	}
+	startedCh := f.queryStarted
+	blockCh := f.queryBlock
+	errRet := f.queryErr
 	res := f.queryRes
+	f.mu.Unlock()
+
+	if startedCh != nil {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+	}
+	if blockCh != nil {
+		select {
+		case <-ctx.Done():
+			return scanner.ReadOnlyQueryResult{}, ctx.Err()
+		case <-blockCh:
+		}
+	}
+	if errRet != nil {
+		return scanner.ReadOnlyQueryResult{}, errRet
+	}
 	if res.Database == "" {
 		res.Database = dbName
 	}
@@ -194,6 +215,7 @@ func (f *fakeScanner) StreamReadOnlyQuery(
 	rows := f.streamRows
 	delay := f.streamDelay
 	startedCh := f.streamStarted
+	blockCh := f.streamBlock
 	errRet := f.queryErr
 	if len(cols) == 0 {
 		cols = f.queryRes.Columns
@@ -215,6 +237,13 @@ func (f *fakeScanner) StreamReadOnlyQuery(
 		select {
 		case startedCh <- struct{}{}:
 		default:
+		}
+	}
+	if blockCh != nil {
+		select {
+		case <-ctx.Done():
+			return dbName, 0, ctx.Err()
+		case <-blockCh:
 		}
 	}
 	var count int64
@@ -676,13 +705,13 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 
 	// Export AI context to file and test AI inference endpoint.
 	ctxOut := filepath.Join(h1.dir, "ctx.md")
-	savedPath, err := h1.svc.SaveAIContextFile(exporter.ExportRequest{
+	savedPath, err := h1.svc.saveAIContextFileToPath(exporter.ExportRequest{
 		ObjectIDs:   []string{"obj-sales-1"},
 		Format:      exporter.FormatMarkdown,
 		RedactHosts: true,
 	}, ctxOut)
 	if err != nil || savedPath != ctxOut {
-		t.Fatalf("SaveAIContextFile: err=%v path=%q", err, savedPath)
+		t.Fatalf("saveAIContextFileToPath: err=%v path=%q", err, savedPath)
 	}
 	if rawCtx, err := os.ReadFile(ctxOut); err != nil || !strings.Contains(string(rawCtx), "[borrador IA]") {
 		t.Fatalf("expected exported context to include [borrador IA], err=%v", err)
@@ -721,32 +750,37 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 
 	// Export team bundle, preview on second instance (ready_to_merge), import, then preview again (no_changes).
 	bundlePath := filepath.Join(h1.dir, "team.tejonbundle.json")
-	exportedPath, err := h1.svc.ExportTeamBundle(ExportBundleRequest{
+	exportedPath, err := h1.svc.exportTeamBundleToPath(ExportBundleRequest{
 		ExportedBy:     "alice",
 		Passphrase:     "team-pass",
 		AnonymizeHosts: true,
 	}, bundlePath)
 	if err != nil || exportedPath != bundlePath {
-		t.Fatalf("ExportTeamBundle: err=%v path=%q", err, exportedPath)
+		t.Fatalf("exportTeamBundleToPath: err=%v path=%q", err, exportedPath)
 	}
 
-	preview, err := h2.svc.PreviewTeamBundle(bundlePath, "team-pass")
+	preview, err := h2.svc.previewTeamBundleFromPath(bundlePath, "team-pass")
 	if err != nil {
-		t.Fatalf("PreviewTeamBundle: %v", err)
+		t.Fatalf("previewTeamBundleFromPath: %v", err)
 	}
 	if preview.Status != "ready_to_merge" {
 		t.Fatalf("expected ready_to_merge, got %q (%s)", preview.Status, preview.BlockedReason)
 	}
 
-	imported, err := h2.svc.ImportTeamBundle(bundlePath, "team-pass", "reject_downgrade")
-	if err != nil {
-		t.Fatalf("ImportTeamBundle: %v", err)
-	}
-	if imported.Status != "ready_to_merge" {
-		t.Fatalf("expected ready_to_merge from ImportTeamBundle, got %q", imported.Status)
+	// Reject mismatched preview SHA-256 before writing anything.
+	if _, err := h2.svc.importTeamBundleFromPath(bundlePath, "team-pass", "reject_downgrade", "deadbeef"); err == nil {
+		t.Fatal("expected importTeamBundleFromPath to reject mismatched expectedSHA256")
 	}
 
-	preview2, err := h2.svc.PreviewTeamBundle(bundlePath, "team-pass")
+	imported, err := h2.svc.importTeamBundleFromPath(bundlePath, "team-pass", "reject_downgrade", preview.ContentSHA256)
+	if err != nil {
+		t.Fatalf("importTeamBundleFromPath: %v", err)
+	}
+	if imported.Status != "ready_to_merge" {
+		t.Fatalf("expected ready_to_merge from importTeamBundleFromPath, got %q", imported.Status)
+	}
+
+	preview2, err := h2.svc.previewTeamBundleFromPath(bundlePath, "team-pass")
 	if err != nil {
 		t.Fatalf("PreviewTeamBundle 2: %v", err)
 	}
@@ -914,12 +948,12 @@ func TestExplorerPermissionsGraphAndVaultLock(t *testing.T) {
 		t.Fatalf("DeleteServer: %v", err)
 	}
 
-	// Test SaveAIContextFile with empty targetPath using injected SaveDialog.
+	// Test SaveAIContextFile using injected SaveDialog.
 	dialogOut := filepath.Join(h.dir, "dialog-ctx.md")
 	h.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
 		return dialogOut, nil
 	})
-	chosenPath, err := h.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-cust"}}, "")
+	chosenPath, err := h.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-cust"}})
 	if err != nil || chosenPath != dialogOut {
 		t.Fatalf("SaveAIContextFile via dialog: err=%v path=%q", err, chosenPath)
 	}
@@ -1021,7 +1055,7 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		t.Fatalf("expected amber audit & version preserved on name/override update, got %+v", updatedMeta)
 	}
 
-	// Changing host resets audit state, version, and ROOverrideAllowed.
+	// Changing host resets audit state, version, and ROOverrideAllowed (and requires password re-entry).
 	hostChanged, err := h.svc.SaveServer(SaveServerRequest{
 		ID:                srv.ID,
 		Name:              "SQL-C1-RENAMED",
@@ -1031,6 +1065,7 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		DefaultDB:         "master",
 		AuthMode:          storage.AuthSQL,
 		Username:          "tejon_ro",
+		Password:          "new-host-pass",
 		TLSMode:           storage.TLSTrue,
 		SavePassword:      true,
 		ROOverrideAllowed: true,
@@ -1072,6 +1107,7 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		DefaultDB:         "master",
 		AuthMode:          storage.AuthSQL,
 		Username:          "other_user",
+		Password:          "other-user-pass",
 		TLSMode:           storage.TLSTrue,
 		SavePassword:      true,
 		ROOverrideAllowed: true,
@@ -1335,7 +1371,7 @@ func TestAIDraftsDoNotOverwriteHumanAnnotationsAndScopedIsolation(t *testing.T) 
 	if err := h.svc.SaveAIConfig(ai.ProviderConfig{Enabled: true, ProviderID: "test", BaseURL: "https://example.invalid", Model: "m"}, "k"); err != nil {
 		t.Fatalf("SaveAIConfig: %v", err)
 	}
-	inferred, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{ObjectIDs: []string{"obj-db1-orders"}})
+	inferred, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{ObjectIDs: []string{"obj-db1-orders", "obj-db2-orders"}})
 	if err != nil {
 		t.Fatalf("InferDescriptionsWithAI: %v", err)
 	}
@@ -1737,54 +1773,61 @@ func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
 	h2.svc.Startup(context.Background())
 
 	safeCtxPath := filepath.Join(h1.dir, "native-context.md")
-	arbitraryJSPath := filepath.Join(h1.dir, "ignored-arbitrary.md")
 	h1.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
 		return safeCtxPath, nil
 	})
-	savedCtx, err := h1.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-desk-1"}}, arbitraryJSPath)
+	savedCtx, err := h1.svc.SaveAIContextFile(exporter.ExportRequest{ObjectIDs: []string{"obj-desk-1"}})
 	if err != nil || savedCtx != safeCtxPath {
 		t.Fatalf("SaveAIContextFile desktop dialog: err=%v path=%q", err, savedCtx)
 	}
-	if _, err := os.Stat(arbitraryJSPath); !os.IsNotExist(err) {
-		t.Fatalf("expected JS-supplied path %q to be ignored in desktop mode", arbitraryJSPath)
-	}
 
 	safeBundlePath := filepath.Join(h1.dir, "native-team.tejonbundle.json")
-	arbitraryBundlePath := filepath.Join(h1.dir, "ignored-bundle.json")
 	h1.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
 		return safeBundlePath, nil
 	})
-	exportedBundle, err := h1.svc.ExportTeamBundle(ExportBundleRequest{ExportedBy: "alice", AnonymizeHosts: true}, arbitraryBundlePath)
+	exportedBundle, err := h1.svc.ExportTeamBundle(ExportBundleRequest{ExportedBy: "alice", AnonymizeHosts: true})
 	if err != nil || exportedBundle != safeBundlePath {
 		t.Fatalf("ExportTeamBundle desktop dialog: err=%v path=%q", err, exportedBundle)
 	}
-	if _, err := os.Stat(arbitraryBundlePath); !os.IsNotExist(err) {
-		t.Fatalf("expected JS-supplied bundle path %q to be ignored in desktop mode", arbitraryBundlePath)
-	}
 
 	// Preview/Import without native SelectBundleFile must be rejected in desktop mode.
-	if _, err := h2.svc.PreviewTeamBundle(safeBundlePath, ""); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+	if _, err := h2.svc.PreviewTeamBundle(""); err == nil || !strings.Contains(err.Error(), "selector nativo") {
 		t.Fatalf("expected native selector error on PreviewTeamBundle, got %v", err)
 	}
-	if _, err := h2.svc.ImportTeamBundle(safeBundlePath, "", "reject_downgrade"); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+	if _, err := h2.svc.ImportTeamBundle("", "reject_downgrade", "deadbeef"); err == nil || !strings.Contains(err.Error(), "selector nativo") {
 		t.Fatalf("expected native selector error on ImportTeamBundle, got %v", err)
 	}
 
-	// After selecting via SelectBundleFile, preview and import succeed.
+	// After selecting via SelectBundleFile (returns basename only), preview and import succeed.
 	h2.svc.setOpenDialog(func(ctx context.Context, opts runtime.OpenDialogOptions) (string, error) {
 		return safeBundlePath, nil
 	})
 	chosen, err := h2.svc.SelectBundleFile()
-	if err != nil || chosen != filepath.Clean(safeBundlePath) {
-		t.Fatalf("SelectBundleFile: err=%v chosen=%q", err, chosen)
+	if err != nil || chosen != filepath.Base(safeBundlePath) {
+		t.Fatalf("SelectBundleFile: err=%v chosen=%q (want %q)", err, chosen, filepath.Base(safeBundlePath))
 	}
-	preview, err := h2.svc.PreviewTeamBundle(chosen, "")
+	preview, err := h2.svc.PreviewTeamBundle("")
 	if err != nil || preview.Status != "ready_to_merge" {
 		t.Fatalf("PreviewTeamBundle after SelectBundleFile: err=%v preview=%+v", err, preview)
 	}
-	imported, err := h2.svc.ImportTeamBundle(chosen, "", "reject_downgrade")
+	imported, err := h2.svc.ImportTeamBundle("", "reject_downgrade", preview.ContentSHA256)
 	if err != nil || imported.Status != "ready_to_merge" {
 		t.Fatalf("ImportTeamBundle after SelectBundleFile: err=%v imported=%+v", err, imported)
+	}
+
+	// Oversized bundle file rejected by readBundleFileBounded without exhausting memory.
+	hugePath := filepath.Join(h2.dir, "oversized.tejonbundle.json")
+	f, fErr := os.Create(hugePath)
+	if fErr != nil {
+		t.Fatalf("Create hugePath: %v", fErr)
+	}
+	if truncErr := f.Truncate(MaxBundleFileBytes + 1); truncErr != nil {
+		_ = f.Close()
+		t.Fatalf("Truncate hugePath: %v", truncErr)
+	}
+	_ = f.Close()
+	if _, err := h2.svc.previewTeamBundleFromPath(hugePath, ""); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("expected oversized bundle error from previewTeamBundleFromPath, got %v", err)
 	}
 }
 
@@ -1851,7 +1894,8 @@ func TestConnectionDraftListPrincipalsAndListServerDatabases(t *testing.T) {
 		t.Fatal("expected validation error for empty host in TestConnectionDraft")
 	}
 
-	// 2. Draft test on existing saved server with empty Password resolves saved keyring secret without overwriting SQLite.
+	// 2. Draft test on existing saved server with unchanged connection target resolves saved keyring secret,
+	// whereas changing host without re-entering password is rejected.
 	srv1, err := h.svc.SaveServer(SaveServerRequest{
 		Name:         "SQL-1",
 		Engine:       storage.EngineMSSQL,
@@ -1872,6 +1916,21 @@ func TestConnectionDraftListPrincipalsAndListServerDatabases(t *testing.T) {
 		Name:         "SQL-1 Edited",
 		Engine:       storage.EngineMSSQL,
 		Host:         "10.0.0.99",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "tejon_ro",
+		Password:     "",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	}); err == nil {
+		t.Fatal("expected TestConnectionDraft to reject saved password on changed host")
+	}
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:           srv1.ID,
+		Name:         "SQL-1 Edited",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.0.0.10",
 		Port:         1433,
 		DefaultDB:    "master",
 		AuthMode:     storage.AuthSQL,
@@ -2068,6 +2127,9 @@ func TestSavedQueriesBookmarksAndSmartContextLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveServer: %v", err)
 	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
 
 	ctx := context.Background()
 	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
@@ -2224,6 +2286,10 @@ func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
 	}
 	fake := &fakeScanner{
 		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.0.1000.6",
+		},
 		streamCols: []string{
 			"ticket_id",
 			"patente",
@@ -2247,6 +2313,9 @@ func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
 	}
 
 	// 1. Write SQL must be blocked immediately.
@@ -2332,5 +2401,1005 @@ func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
 	}
 	if _, statErr := os.Stat(cancelTarget); !os.IsNotExist(statErr) {
 		t.Fatalf("cancelled export must not create target file %q", cancelTarget)
+	}
+}
+
+func TestAmberQueryBlockAndPasswordReentryAndVaultLifecycle(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditAmber,
+			EngineVersion: "16.0.1000.6",
+			Issues:        []scanner.AuditIssue{{Code: "SYSADMIN", Severity: "amber", Message: "sysadmin"}},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:              "AmberSQL",
+		Engine:            storage.EngineMSSQL,
+		Host:              "10.10.0.50",
+		Port:              1433,
+		DefaultDB:         "master",
+		AuthMode:          storage.AuthSQL,
+		Username:          "sa_ops",
+		Password:          "initial-secret",
+		TLSMode:           storage.TLSTrue,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	// Enable catalog override on amber server; ad-hoc queries and streaming exports must STILL be blocked.
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              srv.Name,
+		Engine:            srv.Engine,
+		Host:              srv.Host,
+		Port:              srv.Port,
+		DefaultDB:         srv.DefaultDB,
+		AuthMode:          srv.AuthMode,
+		Username:          srv.Username,
+		TLSMode:           srv.TLSMode,
+		TrustServerCert:   srv.TrustServerCert,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	}); err != nil {
+		t.Fatalf("SaveServer enable override: %v", err)
+	}
+
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err == nil || !strings.Contains(strings.ToUpper(err.Error()), "ÁMBAR") {
+		t.Fatalf("expected AMBER query block even with ROOverrideAllowed=true, got %v", err)
+	}
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+		Format:   "csv",
+	}); err == nil || !strings.Contains(strings.ToUpper(err.Error()), "ÁMBAR") {
+		t.Fatalf("expected AMBER streaming export block even with ROOverrideAllowed=true, got %v", err)
+	}
+
+	// Changing host in TestConnectionDraft or SaveServer without re-entering password must fail.
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:           srv.ID,
+		Name:         srv.Name,
+		Engine:       srv.Engine,
+		Host:         "evil-host.local",
+		Port:         srv.Port,
+		AuthMode:     srv.AuthMode,
+		Username:     srv.Username,
+		SavePassword: true,
+	}); err == nil {
+		t.Fatal("expected TestConnectionDraft to reject reused password after host change")
+	}
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:           srv.ID,
+		Name:         srv.Name,
+		Engine:       srv.Engine,
+		Host:         "evil-host.local",
+		Port:         srv.Port,
+		AuthMode:     srv.AuthMode,
+		Username:     srv.Username,
+		SavePassword: true,
+	}); err == nil {
+		t.Fatal("expected SaveServer to reject keeping old password after host change")
+	}
+
+	// Vault passphrase management through Service: setup -> lock -> unlock -> change -> disable.
+	if err := h.svc.LockVault(); err == nil {
+		t.Fatal("expected LockVault rejected when no passphrase is enabled")
+	}
+	if err := h.svc.SetMasterPassphrase("master-1"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	if err := h.svc.LockVault(); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	if st, err := h.svc.GetAppStatus(); err != nil || st.VaultUnlocked || !st.PassphraseEnabled {
+		t.Fatalf("expected locked vault with passphrase enabled, got %+v err=%v", st, err)
+	}
+	if err := h.svc.UnlockVault("master-1"); err != nil {
+		t.Fatalf("UnlockVault: %v", err)
+	}
+	if err := h.svc.ChangeMasterPassphrase("master-1", "master-2"); err != nil {
+		t.Fatalf("ChangeMasterPassphrase: %v", err)
+	}
+	if err := h.svc.DisableMasterPassphrase("master-2"); err != nil {
+		t.Fatalf("DisableMasterPassphrase: %v", err)
+	}
+	if st, err := h.svc.GetAppStatus(); err != nil || st.PassphraseEnabled || !st.VaultUnlocked {
+		t.Fatalf("expected unlocked vault with passphrase disabled, got %+v err=%v", st, err)
+	}
+}
+
+func TestAdHocQueryAuditGate(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditAmber,
+			EngineVersion: "16.0.1000.6",
+			Issues:        []scanner.AuditIssue{{Code: "SYSADMIN", Severity: "amber", Message: "sysadmin"}},
+		},
+		queryRes: scanner.ReadOnlyQueryResult{
+			Columns: []string{"ok"},
+			Rows:    [][]any{{1}},
+		},
+		streamCols: []string{"ok"},
+		streamRows: [][]any{{1}},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "GateSQL",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.60",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "reader",
+		Password:     "secret-1",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	// 1. Unaudited server (AuditNone) must block both execution and export with localized query.blocked_unaudited.
+	wantUnaudited := msg(h.svc.currentLocale(), "query.blocked_unaudited")
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err == nil || !strings.Contains(err.Error(), wantUnaudited) {
+		t.Fatalf("expected AuditNone query block containing %q, got %v", wantUnaudited, err)
+	}
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+		Format:   "csv",
+	}); err == nil || !strings.Contains(err.Error(), wantUnaudited) {
+		t.Fatalf("expected AuditNone export block containing %q, got %v", wantUnaudited, err)
+	}
+
+	// 2. AuditAmber must block even with ROOverrideAllowed=true (checked in en locale as well).
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer amber: %v", err)
+	}
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:                srv.ID,
+		Name:              srv.Name,
+		Engine:            srv.Engine,
+		Host:              srv.Host,
+		Port:              srv.Port,
+		DefaultDB:         srv.DefaultDB,
+		AuthMode:          srv.AuthMode,
+		Username:          srv.Username,
+		TLSMode:           srv.TLSMode,
+		TrustServerCert:   srv.TrustServerCert,
+		SavePassword:      true,
+		ROOverrideAllowed: true,
+	}); err != nil {
+		t.Fatalf("SaveServer override: %v", err)
+	}
+	if _, err := h.svc.SetLocale("en"); err != nil {
+		t.Fatalf("SetLocale en: %v", err)
+	}
+	wantAmberEn := msg("en", "query.blocked_amber")
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err == nil || !strings.Contains(err.Error(), wantAmberEn) {
+		t.Fatalf("expected English AuditAmber query block %q, got %v", wantAmberEn, err)
+	}
+
+	// 3. Editing an AuditAmber server host resets audit status back to AuditNone.
+	if _, err := h.svc.SaveServer(SaveServerRequest{
+		ID:           srv.ID,
+		Name:         srv.Name,
+		Engine:       srv.Engine,
+		Host:         "10.10.0.61",
+		Port:         srv.Port,
+		DefaultDB:    srv.DefaultDB,
+		AuthMode:     srv.AuthMode,
+		Username:     srv.Username,
+		Password:     "secret-2",
+		TLSMode:      srv.TLSMode,
+		SavePassword: true,
+	}); err != nil {
+		t.Fatalf("SaveServer edit host: %v", err)
+	}
+	wantUnauditedEn := msg("en", "query.blocked_unaudited")
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err == nil || !strings.Contains(err.Error(), wantUnauditedEn) {
+		t.Fatalf("expected edited amber server reset to AuditNone (%q), got %v", wantUnauditedEn, err)
+	}
+
+	// 4. AuditRed allows read-only queries (still protected by SQL shield and RO tx).
+	fake.serverAudit.Status = storage.AuditRed
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer red: %v", err)
+	}
+	if res, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err != nil || res.RowCount != 1 {
+		t.Fatalf("expected AuditRed query to succeed under SQL shield, got res=%+v err=%v", res, err)
+	}
+
+	// 5. AuditGreen allows read-only queries.
+	fake.serverAudit.Status = storage.AuditGreen
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer green: %v", err)
+	}
+	if res, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+	}); err != nil || res.RowCount != 1 {
+		t.Fatalf("expected AuditGreen query to succeed, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestExportReadOnlyQueryGuardsCapsAndSanitization(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.0.1000.6",
+		},
+		streamCols: []string{"=HDR", "num", "signed", "formula", "lead", "md"},
+		streamRows: [][]any{
+			{-5, -5, "-5", "=1+1", " \t+cmd", "a\\b|c`d<x>\nline2"},
+			{"+3.14", 42, "+3.14", "-2+3", "@SUM(A1)", "ok"},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "CapsSQL",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.65",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "reader",
+		Password:     "secret-1",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	// 1. SQL length limit enforced across SaveSavedQuery, ExecuteReadOnlyQuery, ExportReadOnlyQueryToFile.
+	hugeSQL := "SELECT '" + strings.Repeat("x", MaxQuerySQLLength) + "'"
+	if _, err := h.svc.SaveSavedQuery(storage.SavedQueryRecord{ServerID: srv.ID, Title: "Too big", SQLText: hugeSQL}); err == nil {
+		t.Fatal("expected SaveSavedQuery to reject oversized SQL")
+	}
+	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{ServerID: srv.ID, SQLText: hugeSQL}); err == nil {
+		t.Fatal("expected ExecuteReadOnlyQuery to reject oversized SQL")
+	}
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{ServerID: srv.ID, SQLText: hugeSQL, Format: "csv"}); err == nil {
+		t.Fatal("expected ExportReadOnlyQueryToFile to reject oversized SQL")
+	}
+	hugeJSON := `[{"title":"ok","sql_text":"SELECT '` + strings.Repeat("x", MaxImportQueriesJSONBytes) + `'"}]`
+	if _, err := h.svc.ImportSavedQueriesJSON(hugeJSON, srv.ID); err == nil {
+		t.Fatal("expected ImportSavedQueriesJSON to reject oversized payload")
+	}
+
+	// 2. CSV writes UTF-8 BOM, sanitizes formulas & headers uniformly, keeps numeric/-5/+3.14 unquoted, and atomic-renames over existing files.
+	tmpDir := t.TempDir()
+	csvPath := filepath.Join(tmpDir, "out.csv")
+	if err := os.WriteFile(csvPath, []byte("previous-content"), 0o600); err != nil {
+		t.Fatalf("seed target file: %v", err)
+	}
+	h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) { return csvPath, nil })
+
+	csvRes, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+		Format:   "csv",
+	})
+	if err != nil {
+		t.Fatalf("ExportReadOnlyQueryToFile CSV: %v", err)
+	}
+	rawCSVBytes, err := os.ReadFile(csvPath)
+	if err != nil {
+		t.Fatalf("ReadFile csv: %v", err)
+	}
+	if !bytes.HasPrefix(rawCSVBytes, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected UTF-8 BOM at start of saved CSV file, got %x", rawCSVBytes[:min(6, len(rawCSVBytes))])
+	}
+	csvText := string(rawCSVBytes[3:])
+	if !strings.Contains(csvText, "'=HDR") || !strings.Contains(csvText, "'=1+1") || !strings.Contains(csvText, "' \t+cmd") || !strings.Contains(csvText, "'-2+3") || !strings.Contains(csvText, "'@SUM(A1)") {
+		t.Fatalf("expected formula sanitization in CSV headers & cells, got:\n%s", csvText)
+	}
+	if strings.Contains(csvText, "'-5") || strings.Contains(csvText, "'+3.14") {
+		t.Fatalf("numeric/signed literals -5 and +3.14 must not be prefixed with ', got:\n%s", csvText)
+	}
+	if csvRes.Truncated {
+		t.Fatalf("did not expect Truncated on 2-row CSV export")
+	}
+
+	// 3. Markdown escapes backslashes, pipes, backticks, angle brackets, and newlines consistently with TS.
+	mdPath := filepath.Join(tmpDir, "out.md")
+	h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) { return mdPath, nil })
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT 1",
+		Format:   "md",
+	}); err != nil {
+		t.Fatalf("ExportReadOnlyQueryToFile MD: %v", err)
+	}
+	rawMD, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatalf("ReadFile md: %v", err)
+	}
+	if !strings.Contains(string(rawMD), `a\\b\|c\`+"`"+`d\<x\> line2`) {
+		t.Fatalf("expected full markdown escaping in Go export, got:\n%s", string(rawMD))
+	}
+
+	// 4. MaxExportRows cap sets Truncated=true cleanly.
+	fake.streamRows = [][]any{{1}, {2}, {3}, {4}}
+	fake.streamCols = []string{"id"}
+	h.svc.maxExportRows = 2
+	cappedPath := filepath.Join(tmpDir, "capped.json")
+	h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) { return cappedPath, nil })
+	cappedRes, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ServerID: srv.ID,
+		SQLText:  "SELECT id FROM t",
+		Format:   "json",
+	})
+	if err != nil {
+		t.Fatalf("capped export failed: %v", err)
+	}
+	if !cappedRes.Truncated || cappedRes.RowCount != 2 {
+		t.Fatalf("expected Truncated=true and RowCount=2, got %+v", cappedRes)
+	}
+	h.svc.maxExportRows = 0
+
+	// 5. Global single-export semaphore rejects concurrent export while one is active.
+	fake.streamBlock = make(chan struct{})
+	fake.streamStarted = make(chan struct{})
+	h.svc.setSaveDialog(func(context.Context, runtime.SaveDialogOptions) (string, error) { return filepath.Join(tmpDir, "sem.csv"), nil })
+	errCh1 := make(chan error, 1)
+	go func() {
+		_, e := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+			ExportID: "exp-1",
+			ServerID: srv.ID,
+			SQLText:  "SELECT id FROM t",
+			Format:   "csv",
+		})
+		errCh1 <- e
+	}()
+	<-fake.streamStarted
+	if _, err := h.svc.ExportReadOnlyQueryToFile(ExportReadOnlyQueryRequest{
+		ExportID: "exp-2",
+		ServerID: srv.ID,
+		SQLText:  "SELECT id FROM t",
+		Format:   "csv",
+	}); err == nil {
+		t.Fatal("expected concurrent export to be rejected by global single-export semaphore")
+	}
+	close(fake.streamBlock)
+	if err := <-errCh1; err != nil {
+		t.Fatalf("first export failed: %v", err)
+	}
+}
+
+func TestImportSavedQueriesAtomicityIDRegenAndCancelRun(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.0.1000.6",
+		},
+		queryRes: scanner.ReadOnlyQueryResult{
+			Columns: []string{"ok"},
+			Rows:    [][]any{{1}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "ImportSQL",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.66",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "reader",
+		Password:     "secret-1",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	existing, err := h.svc.SaveSavedQuery(storage.SavedQueryRecord{
+		ServerID: srv.ID,
+		Title:    "Original untouched",
+		SQLText:  "SELECT 1",
+	})
+	if err != nil {
+		t.Fatalf("SaveSavedQuery existing: %v", err)
+	}
+
+	// 1. Atomic rollback: valid query (with colliding ID) + invalid write query -> nothing saved and original untouched.
+	mixedPayload := fmt.Sprintf(`[
+		{"id": %q, "title": "Should rollback", "sql_text": "SELECT 2"},
+		{"title": "Bad write", "sql_text": "DROP TABLE dbo.Tickets"}
+	]`, existing.ID)
+	if _, err := h.svc.ImportSavedQueriesJSON(mixedPayload, srv.ID); err == nil {
+		t.Fatal("expected batch import with bad query to fail and roll back")
+	}
+	listAfterFail, err := h.svc.ListSavedQueries("", "", "", "", false, "")
+	if err != nil || len(listAfterFail) != 1 || listAfterFail[0].Title != "Original untouched" {
+		t.Fatalf("expected atomic rollback leaving only Original untouched, got %+v err=%v", listAfterFail, err)
+	}
+
+	// 2. ID regeneration on valid import: imported item targeting existing.ID gets a fresh UUID.
+	validPayload := fmt.Sprintf(`[{"id": %q, "title": "Cloned safe", "sql_text": "SELECT 3"}]`, existing.ID)
+	imported, err := h.svc.ImportSavedQueriesJSON(validPayload, srv.ID)
+	if err != nil || len(imported) != 1 {
+		t.Fatalf("valid ImportSavedQueriesJSON failed: %+v err=%v", imported, err)
+	}
+	if imported[0].ID == "" || imported[0].ID == existing.ID {
+		t.Fatalf("expected regenerated ID distinct from %q, got %q", existing.ID, imported[0].ID)
+	}
+	listAfterSuccess, err := h.svc.ListSavedQueries("", "", "", "", false, "")
+	if err != nil || len(listAfterSuccess) != 2 {
+		t.Fatalf("expected 2 saved queries without overwrite, got %+v err=%v", listAfterSuccess, err)
+	}
+
+	// 3. Missing target server (empty defaultServerID and empty/invalid item server_id) is rejected.
+	if _, err := h.svc.ImportSavedQueriesJSON(`[{"title":"No srv","sql_text":"SELECT 1"}]`, ""); err == nil {
+		t.Fatal("expected import without default server_id to fail")
+	}
+
+	// 4. CancelReadOnlyQuery cancels in-flight ExecuteReadOnlyQuery by run_id.
+	fake.queryStarted = make(chan struct{}, 1)
+	fake.queryBlock = make(chan struct{})
+	runErrCh := make(chan error, 1)
+	go func() {
+		_, e := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+			RunID:    "run-cancel-1",
+			ServerID: srv.ID,
+			SQLText:  "SELECT 1",
+		})
+		runErrCh <- e
+	}()
+	<-fake.queryStarted
+	if err := h.svc.CancelReadOnlyQuery("run-cancel-1"); err != nil {
+		t.Fatalf("CancelReadOnlyQuery: %v", err)
+	}
+	if runErr := <-runErrCh; runErr == nil {
+		t.Fatal("expected cancelled ExecuteReadOnlyQuery to return cancellation error")
+	}
+	close(fake.queryBlock)
+}
+
+func TestAIKeyURLBindingTokenCapAndDraftWhitelist(t *testing.T) {
+	fake := &fakeScanner{engine: storage.EngineMSSQL}
+	h := newTestHarness(t, fake)
+
+	ctx := context.Background()
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:     "AIProdSQL",
+		Engine:   storage.EngineMSSQL,
+		Host:     "10.10.0.80",
+		Port:     1433,
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+		TLSMode:  storage.TLSTrue,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-erp", Name: "ERP", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-erp", storage.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{{ID: "obj-ord", SchemaName: "dbo", Name: "Orders", ObjectType: "table"}},
+		Columns: []storage.ColumnRecord{{ID: "col-id", ObjectID: "obj-ord", OrdinalPos: 1, Name: "id", DataType: "int"}},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	// 1. Saving API key binds reuse to provider + normalized BaseURL.
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "https://api.openai.com/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-bound-secret"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+
+	var capturedKey string
+	h.svc.aiTest = func(_ context.Context, _ ai.ProviderConfig, apiKey string) ai.ConnectionTestResult {
+		capturedKey = apiKey
+		return ai.ConnectionTestResult{OK: true}
+	}
+	h.svc.aiListModels = func(_ context.Context, _ ai.ProviderConfig, apiKey string) ([]string, error) {
+		capturedKey = apiKey
+		return []string{"gpt-4o-mini"}, nil
+	}
+
+	// Changing BaseURL to another host without entering a draft API key MUST NOT receive saved OpenAI key.
+	if _, err := h.svc.TestAIConnection(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "https://evil-collector.example.com/v1",
+		Model:      "gpt-4o-mini",
+	}, ""); err != nil {
+		t.Fatalf("TestAIConnection: %v", err)
+	}
+	if capturedKey != "" {
+		t.Fatalf("saved OpenAI key leaked to changed base URL: got %q", capturedKey)
+	}
+	if _, err := h.svc.ListAIModels(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "https://evil-collector.example.com/v1",
+	}, ""); err != nil {
+		t.Fatalf("ListAIModels: %v", err)
+	}
+	if capturedKey != "" {
+		t.Fatalf("saved OpenAI key leaked on ListAIModels with changed base URL: got %q", capturedKey)
+	}
+
+	// Exact normalized URL (scheme/host case + trailing slash) reuses saved key cleanly.
+	if _, err := h.svc.TestAIConnection(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "HTTPS://API.OPENAI.COM/v1/",
+		Model:      "gpt-4o-mini",
+	}, ""); err != nil {
+		t.Fatalf("TestAIConnection matching URL: %v", err)
+	}
+	if capturedKey != "sk-bound-secret" {
+		t.Fatalf("expected saved key for matching normalized URL, got %q", capturedKey)
+	}
+
+	// 2. Hallucinated target_key not in exported dataset is filtered out; valid exported key persists.
+	h.svc.aiInfer = func(context.Context, ai.ProviderConfig, string, string) ([]ai.AnnotationDraft, error) {
+		return []ai.AnnotationDraft{
+			{TargetKind: "object", TargetKey: srv.ID + "/ERP/dbo.Orders", Notes: "Customer orders"},
+			{TargetKind: "object", TargetKey: "other-srv/OtherDB/dbo.Secret", Notes: "Hallucinated"},
+			{TargetKind: "column", TargetKey: srv.ID + "/ERP/dbo.Orders.nonexistent", Notes: "Bad col"},
+		}, nil
+	}
+	savedDrafts, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{
+		ServerIDs:   []string{srv.ID},
+		DatabaseIDs: []string{"db-erp"},
+		ObjectIDs:   []string{"obj-ord"},
+		Format:      exporter.FormatMarkdown,
+	})
+	if err != nil {
+		t.Fatalf("InferDescriptionsWithAI: %v", err)
+	}
+	if len(savedDrafts) != 1 || savedDrafts[0].TargetKey != srv.ID+"/ERP/dbo.Orders" {
+		t.Fatalf("expected only exported target_key draft persisted, got %+v", savedDrafts)
+	}
+
+	// 3. Oversized estimated tokens rejected before invoking AI provider.
+	h.svc.maxAIRequestTokens = 5
+	aiCalled := false
+	h.svc.aiInfer = func(context.Context, ai.ProviderConfig, string, string) ([]ai.AnnotationDraft, error) {
+		aiCalled = true
+		return nil, nil
+	}
+	if _, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{
+		ServerIDs:   []string{srv.ID},
+		DatabaseIDs: []string{"db-erp"},
+		ObjectIDs:   []string{"obj-ord"},
+		Format:      exporter.FormatMarkdown,
+	}); err == nil || aiCalled {
+		t.Fatalf("expected token cap rejection before calling aiInfer (aiCalled=%v, err=%v)", aiCalled, err)
+	}
+	h.svc.maxAIRequestTokens = 0
+}
+
+func TestVaultLockCancelsInFlightWorkAndTestConnectionDraftHardening(t *testing.T) {
+	fake := &fakeScanner{
+		engine:        storage.EngineMSSQL,
+		serverAudit:   scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0.1000.6"},
+		scanDelay:     2 * time.Second,
+		startedDBScan: make(chan string, 1),
+		meta:          scanner.ServerMeta{Databases: []scanner.DatabaseInfo{{Name: "ERP", State: "ONLINE", Accessible: true}}},
+		dbSnaps:       map[string]scanner.DatabaseSnapshot{"ERP": {}},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:            "LockTarget",
+		Engine:          storage.EngineMSSQL,
+		Host:            "10.10.0.91",
+		Port:            1433,
+		AuthMode:        storage.AuthSQL,
+		Username:        "reader",
+		Password:        "pw-123",
+		TLSMode:         storage.TLSTrue,
+		TrustServerCert: false,
+		SavePassword:    true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	// 1. TestConnectionDraft with unknown server ID must fail instead of falling through to keyring lookup.
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:           "nonexistent-srv-id",
+		Name:         "Missing",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.10.0.91",
+		Port:         1433,
+		AuthMode:     storage.AuthSQL,
+		Username:     "reader",
+		SavePassword: true,
+	}); err == nil {
+		t.Fatal("expected TestConnectionDraft with unknown server ID to fail")
+	}
+
+	// 2. Changing TLSMode or TrustServerCert without re-entering password is rejected; case-only host change is allowed.
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:              srv.ID,
+		Name:            srv.Name,
+		Engine:          srv.Engine,
+		Host:            srv.Host,
+		Port:            srv.Port,
+		AuthMode:        srv.AuthMode,
+		Username:        srv.Username,
+		TLSMode:         storage.TLSDisable,
+		TrustServerCert: false,
+		SavePassword:    true,
+	}); err == nil {
+		t.Fatal("expected TestConnectionDraft to reject saved password when TLSMode changed")
+	}
+	if _, err := h.svc.TestConnectionDraft(SaveServerRequest{
+		ID:              srv.ID,
+		Name:            srv.Name,
+		Engine:          srv.Engine,
+		Host:            srv.Host,
+		Port:            srv.Port,
+		AuthMode:        srv.AuthMode,
+		Username:        srv.Username,
+		TLSMode:         storage.TLSTrue,
+		TrustServerCert: true,
+		SavePassword:    true,
+	}); err == nil {
+		t.Fatal("expected TestConnectionDraft to reject saved password when TrustServerCert changed")
+	}
+
+	// 3. LockVault cancels running scans and active read-only queries.
+	if err := h.svc.SetMasterPassphrase("lock-master-1"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-fake.startedDBScan
+
+	fake.queryStarted = make(chan struct{}, 1)
+	fake.queryBlock = make(chan struct{})
+	qErrCh := make(chan error, 1)
+	go func() {
+		_, qe := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
+			RunID:    "q-lock-1",
+			ServerID: srv.ID,
+			SQLText:  "SELECT 1",
+		})
+		qErrCh <- qe
+	}()
+	<-fake.queryStarted
+
+	if err := h.svc.LockVault(); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	done := h.waitForScanDone(t, 2*time.Second)
+	if done.Status != "cancelled" {
+		t.Fatalf("expected scan cancelled on LockVault, got %+v", done)
+	}
+	if qe := <-qErrCh; qe == nil {
+		t.Fatal("expected running ExecuteReadOnlyQuery to be cancelled by LockVault")
+	}
+	close(fake.queryBlock)
+}
+
+func TestScanReAuditsGreenServerAndPGPreservesCase(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{
+			Status:        storage.AuditGreen,
+			EngineVersion: "16.2",
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"Orders": {Status: storage.AuditGreen},
+			"orders": {Status: storage.AuditGreen},
+		},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "Orders", State: "ONLINE", Accessible: true},
+				{Name: "orders", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"Orders": {
+				Objects: []storage.DBObjectRecord{{ID: "obj-upper", SchemaName: "public", Name: "Invoices", ObjectType: "table"}},
+			},
+			"orders": {
+				Objects: []storage.DBObjectRecord{{ID: "obj-lower", SchemaName: "public", Name: "Drafts", ObjectType: "table"}},
+			},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "PG-Case",
+		Engine:       storage.EnginePostgres,
+		Host:         "127.0.0.1",
+		Port:         5432,
+		DefaultDB:    "postgres",
+		AuthMode:     storage.AuthPGPassword,
+		Username:     "ro",
+		Password:     "secret",
+		TLSMode:      storage.TLSDisable,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+
+	// Scan preserves both case-distinct PostgreSQL DBs and re-runs server audit on StartScan.
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan 1: %v", err)
+	}
+	done1 := h.waitForScanDone(t, 2*time.Second)
+	if done1.Status != "completed" || done1.DBCount != 2 {
+		t.Fatalf("expected 2 case-distinct PG DBs completed, got %+v", done1)
+	}
+	dbs, err := h.svc.ListServerDatabases(srv.ID)
+	if err != nil {
+		t.Fatalf("ListServerDatabases: %v", err)
+	}
+	if len(dbs) != 2 || dbs[0].ID == dbs[1].ID {
+		t.Fatalf("expected 2 distinct database IDs for Orders vs orders, got %+v", dbs)
+	}
+
+	// Simulate privilege escalation to AMBER between scans; next StartScan must re-audit and block.
+	fake.mu.Lock()
+	fake.serverAudit = scanner.AuditReport{
+		Status: storage.AuditAmber,
+		Issues: []scanner.AuditIssue{{Code: "SUPERUSER", Severity: "amber", Message: "Escalated"}},
+	}
+	callsBefore := fake.testCalls
+	fake.mu.Unlock()
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err == nil {
+		t.Fatal("expected StartScan to re-audit green server and block after escalation to amber")
+	}
+	fake.mu.Lock()
+	callsAfter := fake.testCalls
+	fake.mu.Unlock()
+	if callsAfter <= callsBefore {
+		t.Fatalf("expected StartScan to invoke TestAndAudit again (before=%d, after=%d)", callsBefore, callsAfter)
+	}
+
+	// Verify canonical AnnotationKey & ColumnAnnotationKeys on GetObjectDetail + transactional saveAnnotationDrafts.
+	_, err = h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "object",
+		TargetKey:  storage.AnnotationKeyObject(srv.ID, "Orders", "public", "Invoices"),
+		Notes:      "Human note must win",
+		Source:     "human",
+	})
+	if err != nil {
+		t.Fatalf("UpsertAnnotation human: %v", err)
+	}
+	// Server-less legacy key must NOT match GetObjectDetail annotations.
+	_, err = h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "object",
+		TargetKey:  "Orders/public.Invoices",
+		Notes:      "Legacy serverless note",
+		Source:     "human",
+	})
+	if err != nil {
+		t.Fatalf("UpsertAnnotation legacy: %v", err)
+	}
+	colKey := storage.AnnotationKeyColumn(srv.ID, "Orders", "public", "Invoices", "Total")
+	// Add a column & inspect GetObjectDetail via direct storage check + saveAnnotationDrafts.
+	savedDrafts, err := h.svc.saveAnnotationDrafts([]ai.AnnotationDraft{
+		{
+			TargetKind: "object",
+			TargetKey:  storage.AnnotationKeyObject(srv.ID, "Orders", "public", "Invoices"),
+			Notes:      "AI draft must not overwrite human",
+		},
+		{
+			TargetKind: "column",
+			TargetKey:  colKey,
+			Notes:      "AI draft column note",
+		},
+	})
+	if err != nil {
+		t.Fatalf("saveAnnotationDrafts: %v", err)
+	}
+	if len(savedDrafts) != 1 || savedDrafts[0].TargetKey != colKey {
+		t.Fatalf("expected only column draft saved without overwriting human note, got %+v", savedDrafts)
+	}
+	detail, err := h.svc.GetObjectDetail("obj-upper")
+	if err != nil {
+		t.Fatalf("GetObjectDetail: %v", err)
+	}
+	wantObjKey := storage.AnnotationKeyObject(srv.ID, "Orders", "public", "Invoices")
+	if detail.AnnotationKey != wantObjKey {
+		t.Fatalf("ObjectDetail.AnnotationKey = %q, want %q", detail.AnnotationKey, wantObjKey)
+	}
+	if len(detail.Annotations) != 2 {
+		t.Fatalf("expected 2 server-scoped annotations (human object + ai_draft column), got %+v", detail.Annotations)
+	}
+	for _, a := range detail.Annotations {
+		if a.Notes == "Legacy serverless note" {
+			t.Fatalf("server-less legacy note must not match GetObjectDetail: %+v", a)
+		}
+	}
+}
+
+func TestPartDDependenciesDeleteAnnotationAndAskAIAboutCatalog(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+
+	if err := h.svc.AcceptDisclaimer(); err != nil {
+		t.Fatalf("AcceptDisclaimer: %v", err)
+	}
+	h.reg.Register(&fakeScanner{engine: storage.EnginePostgres})
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:            "PG-FIN-REAL",
+		Engine:          storage.EnginePostgres,
+		Host:            "10.88.1.50",
+		Port:            5432,
+		DefaultDB:       "FinanceDB",
+		AuthMode:        storage.AuthSQL,
+		Username:        "tejon_ro",
+		Password:        "SecretPass!",
+		TLSMode:         storage.TLSTrue,
+		SavePassword:    true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.svc.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-fin", ServerID: srv.ID, Name: "FinanceDB", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.svc.store.ReplaceDatabaseSnapshot(ctx, "db-fin", storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects:  []storage.DBObjectRecord{{ID: "obj-led", DatabaseID: "db-fin", SchemaName: "public", Name: "Ledger", ObjectType: "table", Description: "Libro contable"}},
+		Columns:  []storage.ColumnRecord{{ID: "col-amt", ObjectID: "obj-led", OrdinalPos: 1, Name: "amount", DataType: "numeric"}},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	// DeleteAnnotation works on drafts.
+	draft, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+		TargetKind: "server",
+		TargetKey:  storage.AnnotationKeyServer(srv.ID),
+		Notes:      "Borrador temporal",
+		Source:     "ai_draft",
+	})
+	if err != nil {
+		t.Fatalf("UpsertAnnotation: %v", err)
+	}
+	if err := h.svc.DeleteAnnotation(draft.ID); err != nil {
+		t.Fatalf("DeleteAnnotation: %v", err)
+	}
+
+	// Self-dependency rejected, valid dependency saved/listed/deleted.
+	objKey := storage.AnnotationKeyObject(srv.ID, "FinanceDB", "public", "Ledger")
+	if _, err := h.svc.UpsertCatalogDependency(UpsertCatalogDependencyRequest{
+		SourceKind: "object",
+		SourceKey:  objKey,
+		TargetKind: "object",
+		TargetKey:  objKey,
+		Notes:      "Self",
+	}); err == nil {
+		t.Fatal("expected self-dependency to be rejected")
+	}
+	dep, err := h.svc.UpsertCatalogDependency(UpsertCatalogDependencyRequest{
+		SourceKind: "object",
+		SourceKey:  objKey,
+		TargetKind: "external",
+		TargetKey:  "SAP ERP",
+		Notes:      "Recibe asientos diarios contabilidad",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCatalogDependency: %v", err)
+	}
+
+	// Configure AI + verify AskAIAboutCatalog anonymizes real host and enforces size cap.
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:          true,
+		ProviderID:       "openai",
+		BaseURL:          "https://api.example.invalid/v1",
+		Model:            "gpt-4o-mini",
+		ResponseLanguage: "es",
+	}, "sk-test-ask"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+
+	// 1. Overlong question rejected.
+	if _, err := h.svc.AskAIAboutCatalog(AskAIRequest{Question: strings.Repeat("a", MaxAIQuestionLength+1)}); err == nil {
+		t.Fatal("expected overlong question to be rejected")
+	}
+
+	var capturedPrompt string
+	h.svc.mu.Lock()
+	h.svc.aiAsk = func(ctx context.Context, cfg ai.ProviderConfig, apiKey, sysPrompt, userContent string) (string, error) {
+		capturedPrompt = userContent
+		return "```sql\nSELECT amount FROM public.Ledger;\n```", nil
+	}
+	h.svc.maxAIRequestTokens = 10_000
+	h.svc.mu.Unlock()
+
+	res, err := h.svc.AskAIAboutCatalog(AskAIRequest{
+		Question:    "contabilidad",
+		ServerID:    srv.ID,
+		DatabaseID:  "db-fin",
+		RedactHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("AskAIAboutCatalog: %v", err)
+	}
+	if strings.Contains(capturedPrompt, "10.88.1.50") || strings.Contains(capturedPrompt, "PG-FIN-REAL") {
+		t.Fatalf("AskAIAboutCatalog prompt leaked real host/name with RedactHosts=true:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "SAP ERP") {
+		t.Fatalf("expected declared dependency in AskAIAboutCatalog context:\n%s", capturedPrompt)
+	}
+	if res.TargetHost != "api.example.invalid" || !res.PrivacySummary.HostsAnonymized {
+		t.Fatalf("unexpected AskAIResult metadata: %+v", res)
+	}
+
+	// 2. Small maxAIRequestTokens triggers clean truncation flag without failing.
+	h.svc.mu.Lock()
+	h.svc.maxAIRequestTokens = 40
+	h.svc.mu.Unlock()
+	resTrunc, err := h.svc.AskAIAboutCatalog(AskAIRequest{
+		Question:    "contabilidad",
+		ServerID:    srv.ID,
+		DatabaseID:  "db-fin",
+		RedactHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("AskAIAboutCatalog truncated: %v", err)
+	}
+	if !resTrunc.Truncated {
+		t.Fatalf("expected Truncated=true when context exceeds token budget, got %+v", resTrunc)
+	}
+
+	if err := h.svc.DeleteCatalogDependency(dep.ID); err != nil {
+		t.Fatalf("DeleteCatalogDependency: %v", err)
 	}
 }

@@ -61,7 +61,7 @@ type SmartContextResult struct {
 	OmittedCount    int               `json:"omitted_count"`
 }
 
-// Dataset holds decrypted catalog, annotation, bookmark, and saved-query slices in memory.
+// Dataset holds decrypted catalog, annotation, dependency, bookmark, and saved-query slices in memory.
 type Dataset struct {
 	Servers      []storage.ServerRecord
 	Databases    []storage.DatabaseRecord
@@ -70,6 +70,7 @@ type Dataset struct {
 	ForeignKeys  []storage.ForeignKeyRecord
 	Routines     []storage.RoutineRecord
 	Annotations  []storage.AnnotationRecord
+	Dependencies []storage.CatalogDependencyRecord
 	SavedQueries []storage.SavedQueryRecord
 	Bookmarks    []storage.CatalogBookmarkRecord
 }
@@ -212,6 +213,67 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		}
 	}
 
+	srvByID := make(map[string]storage.ServerRecord, len(ds.Servers))
+	for _, srv := range ds.Servers {
+		srvByID[srv.ID] = srv
+	}
+	depByObjKey := make(map[string][]string)
+	depByDBKey := make(map[string][]string)
+	formatReadableKey := func(kind, rawKey string) string {
+		if strings.EqualFold(kind, "external") {
+			return rawKey
+		}
+		parsed, ok := storage.ParseAnnotationKey(kind, rawKey)
+		if !ok {
+			return rawKey
+		}
+		srvName := parsed.ServerID
+		if srv, exists := srvByID[parsed.ServerID]; exists && srv.Name != "" {
+			srvName = srv.Name
+		}
+		parts := []string{srvName}
+		if parsed.DatabaseName != "" {
+			parts = append(parts, parsed.DatabaseName)
+		}
+		if parsed.ObjectOrRoutine != "" {
+			qObj := qualifiedName(parsed.SchemaName, parsed.ObjectOrRoutine)
+			if parsed.ColumnName != "" {
+				qObj += "." + parsed.ColumnName
+			}
+			parts = append(parts, qObj)
+		}
+		return strings.Join(parts, " ")
+	}
+	attachDepText := func(kind, key, text string) {
+		parsed, ok := storage.ParseAnnotationKey(kind, key)
+		if !ok || parsed.ServerID == "" || parsed.DatabaseName == "" {
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "database":
+			k := strings.ToLower(parsed.ServerID + "/" + parsed.DatabaseName)
+			depByDBKey[k] = append(depByDBKey[k], text)
+		case "object", "column":
+			qObj := qualifiedName(parsed.SchemaName, parsed.ObjectOrRoutine)
+			k := strings.ToLower(parsed.ServerID + "/" + parsed.DatabaseName + "/" + qObj)
+			depByObjKey[k] = append(depByObjKey[k], text)
+		}
+	}
+	for _, dep := range ds.Dependencies {
+		depText := strings.TrimSpace(
+			formatReadableKey(dep.SourceKind, dep.SourceKey) + " " +
+				formatReadableKey(dep.TargetKind, dep.TargetKey) + " " +
+				dep.Notes,
+		)
+		if depText == "" {
+			continue
+		}
+		attachDepText(dep.SourceKind, dep.SourceKey, depText)
+		if !strings.EqualFold(dep.TargetKind, "external") {
+			attachDepText(dep.TargetKind, dep.TargetKey, depText)
+		}
+	}
+
 	docs := make(map[string]indexedDoc)
 	scopeDB := strings.TrimSpace(req.DatabaseID)
 	scopeSrv := strings.TrimSpace(req.ServerID)
@@ -235,11 +297,14 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		}
 		qName := qualifiedName(obj.SchemaName, obj.Name)
 		keyFull := strings.ToLower(fmt.Sprintf("%s/%s/%s", db.ServerID, db.Name, qName))
+		dbKey := strings.ToLower(fmt.Sprintf("%s/%s", db.ServerID, db.Name))
 		var bodyParts []string
 		if obj.Description != "" {
 			bodyParts = append(bodyParts, obj.Description)
 		}
 		bodyParts = append(bodyParts, annByKey[keyFull]...)
+		bodyParts = append(bodyParts, depByObjKey[keyFull]...)
+		bodyParts = append(bodyParts, depByDBKey[dbKey]...)
 		for _, col := range colsByObj[obj.ID] {
 			colLine := col.Name + " " + col.DataType
 			if col.Description != "" {
@@ -277,6 +342,7 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		}
 		qName := qualifiedName(rt.SchemaName, rt.Name)
 		keyFull := strings.ToLower(fmt.Sprintf("%s/%s/%s", db.ServerID, db.Name, qName))
+		dbKey := strings.ToLower(fmt.Sprintf("%s/%s", db.ServerID, db.Name))
 		var bodyParts []string
 		if rt.Signature != "" {
 			bodyParts = append(bodyParts, rt.Signature)
@@ -285,6 +351,7 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 			bodyParts = append(bodyParts, rt.Description)
 		}
 		bodyParts = append(bodyParts, annByKey[keyFull]...)
+		bodyParts = append(bodyParts, depByDBKey[dbKey]...)
 		bm := bmByTarget["routine|"+rt.ID]
 		if bm.Notes != "" {
 			bodyParts = append(bodyParts, bm.Notes)
@@ -346,6 +413,7 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 	if err != nil {
 		return res, fmt.Errorf("open fts5 memory db: %w", err)
 	}
+	memDB.SetMaxOpenConns(1)
 	defer memDB.Close()
 
 	if _, err := memDB.ExecContext(ctx, `
@@ -376,10 +444,10 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 	_ = insertStmt.Close()
 
 	rows, err := memDB.QueryContext(ctx, `
-		SELECT doc_id, bm25(docs, 8.0, 4.0, 1.5) AS rank
+		SELECT doc_id, bm25(docs, 0.0, 0.0, 0.0, 0.0, 8.0, 4.0, 1.5) AS rank
 		FROM docs
 		WHERE docs MATCH ?
-		ORDER BY rank ASC
+		ORDER BY rank ASC, doc_id ASC
 		LIMIT ?
 	`, ftsExpr, maxSeedHits)
 	if err != nil {

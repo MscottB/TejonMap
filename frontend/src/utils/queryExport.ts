@@ -1,5 +1,6 @@
-function stringifyCell(val: unknown): string {
+export function stringifyCell(val: unknown): string {
   if (val === null || val === undefined) return ''
+  if (typeof val === 'bigint') return val.toString()
   if (typeof val === 'object') {
     try {
       return JSON.stringify(val)
@@ -17,29 +18,63 @@ function resolveColumnIndices(allColumns: string[], selectedColumns: string[]): 
     .filter((item) => wanted.has(item.name))
 }
 
-function escapeCSVField(raw: string): string {
-  if (raw.includes('"') || raw.includes(',') || raw.includes('\n') || raw.includes('\r')) {
-    return `"${raw.replaceAll('"', '""')}"`
+function trimLeadingWhitespaceOrControl(raw: string): string {
+  let i = 0
+  while (i < raw.length) {
+    const code = raw.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f || /\s/.test(raw[i] ?? '')) {
+      i++
+      continue
+    }
+    break
   }
-  return raw
+  return raw.slice(i)
+}
+
+function sanitizeSpreadsheetFormula(raw: string): string {
+  if (!raw) return ''
+  if (/^[+-]?\d+(?:[.,]\d+)?$/.test(raw)) return raw
+  if (/^[=+\-@\t\r\n]/.test(raw)) return `'${raw}`
+  const left = trimLeadingWhitespaceOrControl(raw)
+  return /^[=+\-@\t\r\n]/.test(left) ? `'${raw}` : raw
+}
+
+function escapeCSVField(raw: string, typedValue?: unknown): string {
+  const safe =
+    typeof typedValue === 'number' || typeof typedValue === 'bigint'
+      ? raw
+      : sanitizeSpreadsheetFormula(raw)
+  if (safe.includes('"') || safe.includes(',') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`
+  }
+  return safe
 }
 
 function escapeMarkdownCell(raw: string): string {
-  return raw.replaceAll('|', '\\|').replaceAll('\r', ' ').replaceAll('\n', ' ')
+  return raw
+    .replaceAll('\\', '\\\\')
+    .replaceAll('|', '\\|')
+    .replaceAll('`', '\\`')
+    .replaceAll('<', '\\<')
+    .replaceAll('>', '\\>')
+    .replaceAll('\r', ' ')
+    .replaceAll('\n', ' ')
 }
 
 export function formatResultsCSV(
   allColumns: string[],
   rows: unknown[][],
-  selectedColumns: string[]
+  selectedColumns: string[],
+  options?: { includeBom?: boolean }
 ): string {
   const cols = resolveColumnIndices(allColumns, selectedColumns)
   if (cols.length === 0) return ''
   const lines: string[] = [cols.map((c) => escapeCSVField(c.name)).join(',')]
   for (const row of rows) {
-    lines.push(cols.map((c) => escapeCSVField(stringifyCell(row[c.idx]))).join(','))
+    lines.push(cols.map((c) => escapeCSVField(stringifyCell(row[c.idx]), row[c.idx])).join(','))
   }
-  return lines.join('\r\n')
+  const body = lines.join('\r\n')
+  return options?.includeBom ? `\uFEFF${body}` : body
 }
 
 export function formatResultsJSON(
@@ -55,7 +90,7 @@ export function formatResultsJSON(
     }
     return obj
   })
-  return JSON.stringify(items, null, 2)
+  return JSON.stringify(items, (_, val) => (typeof val === 'bigint' ? val.toString() : val), 2)
 }
 
 export function formatResultsMarkdown(

@@ -701,4 +701,102 @@ describe('Task 11: MapView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="map-context-menu"]').exists()).toBe(false)
   })
+
+  it('requires confirmation before deleting a manual link and omits unsupported engines from filter bar', async () => {
+    const deleteManualLink = vi.fn().mockResolvedValue(undefined)
+    const getGraph = vi.fn().mockResolvedValue({
+      level: 1,
+      nodes: [
+        { id: 'srv-1', type: 'server', label: 'Prod SQL 01', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'srv-2', type: 'server', label: 'Analytics PG', engine: 'postgres', provenance: 'catalog', data: {} },
+      ],
+      edges: [
+        {
+          id: 'edge-m-1',
+          source: 'srv-1',
+          target: 'srv-2',
+          label: 'Manual Bridge',
+          provenance: 'manual',
+          dashed: false,
+          data: { manual_link_id: 'ml-99' },
+        },
+      ],
+    })
+    setApiOverride(createMockApi({ getGraph, deleteManualLink }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('SQL Server')
+    expect(wrapper.text()).toContain('PostgreSQL')
+    expect(wrapper.text()).not.toContain('MySQL')
+    expect(wrapper.text()).not.toContain('Oracle')
+
+    const edgeButton = wrapper.findAll('button').find((b) => b.text().includes('Manual Bridge'))
+    expect(edgeButton).toBeTruthy()
+    await edgeButton!.trigger('click')
+    await flushPromises()
+
+    await wrapper.find('[data-testid="delete-manual-link-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteManualLink).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="delete-manual-link-modal"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="confirm-delete-manual-link-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteManualLink).toHaveBeenCalledWith('ml-99')
+  })
+
+  it('B4: refreshes knownServers/dbCatalogObjects on Level 2 catalogVersion bump and falls back to Level 1 when focus DB is removed', async () => {
+    const { useServersStore } = await import('../stores/servers')
+    const level2Payload: GraphPayload = {
+      level: 2,
+      nodes: [{ id: 'obj-orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { object_id: 'obj-orders' } }],
+      edges: [],
+    }
+    const emptyLevel1: GraphPayload = { level: 1, nodes: [], edges: [] }
+
+    const getGraph = vi
+      .fn()
+      .mockImplementation(async (lvl: number) => (lvl === 2 ? level2Payload : emptyLevel1))
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({
+      database: { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: '', collation: '', size_mb: 100, metadata_json: '{}', last_seen_at: '' },
+      objects: [{ id: 'obj-orders', database_id: 'db-1', schema_name: 'dbo', name: 'Orders', object_type: 'table', parent_object_id: '', row_estimate: 10, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' }],
+      routines: [],
+    })
+    setApiOverride(createMockApi({ getGraph, listDatabaseCatalog }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    // First load is Level 1 from default mock; override getGraph to return Level 1 with srv-1 then drill
+    getGraph.mockResolvedValueOnce({
+      level: 1,
+      nodes: [
+        {
+          id: 'srv-1',
+          type: 'server',
+          label: 'Prod SQL 01',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: { databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true, size_mb: 120 }] },
+        },
+      ],
+      edges: [],
+    })
+    await wrapper.find('[data-testid="map-refresh-btn"]').trigger('click')
+    await flushPromises()
+
+    getGraph.mockResolvedValueOnce(level2Payload)
+    await wrapper.find('[data-testid="level-btn-2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="level-btn-2"]').classes()).toContain('bg-tejon-navy')
+
+    // Simulate server deleted -> Level 1 returns empty -> catalogVersion bump must fall back to Level 1
+    getGraph.mockResolvedValue(emptyLevel1)
+    const serversStore = useServersStore()
+    serversStore.bumpCatalogVersion()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="level-btn-1"]').classes()).toContain('bg-tejon-navy')
+  })
 })

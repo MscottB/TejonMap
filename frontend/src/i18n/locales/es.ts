@@ -1,4 +1,5 @@
 import { queriesEs } from './queries_es'
+import { logbookEs } from './logbook_es'
 
 export const es = {
   // Common
@@ -12,6 +13,7 @@ export const es = {
   'common.copied': 'Copiado',
   'common.addToContext': '+ Contexto IA',
   'common.none': 'N/D',
+  'common.unknownDate': 'fecha desconocida',
 
   // App shell & navigation
   'app.title': 'TejonMap — Descubrimiento de Solo Lectura',
@@ -38,7 +40,7 @@ export const es = {
   'nav.languageLabel': 'Idioma',
   'nav.shieldTitle': 'Escudo Solo Lectura: ACTIVO',
   'nav.shieldDescBefore': 'Escrituras,',
-  'nav.shieldDescAfter': 'y DDL bloqueados incondicionalmente en tiempo de ejecución sin importar credenciales.',
+  'nav.shieldDescAfter': 'y DDL rechazados por filtro léxico de mejor esfuerzo, auditoría previa y transacción RO; opera siempre con cuenta mínima.',
   'nav.sqliteLocal': 'SQLite cifrado local',
   'nav.vaultUnlocked': 'Desbloqueada',
   'nav.vaultLocked': 'Bloqueada',
@@ -48,7 +50,7 @@ export const es = {
   'disclaimer.subtitle': 'Requerido antes del primer uso',
   'disclaimer.roTitle': 'Garantía Técnica de Solo Lectura',
   'disclaimer.roDesc':
-    'TejonMap ejecuta exclusivamente consultas de catálogo de solo lectura y aplica guardas en tiempo de ejecución contra sentencias de escritura o DDL, además de auditar permisos previos al escaneo.',
+    'TejonMap ejecuta plantillas fijas de catálogo y consultas solo lectura opcionales protegidas por filtro léxico por dialecto de mejor esfuerzo, auditoría previa sin permisos de escritura y transacciones READ ONLY o con ROLLBACK forzado. La defensa principal ante el motor sigue siendo la cuenta de privilegios mínimos.',
   'disclaimer.bodyBefore': 'Esta herramienta se proporciona',
   'disclaimer.bodyStrong': 'TAL CUAL ("AS-IS")',
   'disclaimer.bodyAfter':
@@ -81,14 +83,14 @@ export const es = {
   'about.commitLabel': 'Commit',
   'about.buildDateLabel': 'Compilación',
   'about.firewallTitle': 'Firewall de Solo Lectura en 4 Capas',
-  'about.layer1Title': '1. Guarda SQL en tiempo de ejecución',
-  'about.layer1Detail': 'Bloquea incondicionalmente escrituras, DML, DELETE y DDL sin importar los permisos de la cuenta.',
+  'about.layer1Title': '1. Filtro léxico SQL en tiempo de ejecución',
+  'about.layer1Detail': 'Filtro léxico por dialecto de mejor esfuerzo que rechaza escrituras, DELETE y DDL antes del driver, complementado con transacciones READ ONLY / ROLLBACK y cuenta mínima.',
   'about.layer2Title': '2. Auditoría Pre-Flight de privilegios',
   'about.layer2Detail': 'Clasifica la cuenta en semáforo verde/ámbar/rojo antes de escanear y genera el script mínimo de solo lectura.',
   'about.layer3Title': '3. Bloqueo ámbar por defecto',
-  'about.layer3Detail': 'Detiene escaneos con cuentas privilegiadas salvo autorización explícita por servidor.',
-  'about.layer4Title': '4. Cero extracción de filas ni credenciales',
-  'about.layer4Detail': 'Solo descubre metadatos de catálogo; secretos cifrados en llavero del SO y SQLite cifrado localmente.',
+  'about.layer3Detail': 'Detiene escaneos con cuentas privilegiadas salvo autorización explícita por servidor (las consultas RO en vivo siguen bloqueadas en ÁMBAR y sin auditar).',
+  'about.layer4Title': '4. Cero filas en catálogo y credenciales cifradas',
+  'about.layer4Detail': 'El catálogo solo guarda metadatos (las consultas RO opcionales no persisten filas en SQLite ni IA); secretos protegidos con DPAPI/Argon2id/AES-GCM.',
   'about.asisTitle': 'Aviso AS-IS',
   'about.asisBody':
     'Este software se entrega "TAL CUAL" ("AS-IS"), sin garantías expresas ni implícitas de comerciabilidad o idoneidad. El usuario es responsable de contar con autorización para inspeccionar los servidores registrados.',
@@ -272,7 +274,7 @@ export const es = {
     'Si estás en un laboratorio local o ya sabes que tu cuenta actual es privilegiada solo para leer metadatos, puedes activar el checkbox de autorización sin ejecutar el script.',
   'help.sectionShieldTitle': '3. Escudo de Solo Lectura en 4 Capas',
   'help.sectionShieldBody':
-    'Aunque autorices una cuenta Ámbar, TejonMap jamás ejecuta SELECT * sobre tablas de negocio ni sentencias INSERT, UPDATE, DELETE o DDL: valida comandos antes de enviar, usa conexiones/transacciones read-only, restringe consultas a catálogos del sistema y redactora secretos en los textos exportados.',
+    'El inventario usa plantillas fijas de catálogo sin leer filas de negocio. Las consultas RO opcionales exigen auditoría sin escritura (bloqueadas en ÁMBAR y sin auditar), pasan el filtro léxico de mejor esfuerzo ReadOnlyGuard, corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y nunca guardan filas en SQLite ni en IA; opera siempre con cuenta mínima como defensa real.',
   'help.sectionMapTitle': '4. Mapa de Arquitectura (Niveles, Dirección y Foco)',
   'help.sectionMapBody':
     'Usa los tres niveles para ir de lo macro a lo micro sin saturar la pantalla:',
@@ -420,6 +422,12 @@ export const es = {
   'context.subtitle':
     'Prepara contexto de esquema y reglas SQL listo para pegar en cualquier asistente IA sin exponer datos ni credenciales.',
   'context.privacyBar': '0 filas de datos · 0 contraseñas · Anonimización: {state}',
+  'context.privacyBarLive': '{rows} · {secrets} · Anonimización: {state}',
+  'context.privacyZeroRows': '0 filas de datos',
+  'context.privacyRowsWarn': 'Incluye filas (alerta)',
+  'context.privacySecretsRedacted': '0 contraseñas',
+  'context.privacySecretsWarn': 'Secretos sin redactar',
+  'context.privacyBarUnknown': 'Privacidad: desconocido (vista previa pendiente o con error)',
   'context.basketTitle': 'Canasta de Selección ({count})',
   'context.clearBasket': 'Vaciar',
   'context.quickSearchPlaceholder': 'Buscar tabla o rutina para agregar...',
@@ -499,6 +507,7 @@ export const es = {
   'mapMenu.openDbLevel2': 'Ver dependencias de BD (Nivel 2)',
   'mapMenu.goLevel1': 'Volver a Topología (Nivel 1)',
   'mapMenu.goLevel2': 'Ir a Dependencias BD (Nivel 2)',
+  'mapMenu.level2Arrow': 'Nivel 2 →',
   'mapMenu.goLevel3': 'Ir a ER Enfocado (Nivel 3)',
   'mapMenu.focusNeighbors': 'Enfocar vecinos',
   'mapMenu.clearFocus': 'Quitar foco',
@@ -562,7 +571,7 @@ export const es = {
   // AI settings modal
   'ai.title': 'Proveedor IA Opcional (BYOK)',
   'ai.subtitle': 'Compatible con OpenAI, Gemini, Anthropic, Azure u Ollama local',
-  'ai.privacyNotice': 'Tus contraseñas de BD nunca se envían. Solo se comparte el contexto de esquema seleccionado cuando pulses inferir.',
+  'ai.privacyNotice': 'Nunca se envían filas de datos ni contraseñas. Solo al pulsar inferir o preguntar se envían al proveedor los metadatos seleccionados (esquema, código de rutinas, SQL de consultas guardadas y anotaciones).',
   'ai.statusEnabled': 'Activa',
   'ai.statusOffline': 'Solo offline',
   'ai.enableLabel': 'Habilitar inferencia directa desde TejonMap',
@@ -653,6 +662,7 @@ export const es = {
   // Context basket additions
   'context.savedQueriesGroup': 'Consultas guardadas',
   ...queriesEs,
+  ...logbookEs,
 } as const
 
 export type MessageKey = keyof typeof es

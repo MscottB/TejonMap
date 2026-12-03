@@ -1,5 +1,6 @@
 import type { MessageKey } from './es'
 import { queriesEn } from './queries_en'
+import { logbookEn } from './logbook_en'
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -13,6 +14,7 @@ export const en: Record<MessageKey, string> = {
   'common.copied': 'Copied',
   'common.addToContext': '+ AI Context',
   'common.none': 'N/A',
+  'common.unknownDate': 'unknown date',
 
   // App shell & navigation
   'app.title': 'TejonMap — Read-Only DB Discovery',
@@ -39,7 +41,7 @@ export const en: Record<MessageKey, string> = {
   'nav.languageLabel': 'Language',
   'nav.shieldTitle': 'Read-Only Shield: ACTIVE',
   'nav.shieldDescBefore': 'Writes,',
-  'nav.shieldDescAfter': 'and DDL unconditionally blocked at runtime regardless of account privileges.',
+  'nav.shieldDescAfter': 'and DDL rejected by best-effort lexical guard, audit gate, and RO/rollback tx; pair with a least-privilege account.',
   'nav.sqliteLocal': 'Encrypted local SQLite',
   'nav.vaultUnlocked': 'Unlocked',
   'nav.vaultLocked': 'Locked',
@@ -49,7 +51,7 @@ export const en: Record<MessageKey, string> = {
   'disclaimer.subtitle': 'Required before first use',
   'disclaimer.roTitle': 'Technical Read-Only Guarantee',
   'disclaimer.roDesc':
-    'TejonMap executes read-only catalog queries exclusively, applies runtime guards against write or DDL statements, and audits account privileges before scanning.',
+    'TejonMap runs fixed catalog templates and optional read-only queries protected by a best-effort dialect lexical filter, write-free pre-flight audit gating, and READ ONLY or forced-ROLLBACK transactions. Least-privilege database accounts remain the primary defense.',
   'disclaimer.bodyBefore': 'This software is provided',
   'disclaimer.bodyStrong': 'AS IS ("AS-IS")',
   'disclaimer.bodyAfter':
@@ -82,14 +84,14 @@ export const en: Record<MessageKey, string> = {
   'about.commitLabel': 'Commit',
   'about.buildDateLabel': 'Build',
   'about.firewallTitle': '4-Layer Read-Only Firewall',
-  'about.layer1Title': '1. Runtime SQL guard',
-  'about.layer1Detail': 'Unconditionally blocks writes, DML, DELETE, and DDL regardless of account privileges.',
+  'about.layer1Title': '1. Runtime SQL lexical guard',
+  'about.layer1Detail': 'Best-effort dialect lexical filter rejecting writes, DELETE, and DDL before reaching the driver, backed by READ ONLY / ROLLBACK transactions and least-privilege accounts.',
   'about.layer2Title': '2. Pre-Flight privilege audit',
   'about.layer2Detail': 'Classifies the account as green/amber/red before scanning and generates a least-privilege read-only script.',
   'about.layer3Title': '3. Amber block by default',
-  'about.layer3Detail': 'Halts scans on over-privileged accounts unless explicitly overridden per server.',
-  'about.layer4Title': '4. Zero row data or credential extraction',
-  'about.layer4Detail': 'Discovers catalog metadata only; secrets encrypted in OS keyring and local encrypted SQLite.',
+  'about.layer3Detail': 'Halts scans on over-privileged accounts unless explicitly overridden per server (live RO queries remain blocked on AMBER and unaudited servers).',
+  'about.layer4Title': '4. Zero rows in catalog & encrypted credentials',
+  'about.layer4Detail': 'Catalog scans store metadata only (optional live RO queries never persist rows to SQLite or AI); secrets protected with DPAPI/Argon2id/AES-GCM.',
   'about.asisTitle': 'AS-IS Notice',
   'about.asisBody':
     'This software is provided "AS IS", without express or implied warranties of merchantability or fitness for a particular purpose. Users are responsible for having authorization to inspect registered servers.',
@@ -273,7 +275,7 @@ export const en: Record<MessageKey, string> = {
     'In a test lab or if you intentionally authorize reading metadata with your admin account, check the override checkbox without running the script.',
   'help.sectionShieldTitle': '3. 4-Layer Read-Only Shield',
   'help.sectionShieldBody':
-    'Even when Amber override is enabled, TejonMap never queries business rows and unconditionally blocks INSERT, UPDATE, DELETE, and DDL via runtime query validation, read-only transaction/session flags, catalog-only collectors, and export secret redaction.',
+    'Catalog scans run fixed templates without reading business rows. Optional RO queries require a write-free audit (blocked on AMBER and unaudited servers), pass the best-effort ReadOnlyGuard lexical filter, run in READ ONLY (PostgreSQL) or forced-ROLLBACK (SQL Server) transactions, and never store rows in SQLite or AI; always use a least-privilege account as your real defense.',
   'help.sectionMapTitle': '4. Architecture Map (Levels, Direction & Focus)',
   'help.sectionMapBody':
     'Navigate cleanly from topology overview down to table columns without visual clutter:',
@@ -420,6 +422,12 @@ export const en: Record<MessageKey, string> = {
   'context.subtitle':
     'Prepare schema context and SQL rules ready to paste into any AI assistant without exposing row data or credentials.',
   'context.privacyBar': '0 data rows · 0 passwords · Anonymization: {state}',
+  'context.privacyBarLive': '{rows} · {secrets} · Anonymization: {state}',
+  'context.privacyZeroRows': '0 data rows',
+  'context.privacyRowsWarn': 'Data rows included (warn)',
+  'context.privacySecretsRedacted': '0 passwords',
+  'context.privacySecretsWarn': 'Secrets unredacted',
+  'context.privacyBarUnknown': 'Privacy: unknown (preview pending or failed)',
   'context.basketTitle': 'Selection Basket ({count})',
   'context.clearBasket': 'Clear',
   'context.quickSearchPlaceholder': 'Search table or routine to add...',
@@ -499,6 +507,7 @@ export const en: Record<MessageKey, string> = {
   'mapMenu.openDbLevel2': 'View DB dependencies (Level 2)',
   'mapMenu.goLevel1': 'Back to Topology (Level 1)',
   'mapMenu.goLevel2': 'Go to DB Dependencies (Level 2)',
+  'mapMenu.level2Arrow': 'Level 2 →',
   'mapMenu.goLevel3': 'Go to Focused ER (Level 3)',
   'mapMenu.focusNeighbors': 'Focus neighbors',
   'mapMenu.clearFocus': 'Clear focus',
@@ -562,7 +571,7 @@ export const en: Record<MessageKey, string> = {
   // AI settings modal
   'ai.title': 'Optional AI Provider (BYOK)',
   'ai.subtitle': 'Compatible with OpenAI, Gemini, Anthropic, Azure, or local Ollama',
-  'ai.privacyNotice': 'DB passwords are never sent. Only your selected schema context is shared when you run inference.',
+  'ai.privacyNotice': 'Data rows and DB passwords are never sent. Only when you run inference or ask AI is your selected context sent (schema metadata, routine SQL, saved query SQL, and annotations).',
   'ai.statusEnabled': 'Enabled',
   'ai.statusOffline': 'Offline only',
   'ai.enableLabel': 'Enable direct inference inside TejonMap',
@@ -653,4 +662,5 @@ export const en: Record<MessageKey, string> = {
   // Context basket additions
   'context.savedQueriesGroup': 'Saved queries',
   ...queriesEn,
+  ...logbookEn,
 }

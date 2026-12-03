@@ -42,9 +42,6 @@ const { t } = useI18n()
 const engineChoices: Array<{ value: EngineKind; label: string }> = [
   { value: 'mssql', label: 'SQL Server' },
   { value: 'postgres', label: 'PostgreSQL' },
-  { value: 'mysql', label: 'MySQL' },
-  { value: 'mariadb', label: 'MariaDB' },
-  { value: 'oracle', label: 'Oracle' },
 ]
 
 const provenanceChoices = ['catalog', 'code', 'session', 'manual']

@@ -16,11 +16,30 @@ import (
 
 const (
 	maxResponseBytes      = 4 << 20 // 4 MiB
+	maxAIDraftNotesLen    = 2000
+	maxAIDraftsPerBatch   = 200
 	defaultTimeoutSeconds = 120
 	minTimeoutSeconds     = 10
 	maxTimeoutSeconds     = 600
 	retryDelay            = 1500 * time.Millisecond
 )
+
+var allowedDraftTargetKinds = map[string]struct{}{
+	"server":   {},
+	"database": {},
+	"object":   {},
+	"column":   {},
+	"routine":  {},
+}
+
+func newAIHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
 
 // ProviderConfig configures an optional BYOK OpenAI-compatible, Anthropic, or Azure AI endpoint.
 type ProviderConfig struct {
@@ -89,32 +108,66 @@ func BuildInferencePrompt(contextPayload, responseLang string) string {
 // ParseAnnotationDraftsJSON parses a JSON array of AnnotationDraft items,
 // stripping optional markdown code fences, prose wrappers, or wrapper objects, and validating fields.
 func ParseAnnotationDraftsJSON(raw string) ([]AnnotationDraft, error) {
+	drafts, _, err := ParseAnnotationDraftsJSONWithStats(raw)
+	return drafts, err
+}
+
+// ParseAnnotationDraftsJSONWithStats parses AI annotation drafts and skips malformed entries
+// rather than failing the whole batch whenever at least one valid draft is present.
+func ParseAnnotationDraftsJSONWithStats(raw string) ([]AnnotationDraft, int, error) {
 	cleaned := stripMarkdownCodeFence(raw)
 	if cleaned == "" {
-		return nil, errors.New("empty annotation drafts JSON")
+		return nil, 0, errors.New("empty annotation drafts JSON")
 	}
 
-	drafts, err := unmarshalDraftsFlexible(cleaned)
+	rawDrafts, err := unmarshalDraftsFlexible(cleaned)
 	if err != nil {
-		return nil, fmt.Errorf("parse annotation drafts JSON: %w", err)
+		return nil, 0, fmt.Errorf("parse annotation drafts JSON: %w", err)
+	}
+	if len(rawDrafts) == 0 {
+		return []AnnotationDraft{}, 0, nil
 	}
 
-	for i := range drafts {
-		drafts[i].TargetKind = strings.TrimSpace(drafts[i].TargetKind)
-		drafts[i].TargetKey = strings.TrimSpace(drafts[i].TargetKey)
-		drafts[i].Notes = strings.TrimSpace(drafts[i].Notes)
+	valid := make([]AnnotationDraft, 0, len(rawDrafts))
+	skipped := 0
+	var firstErr error
+	for i, d := range rawDrafts {
+		kind := strings.ToLower(strings.TrimSpace(d.TargetKind))
+		key := strings.TrimSpace(d.TargetKey)
+		notes := strings.TrimSpace(d.Notes)
 
-		if drafts[i].TargetKind == "" {
-			return nil, fmt.Errorf("draft[%d]: target_kind must not be empty", i)
+		var invalidReason error
+		if _, ok := allowedDraftTargetKinds[kind]; !ok {
+			invalidReason = fmt.Errorf("draft[%d]: invalid target_kind %q", i, d.TargetKind)
+		} else if key == "" {
+			invalidReason = fmt.Errorf("draft[%d]: target_key must not be empty", i)
+		} else if notes == "" {
+			invalidReason = fmt.Errorf("draft[%d]: notes must not be empty", i)
 		}
-		if drafts[i].TargetKey == "" {
-			return nil, fmt.Errorf("draft[%d]: target_key must not be empty", i)
+		if invalidReason != nil {
+			skipped++
+			if firstErr == nil {
+				firstErr = invalidReason
+			}
+			continue
 		}
-		if drafts[i].Notes == "" {
-			return nil, fmt.Errorf("draft[%d]: notes must not be empty", i)
+		if len(notes) > maxAIDraftNotesLen {
+			notes = strings.TrimSpace(notes[:maxAIDraftNotesLen])
+		}
+		valid = append(valid, AnnotationDraft{
+			TargetKind: kind,
+			TargetKey:  key,
+			Notes:      notes,
+		})
+		if len(valid) >= maxAIDraftsPerBatch {
+			skipped += len(rawDrafts) - (i + 1)
+			break
 		}
 	}
-	return drafts, nil
+	if len(valid) == 0 && firstErr != nil {
+		return nil, skipped, firstErr
+	}
+	return valid, skipped, nil
 }
 
 func unmarshalDraftsFlexible(cleaned string) ([]AnnotationDraft, error) {
@@ -155,27 +208,36 @@ func unmarshalDraftsFlexible(cleaned string) ([]AnnotationDraft, error) {
 // and parses the returned JSON annotation drafts.
 // When cfg.Enabled is false, it returns an error immediately without making any HTTP request.
 func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, contextPayload string) ([]AnnotationDraft, error) {
-	if !cfg.Enabled {
-		return nil, errors.New("ai inference is disabled")
-	}
-	cleanURL, err := ValidateBaseURL(cfg.BaseURL)
+	systemPrompt := "You are a senior database architect. Respond only with the requested JSON array."
+	userPrompt := BuildInferencePrompt(contextPayload, cfg.ResponseLanguage)
+	content, err := Ask(ctx, cfg, apiKey, systemPrompt, userPrompt)
 	if err != nil {
 		return nil, err
 	}
+	return ParseAnnotationDraftsJSON(content)
+}
+
+// Ask sends systemPrompt and userContent to the configured OpenAI-compatible, Azure,
+// or Anthropic provider without following HTTP redirects and returns the plain text reply.
+func Ask(ctx context.Context, cfg ProviderConfig, apiKey string, systemPrompt string, userContent string) (string, error) {
+	if !cfg.Enabled {
+		return "", errors.New("ai inference is disabled")
+	}
+	cleanURL, err := ValidateBaseURL(cfg.BaseURL)
+	if err != nil {
+		return "", err
+	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		return nil, errors.New("ai provider model must not be empty")
+		return "", errors.New("ai provider model must not be empty")
 	}
 
 	u, _ := url.Parse(cleanURL)
 	protocol := detectProtocol(cfg, u)
 	endpoint, err := buildChatEndpoint(cleanURL, protocol)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-
-	systemPrompt := "You are a senior database architect. Respond only with the requested JSON array."
-	userPrompt := BuildInferencePrompt(contextPayload, cfg.ResponseLanguage)
 
 	var payloadBytes []byte
 	if protocol == "anthropic" {
@@ -184,7 +246,7 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 			MaxTokens: 4096,
 			System:    systemPrompt,
 			Messages: []chatMessage{
-				{Role: "user", Content: userPrompt},
+				{Role: "user", Content: userContent},
 			},
 		})
 	} else {
@@ -193,29 +255,34 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 			t := 0.2
 			temp = &t
 		}
+		msgs := make([]chatMessage, 0, 2)
+		if strings.TrimSpace(systemPrompt) != "" {
+			msgs = append(msgs, chatMessage{Role: "system", Content: systemPrompt})
+		}
+		msgs = append(msgs, chatMessage{Role: "user", Content: userContent})
 		payloadBytes, err = json.Marshal(chatCompletionRequest{
-			Model: model,
-			Messages: []chatMessage{
-				{Role: "system", Content: systemPrompt},
-				{Role: "user", Content: userPrompt},
-			},
+			Model:       model,
+			Messages:    msgs,
 			Temperature: temp,
 		})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("marshal chat completion request: %w", err)
+		return "", fmt.Errorf("marshal chat completion request: %w", err)
 	}
 
-	client := &http.Client{Timeout: time.Duration(NormalizeTimeoutSeconds(cfg.TimeoutSeconds)) * time.Second}
+	client := newAIHTTPClient(time.Duration(NormalizeTimeoutSeconds(cfg.TimeoutSeconds)) * time.Second)
 	respBytes, err := doAIRequestWithRetry(ctx, client, endpoint, protocol, apiKey, payloadBytes)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	if protocol == "anthropic" {
 		var parsed anthropicResponse
 		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return nil, fmt.Errorf("decode ai response: %w", err)
+			return "", fmt.Errorf("decode ai response: %w", err)
+		}
+		if strings.EqualFold(strings.TrimSpace(parsed.StopReason), "max_tokens") {
+			return "", errors.New("ai response was truncated (stop_reason=max_tokens); select fewer items in Context Builder")
 		}
 		var sb strings.Builder
 		for _, block := range parsed.Content {
@@ -225,20 +292,26 @@ func InferDescriptions(ctx context.Context, cfg ProviderConfig, apiKey string, c
 		}
 		content := strings.TrimSpace(sb.String())
 		if content == "" {
-			return nil, errors.New("ai response contained no text content")
+			return "", errors.New("ai response contained no text content")
 		}
-		return ParseAnnotationDraftsJSON(content)
+		return content, nil
 	}
 
 	var parsed chatCompletionResponse
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, fmt.Errorf("decode ai response: %w", err)
+		return "", fmt.Errorf("decode ai response: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return nil, errors.New("ai response contained no choices")
+		return "", errors.New("ai response contained no choices")
 	}
-
-	return ParseAnnotationDraftsJSON(parsed.Choices[0].Message.Content)
+	if strings.EqualFold(strings.TrimSpace(parsed.Choices[0].FinishReason), "length") {
+		return "", errors.New("ai response was truncated (finish_reason=length); select fewer items in Context Builder")
+	}
+	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if content == "" {
+		return "", errors.New("ai response contained no text content")
+	}
+	return content, nil
 }
 
 func doAIRequestWithRetry(
@@ -305,7 +378,8 @@ type chatMessage struct {
 
 type chatCompletionResponse struct {
 	Choices []struct {
-		Message chatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
+		Message      chatMessage `json:"message"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -320,7 +394,8 @@ type anthropicRequest struct {
 }
 
 type anthropicResponse struct {
-	Content []struct {
+	StopReason string `json:"stop_reason"`
+	Content    []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
@@ -359,6 +434,17 @@ func ValidateBaseURL(raw string) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return "", errors.New("ai provider base_url must be a valid URL")
+	}
+	if u.User != nil {
+		return "", errors.New("ai provider base_url must not embed credentials or userinfo")
+	}
+	if u.Fragment != "" {
+		return "", errors.New("ai provider base_url must not contain URL fragments")
+	}
+	for param := range u.Query() {
+		if param != "api-version" {
+			return "", fmt.Errorf("ai provider base_url disallows query parameter %q (only api-version is permitted)", param)
+		}
 	}
 	scheme := strings.ToLower(u.Scheme)
 	host := u.Hostname()

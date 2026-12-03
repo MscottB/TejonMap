@@ -103,6 +103,18 @@ func TestSanitizeSecrets(t *testing.T) {
 			absent:   []string{"Pos''Pass99"},
 			contains: "OPENROWSET(N'SQLNCLI', N'10.0.0.55';N'sa';N'***REDACTED***', N'SELECT 1')",
 		},
+		{
+			name:     "json_and_yaml_secrets_redacted",
+			input:    `{"password": "JsonSecret!", "api_key": "JsonKey1"}` + "\n" + `password: YamlSecret!` + "\n" + `secret: "YamlSecret2"`,
+			absent:   []string{"JsonSecret!", "JsonKey1", "YamlSecret!", "YamlSecret2"},
+			contains: `"password": "***REDACTED***"`,
+		},
+		{
+			name:     "tsql_variables_and_function_calls_not_redacted",
+			input:    "SELECT 1 FROM dbo.Auth WHERE token = @t AND password = COALESCE(@p, '') AND secret = HASHBYTES('SHA2_256', @s)",
+			absent:   []string{"***REDACTED***"},
+			contains: "token = @t AND password = COALESCE(@p, '')",
+		},
 	}
 
 	for _, tc := range cases {

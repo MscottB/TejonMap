@@ -53,6 +53,18 @@ export function createFallbackMockApi(): TejonApi {
     async setMasterPassphrase(pass: string) {
       appStatus = { ...appStatus, passphrase_enabled: Boolean(pass), vault_unlocked: true }
     },
+    async lockVault() {
+      if (!appStatus.passphrase_enabled) {
+        throw new Error('Master passphrase is not enabled')
+      }
+      appStatus = { ...appStatus, vault_unlocked: false }
+    },
+    async changeMasterPassphrase(_cur: string, nextPass: string) {
+      appStatus = { ...appStatus, passphrase_enabled: Boolean(nextPass), vault_unlocked: true }
+    },
+    async disableMasterPassphrase() {
+      appStatus = { ...appStatus, passphrase_enabled: false, vault_unlocked: true }
+    },
     async listServers() {
       return servers.map((s) => ({ ...s }))
     },
@@ -179,8 +191,8 @@ export function createFallbackMockApi(): TejonApi {
     async selectBundleFile() {
       return 'team.tejonbundle.json'
     },
-    async exportTeamBundle(_req: ExportBundleRequest, targetPath: string) {
-      return targetPath || 'team.tejonbundle.json'
+    async exportTeamBundle(_req: ExportBundleRequest) {
+      return 'team.tejonbundle.json'
     },
     async previewTeamBundle() {
       return {
@@ -295,8 +307,38 @@ export function createFallbackMockApi(): TejonApi {
     async listAnnotations() {
       return []
     },
+    async deleteAnnotation() {},
     async importAnnotationDraftsJSON() {
       return []
+    },
+    async upsertCatalogDependency(req) {
+      return {
+        id: `dep-${Date.now()}`,
+        source_kind: req.source_kind,
+        source_key: req.source_key,
+        target_kind: req.target_kind,
+        target_key: req.target_key,
+        notes: req.notes,
+        source: 'human',
+        updated_at: new Date().toISOString(),
+      }
+    },
+    async listCatalogDependencies() {
+      return []
+    },
+    async deleteCatalogDependency() {},
+    async askAIAboutCatalog(req) {
+      return {
+        answer: `Respuesta simulada para: ${req.question}`,
+        used: [],
+        privacy_summary: {
+          row_data_included: false,
+          secrets_redacted: true,
+          hosts_anonymized: req.redact_hosts,
+        },
+        target_host: 'mock',
+        truncated: false,
+      }
     },
     async expandOneHopFK(objectIDs) {
       return [...objectIDs]
@@ -325,8 +367,8 @@ export function createFallbackMockApi(): TejonApi {
         },
       }
     },
-    async saveAIContextFile(_req, targetPath) {
-      return targetPath || 'tejonmap-context.md'
+    async saveAIContextFile() {
+      return 'tejonmap-context.md'
     },
     async listPresets() {
       return []
@@ -361,6 +403,7 @@ export function createFallbackMockApi(): TejonApi {
         database: req.database_name || 'master',
       }
     },
+    async cancelReadOnlyQuery() {},
     async exportSavedQueriesJSON() {
       return '{"version":"tejonmap-queries-v1","queries":[]}'
     },

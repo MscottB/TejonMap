@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net/url"
 	"strings"
 
 	"github.com/zalando/go-keyring"
@@ -11,6 +13,11 @@ import (
 	"tejonmap/internal/ai"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/storage"
+)
+
+const (
+	MaxAIRequestEstimatedTokens = 120_000
+	MaxAIPromptBytes            = 480 * 1024
 )
 
 var knownAIProviderIDs = []string{
@@ -102,7 +109,7 @@ func (s *Service) TestAIConnection(cfg ai.ProviderConfig, apiKey string) (ai.Con
 		return ai.ConnectionTestResult{}, err
 	}
 	cfg = s.normalizeAIConfig(cfg)
-	resolvedKey, err := s.resolveAIKey(cfg.ProviderID, apiKey)
+	resolvedKey, err := s.resolveAIKey(cfg, apiKey)
 	if err != nil {
 		return ai.ConnectionTestResult{}, err
 	}
@@ -124,7 +131,7 @@ func (s *Service) ListAIModels(cfg ai.ProviderConfig, apiKey string) ([]string, 
 		return nil, err
 	}
 	cfg = s.normalizeAIConfig(cfg)
-	resolvedKey, err := s.resolveAIKey(cfg.ProviderID, apiKey)
+	resolvedKey, err := s.resolveAIKey(cfg, apiKey)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +145,7 @@ func (s *Service) ListAIModels(cfg ai.ProviderConfig, apiKey string) ([]string, 
 	return listFn(s.baseContext(), cfg, resolvedKey)
 }
 
-// InferDescriptionsWithAI invokes the configured AI provider and stores drafts as ai_draft.
+// InferDescriptionsWithAI invokes the configured AI provider and stores validated drafts as ai_draft.
 func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage.AnnotationRecord, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
@@ -152,14 +159,26 @@ func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage
 	}
 	cfg.ResponseLanguage = s.resolveResponseLanguage(cfg.ResponseLanguage)
 
-	apiKey, err := s.resolveAIKey(cfg.ProviderID, "")
+	apiKey, err := s.resolveAIKey(cfg, "")
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.PreviewAIContext(req)
+	ds, err := s.buildExportDatasetForRequest(s.baseContext(), req)
 	if err != nil {
 		return nil, err
 	}
+	res, err := exporter.Render(req, ds)
+	if err != nil {
+		return nil, err
+	}
+	maxTokens := s.maxAIRequestTokens
+	if maxTokens <= 0 {
+		maxTokens = MaxAIRequestEstimatedTokens
+	}
+	if res.EstimatedTokens > maxTokens || len(res.Content) > MaxAIPromptBytes {
+		return nil, errors.New(msg(s.currentLocale(), "ai.context_too_large", res.EstimatedTokens))
+	}
+
 	s.mu.Lock()
 	inferFn := s.aiInfer
 	s.mu.Unlock()
@@ -170,7 +189,135 @@ func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage
 	if err != nil {
 		return nil, err
 	}
-	return s.saveAnnotationDrafts(drafts)
+	validDrafts, skipped := filterDraftsToExportedKeys(drafts, ds, req)
+	if skipped > 0 {
+		log.Printf("ai: skipped %d annotation draft(s) whose target_key or target_kind was outside exported selection", skipped)
+	}
+	if len(validDrafts) == 0 {
+		return []storage.AnnotationRecord{}, nil
+	}
+	return s.saveAnnotationDrafts(validDrafts)
+}
+
+func collectExportedAnnotationKeys(ds exporter.ExportDataset, req exporter.ExportRequest) map[string]struct{} {
+	keys := make(map[string]struct{})
+	srvFilter := toSet(req.ServerIDs)
+	dbFilter := toSet(req.DatabaseIDs)
+	objFilter := toSet(req.ObjectIDs)
+	rtFilter := toSet(req.RoutineIDs)
+
+	for _, srv := range ds.Servers {
+		if len(srvFilter) > 0 {
+			if _, ok := srvFilter[srv.ID]; !ok {
+				continue
+			}
+		}
+		keys[srv.ID] = struct{}{}
+	}
+	dbPrefixByID := make(map[string]string, len(ds.Databases))
+	for _, db := range ds.Databases {
+		if len(srvFilter) > 0 {
+			if _, ok := srvFilter[db.ServerID]; !ok {
+				continue
+			}
+		}
+		if len(dbFilter) > 0 {
+			if _, ok := dbFilter[db.ID]; !ok {
+				continue
+			}
+		}
+		dbPrefix := db.ServerID + "/" + db.Name
+		dbPrefixByID[db.ID] = dbPrefix
+		keys[db.ServerID] = struct{}{}
+		keys[dbPrefix] = struct{}{}
+	}
+	objKeyByID := make(map[string]string, len(ds.Objects))
+	for _, obj := range ds.Objects {
+		dbPrefix, dbOK := dbPrefixByID[obj.DatabaseID]
+		if !dbOK {
+			continue
+		}
+		if len(objFilter) > 0 {
+			if _, ok := objFilter[obj.ID]; !ok {
+				continue
+			}
+		}
+		qual := obj.Name
+		if obj.SchemaName != "" {
+			qual = obj.SchemaName + "." + obj.Name
+		}
+		key := dbPrefix + "/" + qual
+		objKeyByID[obj.ID] = key
+		keys[key] = struct{}{}
+	}
+	for _, col := range ds.Columns {
+		objKey, ok := objKeyByID[col.ObjectID]
+		if !ok {
+			continue
+		}
+		keys[objKey+"."+col.Name] = struct{}{}
+	}
+	for _, rt := range ds.Routines {
+		dbPrefix, dbOK := dbPrefixByID[rt.DatabaseID]
+		if !dbOK {
+			continue
+		}
+		if len(rtFilter) > 0 {
+			if _, ok := rtFilter[rt.ID]; !ok {
+				continue
+			}
+		}
+		qual := rt.Name
+		if rt.SchemaName != "" {
+			qual = rt.SchemaName + "." + rt.Name
+		}
+		keys[dbPrefix+"/"+qual] = struct{}{}
+	}
+	return keys
+}
+
+func toSet(ids []string) map[string]struct{} {
+	if len(ids) == 0 {
+		return nil
+	}
+	m := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if t := strings.TrimSpace(id); t != "" {
+			m[t] = struct{}{}
+		}
+	}
+	return m
+}
+
+func filterDraftsToExportedKeys(drafts []ai.AnnotationDraft, ds exporter.ExportDataset, req exporter.ExportRequest) ([]ai.AnnotationDraft, int) {
+	allowedKeys := collectExportedAnnotationKeys(ds, req)
+	valid := make([]ai.AnnotationDraft, 0, len(drafts))
+	skipped := 0
+	for _, d := range drafts {
+		kind := strings.ToLower(strings.TrimSpace(d.TargetKind))
+		key := strings.TrimSpace(d.TargetKey)
+		notes := strings.TrimSpace(d.Notes)
+		switch kind {
+		case "server", "database", "object", "column", "routine":
+		default:
+			skipped++
+			continue
+		}
+		if key == "" || notes == "" {
+			skipped++
+			continue
+		}
+		if _, ok := allowedKeys[key]; !ok {
+			skipped++
+			continue
+		}
+		valid = append(valid, ai.AnnotationDraft{
+			TargetKind: kind,
+			TargetKey:  key,
+			Notes:      notes,
+		})
+	}
+	return valid, skipped
 }
 
 func (s *Service) loadAIProviderConfig() (ai.ProviderConfig, error) {
@@ -223,12 +370,37 @@ func (s *Service) resolveResponseLanguage(pref string) string {
 	return norm
 }
 
-func (s *Service) resolveAIKey(providerID, draftKey string) (string, error) {
+func normalizeURLForKeyMatch(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return strings.TrimRight(strings.ToLower(trimmed), "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+func (s *Service) resolveAIKey(cfg ai.ProviderConfig, draftKey string) (string, error) {
 	if trimmed := strings.TrimSpace(draftKey); trimmed != "" {
 		return trimmed, nil
 	}
-	pid := strings.TrimSpace(providerID)
+	pid := strings.TrimSpace(cfg.ProviderID)
 	if pid == "" {
+		return "", nil
+	}
+	saved, err := s.loadAIProviderConfig()
+	if err != nil {
+		return "", err
+	}
+	// Never send a stored API key to a different provider or modified BaseURL.
+	if !strings.EqualFold(strings.TrimSpace(saved.ProviderID), pid) ||
+		normalizeURLForKeyMatch(saved.BaseURL) != normalizeURLForKeyMatch(cfg.BaseURL) {
 		return "", nil
 	}
 	key, err := s.vault.GetAIAPIKey(pid)

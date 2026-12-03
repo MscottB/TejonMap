@@ -58,6 +58,7 @@ type AuditIssue struct {
 // AuditReport summarizes the pre-flight read-only permission and version check.
 type AuditReport struct {
 	Status              storage.AuditStatus `json:"status"`
+	AuditedAt           string              `json:"audited_at"`
 	EngineVersion       string              `json:"engine_version"`
 	EngineMajorVersion  int                 `json:"engine_major_version"`
 	EngineEdition       string              `json:"engine_edition"`
@@ -89,6 +90,7 @@ type ServerMeta struct {
 	PrincipalsFailed      bool
 	PermissionsFailed     bool
 	LinksFailed           bool
+	JobStepsFailed        bool
 	SessionsFailed        bool
 	PreserveSecurity      bool
 	PruneMissingDatabases bool
@@ -96,20 +98,21 @@ type ServerMeta struct {
 
 // DatabaseSnapshot holds database-level schema, routine, security, and reference data.
 type DatabaseSnapshot struct {
-	Objects          []storage.DBObjectRecord
-	Columns          []storage.ColumnRecord
-	ForeignKeys      []storage.ForeignKeyRecord
-	Routines         []storage.RoutineRecord
-	Principals       []storage.PrincipalRecord
-	Memberships      []storage.MembershipRecord
-	Permissions      []storage.PermissionRecord
-	ExternalLinks    []storage.ExternalLinkRecord
-	CodeReferences   []storage.CodeReferenceRecord
-	Warnings         []string
-	RoutinesFailed   bool
-	SecurityFailed   bool
-	LinksFailed      bool
-	PreserveSecurity bool
+	Objects           []storage.DBObjectRecord
+	Columns           []storage.ColumnRecord
+	ForeignKeys       []storage.ForeignKeyRecord
+	Routines          []storage.RoutineRecord
+	Principals        []storage.PrincipalRecord
+	Memberships       []storage.MembershipRecord
+	Permissions       []storage.PermissionRecord
+	ExternalLinks     []storage.ExternalLinkRecord
+	CodeReferences    []storage.CodeReferenceRecord
+	Warnings          []string
+	ConstraintsFailed bool
+	RoutinesFailed    bool
+	SecurityFailed    bool
+	LinksFailed       bool
+	PreserveSecurity  bool
 }
 
 // EngineScanner defines the database-agnostic catalog scanning contract implemented by each engine driver.

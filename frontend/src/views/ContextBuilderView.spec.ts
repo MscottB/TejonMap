@@ -301,31 +301,94 @@ describe('Task 11: ContextBuilderView', () => {
     expect(ok).toBe(false)
   })
 
-  it('keeps 60s clipboard auto-clear timer alive after navigating away from ContextBuilderView', async () => {
+  it('keeps 60s conditional clipboard auto-clear alive across unmounts and skips clearing if user changed clipboard', async () => {
     vi.useFakeTimers()
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
+    let currentClip = ''
+    const ClipboardSetText = vi.fn().mockImplementation(async (val: string) => {
+      currentClip = val
+      return true
     })
+    const ClipboardGetText = vi.fn().mockImplementation(async () => currentClip)
+    ;(window as unknown as { runtime?: { ClipboardSetText?: typeof ClipboardSetText; ClipboardGetText?: typeof ClipboardGetText } }).runtime = {
+      ClipboardSetText,
+      ClipboardGetText,
+    }
 
-    setApiOverride(createMockApi())
+    try {
+      setApiOverride(createMockApi())
+      const basket = useContextBasketStore()
+      basket.addObject('obj-orders', 'dbo.Orders')
+
+      const wrapper = mount(ContextBuilderView)
+      await flushPromises()
+
+      await wrapper.find('[data-testid="copy-context-btn"]').trigger('click')
+      await flushPromises()
+      expect(ClipboardSetText).toHaveBeenCalledWith(expect.stringContaining('dbo.Orders'))
+      expect(currentClip).toContain('dbo.Orders')
+
+      // Simulate navigating to another tab (unmounting ContextBuilderView).
+      wrapper.unmount()
+
+      // First scenario: clipboard untouched -> cleared after 60s.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(ClipboardSetText).toHaveBeenLastCalledWith('')
+      expect(currentClip).toBe('')
+
+      // Second scenario: user copied something else during 60s window -> auto-clear must NOT overwrite it.
+      const wrapper2 = mount(ContextBuilderView)
+      await flushPromises()
+      await wrapper2.find('[data-testid="copy-context-btn"]').trigger('click')
+      await flushPromises()
+      currentClip = 'user copied new SQL snippet'
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(currentClip).toBe('user copied new SQL snippet')
+      basket.clearClipboardTimer()
+    } finally {
+      delete (window as unknown as { runtime?: unknown }).runtime
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts AI inference if preview refresh fails, shows unknown privacy bar on error, and passes prompt_prefix when saving file', async () => {
+    const previewAIContext = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: 'HOST_01 schema',
+        char_count: 14,
+        estimated_tokens: 4,
+        privacy_summary: { row_data_included: false, secrets_redacted: true, hosts_anonymized: true },
+      })
+      .mockRejectedValueOnce(new Error('Preview build failed'))
+    const inferDescriptionsWithAI = vi.fn().mockResolvedValue([])
+    const saveAIContextFile = vi.fn().mockResolvedValue('C:/exports/ctx.md')
+    setApiOverride(createMockApi({ previewAIContext, inferDescriptionsWithAI, saveAIContextFile }))
+
     const basket = useContextBasketStore()
     basket.addObject('obj-orders', 'dbo.Orders')
 
     const wrapper = mount(ContextBuilderView)
     await flushPromises()
 
-    await wrapper.find('[data-testid="copy-context-btn"]').trigger('click')
+    // Select a non-pure template and Save File -> passes prompt_prefix
+    await wrapper.find('[data-testid="prompt-template-select"]').setValue('safe_sql')
     await flushPromises()
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('dbo.Orders'))
+    await wrapper.find('[data-testid="save-context-file-btn"]').trigger('click')
+    await flushPromises()
+    expect(saveAIContextFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt_prefix: expect.stringContaining('SELECT'),
+      })
+    )
 
-    // Simulate navigating to another tab (unmounting ContextBuilderView).
-    wrapper.unmount()
+    // Toggle redactHosts so preview signature changes -> next preview fails -> privacy bar shows desconocido & AI inference aborts
+    await wrapper.find('[data-testid="redact-hosts-toggle"]').setValue(false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="privacy-summary-bar"]').text().toLowerCase()).toContain('desconocido')
 
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(writeText).toHaveBeenLastCalledWith('')
-    basket.clearClipboardTimer()
+    await wrapper.find('[data-testid="infer-ai-btn"]').trigger('click')
+    await flushPromises()
+    expect(inferDescriptionsWithAI).not.toHaveBeenCalled()
   })
 
   it('awaits latest preview after toggling redactHosts before copying context or inference prompt', async () => {
@@ -611,5 +674,212 @@ describe('Task 11: ContextBuilderView', () => {
     expect(basket.routineIds).toEqual(['rt-cierre'])
     expect(basket.savedQueryIds).toEqual(['sq-tickets'])
     expect(wrapper.find('[data-testid="basket-chips-queries"]').text()).toContain('Tickets vigentes')
+  })
+
+  it('requires confirmation before deleting a saved preset and shows target AI host warning when unredacted', async () => {
+    const deletePreset = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(
+      createMockApi({
+        getAIConfig: vi.fn().mockResolvedValue({
+          enabled: true,
+          provider_id: 'openai',
+          base_url: 'https://api.example-ai.com/v1',
+          model: 'gpt-4o-mini',
+          timeout_seconds: 120,
+          response_language: 'es',
+          has_api_key: true,
+          saved_key_providers: ['openai'],
+        }),
+        listPresets: vi.fn().mockResolvedValue([
+          {
+            id: 'preset-1',
+            name: 'Billing Core',
+            description: '',
+            selection_json: '{}',
+            format: 'markdown',
+            redact_hosts: true,
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+        deletePreset,
+      })
+    )
+
+    const basket = useContextBasketStore()
+    basket.redactHosts = false
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="context-ai-host-notice"]').text()).toContain('api.example-ai.com')
+    await wrapper.find('[data-testid="delete-preset-preset-1"]').trigger('click')
+    await flushPromises()
+
+    expect(deletePreset).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="delete-preset-confirm-modal"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="confirm-delete-preset-btn"]').trigger('click')
+    await flushPromises()
+    expect(deletePreset).toHaveBeenCalledWith('preset-1')
+  })
+
+  it('unlocks SmartContextPanel and ContextCatalogBrowser on in-flight invalidation and preserves selectedDatabaseId on catalogVersion reload', async () => {
+    let resolveSmart!: (res: Awaited<ReturnType<NonNullable<TejonApi['suggestSmartContext']>>>) => void
+    const suggestSmartContext = vi
+      .fn()
+      .mockImplementationOnce(
+        () => new Promise((r) => {
+          resolveSmart = r
+        })
+      )
+      .mockResolvedValueOnce({
+        query: 'second query',
+        server_ids: ['srv-1'],
+        database_ids: ['db-1'],
+        object_ids: ['obj-new'],
+        routine_ids: [],
+        saved_query_ids: [],
+        items: [],
+        labels: {},
+        estimated_tokens: 10,
+        token_budget: 8000,
+        omitted_count: 0,
+      })
+
+    let resolveCatalogSlow!: (res: Awaited<ReturnType<NonNullable<TejonApi['listDatabaseCatalog']>>>) => void
+    const listDatabaseCatalog = vi
+      .fn()
+      .mockImplementation((dbId: string) => {
+        if (dbId === 'db-1') {
+          return new Promise((r) => {
+            resolveCatalogSlow = r
+          })
+        }
+        return Promise.resolve({
+          database: { id: dbId, server_id: 'srv-1', name: dbId === 'db-2' ? 'BillingDB' : 'CoreDB', state: 'ONLINE', accessible: true, owner: '', collation: '', size_mb: 10, metadata_json: '{}', last_seen_at: '' },
+          objects: [{ id: `obj-${dbId}`, database_id: dbId, schema_name: 'dbo', name: 'T1', object_type: 'table', parent_object_id: '', row_estimate: 1, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' }],
+          routines: [],
+        })
+      })
+
+    const { useServersStore } = await import('../stores/servers')
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([
+          {
+            id: 'srv-1',
+            name: 'Prod',
+            engine: 'mssql',
+            engine_version: '16.0',
+            engine_major_version: 16,
+            engine_edition: 'Standard',
+            host: '10.0.0.10',
+            port: 1433,
+            instance_name: '',
+            default_db: 'CoreDB',
+            auth_mode: 'sql',
+            username: 'ro',
+            tls_mode: 'true',
+            trust_server_cert: false,
+            save_password: true,
+            has_saved_password: true,
+            ro_override_allowed: false,
+            last_audit_status: 'green',
+            last_audit_json: '',
+            last_scanned_at: '',
+            database_count: 2,
+            scanning: false,
+          },
+          {
+            id: 'srv-2',
+            name: 'EmptySrv',
+            engine: 'postgres',
+            engine_version: '16.0',
+            engine_major_version: 16,
+            engine_edition: '',
+            host: '10.0.0.20',
+            port: 5432,
+            instance_name: '',
+            default_db: 'postgres',
+            auth_mode: 'sql',
+            username: 'ro',
+            tls_mode: 'true',
+            trust_server_cert: false,
+            save_password: true,
+            has_saved_password: true,
+            ro_override_allowed: false,
+            last_audit_status: 'green',
+            last_audit_json: '',
+            last_scanned_at: '',
+            database_count: 0,
+            scanning: false,
+          },
+        ]),
+        listServerDatabases: vi.fn().mockImplementation(async (srvId: string) =>
+          srvId === 'srv-1'
+            ? [
+                { id: 'db-1', server_id: 'srv-1', name: 'CoreDB', state: 'ONLINE', accessible: true, owner: '', collation: '', size_mb: 10, metadata_json: '{}', last_seen_at: '' },
+                { id: 'db-2', server_id: 'srv-1', name: 'BillingDB', state: 'ONLINE', accessible: true, owner: '', collation: '', size_mb: 20, metadata_json: '{}', last_seen_at: '' },
+              ]
+            : []
+        ),
+        listDatabaseCatalog,
+        suggestSmartContext,
+      })
+    )
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    // Catalog browser started loading db-1; switch to srv-2 before db-1 settles
+    expect(wrapper.find('[data-testid="catalog-db-select"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="catalog-server-select"]').setValue('srv-2')
+    await flushPromises()
+    resolveCatalogSlow({
+      database: { id: 'db-1', server_id: 'srv-1', name: 'CoreDB', state: 'ONLINE', accessible: true, owner: '', collation: '', size_mb: 10, metadata_json: '{}', last_seen_at: '' },
+      objects: [{ id: 'obj-stale', database_id: 'db-1', schema_name: 'dbo', name: 'StaleTbl', object_type: 'table', parent_object_id: '', row_estimate: 1, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' }],
+      routines: [],
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('StaleTbl')
+
+    // Select srv-1 -> db-2, then bump catalogVersion and ensure db-2 stays selected
+    await wrapper.find('[data-testid="catalog-server-select"]').setValue('srv-1')
+    await flushPromises()
+    await wrapper.find('[data-testid="catalog-db-select"]').setValue('db-2')
+    await flushPromises()
+    const serversStore = useServersStore()
+    serversStore.bumpCatalogVersion()
+    await flushPromises()
+    expect((wrapper.find('[data-testid="catalog-db-select"]').element as HTMLSelectElement).value).toBe('db-2')
+
+    // SmartContextPanel: typing while searching resets button disabled state & drops stale result
+    await wrapper.find('[data-testid="smart-context-query"]').setValue('first query')
+    await wrapper.find('[data-testid="smart-context-search-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="smart-context-search-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="smart-context-query"]').setValue('second query')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="smart-context-search-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    resolveSmart({
+      query: 'first query',
+      server_ids: ['srv-1'],
+      database_ids: ['db-1'],
+      object_ids: ['obj-stale-smart'],
+      routine_ids: [],
+      saved_query_ids: [],
+      items: [{ kind: 'object', id: 'obj-stale-smart', label: 'dbo.StaleSmart', server_id: 'srv-1', database_id: 'db-1', database_name: 'CoreDB', reason: 'match', score: 1, estimated_tokens: 5 }],
+      labels: {},
+      estimated_tokens: 5,
+      token_budget: 8000,
+      omitted_count: 0,
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="smart-context-panel"]').text()).not.toContain('dbo.StaleSmart')
+
+    await wrapper.find('[data-testid="smart-context-search-btn"]').trigger('click')
+    await flushPromises()
+    expect(suggestSmartContext).toHaveBeenCalledTimes(2)
   })
 })

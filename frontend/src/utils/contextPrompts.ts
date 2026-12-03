@@ -16,6 +16,13 @@ export interface TokenBudgetStatus {
   level: 'safe' | 'caution' | 'high'
 }
 
+export function getPromptTemplatePrefix(templateId: PromptTemplateId, t: TranslateFn): string {
+  if (templateId === 'pure') {
+    return ''
+  }
+  return t(`context.promptPrefix.${templateId}` as MessageKey)
+}
+
 export function formatContextWithTemplate(
   rawContent: string,
   templateId: PromptTemplateId,
@@ -24,8 +31,7 @@ export function formatContextWithTemplate(
   if (!rawContent || templateId === 'pure') {
     return rawContent
   }
-  const prefix = t(`context.promptPrefix.${templateId}` as MessageKey)
-  return `${prefix}${rawContent}`
+  return `${getPromptTemplatePrefix(templateId, t)}${rawContent}`
 }
 
 export function computeTokenBudget(tokens: number, limit: number): TokenBudgetStatus {

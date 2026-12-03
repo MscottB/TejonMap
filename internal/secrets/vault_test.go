@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
@@ -532,5 +533,164 @@ func TestSetMasterPassphraseFailsOnUnexpectedDeleteError(t *testing.T) {
 	}
 	if err := v.SetMasterPassphrase("strong-pass"); err == nil {
 		t.Fatal("expected SetMasterPassphrase to fail when keyring delete returns unexpected error")
+	}
+}
+
+func TestVaultChangeDisableAndUnlockBackoff(t *testing.T) {
+	dir := t.TempDir()
+	kr := newMemKeyring()
+	dp := xorProtector{mask: 0x33}
+	v, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("NewVault failed: %v", err)
+	}
+
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	v.now = func() time.Time { return now }
+
+	cipherText, err := v.Encrypt("sensitive-data")
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+
+	if err := v.SetMasterPassphrase("pass-one"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+
+	// First typo does not lock immediately; consecutive failures trigger exponential backoff.
+	if err := v.ChangeMasterPassphrase("wrong-pass-1", "pass-two"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected ErrInvalidPassphrase on 1st failure, got %v", err)
+	}
+	if err := v.ChangeMasterPassphrase("wrong-pass-2", "pass-two"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected ErrInvalidPassphrase on 2nd failure, got %v", err)
+	}
+	if err := v.ChangeMasterPassphrase("pass-one", "pass-two"); !errors.Is(err, ErrUnlockRateLimited) {
+		t.Fatalf("expected ErrUnlockRateLimited immediately after 2nd failure, got %v", err)
+	}
+
+	// Advance clock past 1s backoff and change passphrase cleanly.
+	now = now.Add(2 * time.Second)
+	if err := v.ChangeMasterPassphrase("pass-one", "pass-two"); err != nil {
+		t.Fatalf("ChangeMasterPassphrase: %v", err)
+	}
+
+	v.Lock()
+	if err := v.Unlock("pass-one"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected old passphrase rejected after change, got %v", err)
+	}
+	if err := v.Unlock("pass-two"); err != nil {
+		t.Fatalf("expected new passphrase accepted after single typo, got %v", err)
+	}
+	if plain, err := v.Decrypt(cipherText); err != nil || plain != "sensitive-data" {
+		t.Fatalf("expected DEK preserved across passphrase change, plain=%q err=%v", plain, err)
+	}
+
+	// Disable master passphrase verifies current passphrase (with backoff after 2nd wrong attempt).
+	if err := v.DisableMasterPassphrase("wrong-1"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected wrong passphrase rejected on disable (1), got %v", err)
+	}
+	if err := v.DisableMasterPassphrase("wrong-2"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected wrong passphrase rejected on disable (2), got %v", err)
+	}
+	if err := v.DisableMasterPassphrase("pass-two"); !errors.Is(err, ErrUnlockRateLimited) {
+		t.Fatalf("expected ErrUnlockRateLimited on disable after 2nd failure, got %v", err)
+	}
+	now = now.Add(2 * time.Second)
+	if err := v.DisableMasterPassphrase("pass-two"); err != nil {
+		t.Fatalf("DisableMasterPassphrase: %v", err)
+	}
+	if v.IsPassphraseEnabled() {
+		t.Fatal("expected passphrase disabled")
+	}
+
+	reopened, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("reopen vault after disable: %v", err)
+	}
+	if !reopened.IsUnlocked() || reopened.IsPassphraseEnabled() {
+		t.Fatalf("expected reopened vault auto-unlocked without passphrase")
+	}
+	if plain, err := reopened.Decrypt(cipherText); err != nil || plain != "sensitive-data" {
+		t.Fatalf("decrypt after reopen failed: plain=%q err=%v", plain, err)
+	}
+}
+
+func TestVaultHardeningStartupPurgeSetRejectRollbackAndSync(t *testing.T) {
+	// 1. NewVault purges leftover vault.key and keyring backup when passphrase is already enabled.
+	dir := t.TempDir()
+	kr := newMemKeyring()
+	dp := xorProtector{mask: 0x44}
+	v, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	if err := v.SetMasterPassphrase("pass-one"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+
+	// SetMasterPassphrase MUST reject when passphrase is already enabled.
+	if err := v.SetMasterPassphrase("bypass-pass"); err == nil {
+		t.Fatal("expected SetMasterPassphrase rejected when passphrase already enabled")
+	}
+
+	// Simulate failed cleanup residue from an earlier session.
+	if err := os.WriteFile(filepath.Join(dir, vaultKeyFile), []byte("leftover"), 0o600); err != nil {
+		t.Fatalf("seed leftover vault.key: %v", err)
+	}
+	if err := kr.Set(keyringService, dekBackupUser, "leftover-b64"); err != nil {
+		t.Fatalf("seed leftover keyring backup: %v", err)
+	}
+
+	reopened, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("reopen NewVault: %v", err)
+	}
+	if reopened.IsUnlocked() || !reopened.IsPassphraseEnabled() {
+		t.Fatalf("expected locked vault with passphrase enabled")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, vaultKeyFile)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected leftover vault.key purged on startup, statErr=%v", statErr)
+	}
+	if _, krErr := kr.Get(keyringService, dekBackupUser); !errors.Is(krErr, keyring.ErrNotFound) {
+		t.Fatalf("expected leftover keyring DEK backup purged on startup, err=%v", krErr)
+	}
+
+	// 2. applyNewPassphraseLocked updates memory state immediately even if cleanup fails.
+	fkr := &failingDeleteKeyring{memKeyring: newMemKeyring()}
+	dir2 := t.TempDir()
+	v2, err := NewVault(dir2, fkr, dp)
+	if err != nil {
+		t.Fatalf("NewVault v2: %v", err)
+	}
+	fkr.deleteErr = errors.New("keyring read-only")
+	err = v2.SetMasterPassphrase("pass-sync")
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cleanup") {
+		t.Fatalf("expected pending cleanup warning error, got %v", err)
+	}
+	if !v2.IsPassphraseEnabled() {
+		t.Fatal("expected passphraseEnabled=true in memory immediately after metadata write")
+	}
+
+	// 3. DisableMasterPassphrase rolls back persistProtectedDEK if writeVaultMeta fails.
+	dir3 := t.TempDir()
+	kr3 := newMemKeyring()
+	v3, err := NewVault(dir3, kr3, dp)
+	if err != nil {
+		t.Fatalf("NewVault v3: %v", err)
+	}
+	if err := v3.SetMasterPassphrase("pass-rb"); err != nil {
+		t.Fatalf("SetMasterPassphrase v3: %v", err)
+	}
+	origWrite := writeVaultMetaFn
+	writeVaultMetaFn = func(string, vaultMeta) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeVaultMetaFn = origWrite })
+	if err := v3.DisableMasterPassphrase("pass-rb"); err == nil {
+		t.Fatal("expected DisableMasterPassphrase to fail when writeVaultMeta fails")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir3, vaultKeyFile)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rollback to delete vault.key after writeVaultMeta failure, got %v", statErr)
+	}
+	if _, krErr := kr3.Get(keyringService, dekBackupUser); !errors.Is(krErr, keyring.ErrNotFound) {
+		t.Fatalf("expected rollback to delete keyring DEK after writeVaultMeta failure, got %v", krErr)
 	}
 }

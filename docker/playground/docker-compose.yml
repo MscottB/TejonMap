@@ -10,7 +10,7 @@ volumes:
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.8-alpine
     container_name: tejonmap-lab-pg
     restart: unless-stopped
     mem_limit: 256m
@@ -41,7 +41,7 @@ services:
       retries: 12
 
   mssql:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-CU18-ubuntu-22.04
     container_name: tejonmap-lab-mssql
     restart: unless-stopped
     mem_limit: 2g
@@ -68,7 +68,7 @@ services:
       retries: 24
 
   mssql-init:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-CU18-ubuntu-22.04
     container_name: tejonmap-lab-mssql-init
     restart: "no"
     mem_limit: 128m

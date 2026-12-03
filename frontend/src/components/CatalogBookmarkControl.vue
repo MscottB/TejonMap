@@ -107,6 +107,8 @@ async function removeBookmark(): Promise<void> {
     saving.value = false
   }
 }
+
+const idPrefix = `bm-${Math.random().toString(36).slice(2, 8)}`
 </script>
 
 <template>
@@ -135,7 +137,7 @@ async function removeBookmark(): Promise<void> {
           class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100"
           @click="expanded = !expanded"
         >
-          <Bookmark class="h-3.5 w-3.5 text-tejon-emerald" />
+          <Bookmark class="h-3.5 w-3.5 text-tejon-emerald-dark" />
           {{ t('bookmarks.title') }}
         </button>
 
@@ -154,7 +156,7 @@ async function removeBookmark(): Promise<void> {
         </span>
       </div>
 
-      <span v-if="notice" class="font-medium text-tejon-emerald">{{ notice }}</span>
+      <span v-if="notice" class="font-semibold text-tejon-emerald-dark">{{ notice }}</span>
     </div>
 
     <p v-if="error" class="mt-2 rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
@@ -163,8 +165,9 @@ async function removeBookmark(): Promise<void> {
 
     <div v-if="expanded" class="mt-2.5 grid grid-cols-1 gap-2 border-t border-slate-200 pt-2.5 sm:grid-cols-2">
       <div>
-        <label class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.groupLabel') }}</label>
+        <label :for="`${idPrefix}-group`" class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.groupLabel') }}</label>
         <input
+          :id="`${idPrefix}-group`"
           v-model="groupName"
           type="text"
           :placeholder="t('bookmarks.groupPlaceholder')"
@@ -172,8 +175,9 @@ async function removeBookmark(): Promise<void> {
         />
       </div>
       <div>
-        <label class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.tagsLabel') }}</label>
+        <label :for="`${idPrefix}-tags`" class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.tagsLabel') }}</label>
         <input
+          :id="`${idPrefix}-tags`"
           v-model="tagsText"
           type="text"
           :placeholder="t('bookmarks.tagsPlaceholder')"
@@ -181,8 +185,9 @@ async function removeBookmark(): Promise<void> {
         />
       </div>
       <div class="sm:col-span-2">
-        <label class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.accountLabel') }}</label>
+        <label :for="`${idPrefix}-account`" class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.accountLabel') }}</label>
         <input
+          :id="`${idPrefix}-account`"
           v-model="recommendedAccount"
           type="text"
           :placeholder="t('bookmarks.accountPlaceholder')"
@@ -190,8 +195,9 @@ async function removeBookmark(): Promise<void> {
         />
       </div>
       <div class="sm:col-span-2">
-        <label class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.notesLabel') }}</label>
+        <label :for="`${idPrefix}-notes`" class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.notesLabel') }}</label>
         <textarea
+          :id="`${idPrefix}-notes`"
           v-model="notes"
           rows="2"
           :placeholder="t('bookmarks.notesPlaceholder')"

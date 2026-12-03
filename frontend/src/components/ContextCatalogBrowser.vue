@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Check, Database, FolderTree, Plus } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
+import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
 import {
   getApi,
   type DatabaseCatalogView,
@@ -18,6 +20,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const basket = useContextBasketStore()
+const serversStore = useServersStore()
 
 const servers = ref<ServerView[]>([])
 const databases = ref<DatabaseRecord[]>([])
@@ -28,6 +31,10 @@ const loadingCatalog = ref(false)
 const filterText = ref('')
 const activeSection = ref<'objects' | 'routines'>('objects')
 const loadError = ref<string | null>(null)
+
+let serversSeq = 0
+let dbsSeq = 0
+let catalogSeq = 0
 
 function qualifiedName(schemaName: string, name: string): string {
   return schemaName ? `${schemaName}.${name}` : name
@@ -58,30 +65,41 @@ const filteredRoutines = computed(() => {
 })
 
 async function loadCatalog(dbId: string): Promise<void> {
+  const seq = ++catalogSeq
   if (!dbId) {
     catalog.value = null
+    loadingCatalog.value = false
     return
   }
   const client = getApi()
   if (typeof client.listDatabaseCatalog !== 'function') {
     catalog.value = null
+    loadingCatalog.value = false
     return
   }
   loadingCatalog.value = true
   loadError.value = null
   try {
-    catalog.value = await client.listDatabaseCatalog(dbId)
+    const res = await client.listDatabaseCatalog(dbId)
+    if (seq !== catalogSeq) return
+    catalog.value = res
   } catch (err) {
+    if (seq !== catalogSeq) return
     loadError.value = err instanceof Error ? err.message : String(err)
     catalog.value = null
   } finally {
-    loadingCatalog.value = false
+    if (seq === catalogSeq) {
+      loadingCatalog.value = false
+    }
   }
 }
 
-async function onServerChange(serverId: string): Promise<void> {
+async function onServerChange(serverId: string, preferredDbId = ''): Promise<void> {
+  const seq = ++dbsSeq
   selectedServerId.value = serverId
   selectedDatabaseId.value = ''
+  catalogSeq++
+  loadingCatalog.value = false
   catalog.value = null
   const client = getApi()
   if (!serverId || typeof client.listServerDatabases !== 'function') {
@@ -90,12 +108,15 @@ async function onServerChange(serverId: string): Promise<void> {
   }
   try {
     const dbs = (await client.listServerDatabases(serverId)) ?? []
+    if (seq !== dbsSeq) return
     databases.value = dbs
-    if (dbs.length > 0) {
-      selectedDatabaseId.value = dbs[0].id
-      await loadCatalog(dbs[0].id)
+    const targetDb = (preferredDbId ? dbs.find((d) => d.id === preferredDbId) : undefined) ?? dbs[0]
+    if (targetDb) {
+      selectedDatabaseId.value = targetDb.id
+      await loadCatalog(targetDb.id)
     }
   } catch (err) {
+    if (seq !== dbsSeq) return
     loadError.value = err instanceof Error ? err.message : String(err)
     databases.value = []
   }
@@ -106,18 +127,39 @@ async function onDatabaseChange(dbId: string): Promise<void> {
   await loadCatalog(dbId)
 }
 
-onMounted(async () => {
+async function loadInitialCatalog(): Promise<void> {
+  const seq = ++serversSeq
+  const prevServerId = selectedServerId.value
+  const prevDbId = selectedDatabaseId.value
   const client = getApi()
   try {
     const srvList = (await client.listServers()) ?? []
+    if (seq !== serversSeq) return
     servers.value = srvList
-    if (srvList.length > 0) {
-      await onServerChange(srvList[0].id)
+    const preferred = srvList.find((s) => s.id === prevServerId) ?? srvList[0]
+    if (preferred) {
+      await onServerChange(preferred.id, preferred.id === prevServerId ? prevDbId : '')
+    } else {
+      databases.value = []
+      selectedServerId.value = ''
+      selectedDatabaseId.value = ''
+      catalog.value = null
     }
   } catch {
-    servers.value = []
+    if (seq === serversSeq) servers.value = []
   }
+}
+
+onMounted(() => {
+  void loadInitialCatalog()
 })
+
+watch(
+  () => serversStore.catalogVersion,
+  () => {
+    void loadInitialCatalog()
+  }
+)
 
 function toggleObject(obj: DBObjectRecord): void {
   if (basket.objectIds.includes(obj.id)) {
@@ -206,7 +248,12 @@ function addTablesOnly(): void {
             class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
             @change="onDatabaseChange(($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="db in databases" :key="db.id" :value="db.id">
+            <option
+              v-for="db in databases"
+              :key="db.id"
+              :value="db.id"
+              :title="serversStore.databaseNotes[annotationKeyDatabase(selectedServerId, db.name)] || undefined"
+            >
               {{ db.name }}
             </option>
           </select>

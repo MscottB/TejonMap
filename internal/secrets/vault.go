@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zalando/go-keyring"
 	"golang.org/x/crypto/argon2"
@@ -40,7 +41,19 @@ var (
 	ErrVaultLocked       = errors.New("vault locked")
 	ErrDecryptFailed     = errors.New("decrypt failed")
 	ErrInvalidPassphrase = errors.New("invalid passphrase")
+	ErrUnlockRateLimited = errors.New("unlock rate limited")
 )
+
+func unlockBackoffDuration(failures int) time.Duration {
+	if failures < 2 {
+		return 0
+	}
+	secs := 1 << (failures - 2)
+	if secs > 30 || failures > 6 {
+		secs = 30
+	}
+	return time.Duration(secs) * time.Second
+}
 
 type vaultMeta struct {
 	PassphraseEnabled bool   `json:"passphrase_enabled"`
@@ -68,6 +81,9 @@ type Vault struct {
 	unlocked          bool
 	passphraseEnabled bool
 	meta              vaultMeta
+	now               func() time.Time
+	failedAttempts    int
+	blockedUntil      time.Time
 }
 
 // NewVault initializes or loads the encryption vault under appDir.
@@ -96,9 +112,12 @@ func NewVault(appDir string, kr Keyring, dp DataProtector) (*Vault, error) {
 		kr:     kr,
 		dp:     dp,
 		meta:   meta,
+		now:    time.Now,
 	}
 
 	if hasMeta && meta.PassphraseEnabled {
+		// Best-effort purge of plaintext-protectable DEK residues on passphrase-protected launch.
+		_ = purgeProtectedDEKCopies(appDir, kr)
 		v.passphraseEnabled = true
 		v.unlocked = false
 		return v, nil
@@ -149,7 +168,25 @@ func (v *Vault) SetMasterPassphrase(pass string) error {
 	if !v.unlocked || len(v.dek) != dekSize {
 		return ErrVaultLocked
 	}
+	if v.passphraseEnabled {
+		return errors.New("master passphrase is already enabled; use ChangeMasterPassphrase")
+	}
+	return v.applyNewPassphraseLocked(pass)
+}
 
+var writeVaultMetaFn = writeVaultMeta
+
+func purgeProtectedDEKCopies(appDir string, kr Keyring) error {
+	if err := os.Remove(filepath.Join(appDir, vaultKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove vault key file: %w", err)
+	}
+	if err := kr.Delete(keyringService, dekBackupUser); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return fmt.Errorf("delete keyring dek backup: %w", err)
+	}
+	return nil
+}
+
+func (v *Vault) applyNewPassphraseLocked(pass string) error {
 	salt := make([]byte, saltSize)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return fmt.Errorf("generate salt: %w", err)
@@ -171,54 +208,112 @@ func (v *Vault) SetMasterPassphrase(pass string) error {
 		ArgonMemory:       argonMemory,
 		ArgonThreads:      argonThreads,
 	}
-	if err := writeVaultMeta(filepath.Join(v.appDir, vaultMetaFile), meta); err != nil {
+	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), meta); err != nil {
 		return err
 	}
 
-	// Remove plaintext-protectable DEK copies so the master passphrase is required
-	// on subsequent launches.
-	if err := os.Remove(filepath.Join(v.appDir, vaultKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove vault key file: %w", err)
-	}
-	if err := v.kr.Delete(keyringService, dekBackupUser); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return fmt.Errorf("delete keyring dek backup: %w", err)
-	}
-
+	// Sync memory state immediately once metadata is atomically committed on disk.
 	v.meta = meta
 	v.passphraseEnabled = true
+	v.failedAttempts = 0
+	v.blockedUntil = time.Time{}
+
+	// Remove plaintext-protectable DEK copies so the master passphrase is required
+	// on subsequent launches.
+	if err := purgeProtectedDEKCopies(v.appDir, v.kr); err != nil {
+		return fmt.Errorf("passphrase updated, pending cleanup: %w", err)
+	}
 	return nil
 }
 
-// Unlock derives the Argon2id key from pass, unwraps the DEK, and unlocks the vault.
-func (v *Vault) Unlock(pass string) error {
+// ChangeMasterPassphrase verifies currentPass against the wrapped DEK and re-wraps with newPass.
+func (v *Vault) ChangeMasterPassphrase(currentPass, newPass string) error {
+	if newPass == "" {
+		return fmt.Errorf("%w: new passphrase must not be empty", ErrInvalidPassphrase)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if v.unlocked && len(v.dek) == dekSize {
-		return nil
+	if !v.unlocked || len(v.dek) != dekSize {
+		return ErrVaultLocked
 	}
-
 	if !v.passphraseEnabled {
-		dek, err := loadOrCreateDEK(v.appDir, v.kr, v.dp)
-		if err != nil {
-			return err
-		}
-		v.dek = dek
-		v.unlocked = true
+		return v.applyNewPassphraseLocked(newPass)
+	}
+	dek, err := v.verifyPassphraseLocked(currentPass)
+	if err != nil {
+		return err
+	}
+	zeroBytes(dek)
+	return v.applyNewPassphraseLocked(newPass)
+}
+
+// DisableMasterPassphrase verifies currentPass and removes master passphrase protection.
+func (v *Vault) DisableMasterPassphrase(currentPass string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !v.unlocked || len(v.dek) != dekSize {
+		return ErrVaultLocked
+	}
+	if !v.passphraseEnabled {
 		return nil
 	}
+	dek, err := v.verifyPassphraseLocked(currentPass)
+	if err != nil {
+		return err
+	}
+	zeroBytes(dek)
 
-	if pass == "" {
+	if err := persistProtectedDEK(v.appDir, v.kr, v.dp, v.dek); err != nil {
+		return err
+	}
+	disabledMeta := vaultMeta{PassphraseEnabled: false}
+	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), disabledMeta); err != nil {
+		_ = purgeProtectedDEKCopies(v.appDir, v.kr)
+		return err
+	}
+	v.meta = disabledMeta
+	v.passphraseEnabled = false
+	v.failedAttempts = 0
+	v.blockedUntil = time.Time{}
+	return nil
+}
+
+func (v *Vault) currentTime() time.Time {
+	if v.now != nil {
+		return v.now()
+	}
+	return time.Now()
+}
+
+func (v *Vault) verifyPassphraseLocked(pass string) ([]byte, error) {
+	// shortcut: unlock rate-limit backoff state lives in memory only and resets on restart
+	now := v.currentTime()
+	if !v.blockedUntil.IsZero() && now.Before(v.blockedUntil) {
+		wait := v.blockedUntil.Sub(now).Round(time.Second)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return nil, fmt.Errorf("%w: retry in %s", ErrUnlockRateLimited, wait)
+	}
+
+	recordFailure := func() error {
+		v.failedAttempts++
+		v.blockedUntil = now.Add(unlockBackoffDuration(v.failedAttempts))
 		return ErrInvalidPassphrase
 	}
 
+	if pass == "" {
+		return nil, recordFailure()
+	}
 	salt, err := base64.StdEncoding.DecodeString(v.meta.Salt)
 	if err != nil || len(salt) == 0 {
-		return fmt.Errorf("%w: invalid vault metadata salt", ErrInvalidPassphrase)
+		return nil, fmt.Errorf("%w: invalid vault metadata salt", ErrInvalidPassphrase)
 	}
 	wrapped, err := base64.StdEncoding.DecodeString(v.meta.WrappedDEK)
 	if err != nil || len(wrapped) == 0 {
-		return fmt.Errorf("%w: invalid vault metadata wrapped dek", ErrInvalidPassphrase)
+		return nil, fmt.Errorf("%w: invalid vault metadata wrapped dek", ErrInvalidPassphrase)
 	}
 
 	t := v.meta.ArgonTime
@@ -240,7 +335,35 @@ func (v *Vault) Unlock(pass string) error {
 	dek, err := openAESGCM(kek, wrapped, nil)
 	if err != nil || len(dek) != dekSize {
 		zeroBytes(dek)
-		return ErrInvalidPassphrase
+		return nil, recordFailure()
+	}
+	v.failedAttempts = 0
+	v.blockedUntil = time.Time{}
+	return dek, nil
+}
+
+// Unlock derives the Argon2id key from pass, unwraps the DEK, and unlocks the vault.
+func (v *Vault) Unlock(pass string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if v.unlocked && len(v.dek) == dekSize {
+		return nil
+	}
+
+	if !v.passphraseEnabled {
+		dek, err := loadOrCreateDEK(v.appDir, v.kr, v.dp)
+		if err != nil {
+			return err
+		}
+		v.dek = dek
+		v.unlocked = true
+		return nil
+	}
+
+	dek, err := v.verifyPassphraseLocked(pass)
+	if err != nil {
+		return err
 	}
 
 	v.dek = dek
@@ -437,21 +560,26 @@ func loadOrCreateDEK(appDir string, kr Keyring, dp DataProtector) ([]byte, error
 		return nil, fmt.Errorf("generate dek: %w", err)
 	}
 
-	sealed, err = dp.Protect(dek)
-	if err != nil {
+	if err := persistProtectedDEK(appDir, kr, dp, dek); err != nil {
 		zeroBytes(dek)
-		return nil, fmt.Errorf("protect dek: %w", err)
-	}
-
-	if err := writeFileAtomic(keyPath, sealed, 0o600); err != nil {
-		zeroBytes(dek)
-		return nil, fmt.Errorf("write vault key: %w", err)
-	}
-	if err := kr.Set(keyringService, dekBackupUser, base64.StdEncoding.EncodeToString(sealed)); err != nil {
-		zeroBytes(dek)
-		return nil, fmt.Errorf("backup vault key in keyring: %w", err)
+		return nil, err
 	}
 	return dek, nil
+}
+
+func persistProtectedDEK(appDir string, kr Keyring, dp DataProtector, dek []byte) error {
+	sealed, err := dp.Protect(dek)
+	if err != nil {
+		return fmt.Errorf("protect dek: %w", err)
+	}
+	keyPath := filepath.Join(appDir, vaultKeyFile)
+	if err := writeFileAtomic(keyPath, sealed, 0o600); err != nil {
+		return fmt.Errorf("write vault key: %w", err)
+	}
+	if err := kr.Set(keyringService, dekBackupUser, base64.StdEncoding.EncodeToString(sealed)); err != nil {
+		return fmt.Errorf("backup vault key in keyring: %w", err)
+	}
+	return nil
 }
 
 func unprotectDEK(dp DataProtector, sealed []byte) ([]byte, error) {

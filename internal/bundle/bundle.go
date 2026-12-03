@@ -46,6 +46,7 @@ type BundleDataset struct {
 	ManualLinks    []storage.ManualLinkRecord
 	Presets        []storage.ContextPresetRecord
 	Annotations    []storage.AnnotationRecord
+	Dependencies   []storage.CatalogDependencyRecord
 	ScanTimestamps map[string]string
 }
 
@@ -58,7 +59,8 @@ type ExportOptions struct {
 
 // BundlePayload holds the sanitized, portable catalog and annotation records.
 type BundlePayload struct {
-	Servers        []storage.ServerRecord        `json:"servers"`
+	AnonymizedHosts bool                          `json:"anonymized_hosts,omitempty"`
+	Servers         []storage.ServerRecord        `json:"servers"`
 	Databases      []storage.DatabaseRecord      `json:"databases"`
 	Objects        []storage.DBObjectRecord      `json:"objects"`
 	Columns        []storage.ColumnRecord        `json:"columns"`
@@ -66,10 +68,11 @@ type BundlePayload struct {
 	Routines       []storage.RoutineRecord       `json:"routines"`
 	Links          []storage.ExternalLinkRecord  `json:"links"`
 	Refs           []storage.CodeReferenceRecord `json:"refs"`
-	ManualLinks    []storage.ManualLinkRecord    `json:"manual_links"`
-	Presets        []storage.ContextPresetRecord `json:"presets"`
-	Annotations    []storage.AnnotationRecord    `json:"annotations"`
-	ScanTimestamps map[string]string             `json:"scan_timestamps"`
+	ManualLinks    []storage.ManualLinkRecord       `json:"manual_links"`
+	Presets        []storage.ContextPresetRecord    `json:"presets"`
+	Annotations    []storage.AnnotationRecord       `json:"annotations"`
+	Dependencies   []storage.CatalogDependencyRecord `json:"dependencies,omitempty"`
+	ScanTimestamps map[string]string                `json:"scan_timestamps"`
 }
 
 // Bundle is the versioned .tejonbundle.json file envelope.
@@ -94,8 +97,10 @@ type DiffSummary struct {
 	RoutinesUpdated    int `json:"routines_updated"`
 	AnnotationsAdded   int `json:"annotations_added"`
 	AnnotationsUpdated int `json:"annotations_updated"`
-	ManualLinksAdded   int `json:"manual_links_added"`
-	PresetsAdded       int `json:"presets_added"`
+	ManualLinksAdded    int `json:"manual_links_added"`
+	PresetsAdded        int `json:"presets_added"`
+	DependenciesAdded   int `json:"dependencies_added,omitempty"`
+	DependenciesUpdated int `json:"dependencies_updated,omitempty"`
 }
 
 // ImportConflict describes a single downgrade conflict where local state is newer
@@ -122,12 +127,17 @@ type ImportPreview struct {
 }
 
 // LocalState captures the existing local hashes, server scan timestamps,
-// annotations, and servers used to preview a bundle import.
+// annotations, servers, and catalog entity IDs used to preview a bundle import.
 type LocalState struct {
-	ImportedHashes  map[string]bool
-	ServerScanTimes map[string]string
-	Annotations     map[string]storage.AnnotationRecord
-	ExistingServers map[string]storage.ServerRecord
+	ImportedHashes      map[string]bool
+	ServerScanTimes     map[string]string
+	Annotations         map[string]storage.AnnotationRecord
+	Dependencies        map[string]storage.CatalogDependencyRecord
+	ExistingServers     map[string]storage.ServerRecord
+	ExistingObjects     map[string]bool
+	ExistingRoutines    map[string]bool
+	ExistingManualLinks map[string]bool
+	ExistingPresets     map[string]bool
 }
 
 // ExportBundle builds a sanitized, deterministic .tejonbundle.json payload, optionally
@@ -293,10 +303,30 @@ func PreviewImport(raw []byte, passphrase string, local LocalState) (ImportPrevi
 		}
 	}
 
-	summary.ObjectsAdded = len(env.Payload.Objects)
-	summary.RoutinesAdded = len(env.Payload.Routines)
-	summary.ManualLinksAdded = len(env.Payload.ManualLinks)
-	summary.PresetsAdded = len(env.Payload.Presets)
+	for _, obj := range env.Payload.Objects {
+		if local.ExistingObjects != nil && local.ExistingObjects[obj.ID] {
+			summary.ObjectsUpdated++
+		} else {
+			summary.ObjectsAdded++
+		}
+	}
+	for _, rt := range env.Payload.Routines {
+		if local.ExistingRoutines != nil && local.ExistingRoutines[rt.ID] {
+			summary.RoutinesUpdated++
+		} else {
+			summary.RoutinesAdded++
+		}
+	}
+	for _, ml := range env.Payload.ManualLinks {
+		if local.ExistingManualLinks == nil || !local.ExistingManualLinks[ml.ID] {
+			summary.ManualLinksAdded++
+		}
+	}
+	for _, pr := range env.Payload.Presets {
+		if local.ExistingPresets == nil || !local.ExistingPresets[pr.ID] {
+			summary.PresetsAdded++
+		}
+	}
 
 	for _, ann := range env.Payload.Annotations {
 		localAnn, found := lookupLocalAnnotation(local.Annotations, ann)
@@ -313,6 +343,24 @@ func PreviewImport(raw []byte, passphrase string, local LocalState) (ImportPrevi
 			}
 		} else {
 			summary.AnnotationsAdded++
+		}
+	}
+
+	for _, dep := range env.Payload.Dependencies {
+		depKey := strings.ToLower(dep.SourceKind + "|" + dep.SourceKey + "|" + dep.TargetKind + "|" + dep.TargetKey)
+		if localDep, found := local.Dependencies[depKey]; found {
+			summary.DependenciesUpdated++
+			if localDep.UpdatedAt != "" && dep.UpdatedAt != "" && isOlderTimestamp(dep.UpdatedAt, localDep.UpdatedAt) {
+				conflicts = append(conflicts, ImportConflict{
+					EntityKind:      "dependency",
+					TargetKey:       dep.SourceKind + ":" + dep.SourceKey + "->" + dep.TargetKey,
+					LocalTimestamp:  localDep.UpdatedAt,
+					BundleTimestamp: dep.UpdatedAt,
+					Reason:          "bundle dependency is older than local dependency",
+				})
+			}
+		} else {
+			summary.DependenciesAdded++
 		}
 	}
 
@@ -360,6 +408,7 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 
 	skippedServers := make(map[string]bool)
 	skippedAnnotations := make(map[string]bool)
+	skippedDeps := make(map[string]bool)
 	if policy == ConflictKeepNewer {
 		for _, c := range preview.Conflicts {
 			switch c.EntityKind {
@@ -367,6 +416,8 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 				skippedServers[c.TargetKey] = true
 			case "annotation":
 				skippedAnnotations[strings.ToLower(c.TargetKey)] = true
+			case "dependency":
+				skippedDeps[strings.ToLower(c.TargetKey)] = true
 			}
 		}
 	}
@@ -390,6 +441,37 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 	}
 
 	return store.ApplyBundleTx(ctx, func(txStore *storage.Store) error {
+		anonymizedPreserveLocal := p.AnonymizedHosts && policy != ConflictForceOverwrite
+		localDBHasScan := make(map[string]bool)
+		serverHasLocalScan := make(map[string]bool)
+		if anonymizedPreserveLocal {
+			for _, db := range p.Databases {
+				hasScan, err := txStore.HasDatabaseCatalog(ctx, db.ID)
+				if err != nil {
+					return err
+				}
+				if hasScan {
+					localDBHasScan[db.ID] = true
+					serverHasLocalScan[db.ServerID] = true
+				}
+			}
+			for _, obj := range p.Objects {
+				if localDBHasScan[obj.DatabaseID] {
+					continue
+				}
+				hasScan, err := txStore.HasDatabaseCatalog(ctx, obj.DatabaseID)
+				if err != nil {
+					return err
+				}
+				if hasScan {
+					localDBHasScan[obj.DatabaseID] = true
+					if srvID := dbServerMap[obj.DatabaseID]; srvID != "" {
+						serverHasLocalScan[srvID] = true
+					}
+				}
+			}
+		}
+
 		for _, srv := range p.Servers {
 			if skippedServers[srv.ID] {
 				continue
@@ -415,7 +497,7 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 				if srv.EngineEdition != "" {
 					merged.EngineEdition = srv.EngineEdition
 				}
-				if bundleScanTS != "" {
+				if bundleScanTS != "" && !(anonymizedPreserveLocal && serverHasLocalScan[srv.ID]) {
 					merged.LastScannedAt = bundleScanTS
 				}
 				srv = merged
@@ -436,11 +518,14 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 			}
 			serverDBs := dbsByServer[srv.ID]
 			serverLinks := serverLinksByServer[srv.ID]
-			if len(serverDBs) > 0 || len(serverLinks) > 0 {
+			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
+			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
 				if err := txStore.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
 					Databases:             serverDBs,
 					ExternalLinks:         serverLinks,
 					ScannedAt:             srv.LastScannedAt,
+					LinksFailed:           linksFailed,
+					SessionsFailed:        true,
 					PreserveSecurity:      true,
 					PruneMissingDatabases: false,
 				}); err != nil {
@@ -505,6 +590,19 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 			if skippedServers[srvID] {
 				continue
 			}
+			if anonymizedPreserveLocal {
+				hasScan := localDBHasScan[dbID]
+				if !hasScan {
+					var err error
+					hasScan, err = txStore.HasDatabaseCatalog(ctx, dbID)
+					if err != nil {
+						return err
+					}
+				}
+				if hasScan {
+					continue
+				}
+			}
 			snap := storage.DatabaseSnapshot{
 				ServerID:         srvID,
 				Objects:          objsByDB[dbID],
@@ -551,6 +649,27 @@ func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPrevie
 			}
 			if _, err := txStore.UpsertAnnotation(ctx, ann); err != nil {
 				return fmt.Errorf("apply annotation %s:%s: %w", ann.TargetKind, ann.TargetKey, err)
+			}
+		}
+
+		for _, dep := range p.Dependencies {
+			conflictKey := strings.ToLower(dep.SourceKind + ":" + dep.SourceKey + "->" + dep.TargetKey)
+			if skippedDeps[conflictKey] {
+				continue
+			}
+			if policy != ConflictForceOverwrite {
+				existing, found, err := txStore.GetCatalogDependency(ctx, dep.SourceKind, dep.SourceKey, dep.TargetKind, dep.TargetKey)
+				if err != nil {
+					return fmt.Errorf("lookup dependency %s->%s: %w", dep.SourceKey, dep.TargetKey, err)
+				}
+				isBundleAI := dep.Source == "ai" || dep.Source == "ai_draft"
+				isLocalHuman := existing.Source != "ai" && existing.Source != "ai_draft"
+				if found && isLocalHuman && isBundleAI {
+					continue
+				}
+			}
+			if _, err := txStore.UpsertCatalogDependency(ctx, dep); err != nil {
+				return fmt.Errorf("apply dependency %s->%s: %w", dep.SourceKey, dep.TargetKey, err)
 			}
 		}
 

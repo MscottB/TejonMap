@@ -41,6 +41,8 @@ const lensError = ref<string | null>(null)
 
 let principalsSeq = 0
 let databasesSeq = 0
+let principalQuerySeq = 0
+let targetQuerySeq = 0
 
 const targetServerOptions = computed<Array<{ id: string; name: string }>>(() => {
   const opts = servers.value.map((s) => ({ id: s.id, name: s.name }))
@@ -63,8 +65,9 @@ const targetDatabaseOptions = computed<Array<{ id: string; name: string }>>(() =
 async function loadServers(): Promise<void> {
   try {
     servers.value = (await api.listServers()) ?? []
-    if (!targetServerId.value && servers.value.length > 0) {
-      targetServerId.value = servers.value[0].id
+    const firstSrv = servers.value[0]
+    if (!targetServerId.value && firstSrv) {
+      targetServerId.value = firstSrv.id
     }
   } catch {
     servers.value = []
@@ -142,30 +145,44 @@ async function selectPrincipal(principal: PrincipalRecord): Promise<void> {
 
 async function runPrincipalQuery(principalID = selectedPrincipalId.value): Promise<void> {
   if (!principalID.trim()) return
+  const seq = ++principalQuerySeq
   lensLoading.value = true
   lensError.value = null
   try {
-    principalAccess.value = await api.queryPrincipalAccess(principalID.trim())
+    const res = await api.queryPrincipalAccess(principalID.trim())
+    if (seq !== principalQuerySeq) return
+    principalAccess.value = res
   } catch (err) {
-    lensError.value = err instanceof Error ? err.message : String(err)
+    if (seq === principalQuerySeq) {
+      lensError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    lensLoading.value = false
+    if (seq === principalQuerySeq) {
+      lensLoading.value = false
+    }
   }
 }
 
 async function runTargetQuery(): Promise<void> {
+  const seq = ++targetQuerySeq
   lensLoading.value = true
   lensError.value = null
   try {
-    targetAccess.value = await api.queryTargetAccess(
+    const res = await api.queryTargetAccess(
       targetServerId.value.trim(),
       targetDbName.value.trim(),
       targetObjectName.value.trim()
     )
+    if (seq !== targetQuerySeq) return
+    targetAccess.value = res
   } catch (err) {
-    lensError.value = err instanceof Error ? err.message : String(err)
+    if (seq === targetQuerySeq) {
+      lensError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    lensLoading.value = false
+    if (seq === targetQuerySeq) {
+      lensLoading.value = false
+    }
   }
 }
 </script>
@@ -251,7 +268,7 @@ async function runTargetQuery(): Promise<void> {
             class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
             :class="selectedPrincipalId === p.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'"
           >
-            ADMIN
+            {{ t('explorer.adminBadge') }}
           </span>
         </button>
       </div>

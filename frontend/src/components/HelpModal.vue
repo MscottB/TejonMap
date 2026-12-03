@@ -76,6 +76,20 @@ const guideSections = computed(() => [
     bullets: [],
     defaultOpen: false,
   },
+  {
+    id: 'logbook',
+    title: t('help.sectionLogbookTitle'),
+    body: t('help.sectionLogbookBody'),
+    bullets: [],
+    defaultOpen: false,
+  },
+  {
+    id: 'queries',
+    title: t('help.sectionQueriesTitle'),
+    body: t('help.sectionQueriesBody'),
+    bullets: [],
+    defaultOpen: false,
+  },
 ])
 </script>
 

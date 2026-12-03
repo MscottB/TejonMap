@@ -24,6 +24,7 @@ type jsonColumn struct {
 	Description       string           `json:"description,omitempty"`
 	CheckOrEnumValues string           `json:"check_or_enum_values,omitempty"`
 	Annotations       []jsonAnnotation `json:"annotations"`
+	Dependencies      []jsonDependency `json:"dependencies,omitempty"`
 }
 
 type jsonForeignKey struct {
@@ -40,10 +41,11 @@ type jsonObject struct {
 	Name        string           `json:"name"`
 	ObjectType  string           `json:"object_type"`
 	RowEstimate int64            `json:"row_estimate"`
-	Description string           `json:"description,omitempty"`
-	Annotations []jsonAnnotation `json:"annotations"`
-	Columns     []jsonColumn     `json:"columns"`
-	ForeignKeys []jsonForeignKey `json:"foreign_keys"`
+	Description  string           `json:"description,omitempty"`
+	Annotations  []jsonAnnotation `json:"annotations"`
+	Dependencies []jsonDependency `json:"dependencies,omitempty"`
+	Columns      []jsonColumn     `json:"columns"`
+	ForeignKeys  []jsonForeignKey `json:"foreign_keys"`
 }
 
 type jsonRoutine struct {
@@ -68,12 +70,13 @@ type jsonServer struct {
 }
 
 type jsonDatabase struct {
-	ID          string           `json:"id"`
-	TargetKey   string           `json:"target_key"`
-	ServerName  string           `json:"server_name"`
-	Name        string           `json:"name"`
-	State       string           `json:"state"`
-	Annotations []jsonAnnotation `json:"annotations"`
+	ID           string           `json:"id"`
+	TargetKey    string           `json:"target_key"`
+	ServerName   string           `json:"server_name"`
+	Name         string           `json:"name"`
+	State        string           `json:"state"`
+	Annotations  []jsonAnnotation `json:"annotations"`
+	Dependencies []jsonDependency `json:"dependencies,omitempty"`
 }
 
 type jsonLink struct {
@@ -144,12 +147,13 @@ func renderJSON(re *resolvedExport) (string, error) {
 	for _, db := range re.databases {
 		srv := re.serverByID[db.ServerID]
 		payload.Databases = append(payload.Databases, jsonDatabase{
-			ID:          db.ID,
-			TargetKey:   re.scrubText(databaseTargetKey(db, srv)),
-			ServerName:  re.scrubHost(srv.Name),
-			Name:        db.Name,
-			State:       db.State,
-			Annotations: toJSONAnnotations(re.anns.forDatabase(db, srv), re.scrubText),
+			ID:           db.ID,
+			TargetKey:    re.scrubText(databaseTargetKey(db, srv)),
+			ServerName:   re.scrubHost(srv.Name),
+			Name:         db.Name,
+			State:        db.State,
+			Annotations:  toJSONAnnotations(re.anns.forDatabase(db, srv), re.scrubText),
+			Dependencies: re.deps.toJSONDependencies(re.deps.forDatabase(db, srv), re),
 		})
 	}
 
@@ -168,6 +172,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 				Description:       re.scrubText(col.Description),
 				CheckOrEnumValues: re.scrubText(col.CheckOrEnumValues),
 				Annotations:       toJSONAnnotations(re.anns.forColumn(col, obj, db, srv), re.scrubText),
+				Dependencies:      re.deps.toJSONDependencies(re.deps.forColumn(col, obj, db, srv), re),
 			})
 		}
 		jFKs := make([]jsonForeignKey, 0, len(re.fksBySrc[obj.ID]))
@@ -184,16 +189,17 @@ func renderJSON(re *resolvedExport) (string, error) {
 			})
 		}
 		payload.Objects = append(payload.Objects, jsonObject{
-			TargetKey:   re.scrubText(objectTargetKey(obj, db, srv)),
-			Database:    db.Name,
-			SchemaName:  obj.SchemaName,
-			Name:        obj.Name,
-			ObjectType:  obj.ObjectType,
-			RowEstimate: obj.RowEstimate,
-			Description: re.scrubText(obj.Description),
-			Annotations: toJSONAnnotations(re.anns.forObject(obj, db, srv), re.scrubText),
-			Columns:     jCols,
-			ForeignKeys: jFKs,
+			TargetKey:    re.scrubText(objectTargetKey(obj, db, srv)),
+			Database:     db.Name,
+			SchemaName:   obj.SchemaName,
+			Name:         obj.Name,
+			ObjectType:   obj.ObjectType,
+			RowEstimate:  obj.RowEstimate,
+			Description:  re.scrubText(obj.Description),
+			Annotations:  toJSONAnnotations(re.anns.forObject(obj, db, srv), re.scrubText),
+			Dependencies: re.deps.toJSONDependencies(re.deps.forObject(obj, db, srv), re),
+			Columns:      jCols,
+			ForeignKeys:  jFKs,
 		})
 	}
 
@@ -217,7 +223,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 		payload.Links = append(payload.Links, jsonLink{
 			Name:       re.scrubText(lnk.Name),
 			LinkType:   lnk.LinkType,
-			Provider:   lnk.Provider,
+			Provider:   re.scrubText(lnk.Provider),
 			TargetHost: re.scrubHost(lnk.TargetHost),
 			TargetDB:   re.scrubText(lnk.TargetDB),
 			TargetRaw:  re.scrubText(lnk.TargetRaw),
@@ -225,12 +231,16 @@ func renderJSON(re *resolvedExport) (string, error) {
 	}
 
 	for _, sq := range re.savedQueries {
+		scrubbedTags := make([]string, len(sq.Tags))
+		for i, tg := range sq.Tags {
+			scrubbedTags[i] = re.scrubText(tg)
+		}
 		payload.SavedQueries = append(payload.SavedQueries, jsonSavedQuery{
 			ID:          sq.ID,
-			Title:       sq.Title,
+			Title:       re.scrubText(sq.Title),
 			Database:    sq.DatabaseName,
-			GroupName:   sq.GroupName,
-			Tags:        sq.Tags,
+			GroupName:   re.scrubText(sq.GroupName),
+			Tags:        scrubbedTags,
 			Description: re.scrubText(sq.Description),
 			SQLText:     re.scrubText(sq.SQLText),
 		})

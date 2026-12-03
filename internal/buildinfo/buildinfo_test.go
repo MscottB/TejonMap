@@ -1,6 +1,7 @@
 package buildinfo
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,5 +121,55 @@ func TestDefaultBaseVersionMatchesRootVERSIONFile(t *testing.T) {
 	}
 	if fileVersion != DefaultBaseVersion {
 		t.Fatalf("VERSION file = %q, DefaultBaseVersion = %q (must match)", fileVersion, DefaultBaseVersion)
+	}
+
+	readJSONVersion := func(rel string, extract func(map[string]any) string) string {
+		data, readErr := os.ReadFile(rel)
+		if readErr != nil {
+			t.Fatalf("read %s: %v", rel, readErr)
+		}
+		var doc map[string]any
+		if jsonErr := json.Unmarshal(data, &doc); jsonErr != nil {
+			t.Fatalf("parse %s: %v", rel, jsonErr)
+		}
+		return strings.TrimSpace(extract(doc))
+	}
+
+	if got := readJSONVersion(filepath.Join("..", "..", "wails.json"), func(doc map[string]any) string {
+		info, _ := doc["info"].(map[string]any)
+		v, _ := info["productVersion"].(string)
+		return v
+	}); got != fileVersion {
+		t.Fatalf("wails.json info.productVersion = %q, want %q", got, fileVersion)
+	}
+
+	if got := readJSONVersion(filepath.Join("..", "..", "frontend", "package.json"), func(doc map[string]any) string {
+		v, _ := doc["version"].(string)
+		return v
+	}); got != fileVersion {
+		t.Fatalf("frontend/package.json version = %q, want %q", got, fileVersion)
+	}
+
+	if got := readJSONVersion(filepath.Join("..", "..", "frontend", "package-lock.json"), func(doc map[string]any) string {
+		v, _ := doc["version"].(string)
+		return v
+	}); got != fileVersion {
+		t.Fatalf("frontend/package-lock.json version = %q, want %q", got, fileVersion)
+	}
+
+	if got := readJSONVersion(filepath.Join("..", "..", "frontend", "package-lock.json"), func(doc map[string]any) string {
+		pkgs, _ := doc["packages"].(map[string]any)
+		rootPkg, _ := pkgs[""].(map[string]any)
+		v, _ := rootPkg["version"].(string)
+		return v
+	}); got != fileVersion {
+		t.Fatalf("frontend/package-lock.json packages[\"\"] version = %q, want %q", got, fileVersion)
+	}
+
+	if got := readJSONVersion(filepath.Join("..", "..", "site", "version.json"), func(doc map[string]any) string {
+		v, _ := doc["version"].(string)
+		return v
+	}); got != fileVersion {
+		t.Fatalf("site/version.json version = %q, want %q", got, fileVersion)
 	}
 }

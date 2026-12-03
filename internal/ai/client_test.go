@@ -294,7 +294,7 @@ func TestMultiProviderProtocolsModelsAndConnectionDiagnostics(t *testing.T) {
 			Enabled:    true,
 			ProviderID: "anthropic",
 			BaseURL:    srv.URL + "/v1",
-			Model:      "claude-3-7-sonnet-latest",
+			Model:      "claude-sonnet-5-5",
 		}, "sk-ant-secret", "TABLE dbo.Users")
 		if err != nil {
 			t.Fatalf("Anthropic InferDescriptions failed: %v", err)
@@ -425,4 +425,196 @@ func TestMultiProviderProtocolsModelsAndConnectionDiagnostics(t *testing.T) {
 			t.Fatalf("unexpected auth failure result: %+v", authFail)
 		}
 	})
+}
+
+func TestAIHardeningRedirectsURLTruncationDraftValidationAndAnthropicV1(t *testing.T) {
+	// 1. No-redirect HTTP client refuses 3xx redirects without forwarding Authorization headers.
+	targetHit := atomic.Bool{}
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	if _, err := ListModels(context.Background(), ProviderConfig{
+		ProviderID: "openai",
+		BaseURL:    redirector.URL + "/v1",
+	}, "sk-secret"); err == nil {
+		t.Fatal("expected ListModels to reject HTTP 302 redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("ListModels must not follow redirects to second host")
+	}
+	if _, err := InferDescriptions(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    redirector.URL + "/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-secret", "TABLE dbo.T"); err == nil {
+		t.Fatal("expected InferDescriptions to reject HTTP 302 redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("InferDescriptions must not follow redirects to second host")
+	}
+	testRedirectRes := TestConnection(context.Background(), ProviderConfig{
+		ProviderID: "openai",
+		BaseURL:    redirector.URL + "/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-secret")
+	if testRedirectRes.OK || targetHit.Load() {
+		t.Fatalf("TestConnection must fail without following redirects, got %+v targetHit=%v", testRedirectRes, targetHit.Load())
+	}
+
+	// 2. ValidateBaseURL rejects credentials, fragments, and query params other than api-version.
+	for _, bad := range []string{
+		"https://user:pass@api.openai.com/v1",
+		"https://api.openai.com/v1#section",
+		"https://api.openai.com/v1?token=leak",
+		"https://example.openai.azure.com/openai/deployments/d1?api-version=2024-10-21&extra=1",
+	} {
+		if _, err := ValidateBaseURL(bad); err == nil {
+			t.Fatalf("expected ValidateBaseURL to reject %q", bad)
+		}
+	}
+	if _, err := ValidateBaseURL("https://example.openai.azure.com/openai/deployments/d1?api-version=2024-10-21"); err != nil {
+		t.Fatalf("expected ValidateBaseURL to accept api-version query, got %v", err)
+	}
+
+	// 3. Truncation responses (stop_reason=max_tokens / finish_reason=length) surface explicit truncation error.
+	truncOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"[{\"target_kind\":\"object\""}}]}`))
+	}))
+	defer truncOpenAI.Close()
+	if _, err := InferDescriptions(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    truncOpenAI.URL + "/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-1", "TABLE dbo.T"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "truncat") {
+		t.Fatalf("expected truncation error for finish_reason=length, got %v", err)
+	}
+
+	truncAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stop_reason":"max_tokens","content":[{"type":"text","text":"[{\"target_kind\":\"object\""}]}`))
+	}))
+	defer truncAnthropic.Close()
+	if _, err := InferDescriptions(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "anthropic",
+		BaseURL:    truncAnthropic.URL,
+		Model:      "claude-sonnet-5-5",
+	}, "sk-ant", "TABLE dbo.T"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "truncat") {
+		t.Fatalf("expected truncation error for stop_reason=max_tokens, got %v", err)
+	}
+
+	// 4. Anthropic empty URL path automatically prefixes /v1 cleanly (/v1/messages, never /v1/v1/messages).
+	var gotAnthropicPath string
+	anthropicNoPath := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAnthropicPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stop_reason":"end_turn","content":[{"type":"text","text":"[{\"target_kind\":\"object\",\"target_key\":\"s/db/dbo.T\",\"notes\":\"Orders\"}]"}]}`))
+	}))
+	defer anthropicNoPath.Close()
+	if _, err := InferDescriptions(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "anthropic",
+		BaseURL:    anthropicNoPath.URL,
+		Model:      "claude-sonnet-5-5",
+	}, "sk-ant", "TABLE dbo.T"); err != nil {
+		t.Fatalf("Anthropic without /v1 failed: %v", err)
+	}
+	if gotAnthropicPath != "/v1/messages" {
+		t.Fatalf("expected /v1/messages for bare Anthropic host URL, got %q", gotAnthropicPath)
+	}
+
+	// 5. Partial draft validation skips invalid items instead of rejecting the entire batch.
+	mixedJSON := `[
+		{"target_kind":"bogus_kind","target_key":"s/db/dbo.T","notes":"Bad kind"},
+		{"target_kind":"object","target_key":"s/db/dbo.T","notes":""},
+		{"target_kind":"object","target_key":"s/db/dbo.T","notes":"Valid order table"},
+		{"target_kind":"column","target_key":"s/db/dbo.T.id","notes":"Primary key"}
+	]`
+	validDrafts, skipped, err := ParseAnnotationDraftsJSONWithStats(mixedJSON)
+	if err != nil {
+		t.Fatalf("expected mixed batch to return valid subset, got err=%v", err)
+	}
+	if skipped != 2 || len(validDrafts) != 2 {
+		t.Fatalf("expected 2 valid and 2 skipped, got len=%d skipped=%d", len(validDrafts), skipped)
+	}
+}
+
+func TestAskOpenAIAnthropicAndRedirectBlocked(t *testing.T) {
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"  SELECT id FROM dbo.Orders;  "}}]}`))
+	}))
+	defer openAISrv.Close()
+
+	ans, err := Ask(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    openAISrv.URL + "/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-test", "system rules", "how do I query orders?")
+	if err != nil {
+		t.Fatalf("Ask OpenAI: %v", err)
+	}
+	if ans != "SELECT id FROM dbo.Orders;" {
+		t.Fatalf("unexpected Ask OpenAI answer %q", ans)
+	}
+
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			t.Fatalf("unexpected anthropic path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"stop_reason":"end_turn","content":[{"type":"text","text":"La tabla Orders almacena pedidos."}]}`))
+	}))
+	defer anthropicSrv.Close()
+
+	ansAnt, err := Ask(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "anthropic",
+		BaseURL:    anthropicSrv.URL,
+		Model:      "claude-sonnet-5-5",
+	}, "sk-ant", "system rules", "explain Orders")
+	if err != nil {
+		t.Fatalf("Ask Anthropic: %v", err)
+	}
+	if ansAnt != "La tabla Orders almacena pedidos." {
+		t.Fatalf("unexpected Ask Anthropic answer %q", ansAnt)
+	}
+
+	targetHit := atomic.Bool{}
+	redirectDst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectDst.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectDst.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	if _, err := Ask(context.Background(), ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    redirector.URL + "/v1",
+		Model:      "gpt-4o-mini",
+	}, "sk-test", "sys", "q"); err == nil {
+		t.Fatal("expected Ask to reject 302 redirect")
+	}
+	if targetHit.Load() {
+		t.Fatal("Ask must not follow HTTP redirects")
+	}
 }

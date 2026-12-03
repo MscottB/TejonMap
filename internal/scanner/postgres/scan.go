@@ -127,7 +127,7 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro queryRunner, versionNum 
 		}
 
 		if cleanDef := scanner.SanitizeSecrets(viewDef); cleanDef != "" {
-			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, objType, cleanDef)
+			refs := analyzer.ParseCodeReferencesForEngine(storage.EnginePostgres, "", schemaName+"."+name, objType, cleanDef)
 			appendUniqueCodeRefs(snap, serverKey, dbName, objType, "", refs)
 		}
 	}
@@ -214,6 +214,7 @@ func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, db
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -225,6 +226,7 @@ func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, db
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			snap.ConstraintsFailed = true
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraint row in %q skipped: %v", dbName, err))
 			return nil
 		}
@@ -239,6 +241,7 @@ func (s *Scanner) attachCheckConstraints(ctx context.Context, ro queryRunner, db
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("check constraints iteration in %q skipped: %v", dbName, err))
 	}
 	return nil
@@ -253,6 +256,7 @@ func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName s
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -268,6 +272,7 @@ func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName s
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			snap.ConstraintsFailed = true
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum value row in %q skipped: %v", dbName, err))
 			return nil
 		}
@@ -277,6 +282,7 @@ func (s *Scanner) attachEnumValues(ctx context.Context, ro queryRunner, dbName s
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.ConstraintsFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("enum values iteration in %q skipped: %v", dbName, err))
 		return nil
 	}
@@ -373,7 +379,7 @@ func (s *Scanner) scanDBRoutines(ctx context.Context, ro queryRunner, versionNum
 		})
 		if cleanDef != "" {
 			parseText := unwrapPGRoutineBody(cleanDef)
-			refs := analyzer.ParseCodeReferences("", schemaName+"."+name, rType, parseText)
+			refs := analyzer.ParseCodeReferencesForEngine(storage.EnginePostgres, "", schemaName+"."+name, rType, parseText)
 			appendUniqueCodeRefs(snap, serverKey, dbName, rType, formattedSig, refs)
 		}
 	}

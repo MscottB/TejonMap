@@ -48,17 +48,59 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
     }
   }
 
+interface WailsClipboardRuntime {
+  ClipboardSetText?: (text: string) => Promise<boolean>
+  ClipboardGetText?: () => Promise<string>
+}
+
+function getWailsClipboard(): WailsClipboardRuntime | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as { runtime?: WailsClipboardRuntime }).runtime
+}
+
+async function writeClipboardText(text: string): Promise<void> {
+  const rt = getWailsClipboard()
+  if (rt?.ClipboardSetText) {
+    const ok = await rt.ClipboardSetText(text)
+    if (ok === false) {
+      throw new Error('Clipboard write failed')
+    }
+    return
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  throw new Error('Clipboard API unavailable')
+}
+
+async function readClipboardText(): Promise<string | null> {
+  const rt = getWailsClipboard()
+  if (rt?.ClipboardGetText) {
+    return await rt.ClipboardGetText()
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+    return await navigator.clipboard.readText()
+  }
+  return null
+}
+
   async function copyWithAutoClear(text: string): Promise<boolean> {
     clearClipboardTimer()
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-    }
+    await writeClipboardText(text)
     if (autoClearClipboard.value) {
       clearTimer = setTimeout(() => {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText('').catch(() => {})
-        }
         clearTimer = null
+        void (async () => {
+          try {
+            const current = await readClipboardText()
+            if (current === text) {
+              await writeClipboardText('')
+            }
+          } catch {
+            // Best-effort auto-clear; do not disturb user when window is unfocused
+          }
+        })()
       }, 60_000)
       return true
     }

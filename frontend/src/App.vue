@@ -14,6 +14,7 @@ import { useAppStore, type NavTab } from './stores/app'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
+import LogbookView from './views/LogbookView.vue'
 import MapView from './views/MapView.vue'
 import QueriesView from './views/QueriesView.vue'
 import ServersView from './views/ServersView.vue'
@@ -27,6 +28,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   servers: ServersView,
   map: MapView,
   explorer: ExplorerView,
+  logbook: LogbookView,
   queries: QueriesView,
   context: ContextBuilderView,
 }
@@ -69,10 +71,25 @@ onUnmounted(() => {
   serversStore.unbindScanEvents()
 })
 
-const unlockModalOpen = computed(() => needsUnlock.value || appStore.showPassphraseSetup)
-const unlockModalMode = computed<'unlock' | 'setup'>(() =>
-  needsUnlock.value ? 'unlock' : 'setup'
+const unlockModalOpen = computed(
+  () => needsUnlock.value || appStore.showPassphraseSetup || appStore.vaultModalMode !== null
 )
+const unlockModalMode = computed<'unlock' | 'setup' | 'change' | 'disable'>(() => {
+  if (needsUnlock.value) return 'unlock'
+  if (appStore.vaultModalMode) return appStore.vaultModalMode
+  return appStore.status.passphrase_enabled ? 'change' : 'setup'
+})
+
+function openPassphraseModal(): void {
+  appStore.error = null
+  appStore.vaultModalMode = appStore.status.passphrase_enabled ? 'change' : 'setup'
+}
+
+function closeUnlockModal(): void {
+  appStore.showPassphraseSetup = false
+  appStore.vaultModalMode = null
+  appStore.error = null
+}
 
 async function handleAcceptDisclaimer(): Promise<void> {
   try {
@@ -101,8 +118,33 @@ async function handleSetPassphrase(passphrase: string): Promise<void> {
   }
 }
 
+async function handleChangePassphrase(currentPass: string, newPass: string): Promise<void> {
+  try {
+    await appStore.changeMasterPassphrase(currentPass, newPass)
+  } catch {
+    // Error captured in appStore.error for UnlockModal
+  }
+}
+
+async function handleDisablePassphrase(currentPass: string): Promise<void> {
+  try {
+    await appStore.disableMasterPassphrase(currentPass)
+  } catch {
+    // Error captured in appStore.error for UnlockModal
+  }
+}
+
+async function handleLockVault(): Promise<void> {
+  try {
+    await appStore.lockVault()
+  } catch {
+    // Error captured in appStore.error
+  }
+}
+
 async function handleBundleImported(): Promise<void> {
   await serversStore.fetchServers()
+  serversStore.bumpCatalogVersion()
 }
 </script>
 
@@ -119,7 +161,8 @@ async function handleBundleImported(): Promise<void> {
       @select-locale="appStore.setLocale"
       @open-bundle="appStore.showBundleModal = true"
       @open-ai-settings="appStore.showAISettingsModal = true"
-      @open-passphrase="appStore.showPassphraseSetup = true"
+      @open-passphrase="openPassphraseModal"
+      @lock-vault="handleLockVault"
       @open-help="appStore.showHelpModal = true"
       @open-about="showAboutModal = true"
     />
@@ -138,10 +181,21 @@ async function handleBundleImported(): Promise<void> {
           v-if="!appStore.loaded && appStore.error"
           role="alert"
           data-testid="startup-error-banner"
-          class="mb-4 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
+          class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900 shadow-sm"
         >
-          <p class="font-bold">{{ t('app.bridgeErrorTitle') }}</p>
-          <p class="mt-1 text-xs">{{ appStore.error }}</p>
+          <div>
+            <p class="font-bold">{{ t('app.bridgeErrorTitle') }}</p>
+            <p class="mt-1 text-xs">{{ appStore.error }}</p>
+          </div>
+          <button
+            type="button"
+            data-testid="startup-retry-btn"
+            :disabled="appStore.loading"
+            class="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 disabled:opacity-50"
+            @click="void appStore.loadStatus()"
+          >
+            {{ t('app.retryInitBtn') }}
+          </button>
         </div>
 
         <section
@@ -191,7 +245,10 @@ async function handleBundleImported(): Promise<void> {
       :error="appStore.error"
       @unlock="handleUnlock"
       @setup="handleSetPassphrase"
-      @close="appStore.showPassphraseSetup = false"
+      @change="handleChangePassphrase"
+      @disable="handleDisablePassphrase"
+      @switch-mode="appStore.error = null; appStore.vaultModalMode = $event"
+      @close="closeUnlockModal"
     />
 
     <AISettingsModal

@@ -135,8 +135,8 @@ function humanizeEdgeToken(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   const collapsedMatch = trimmed.match(/^(.*?)\s*(\(\+\d+\))$/)
-  const base = collapsedMatch ? collapsedMatch[1].trim() : trimmed
-  const suffix = collapsedMatch ? ` ${collapsedMatch[2]}` : ''
+  const base = collapsedMatch && collapsedMatch[1] ? collapsedMatch[1].trim() : trimmed
+  const suffix = collapsedMatch && collapsedMatch[2] ? ` ${collapsedMatch[2]}` : ''
   const mapped = EDGE_TOKEN_LABELS[base.toLowerCase()] ?? base
   return `${truncateEdgeText(mapped, 26)}${suffix}`
 }
@@ -176,11 +176,12 @@ function collapseEdgesByDirectionAndProvenance(edges: GraphEdge[]): GraphEdge[] 
 
   const out: GraphEdge[] = []
   for (const group of groups.values()) {
+    const first = group[0]
+    if (!first) continue
     if (group.length === 1) {
-      out.push(group[0])
+      out.push(first)
       continue
     }
-    const first = group[0]
     const labels = group
       .map((item) => item.label?.trim() || item.provenance || item.id)
       .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
@@ -227,6 +228,56 @@ function edgeColorForProvenance(provenance: string): string {
     default:
       return '#64748b'
   }
+}
+
+export function applyGraphFocusStyles(
+  nodes: Node[],
+  edges: Edge[],
+  selectedNodeId: string | null | undefined
+): { nodes: Node[]; edges: Edge[] } {
+  const focusId = selectedNodeId?.trim() || ''
+  const nodeIds = new Set(nodes.map((n) => n.id))
+  const hasFocus = Boolean(focusId && nodeIds.has(focusId))
+  const neighborIds = new Set<string>()
+  const incidentEdgeIds = new Set<string>()
+
+  if (hasFocus) {
+    neighborIds.add(focusId)
+    for (const e of edges) {
+      if (e.source === focusId || e.target === focusId) {
+        neighborIds.add(e.source)
+        neighborIds.add(e.target)
+        incidentEdgeIds.add(e.id)
+      }
+    }
+  }
+
+  const nextNodes: Node[] = nodes.map((n) => {
+    const dimmed = hasFocus && !neighborIds.has(n.id)
+    const prevStyle = typeof n.style === 'object' && n.style !== null ? n.style : {}
+    return {
+      ...n,
+      style: { ...prevStyle, opacity: dimmed ? 0.22 : 1 },
+    }
+  })
+
+  const nextEdges: Edge[] = edges.map((e) => {
+    const dimmed = hasFocus && !incidentEdgeIds.has(e.id)
+    const prevStyle = typeof e.style === 'object' && e.style !== null ? e.style : {}
+    const updated: Edge = {
+      ...e,
+      style: { ...prevStyle, opacity: dimmed ? 0.14 : 1 },
+    }
+    if (e.labelStyle && typeof e.labelStyle === 'object') {
+      updated.labelStyle = { ...e.labelStyle, opacity: dimmed ? 0.14 : 1 }
+    }
+    if (e.labelBgStyle && typeof e.labelBgStyle === 'object') {
+      updated.labelBgStyle = { ...e.labelBgStyle, fillOpacity: dimmed ? 0.2 : 0.96 }
+    }
+    return updated
+  })
+
+  return { nodes: nextNodes, edges: nextEdges }
 }
 
 export function layoutGraphWithDagre(
@@ -316,29 +367,13 @@ export function layoutGraphWithDagre(
     })
   }
 
-  const focusId = options.selectedNodeId?.trim() || ''
-  const hasFocus = Boolean(focusId && nodeIds.has(focusId))
-  const neighborIds = new Set<string>()
-  const incidentEdgeIds = new Set<string>()
-  if (hasFocus) {
-    neighborIds.add(focusId)
-    for (const e of layoutEdges) {
-      if (e.source === focusId || e.target === focusId) {
-        neighborIds.add(e.source)
-        neighborIds.add(e.target)
-        incidentEdgeIds.add(e.id)
-      }
-    }
-  }
-
   const nodes: Node[] = graphPayload.nodes.map((n) => {
     const pos = posById.get(n.id) ?? { x: 24, y: 24 }
-    const dimmed = hasFocus && !neighborIds.has(n.id)
     return {
       id: n.id,
       type: 'tejon',
       position: pos,
-      style: dimmed ? { opacity: 0.22 } : { opacity: 1 },
+      style: { opacity: 1 },
       data: { node: n } satisfies FlowNodeData,
     }
   })
@@ -346,11 +381,10 @@ export function layoutGraphWithDagre(
   const edges: Edge[] = layoutEdges.map((e) => {
     const stroke = edgeColorForProvenance(e.provenance)
     const theme = edgePillTheme(e.provenance)
-    const dimmed = hasFocus && !incidentEdgeIds.has(e.id)
     const baseStyle: Record<string, string | number> = {
       stroke,
       strokeWidth: e.provenance === 'manual' ? 2.4 : 1.75,
-      opacity: dimmed ? 0.14 : 1,
+      opacity: 1,
     }
     if (e.dashed) {
       baseStyle.strokeDasharray = '5 4'
@@ -384,11 +418,11 @@ export function layoutGraphWithDagre(
           graphPayload.level === 3
             ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
             : 'inherit',
-        opacity: dimmed ? 0.14 : 1,
+        opacity: 1,
       },
       labelBgStyle: {
         fill: theme.fill,
-        fillOpacity: dimmed ? 0.2 : 0.96,
+        fillOpacity: 0.96,
         stroke: theme.stroke,
         strokeWidth: 0.9,
       },
@@ -397,7 +431,7 @@ export function layoutGraphWithDagre(
     }
   })
 
-  return { nodes, edges }
+  return applyGraphFocusStyles(nodes, edges, options.selectedNodeId)
 }
 
 export function extractServerDatabases(

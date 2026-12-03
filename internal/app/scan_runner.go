@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -38,14 +39,12 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", errors.New(msg(s.currentLocale(), "scan.unsupported_engine", srv.Engine))
 	}
 
-	if srv.LastAuditStatus == storage.AuditNone {
-		if _, err := s.TestAndAuditServer(id, ephemeralPassword); err != nil {
-			return "", err
-		}
-		srv, err = s.store.GetServer(ctx, id)
-		if err != nil {
-			return "", err
-		}
+	if _, err := s.TestAndAuditServer(id, ephemeralPassword); err != nil {
+		return "", err
+	}
+	srv, err = s.store.GetServer(ctx, id)
+	if err != nil {
+		return "", err
 	}
 
 	if srv.LastAuditStatus == storage.AuditAmber && !srv.ROOverrideAllowed {
@@ -87,13 +86,22 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	return scanRunID, nil
 }
 
-// CancelScan aborts a running scan for the given server ID.
+// CancelScan aborts a running scan for the given server ID (or all active scans if empty).
 func (s *Service) CancelScan(id string) error {
 	s.mu.Lock()
-	active := s.activeScans[id]
+	var cancels []context.CancelFunc
+	if id == "" {
+		for _, active := range s.activeScans {
+			if active != nil && active.cancel != nil {
+				cancels = append(cancels, active.cancel)
+			}
+		}
+	} else if active := s.activeScans[id]; active != nil && active.cancel != nil {
+		cancels = append(cancels, active.cancel)
+	}
 	s.mu.Unlock()
-	if active != nil && active.cancel != nil {
-		active.cancel()
+	for _, fn := range cancels {
+		fn()
 	}
 	return nil
 }
@@ -119,21 +127,28 @@ func (s *Service) runScan(
 
 	var (
 		warnings           []string
+		hasPartialWarning  bool
 		stats              scanStats
 		scannedAt          string
 		finished           bool
 		anyDBPartialFailed bool
 	)
 
-	addWarning := func(dbName, msg string) {
+	recordWarning := func(dbName, msg string, countsPartial bool) {
 		clean := scanner.SanitizeSecrets(msg)
 		warnings = append(warnings, clean)
+		if countsPartial {
+			hasPartialWarning = true
+		}
 		s.emitEvent("scan:warning", ScanWarningEvent{
 			ScanRunID: scanRunID,
 			ServerID:  srv.ID,
 			Database:  dbName,
 			Warning:   clean,
 		})
+	}
+	addWarning := func(dbName, msg string) {
+		recordWarning(dbName, msg, true)
 	}
 
 	finishRun := func(status, errMsg string) {
@@ -146,12 +161,17 @@ func (s *Service) runScan(
 			if ts == "" {
 				ts = time.Now().UTC().Format(time.RFC3339Nano)
 			}
-			_ = s.store.UpdateServerLastScannedAt(context.Background(), srv.ID, ts)
+			if err := s.store.UpdateServerLastScannedAt(context.Background(), srv.ID, ts); err != nil {
+				log.Printf("scan[%s] server=%s: update last_scanned_at failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+			}
 		}
 		statsBytes, _ := json.Marshal(stats)
 		warnBytes, _ := json.Marshal(warnings)
 		cleanErr := scanner.SanitizeSecrets(errMsg)
-		_ = s.store.FinishScanRun(context.Background(), storage.ScanRun{
+		if status == "failed" && cleanErr != "" {
+			log.Printf("scan[%s] server=%s failed: %s", scanRunID, srv.ID, cleanErr)
+		}
+		if err := s.store.FinishScanRun(context.Background(), storage.ScanRun{
 			ID:           scanRunID,
 			ServerID:     srv.ID,
 			FinishedAt:   time.Now().UTC().Format(time.RFC3339Nano),
@@ -159,7 +179,9 @@ func (s *Service) runScan(
 			StatsJSON:    string(statsBytes),
 			WarningsJSON: string(warnBytes),
 			ErrorMessage: cleanErr,
-		})
+		}); err != nil {
+			log.Printf("scan[%s] server=%s: finish scan run persistence failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+		}
 		s.emitEvent("scan:done", ScanDoneEvent{
 			ScanRunID:    scanRunID,
 			ServerID:     srv.ID,
@@ -215,7 +237,8 @@ func (s *Service) runScan(
 	}
 
 	for _, w := range meta.Warnings {
-		addWarning("", w)
+		countsPartial := !(meta.JobStepsFailed && strings.Contains(strings.ToLower(w), "msdb sql agent job steps skipped"))
+		recordWarning("", w, countsPartial)
 	}
 
 	existingDBs, err := s.store.ListDatabases(scanCtx, srv.ID)
@@ -229,16 +252,16 @@ func (s *Service) runScan(
 	}
 	existingByName := make(map[string]string, len(existingDBs))
 	for _, db := range existingDBs {
-		existingByName[strings.ToLower(db.Name)] = db.ID
+		existingByName[dbNameLookupKey(srv.Engine, db.Name)] = db.ID
 	}
 
 	scannedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	accessibleDBs := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	for _, info := range meta.Databases {
-		dbID := existingByName[strings.ToLower(info.Name)]
+		dbID := existingByName[dbNameLookupKey(srv.Engine, info.Name)]
 		if dbID == "" {
-			dbID = stableDBID(srv.ID, info.Name)
+			dbID = stableDBID(srv.Engine, srv.ID, info.Name)
 		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
@@ -276,6 +299,7 @@ func (s *Service) runScan(
 		PrincipalsFailed:      meta.PrincipalsFailed,
 		PermissionsFailed:     meta.PermissionsFailed,
 		LinksFailed:           meta.LinksFailed,
+		JobStepsFailed:        meta.JobStepsFailed,
 		SessionsFailed:        meta.SessionsFailed,
 		PruneMissingDatabases: true,
 	}); err != nil {
@@ -379,10 +403,11 @@ func (s *Service) runScan(
 			Memberships:    snap.Memberships,
 			Permissions:    snap.Permissions,
 			ExternalLinks:  snap.ExternalLinks,
-			CodeReferences: snap.CodeReferences,
-			RoutinesFailed: snap.RoutinesFailed,
-			SecurityFailed: snap.SecurityFailed,
-			LinksFailed:    snap.LinksFailed,
+			CodeReferences:    snap.CodeReferences,
+			ConstraintsFailed: snap.ConstraintsFailed,
+			RoutinesFailed:    snap.RoutinesFailed,
+			SecurityFailed:    snap.SecurityFailed,
+			LinksFailed:       snap.LinksFailed,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
 				finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -393,7 +418,7 @@ func (s *Service) runScan(
 			continue
 		}
 
-		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed {
+		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed || snap.ConstraintsFailed {
 			anyDBPartialFailed = true
 		}
 		stats.DatabasesScanned++
@@ -418,7 +443,7 @@ func (s *Service) runScan(
 	finalStatus := "completed"
 	doneMessage := msg(loc, "scan.completed")
 	if stats.DatabasesSkipped > 0 ||
-		len(warnings) > 0 ||
+		hasPartialWarning ||
 		meta.PrincipalsFailed ||
 		meta.PermissionsFailed ||
 		meta.LinksFailed ||
@@ -440,8 +465,16 @@ func (s *Service) runScan(
 	finishRun(finalStatus, "")
 }
 
-func stableDBID(serverID, dbName string) string {
-	sum := sha256.Sum256([]byte(serverID + "|" + strings.ToLower(strings.TrimSpace(dbName))))
+func dbNameLookupKey(engine storage.EngineKind, dbName string) string {
+	trimmed := strings.TrimSpace(dbName)
+	if engine == storage.EnginePostgres {
+		return trimmed
+	}
+	return strings.ToLower(trimmed)
+}
+
+func stableDBID(engine storage.EngineKind, serverID, dbName string) string {
+	sum := sha256.Sum256([]byte(serverID + "|" + dbNameLookupKey(engine, dbName)))
 	return "db-" + hex.EncodeToString(sum[:8])
 }
 

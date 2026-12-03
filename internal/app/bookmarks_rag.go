@@ -104,6 +104,7 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 		ForeignKeys:  expDS.ForeignKeys,
 		Routines:     expDS.Routines,
 		Annotations:  expDS.Annotations,
+		Dependencies: expDS.Dependencies,
 		SavedQueries: savedQueries,
 		Bookmarks:    bookmarks,
 	}

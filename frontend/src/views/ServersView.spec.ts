@@ -14,6 +14,7 @@ import {
   type ScanProgressEvent,
   type ScanWarningEvent,
   type ServerView,
+  type TLSMode,
   type TejonApi,
 } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -188,6 +189,14 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await overrideCheckbox.setValue(true)
     await flushPromises()
 
+    expect(saveServer).not.toHaveBeenCalled()
+    const amberConfirmModal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    expect(amberConfirmModal.exists()).toBe(true)
+    expect(amberConfirmModal.text()).toContain('EXCESSIVE_PRIVS')
+
+    await wrapper.find('[data-testid="confirm-amber-override-btn"]').trigger('click')
+    await flushPromises()
+
     expect(saveServer).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'srv-1',
@@ -298,7 +307,7 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
 
     await wrapper.find('[data-testid="bundle-modal"] form').trigger('submit.prevent')
     await flushPromises()
-    expect(exportTeamBundle).toHaveBeenCalledWith(expect.any(Object), '')
+    expect(exportTeamBundle).toHaveBeenCalledWith(expect.any(Object))
     expect(wrapper.text()).toContain('C:/tmp/exported.tejonbundle.json')
 
     await wrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
@@ -891,5 +900,214 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
 
     expect(detailsEl.open).toBe(false)
     expect(wrapper.find('[data-testid="scan-warnings-details-srv-w"] ul').classes()).toContain('max-h-40')
+  })
+
+  it('requires password re-entry on target host change, defaults new server to secure TLS, and confirms force_overwrite in BundleModal', async () => {
+    const srv = makeServer({ id: 'srv-edit', tls_mode: '' as TLSMode, trust_server_cert: false, scanning: true })
+    const testConnectionDraft = vi.fn().mockResolvedValue({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' })
+    const saveServer = vi.fn().mockResolvedValue(srv)
+    setApiOverride(createMockApi({ listServers: vi.fn().mockResolvedValue([srv]), testConnectionDraft, saveServer }))
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // While scanning, edit & delete buttons on ServerCard must be disabled.
+    const deleteBtn = wrapper.find('[data-testid="delete-btn-srv-edit"]').element as HTMLButtonElement
+    expect(deleteBtn.disabled).toBe(true)
+
+    // Create modal defaults to tls_mode 'true' and trust_server_cert false.
+    await wrapper.find('[data-testid="add-server-btn"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="server-tls-select"]').element as HTMLSelectElement).value).toBe('true')
+    expect((wrapper.find('[data-testid="server-trust-cert-checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.find('[data-testid="server-form-modal"] button').trigger('click')
+    await flushPromises()
+
+    // Edit non-scanning server and alter host -> password re-entry warning blocks test & save until typed.
+    const idleSrv = makeServer({ id: 'srv-idle', host: 'old.host.local', has_saved_password: true, scanning: false })
+    setApiOverride(createMockApi({ listServers: vi.fn().mockResolvedValue([idleSrv]), testConnectionDraft, saveServer }))
+    const editWrapper = mount(ServersView)
+    await flushPromises()
+    await editWrapper.find('[data-testid="server-card-srv-idle"] button[aria-label*="Prod SQL 01"]').trigger('click')
+    await flushPromises()
+
+    await editWrapper.find('[data-testid="server-host-input"]').setValue('new.host.local')
+    await flushPromises()
+    expect(editWrapper.find('[data-testid="password-reentry-warning"]').exists()).toBe(true)
+    expect((editWrapper.find('[data-testid="test-connection-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((editWrapper.find('[data-testid="server-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await editWrapper.find('[data-testid="server-password-input"]').setValue('ReenteredPass1!')
+    await flushPromises()
+    expect((editWrapper.find('[data-testid="server-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // BundleModal force_overwrite requires confirmation dialog before calling importTeamBundle.
+    const importTeamBundle = vi.fn().mockResolvedValue({
+      status: 'ready_to_merge',
+      exported_by: 'alice',
+      exported_at: '2026-12-01',
+      content_sha256: 'abc123def456',
+      conflicts: [],
+      diff_summary: { servers_added: 1, servers_updated: 0, objects_added: 1, objects_updated: 0, routines_added: 0, routines_updated: 0, annotations_added: 0, annotations_updated: 0, manual_links_added: 0, presets_added: 0 },
+    })
+    setApiOverride(
+      createMockApi({
+        selectBundleFile: vi.fn().mockResolvedValue('team.tejonbundle.json'),
+        previewTeamBundle: vi.fn().mockResolvedValue({
+          status: 'ready_to_merge',
+          exported_by: 'alice',
+          exported_at: '2026-12-01',
+          content_sha256: 'abc123def456',
+          conflicts: [],
+          diff_summary: { servers_added: 1, servers_updated: 0, objects_added: 1, objects_updated: 0, routines_added: 0, routines_updated: 0, annotations_added: 0, annotations_updated: 0, manual_links_added: 0, presets_added: 0 },
+        }),
+        importTeamBundle,
+      })
+    )
+    const bundleWrapper = mount(BundleModal, { props: { open: true } })
+    await bundleWrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
+    await bundleWrapper.find('[data-testid="select-bundle-file-btn"]').trigger('click')
+    await flushPromises()
+    await bundleWrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
+    await flushPromises()
+    await bundleWrapper.find('[data-testid="bundle-policy-select"]').setValue('force_overwrite')
+    await bundleWrapper.find('[data-testid="bundle-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(importTeamBundle).not.toHaveBeenCalled()
+    expect(bundleWrapper.find('[data-testid="bundle-force-confirm-modal"]').exists()).toBe(true)
+    await bundleWrapper.find('[data-testid="bundle-force-confirm-btn"]').trigger('click')
+    await flushPromises()
+    expect(importTeamBundle).toHaveBeenCalledWith('', 'force_overwrite', 'abc123def456')
+
+    // Changing passphrase invalidates previous preview
+    await bundleWrapper.find('[data-testid="bundle-import-passphrase"]').setValue('changed-pass')
+    await flushPromises()
+    expect((bundleWrapper.find('[data-testid="bundle-apply-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(bundleWrapper.text()).not.toContain('abc123def456')
+  })
+
+  it('ignores host case-only edits, demands password re-entry on TLS/trust changes, and skips when save_password is off', async () => {
+    const idleSrv = makeServer({
+      id: 'srv-tls',
+      host: 'db.local',
+      tls_mode: 'true',
+      trust_server_cert: false,
+      has_saved_password: true,
+      save_password: true,
+      scanning: false,
+    })
+    setApiOverride(createMockApi({ listServers: vi.fn().mockResolvedValue([idleSrv]) }))
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="server-card-srv-tls"] button[aria-label*="Prod SQL 01"]').trigger('click')
+    await flushPromises()
+
+    // Case-only host change must NOT require password re-entry
+    await wrapper.find('[data-testid="server-host-input"]').setValue('DB.LOCAL')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-reentry-warning"]').exists()).toBe(false)
+
+    // Changing tls_mode requires password re-entry while save_password is checked
+    await wrapper.find('[data-testid="server-tls-select"]').setValue('disable')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-reentry-warning"]').exists()).toBe(true)
+
+    // Unchecking save_password clears the saved-password re-entry gate
+    await wrapper.find('#server-form-save-password').setValue(false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="password-reentry-warning"]').exists()).toBe(false)
+  })
+
+  it('B5/B4: amber dialog displays audited_at (never last_scanned_at), disables confirm on empty issues/non-amber, allows revoking override without report, and notifies when delete clears basket', async () => {
+    const amberSrv = makeServer({
+      id: 'srv-amber-audit',
+      name: 'Amber Audited',
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+      last_scanned_at: '1999-01-01T00:00:00Z',
+      last_audit_json: JSON.stringify({
+        status: 'amber',
+        audited_at: '2026-12-03T12:00:00Z',
+        engine_version: '16.0',
+        engine_major_version: 16,
+        engine_edition: 'Standard',
+        issues: [{ code: 'SYSADMIN', severity: 'amber', message: 'Cuenta sysadmin', detail: '' }],
+        warnings: [],
+        recommended_ro_script: '',
+      }),
+    })
+    const emptyIssuesSrv = makeServer({
+      id: 'srv-amber-empty',
+      name: 'Amber Empty',
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+      last_audit_json: JSON.stringify({
+        status: 'amber',
+        engine_version: '16.0',
+        engine_major_version: 16,
+        engine_edition: 'Standard',
+        issues: [],
+        warnings: [],
+        recommended_ro_script: '',
+      }),
+    })
+    const overrideNoReportSrv = makeServer({
+      id: 'srv-amber-noreport',
+      name: 'Amber Override No Report',
+      last_audit_status: 'amber',
+      ro_override_allowed: true,
+      last_audit_json: '',
+    })
+
+    const saveServer = vi.fn().mockResolvedValue({ ...overrideNoReportSrv, ro_override_allowed: false })
+    const deleteServer = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([amberSrv, emptyIssuesSrv, overrideNoReportSrv]),
+        saveServer,
+        deleteServer,
+      })
+    )
+
+    const basket = useContextBasketStore()
+    basket.addObjects(['obj-unrelated'], { 'obj-unrelated': 'dbo.Other' })
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // 1. Audited amber dialog displays audited_at and NEVER last_scanned_at
+    await wrapper.find('[data-testid="ro-override-srv-amber-audit"]').setValue(true)
+    await flushPromises()
+    const modal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    expect(modal.text()).toContain('2026-12-03T12:00:00Z')
+    expect(modal.text()).not.toContain('1999-01-01T00:00:00Z')
+    expect((wrapper.find('[data-testid="confirm-amber-override-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+    await flushPromises()
+
+    // 2. Empty issues list disables Confirm button
+    await wrapper.find('[data-testid="ro-override-srv-amber-empty"]').setValue(true)
+    await flushPromises()
+    expect((wrapper.find('[data-testid="confirm-amber-override-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="amber-override-confirm-modal"]').text()).toContain('fecha desconocida')
+    await wrapper.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+    await flushPromises()
+
+    // 3. Server with ro_override_allowed=true and no report allows unchecking to revoke exception
+    const revokeCheckbox = wrapper.find('[data-testid="ro-override-srv-amber-noreport"]')
+    expect((revokeCheckbox.element as HTMLInputElement).disabled).toBe(false)
+    await revokeCheckbox.setValue(false)
+    await flushPromises()
+    expect(saveServer).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv-amber-noreport', ro_override_allowed: false }))
+
+    // 4. Deleting server with basket items clears basket and shows notice
+    await wrapper.find('[data-testid="server-card-srv-amber-audit"] button[aria-label*="Eliminar servidor"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="confirm-delete-server-btn"]').trigger('click')
+    await flushPromises()
+    expect(basket.totalCount).toBe(0)
+    expect(wrapper.find('[data-testid="servers-global-notice"]').exists()).toBe(true)
   })
 })

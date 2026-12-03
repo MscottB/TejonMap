@@ -20,6 +20,9 @@ type OpenFileDialogFunc func(ctx context.Context, opts runtime.OpenDialogOptions
 // AIInferFunc invokes an AI provider to produce annotation drafts from a context payload.
 type AIInferFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, contextPayload string) ([]ai.AnnotationDraft, error)
 
+// AIAskFunc invokes an AI provider for stateless Q&A over a catalog context payload.
+type AIAskFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string, systemPrompt string, userContent string) (string, error)
+
 // AITestFunc checks live connectivity for a candidate AI provider config.
 type AITestFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ai.ConnectionTestResult
 
@@ -136,12 +139,14 @@ type SearchResults struct {
 
 // ObjectDetail returns full schema, FK, and annotation context for a single object.
 type ObjectDetail struct {
-	Object      storage.DBObjectRecord     `json:"object"`
-	Database    storage.DatabaseRecord     `json:"database"`
-	Server      ServerView                 `json:"server"`
-	Columns     []storage.ColumnRecord     `json:"columns"`
-	ForeignKeys []storage.ForeignKeyRecord `json:"foreign_keys"`
-	Annotations []storage.AnnotationRecord `json:"annotations"`
+	Object               storage.DBObjectRecord     `json:"object"`
+	Database             storage.DatabaseRecord     `json:"database"`
+	Server               ServerView                 `json:"server"`
+	Columns              []storage.ColumnRecord     `json:"columns"`
+	ForeignKeys          []storage.ForeignKeyRecord `json:"foreign_keys"`
+	Annotations          []storage.AnnotationRecord `json:"annotations"`
+	AnnotationKey        string                     `json:"annotation_key"`
+	ColumnAnnotationKeys map[string]string          `json:"column_annotation_keys"`
 }
 
 // PrincipalAccessView answers "what can principal X access?" including inherited role permissions.
@@ -234,6 +239,7 @@ type DatabaseCatalogView struct {
 
 // ExecuteReadOnlyQueryRequest runs an ad-hoc bounded SELECT/WITH/SHOW query against a cataloged server.
 type ExecuteReadOnlyQueryRequest struct {
+	RunID             string `json:"run_id,omitempty"`
 	ServerID          string `json:"server_id"`
 	DatabaseName      string `json:"database_name"`
 	SQLText           string `json:"sql_text"`
@@ -259,6 +265,7 @@ type ExportReadOnlyQueryResult struct {
 	FilePath   string `json:"file_path"`
 	Format     string `json:"format"`
 	RowCount   int64  `json:"row_count"`
+	Truncated  bool   `json:"truncated,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
 	Database   string `json:"database"`
 	Cancelled  bool   `json:"cancelled"`

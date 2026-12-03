@@ -37,21 +37,25 @@ type ExportRequest struct {
 	IncludePermissions bool         `json:"include_permissions"`
 	Format             ExportFormat `json:"format"`
 	RedactHosts        bool         `json:"redact_hosts"`
+	PromptPrefix       string       `json:"prompt_prefix,omitempty"`
 }
 
 // ExportDataset provides the catalog records needed to render an AI context export.
 type ExportDataset struct {
-	Servers      []storage.ServerRecord          `json:"servers"`
-	Databases    []storage.DatabaseRecord        `json:"databases"`
-	Objects      []storage.DBObjectRecord        `json:"objects"`
-	Columns      []storage.ColumnRecord          `json:"columns"`
-	ForeignKeys  []storage.ForeignKeyRecord      `json:"foreign_keys"`
-	Routines     []storage.RoutineRecord         `json:"routines"`
-	Links        []storage.ExternalLinkRecord    `json:"links"`
-	Permissions  []storage.PermissionRecord      `json:"permissions"`
-	Snapshots    []storage.SessionSnapshotRecord `json:"snapshots"`
-	Annotations  []storage.AnnotationRecord      `json:"annotations"`
-	SavedQueries []storage.SavedQueryRecord      `json:"saved_queries,omitempty"`
+	Servers        []storage.ServerRecord          `json:"servers"`
+	Databases      []storage.DatabaseRecord        `json:"databases"`
+	Objects        []storage.DBObjectRecord        `json:"objects"`
+	Columns        []storage.ColumnRecord          `json:"columns"`
+	ForeignKeys    []storage.ForeignKeyRecord      `json:"foreign_keys"`
+	Routines       []storage.RoutineRecord         `json:"routines"`
+	Links          []storage.ExternalLinkRecord    `json:"links"`
+	AllLinks       []storage.ExternalLinkRecord    `json:"-"`
+	CodeReferences []storage.CodeReferenceRecord   `json:"-"`
+	Permissions    []storage.PermissionRecord      `json:"permissions"`
+	Snapshots      []storage.SessionSnapshotRecord   `json:"snapshots"`
+	Annotations    []storage.AnnotationRecord        `json:"annotations"`
+	Dependencies   []storage.CatalogDependencyRecord `json:"dependencies,omitempty"`
+	SavedQueries   []storage.SavedQueryRecord        `json:"saved_queries,omitempty"`
 }
 
 // ExportResult contains the rendered export content, size/token estimate, and privacy metadata.
@@ -173,6 +177,7 @@ type resolvedExport struct {
 	fksBySrc    map[string][]storage.ForeignKeyRecord
 	allFKs      []storage.ForeignKeyRecord
 	anns        *annotationLookup
+	deps        *dependencyLookup
 	redactor    *Redactor
 	redactHosts bool
 }
@@ -422,6 +427,13 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		sort.Slice(perms, func(i, j int) bool { return perms[i].ID < perms[j].ID })
 	}
 
+	preRegLinks := data.AllLinks
+	if len(preRegLinks) == 0 {
+		preRegLinks = data.Links
+	} else if len(links) > 0 {
+		preRegLinks = append(append([]storage.ExternalLinkRecord(nil), preRegLinks...), links...)
+	}
+
 	return &resolvedExport{
 		servers:      servers,
 		databases:    databases,
@@ -430,15 +442,16 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		links:        links,
 		savedQueries: savedQueries,
 		permissions:  perms,
-		serverByID:  serverByID,
-		dbByID:      dbByID,
-		objByID:     objByID,
-		colsByObj:   colsByObj,
-		fksBySrc:    fksBySrc,
-		allFKs:      allFKs,
-		anns:        newAnnotationLookup(data.Annotations),
-		redactor:    NewRedactor(data.Servers, data.Snapshots),
-		redactHosts: req.RedactHosts,
+		serverByID:   serverByID,
+		dbByID:       dbByID,
+		objByID:      objByID,
+		colsByObj:    colsByObj,
+		fksBySrc:     fksBySrc,
+		allFKs:       allFKs,
+		anns:         newAnnotationLookup(data.Annotations),
+		deps:         newDependencyLookup(data.Dependencies, data.Servers),
+		redactor:     NewRedactorWithTargets(data.Servers, data.Snapshots, preRegLinks, data.CodeReferences),
+		redactHosts:  req.RedactHosts,
 	}
 }
 
@@ -471,6 +484,7 @@ func renderMarkdown(re *resolvedExport) string {
 			for _, ann := range re.anns.forDatabase(db, srv) {
 				b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
+			b.WriteString(re.deps.formatMarkdownLines(re.deps.forDatabase(db, srv), "  ", re))
 		}
 	}
 
@@ -491,6 +505,7 @@ func renderMarkdown(re *resolvedExport) string {
 			for _, ann := range re.anns.forObject(obj, db, srv) {
 				b.WriteString(fmt.Sprintf("Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
+			b.WriteString(re.deps.formatMarkdownLines(re.deps.forObject(obj, db, srv), "", re))
 
 			cols := re.colsByObj[obj.ID]
 			if len(cols) > 0 {
@@ -521,6 +536,7 @@ func renderMarkdown(re *resolvedExport) string {
 					for _, ann := range re.anns.forColumn(col, obj, db, srv) {
 						b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 					}
+					b.WriteString(re.deps.formatMarkdownLines(re.deps.forColumn(col, obj, db, srv), "  ", re))
 				}
 			}
 
@@ -569,20 +585,24 @@ func renderMarkdown(re *resolvedExport) string {
 		b.WriteString("\n## External Links\n")
 		for _, lnk := range re.links {
 			b.WriteString(fmt.Sprintf("- **%s** (`%s`, provider: `%s`, target_host: `%s`, target_db: `%s`, target_raw: `%s`)\n",
-				re.scrubText(lnk.Name), lnk.LinkType, lnk.Provider, re.scrubHost(lnk.TargetHost), re.scrubText(lnk.TargetDB), re.scrubText(lnk.TargetRaw)))
+				re.scrubText(lnk.Name), lnk.LinkType, re.scrubText(lnk.Provider), re.scrubHost(lnk.TargetHost), re.scrubText(lnk.TargetDB), re.scrubText(lnk.TargetRaw)))
 		}
 	}
 
 	if len(re.savedQueries) > 0 {
 		b.WriteString("\n## Saved Read-Only Queries\n")
 		for _, sq := range re.savedQueries {
-			b.WriteString(fmt.Sprintf("\n### %s", sq.Title))
+			b.WriteString(fmt.Sprintf("\n### %s", re.scrubText(sq.Title)))
 			if sq.DatabaseName != "" {
 				b.WriteString(fmt.Sprintf(" (`%s`)", sq.DatabaseName))
 			}
 			b.WriteByte('\n')
 			if sq.GroupName != "" || len(sq.Tags) > 0 {
-				b.WriteString(fmt.Sprintf("Group: `%s` | Tags: `%s`\n", sq.GroupName, strings.Join(sq.Tags, ", ")))
+				scrubbedTags := make([]string, len(sq.Tags))
+				for i, tg := range sq.Tags {
+					scrubbedTags[i] = re.scrubText(tg)
+				}
+				b.WriteString(fmt.Sprintf("Group: `%s` | Tags: `%s`\n", re.scrubText(sq.GroupName), strings.Join(scrubbedTags, ", ")))
 			}
 			if sq.Description != "" {
 				b.WriteString(fmt.Sprintf("Description: %s\n", re.scrubText(sq.Description)))
@@ -604,129 +624,6 @@ func renderMarkdown(re *resolvedExport) string {
 	return b.String()
 }
 
-type annotationLookup struct {
-	byKindKey map[string][]storage.AnnotationRecord
-}
-
-func newAnnotationLookup(anns []storage.AnnotationRecord) *annotationLookup {
-	l := &annotationLookup{
-		byKindKey: make(map[string][]storage.AnnotationRecord, len(anns)),
-	}
-	for _, a := range anns {
-		k := strings.ToLower(strings.TrimSpace(a.TargetKind)) + "|" + strings.ToLower(strings.TrimSpace(a.TargetKey))
-		l.byKindKey[k] = append(l.byKindKey[k], a)
-	}
-	return l
-}
-
-func (l *annotationLookup) match(kind string, candidateKeys ...string) []storage.AnnotationRecord {
-	var out []storage.AnnotationRecord
-	seen := make(map[string]struct{})
-	normKind := strings.ToLower(kind)
-	for _, key := range candidateKeys {
-		trimmed := strings.ToLower(strings.TrimSpace(key))
-		if trimmed == "" {
-			continue
-		}
-		for _, a := range l.byKindKey[normKind+"|"+trimmed] {
-			idKey := a.ID
-			if idKey == "" {
-				idKey = a.TargetKind + "|" + a.TargetKey + "|" + a.Notes
-			}
-			if _, ok := seen[idKey]; ok {
-				continue
-			}
-			seen[idKey] = struct{}{}
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-func (l *annotationLookup) forServer(srv storage.ServerRecord) []storage.AnnotationRecord {
-	return l.match("server", srv.ID, srv.Name)
-}
-
-func (l *annotationLookup) forDatabase(db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
-	return l.match("database",
-		db.ID,
-		joinScoped("/", srv.ID, db.Name),
-		joinScoped("/", srv.ID, db.ID),
-		joinScoped("/", srv.Name, db.Name),
-	)
-}
-
-func (l *annotationLookup) forObject(obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
-	qName := qualifiedName(obj.SchemaName, obj.Name)
-	return l.match("object",
-		obj.ID,
-		joinScoped("/", srv.ID, db.Name, qName),
-		joinScoped("/", srv.ID, db.Name, obj.SchemaName, obj.Name),
-		joinScoped("/", srv.ID, db.ID, qName),
-		joinScoped("/", srv.ID, db.ID, obj.SchemaName, obj.Name),
-		joinScoped("/", srv.Name, db.Name, qName),
-		joinScoped("/", srv.Name, db.Name, obj.SchemaName, obj.Name),
-	)
-}
-
-func (l *annotationLookup) forColumn(col storage.ColumnRecord, obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
-	qCol := qualifiedName(obj.SchemaName, obj.Name)
-	if col.Name != "" {
-		qCol = joinScoped(".", qCol, col.Name)
-	}
-	return l.match("column",
-		col.ID,
-		joinScoped("/", srv.ID, db.Name, qCol),
-		joinScoped("/", srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name),
-		joinScoped("/", srv.ID, db.ID, qCol),
-		joinScoped("/", srv.ID, db.ID, obj.SchemaName, obj.Name, col.Name),
-		joinScoped("/", srv.Name, db.Name, qCol),
-		joinScoped("/", srv.Name, db.Name, obj.SchemaName, obj.Name, col.Name),
-		joinScoped("/", obj.ID, col.Name),
-		joinScoped(".", obj.ID, col.Name),
-	)
-}
-
-func (l *annotationLookup) forRoutine(rt storage.RoutineRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.AnnotationRecord {
-	qName := qualifiedName(rt.SchemaName, rt.Name)
-	return l.match("routine",
-		rt.ID,
-		joinScoped("/", srv.ID, db.Name, qName),
-		joinScoped("/", srv.ID, db.Name, rt.SchemaName, rt.Name),
-		joinScoped("/", srv.ID, db.ID, qName),
-		joinScoped("/", srv.ID, db.ID, rt.SchemaName, rt.Name),
-		joinScoped("/", srv.Name, db.Name, qName),
-		joinScoped("/", srv.Name, db.Name, rt.SchemaName, rt.Name),
-	)
-}
-
-func formatAnnotation(ann storage.AnnotationRecord, scrub func(string) string) string {
-	notes := scrub(ann.Notes)
-	if ann.Source == "ai_draft" {
-		return "[borrador IA] " + notes
-	}
-	return notes
-}
-
-func toJSONAnnotations(anns []storage.AnnotationRecord, scrub func(string) string) []jsonAnnotation {
-	out := make([]jsonAnnotation, 0, len(anns))
-	for _, a := range anns {
-		tag := ""
-		if a.Source == "ai_draft" {
-			tag = "[borrador IA]"
-		}
-		out = append(out, jsonAnnotation{
-			TargetKind: a.TargetKind,
-			TargetKey:  scrub(a.TargetKey),
-			Source:     a.Source,
-			Tag:        tag,
-			Notes:      scrub(a.Notes),
-			Display:    formatAnnotation(a, scrub),
-		})
-	}
-	return out
-}
-
 func toSet(items []string) map[string]struct{} {
 	m := make(map[string]struct{}, len(items))
 	for _, item := range items {
@@ -738,13 +635,7 @@ func toSet(items []string) map[string]struct{} {
 }
 
 func qualifiedName(schema, name string) string {
-	if schema == "" {
-		return name
-	}
-	if name == "" {
-		return schema
-	}
-	return schema + "." + name
+	return storage.QualifiedObjectName(schema, name)
 }
 
 func joinScoped(sep string, parts ...string) string {
@@ -760,37 +651,35 @@ func joinScoped(sep string, parts ...string) string {
 }
 
 func serverTargetKey(srv storage.ServerRecord) string {
-	if srv.ID != "" {
-		return srv.ID
+	if k := storage.AnnotationKeyServer(srv.ID); k != "" {
+		return k
 	}
 	return srv.Name
 }
 
 func databaseTargetKey(db storage.DatabaseRecord, srv storage.ServerRecord) string {
-	if k := joinScoped("/", srv.ID, db.Name); k != "" {
+	if k := storage.AnnotationKeyDatabase(srv.ID, db.Name); k != "" {
 		return k
 	}
 	return db.ID
 }
 
 func objectTargetKey(obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
-	if k := joinScoped("/", srv.ID, db.Name, qualifiedName(obj.SchemaName, obj.Name)); k != "" {
+	if k := storage.AnnotationKeyObject(srv.ID, db.Name, obj.SchemaName, obj.Name); k != "" {
 		return k
 	}
 	return obj.ID
 }
 
 func columnTargetKey(col storage.ColumnRecord, obj storage.DBObjectRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
-	if qObj := qualifiedName(obj.SchemaName, obj.Name); qObj != "" && col.Name != "" {
-		if k := joinScoped("/", srv.ID, db.Name, qObj+"."+col.Name); k != "" {
-			return k
-		}
+	if k := storage.AnnotationKeyColumn(srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name); k != "" {
+		return k
 	}
 	return col.ID
 }
 
 func routineTargetKey(rt storage.RoutineRecord, db storage.DatabaseRecord, srv storage.ServerRecord) string {
-	if k := joinScoped("/", srv.ID, db.Name, qualifiedName(rt.SchemaName, rt.Name)); k != "" {
+	if k := storage.AnnotationKeyRoutine(srv.ID, db.Name, rt.SchemaName, rt.Name); k != "" {
 		return k
 	}
 	return rt.ID

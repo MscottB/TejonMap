@@ -1,12 +1,16 @@
+import { t } from '../i18n'
 import type {
   AIConfigView,
   AIConnectionTestResult,
   AIProviderConfig,
   AnnotationRecord,
   AppStatus,
+  AskAIRequest,
+  AskAIResult,
   AuditReport,
   BindManualLinkRequest,
   CatalogBookmarkRecord,
+  CatalogDependencyRecord,
   ConflictPolicy,
   ContextPresetRecord,
   DatabaseCatalogView,
@@ -36,6 +40,7 @@ import type {
   TargetAccessView,
   UnsubscribeFn,
   UpsertAnnotationRequest,
+  UpsertCatalogDependencyRequest,
 } from './models'
 
 export * from './models'
@@ -46,6 +51,9 @@ export interface TejonApi {
   acceptDisclaimer(): Promise<void>
   unlockVault(pass: string): Promise<void>
   setMasterPassphrase(pass: string): Promise<void>
+  lockVault?(): Promise<void>
+  changeMasterPassphrase?(currentPass: string, newPass: string): Promise<void>
+  disableMasterPassphrase?(currentPass: string): Promise<void>
 
   listServers(): Promise<ServerView[]>
   saveServer(req: SaveServerRequest): Promise<ServerView>
@@ -63,9 +71,9 @@ export interface TejonApi {
   listAIModels?(cfg: AIProviderConfig, apiKey: string): Promise<string[]>
 
   selectBundleFile?(): Promise<string>
-  exportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
-  previewTeamBundle(filePath: string, passphrase: string): Promise<ImportPreview>
-  importTeamBundle(filePath: string, passphrase: string, policy: ConflictPolicy): Promise<ImportPreview>
+  exportTeamBundle(req: ExportBundleRequest): Promise<string>
+  previewTeamBundle(passphrase: string): Promise<ImportPreview>
+  importTeamBundle(passphrase: string, policy: ConflictPolicy, expectedSha256: string): Promise<ImportPreview>
 
   getGraph?(level: number, focusID: string, objectIDs: string[], filter: GraphFilter): Promise<GraphPayload>
   bindManualLink?(req: BindManualLinkRequest): Promise<ManualLinkRecord>
@@ -81,12 +89,17 @@ export interface TejonApi {
   queryTargetAccess?(serverID: string, dbName: string, objectName: string): Promise<TargetAccessView>
   upsertAnnotation?(req: UpsertAnnotationRequest): Promise<AnnotationRecord>
   listAnnotations?(targetKind: string, targetKeyPrefix: string): Promise<AnnotationRecord[]>
+  deleteAnnotation?(id: string): Promise<void>
   importAnnotationDraftsJSON?(rawJSON: string): Promise<AnnotationRecord[]>
+  upsertCatalogDependency?(req: UpsertCatalogDependencyRequest): Promise<CatalogDependencyRecord>
+  listCatalogDependencies?(keyPrefix: string): Promise<CatalogDependencyRecord[]>
+  deleteCatalogDependency?(id: string): Promise<void>
+  askAIAboutCatalog?(req: AskAIRequest): Promise<AskAIResult>
   expandOneHopFK?(objectIDs: string[]): Promise<string[]>
   expandReferencingRoutines?(objectIDs: string[]): Promise<string[]>
   buildManualInferencePrompt?(req: ExportRequest): Promise<string>
   previewAIContext?(req: ExportRequest): Promise<ExportResult>
-  saveAIContextFile?(req: ExportRequest, targetPath: string): Promise<string>
+  saveAIContextFile?(req: ExportRequest): Promise<string>
   listPresets?(): Promise<ContextPresetRecord[]>
   savePreset?(preset: ContextPresetRecord): Promise<ContextPresetRecord>
   deletePreset?(id: string): Promise<void>
@@ -102,6 +115,7 @@ export interface TejonApi {
   saveSavedQuery?(rec: SavedQueryRecord): Promise<SavedQueryRecord>
   deleteSavedQuery?(id: string): Promise<void>
   executeReadOnlyQuery?(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  cancelReadOnlyQuery?(runID: string): Promise<void>
   exportReadOnlyQueryToFile?(req: ExportReadOnlyQueryRequest): Promise<ExportReadOnlyQueryResult>
   cancelQueryExport?(exportID: string): Promise<void>
   exportSavedQueriesJSON?(ids: string[]): Promise<string>
@@ -132,6 +146,9 @@ interface WailsServiceProxy {
   AcceptDisclaimer(): Promise<void>
   UnlockVault(pass: string): Promise<void>
   SetMasterPassphrase(pass: string): Promise<void>
+  LockVault(): Promise<void>
+  ChangeMasterPassphrase(currentPass: string, newPass: string): Promise<void>
+  DisableMasterPassphrase(currentPass: string): Promise<void>
   ListServers(): Promise<ServerView[]>
   SaveServer(req: SaveServerRequest): Promise<ServerView>
   DeleteServer(id: string): Promise<void>
@@ -159,7 +176,7 @@ interface WailsServiceProxy {
   ExpandReferencingRoutines(objectIDs: string[]): Promise<string[]>
   BuildManualInferencePrompt(req: ExportRequest): Promise<string>
   PreviewAIContext(req: ExportRequest): Promise<ExportResult>
-  SaveAIContextFile(req: ExportRequest, targetPath: string): Promise<string>
+  SaveAIContextFile(req: ExportRequest): Promise<string>
   ListPresets(): Promise<ContextPresetRecord[]>
   SavePreset(preset: ContextPresetRecord): Promise<ContextPresetRecord>
   DeletePreset(id: string): Promise<void>
@@ -180,6 +197,7 @@ interface WailsServiceProxy {
   SaveSavedQuery(rec: SavedQueryRecord): Promise<SavedQueryRecord>
   DeleteSavedQuery(id: string): Promise<void>
   ExecuteReadOnlyQuery(req: ExecuteReadOnlyQueryRequest): Promise<ReadOnlyQueryResult>
+  CancelReadOnlyQuery(runID: string): Promise<void>
   ExportReadOnlyQueryToFile(req: ExportReadOnlyQueryRequest): Promise<ExportReadOnlyQueryResult>
   CancelQueryExport(exportID: string): Promise<void>
   ExportSavedQueriesJSON(ids: string[]): Promise<string>
@@ -201,9 +219,14 @@ interface WailsServiceProxy {
   DeleteCatalogBookmark(targetKind: string, targetID: string): Promise<void>
   SuggestSmartContext(req: SmartContextRequest): Promise<SmartContextResult>
   SelectBundleFile(): Promise<string>
-  ExportTeamBundle(req: ExportBundleRequest, targetPath: string): Promise<string>
-  PreviewTeamBundle(filePath: string, passphrase: string): Promise<ImportPreview>
-  ImportTeamBundle(filePath: string, passphrase: string, policy: ConflictPolicy): Promise<ImportPreview>
+  ExportTeamBundle(req: ExportBundleRequest): Promise<string>
+  PreviewTeamBundle(passphrase: string): Promise<ImportPreview>
+  ImportTeamBundle(passphrase: string, policy: ConflictPolicy, expectedSHA256: string): Promise<ImportPreview>
+  DeleteAnnotation(id: string): Promise<void>
+  UpsertCatalogDependency(req: UpsertCatalogDependencyRequest): Promise<CatalogDependencyRecord>
+  ListCatalogDependencies(keyPrefix: string): Promise<CatalogDependencyRecord[]>
+  DeleteCatalogDependency(id: string): Promise<void>
+  AskAIAboutCatalog(req: AskAIRequest): Promise<AskAIResult>
 }
 
 interface WailsWindow extends Window {
@@ -241,6 +264,9 @@ function wailsApi(): TejonApi | null {
     acceptDisclaimer: () => svc.AcceptDisclaimer(),
     unlockVault: (pass) => svc.UnlockVault(pass),
     setMasterPassphrase: (pass) => svc.SetMasterPassphrase(pass),
+    lockVault: () => svc.LockVault(),
+    changeMasterPassphrase: (cur, next) => svc.ChangeMasterPassphrase(cur, next),
+    disableMasterPassphrase: (cur) => svc.DisableMasterPassphrase(cur),
     listServers: () => svc.ListServers(),
     saveServer: (req) => svc.SaveServer(req),
     deleteServer: (id) => svc.DeleteServer(id),
@@ -255,9 +281,10 @@ function wailsApi(): TejonApi | null {
     testAIConnection: (cfg, apiKey) => svc.TestAIConnection(cfg, apiKey),
     listAIModels: (cfg, apiKey) => svc.ListAIModels(cfg, apiKey),
     selectBundleFile: () => svc.SelectBundleFile(),
-    exportTeamBundle: (req, targetPath) => svc.ExportTeamBundle(req, targetPath),
-    previewTeamBundle: (filePath, passphrase) => svc.PreviewTeamBundle(filePath, passphrase),
-    importTeamBundle: (filePath, passphrase, policy) => svc.ImportTeamBundle(filePath, passphrase, policy),
+    exportTeamBundle: (req) => svc.ExportTeamBundle(req),
+    previewTeamBundle: (passphrase) => svc.PreviewTeamBundle(passphrase),
+    importTeamBundle: (passphrase, policy, expectedSha256) =>
+      svc.ImportTeamBundle(passphrase, policy, expectedSha256),
     getGraph: (level, focusID, objectIDs, filter) => svc.GetGraph(level, focusID, objectIDs, filter),
     bindManualLink: (req) => svc.BindManualLink(req),
     deleteManualLink: (id) => svc.DeleteManualLink(id),
@@ -273,12 +300,17 @@ function wailsApi(): TejonApi | null {
     queryTargetAccess: (serverID, dbName, objectName) => svc.QueryTargetAccess(serverID, dbName, objectName),
     upsertAnnotation: (req) => svc.UpsertAnnotation(req),
     listAnnotations: (targetKind, targetKeyPrefix) => svc.ListAnnotations(targetKind, targetKeyPrefix),
+    deleteAnnotation: (id) => svc.DeleteAnnotation(id),
     importAnnotationDraftsJSON: (rawJSON) => svc.ImportAnnotationDraftsJSON(rawJSON),
+    upsertCatalogDependency: (req) => svc.UpsertCatalogDependency(req),
+    listCatalogDependencies: (keyPrefix) => svc.ListCatalogDependencies(keyPrefix),
+    deleteCatalogDependency: (id) => svc.DeleteCatalogDependency(id),
+    askAIAboutCatalog: (req) => svc.AskAIAboutCatalog(req),
     expandOneHopFK: (objectIDs) => svc.ExpandOneHopFK(objectIDs),
     expandReferencingRoutines: (objectIDs) => svc.ExpandReferencingRoutines(objectIDs),
     buildManualInferencePrompt: (req) => svc.BuildManualInferencePrompt(req),
     previewAIContext: (req) => svc.PreviewAIContext(req),
-    saveAIContextFile: (req, targetPath) => svc.SaveAIContextFile(req, targetPath),
+    saveAIContextFile: (req) => svc.SaveAIContextFile(req),
     listPresets: () => svc.ListPresets(),
     savePreset: (preset) => svc.SavePreset(preset),
     deletePreset: (id) => svc.DeletePreset(id),
@@ -288,6 +320,7 @@ function wailsApi(): TejonApi | null {
     saveSavedQuery: (rec) => svc.SaveSavedQuery(rec),
     deleteSavedQuery: (id) => svc.DeleteSavedQuery(id),
     executeReadOnlyQuery: (req) => svc.ExecuteReadOnlyQuery(req),
+    cancelReadOnlyQuery: (runID) => svc.CancelReadOnlyQuery(runID),
     exportReadOnlyQueryToFile: (req) => svc.ExportReadOnlyQueryToFile(req),
     cancelQueryExport: (exportID) => svc.CancelQueryExport(exportID),
     exportSavedQueriesJSON: (ids) => svc.ExportSavedQueriesJSON(ids),
@@ -315,14 +348,14 @@ export function getApi(): TejonApi {
   if (apiOverride) return apiOverride
   const native = wailsApi()
   if (native) return native
-  throw new Error('El puente nativo de Wails no está disponible. Ejecuta TejonMap desde la aplicación de escritorio.')
+  throw new Error(t('api.wailsUnavailable'))
 }
 
 function requireMethod<K extends keyof TejonApi>(name: K): NonNullable<TejonApi[K]> {
   const client = getApi()
   const fn = client[name]
   if (typeof fn !== 'function') {
-    throw new Error(`Método ${String(name)} no disponible en el puente API.`)
+    throw new Error(t('api.methodUnavailable', { method: String(name) }))
   }
   return fn as NonNullable<TejonApi[K]>
 }
@@ -333,6 +366,9 @@ export const api: Required<TejonApi> = {
   acceptDisclaimer: () => getApi().acceptDisclaimer(),
   unlockVault: (pass) => getApi().unlockVault(pass),
   setMasterPassphrase: (pass) => getApi().setMasterPassphrase(pass),
+  lockVault: () => requireMethod('lockVault')(),
+  changeMasterPassphrase: (cur, next) => requireMethod('changeMasterPassphrase')(cur, next),
+  disableMasterPassphrase: (cur) => requireMethod('disableMasterPassphrase')(cur),
   listServers: () => getApi().listServers(),
   saveServer: (req) => getApi().saveServer(req),
   deleteServer: (id) => getApi().deleteServer(id),
@@ -347,9 +383,10 @@ export const api: Required<TejonApi> = {
   testAIConnection: (cfg, apiKey) => requireMethod('testAIConnection')(cfg, apiKey),
   listAIModels: (cfg, apiKey) => requireMethod('listAIModels')(cfg, apiKey),
   selectBundleFile: () => requireMethod('selectBundleFile')(),
-  exportTeamBundle: (req, targetPath) => getApi().exportTeamBundle(req, targetPath),
-  previewTeamBundle: (filePath, passphrase) => getApi().previewTeamBundle(filePath, passphrase),
-  importTeamBundle: (filePath, passphrase, policy) => getApi().importTeamBundle(filePath, passphrase, policy),
+  exportTeamBundle: (req) => getApi().exportTeamBundle(req),
+  previewTeamBundle: (passphrase) => getApi().previewTeamBundle(passphrase),
+  importTeamBundle: (passphrase, policy, expectedSha256) =>
+    getApi().importTeamBundle(passphrase, policy, expectedSha256),
   getGraph: (level, focusID, objectIDs, filter) =>
     requireMethod('getGraph')(level, focusID, objectIDs, filter),
   bindManualLink: (req) => requireMethod('bindManualLink')(req),
@@ -368,12 +405,17 @@ export const api: Required<TejonApi> = {
   upsertAnnotation: (req) => requireMethod('upsertAnnotation')(req),
   listAnnotations: (targetKind, targetKeyPrefix) =>
     requireMethod('listAnnotations')(targetKind, targetKeyPrefix),
+  deleteAnnotation: (id) => requireMethod('deleteAnnotation')(id),
   importAnnotationDraftsJSON: (rawJSON) => requireMethod('importAnnotationDraftsJSON')(rawJSON),
+  upsertCatalogDependency: (req) => requireMethod('upsertCatalogDependency')(req),
+  listCatalogDependencies: (keyPrefix) => requireMethod('listCatalogDependencies')(keyPrefix),
+  deleteCatalogDependency: (id) => requireMethod('deleteCatalogDependency')(id),
+  askAIAboutCatalog: (req) => requireMethod('askAIAboutCatalog')(req),
   expandOneHopFK: (objectIDs) => requireMethod('expandOneHopFK')(objectIDs),
   expandReferencingRoutines: (objectIDs) => requireMethod('expandReferencingRoutines')(objectIDs),
   buildManualInferencePrompt: (req) => requireMethod('buildManualInferencePrompt')(req),
   previewAIContext: (req) => requireMethod('previewAIContext')(req),
-  saveAIContextFile: (req, targetPath) => requireMethod('saveAIContextFile')(req, targetPath),
+  saveAIContextFile: (req) => requireMethod('saveAIContextFile')(req),
   listPresets: () => requireMethod('listPresets')(),
   savePreset: (preset) => requireMethod('savePreset')(preset),
   deletePreset: (id) => requireMethod('deletePreset')(id),
@@ -383,6 +425,7 @@ export const api: Required<TejonApi> = {
   saveSavedQuery: (rec) => requireMethod('saveSavedQuery')(rec),
   deleteSavedQuery: (id) => requireMethod('deleteSavedQuery')(id),
   executeReadOnlyQuery: (req) => requireMethod('executeReadOnlyQuery')(req),
+  cancelReadOnlyQuery: (runID) => requireMethod('cancelReadOnlyQuery')(runID),
   exportReadOnlyQueryToFile: (req) => requireMethod('exportReadOnlyQueryToFile')(req),
   cancelQueryExport: (exportID) => requireMethod('cancelQueryExport')(exportID),
   exportSavedQueriesJSON: (ids) => requireMethod('exportSavedQueriesJSON')(ids),

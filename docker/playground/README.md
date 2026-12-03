@@ -1,5 +1,7 @@
 # TejonMap Docker Compose Playground
 
+> ⚠️ **Solo laboratorio local:** este entorno contiene contraseñas de prueba conocidas, usuarios administrativos (`sa` / `lab_admin`) y puertos locales en `127.0.0.1` pensados exclusivamente para desarrollo y pruebas de TejonMap. Nunca uses estas credenciales ni esta configuración en entornos compartidos o de producción.
+
 Entorno local realista y con recursos acotados para probar TejonMap contra **SQL Server 2022 Express** y **PostgreSQL 16 Alpine** con múltiples bases de datos, esquemas, triggers, procedimientos almacenados, columnas condicionales, tablas particionadas, linked servers/FDW y credenciales diferenciadas.
 
 ## Recursos y puertos asignados
@@ -57,4 +59,5 @@ Bases creadas: `analytics_dwh`, `crm_portal`, `hr_payroll` (más `postgres`).
 | **Full (superuser)** | `lab_admin` | `TejonLab_Admin!2026` | `postgres` | `ÁMBAR` | Todas las bases (requiere override explícito en TejonMap) |
 | **Solo lectura (todas las BDs)** | `tejonmap_ro_all` | `TejonLab_RoAll!2026` | `analytics_dwh` | `VERDE` | Todas las BDs (`analytics_dwh`, `crm_portal`, `hr_payroll`, `postgres`) |
 | **Solo lectura (BDs específicas)** | `tejonmap_ro_analytics` | `TejonLab_RoAna!2026` | `analytics_dwh` | `VERDE` | Solo `analytics_dwh` y `crm_portal` (`hr_payroll` bloqueada por `CONNECT`) |
+| **Servicio con escritura en tabla** | `app_analytics_svc` | `TejonLab_Svc!2026` | `analytics_dwh` | `ÁMBAR` | Solo `analytics_dwh` (`INSERT, UPDATE` sobre `analytics.fact_orders` + `role_bi_analyst`) |
 | **Limitada / parcial** | `tejonmap_limited` | `TejonLab_Limited!2026` | `crm_portal` | `ROJO` | Solo `crm_portal`, sin `pg_monitor` |
