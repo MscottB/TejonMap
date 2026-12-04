@@ -20,6 +20,7 @@ import type {
   ExportReadOnlyQueryResult,
   ExportRequest,
   ExportResult,
+  GrantAmberOverrideRequest,
   GraphFilter,
   GraphPayload,
   ImportBundleResult,
@@ -36,6 +37,9 @@ import type {
   SaveServerRequest,
   SavedQueryRecord,
   SearchResults,
+  SecurityAuditFilter,
+  SecurityAuditPage,
+  SecurityAuditVerification,
   ServerView,
   SmartContextRequest,
   SmartContextResult,
@@ -64,6 +68,11 @@ export interface TejonApi {
   testConnectionDraft?(req: SaveServerRequest): Promise<AuditReport>
   testAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   getReadOnlyScript(id: string): Promise<string>
+  grantAmberOverride?(req: GrantAmberOverrideRequest): Promise<ServerView>
+  revokeAmberOverride?(serverID: string): Promise<ServerView>
+  listSecurityAuditLog?(filter: SecurityAuditFilter): Promise<SecurityAuditPage>
+  verifySecurityAuditLog?(): Promise<SecurityAuditVerification>
+  exportSecurityAuditLog?(format: 'csv' | 'json' | string, filter: SecurityAuditFilter): Promise<string>
   startScan(id: string, ephemeralPassword: string): Promise<string>
   cancelScan(id: string): Promise<void>
 
@@ -162,6 +171,11 @@ interface WailsServiceProxy {
   TestConnectionDraft(req: SaveServerRequest): Promise<AuditReport>
   TestAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   GetReadOnlyScript(id: string): Promise<string>
+  GrantAmberOverride(req: GrantAmberOverrideRequest): Promise<ServerView>
+  RevokeAmberOverride(serverID: string): Promise<ServerView>
+  ListSecurityAuditLog(filter: SecurityAuditFilter): Promise<SecurityAuditPage>
+  VerifySecurityAuditLog(): Promise<SecurityAuditVerification>
+  ExportSecurityAuditLog(format: string, filter: SecurityAuditFilter): Promise<string>
   StartScan(id: string, ephemeralPassword: string): Promise<string>
   CancelScan(id: string): Promise<void>
   GetGraph(level: number, focusID: string, objectIDs: string[], filter: GraphFilter): Promise<GraphPayload>
@@ -284,6 +298,11 @@ function wailsApi(): TejonApi | null {
     testConnectionDraft: (req) => svc.TestConnectionDraft(req),
     testAndAuditServer: (id, ephemeralPassword) => svc.TestAndAuditServer(id, ephemeralPassword),
     getReadOnlyScript: (id) => svc.GetReadOnlyScript(id),
+    grantAmberOverride: (req) => svc.GrantAmberOverride(req),
+    revokeAmberOverride: (serverID) => svc.RevokeAmberOverride(serverID),
+    listSecurityAuditLog: (filter) => svc.ListSecurityAuditLog(filter),
+    verifySecurityAuditLog: () => svc.VerifySecurityAuditLog(),
+    exportSecurityAuditLog: (format, filter) => svc.ExportSecurityAuditLog(format, filter),
     startScan: (id, ephemeralPassword) => svc.StartScan(id, ephemeralPassword),
     cancelScan: (id) => svc.CancelScan(id),
     getAIConfig: () => svc.GetAIConfig(),
@@ -389,6 +408,11 @@ export const api: Required<TejonApi> = {
   testConnectionDraft: (req) => requireMethod('testConnectionDraft')(req),
   testAndAuditServer: (id, ephemeralPassword) => getApi().testAndAuditServer(id, ephemeralPassword),
   getReadOnlyScript: (id) => getApi().getReadOnlyScript(id),
+  grantAmberOverride: (req) => requireMethod('grantAmberOverride')(req),
+  revokeAmberOverride: (serverID) => requireMethod('revokeAmberOverride')(serverID),
+  listSecurityAuditLog: (filter) => requireMethod('listSecurityAuditLog')(filter),
+  verifySecurityAuditLog: () => requireMethod('verifySecurityAuditLog')(),
+  exportSecurityAuditLog: (format, filter) => requireMethod('exportSecurityAuditLog')(format, filter),
   startScan: (id, ephemeralPassword) => getApi().startScan(id, ephemeralPassword),
   cancelScan: (id) => getApi().cancelScan(id),
   getAIConfig: () => getApi().getAIConfig(),

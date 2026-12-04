@@ -4,7 +4,10 @@ import type {
   AppStatus,
   AuditReport,
   ExportBundleRequest,
+  GrantAmberOverrideRequest,
   SaveServerRequest,
+  SecurityAuditFilter,
+  SecurityAuditRecord,
   ServerView,
   TejonApi,
   UnsubscribeFn,
@@ -14,14 +17,29 @@ export function createFallbackMockApi(): TejonApi {
   let appStatus: AppStatus = {
     disclaimer_accepted: true,
     disclaimer_accepted_at: '',
+    eula_version: '2026-12-pergamio-v1',
     passphrase_enabled: false,
     vault_unlocked: true,
     app_version: '1.0.0-dev',
     git_commit: 'dev',
     build_date: '',
     locale: 'es',
+    enterprise_policy: {
+      active: false,
+      source: 'none',
+      organization_name: '',
+      block_amber_override: false,
+      disable_adhoc_queries: false,
+      require_ticket_for_amber: false,
+      require_tls_strict: false,
+      disable_remote_ai: false,
+      enforce_host_redaction: false,
+      warning: '',
+    },
   }
   let servers: ServerView[] = []
+  let auditEntries: SecurityAuditRecord[] = []
+  let nextAuditSeq = 1
   let aiConfig: AIConfigView = {
     enabled: false,
     provider_id: 'default',
@@ -88,7 +106,15 @@ export function createFallbackMockApi(): TejonApi {
         trust_server_cert: req.trust_server_cert,
         save_password: req.save_password,
         has_saved_password: req.save_password ? Boolean(req.password || existing?.has_saved_password) : false,
-        ro_override_allowed: req.ro_override_allowed,
+        ro_override_allowed: existing?.ro_override_allowed ?? false,
+        ro_override_mode: existing?.ro_override_mode ?? '',
+        ro_override_expires_at: existing?.ro_override_expires_at ?? '',
+        ro_override_reason: existing?.ro_override_reason ?? '',
+        ro_override_ticket: existing?.ro_override_ticket ?? '',
+        ro_override_actor: existing?.ro_override_actor ?? '',
+        ro_override_accepted_at: existing?.ro_override_accepted_at ?? '',
+        ro_override_audit_codes: existing?.ro_override_audit_codes ?? [],
+        ro_override_expired: existing?.ro_override_expired ?? false,
         last_audit_status: existing?.last_audit_status ?? '',
         last_audit_json: existing?.last_audit_json ?? '',
         last_scanned_at: existing?.last_scanned_at ?? '',
@@ -148,6 +174,131 @@ export function createFallbackMockApi(): TejonApi {
       return srv?.engine === 'postgres'
         ? 'GRANT pg_read_all_stats TO tejon_ro;'
         : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];'
+    },
+    async grantAmberOverride(req: GrantAmberOverrideRequest) {
+      const srv = servers.find((s) => s.id === req.server_id)
+      if (!srv) throw new Error(`Server ${req.server_id} not found`)
+      if (appStatus.enterprise_policy?.block_amber_override) {
+        throw new Error('Blocked by IT enterprise policy')
+      }
+      if (!req.responsibility_accepted) {
+        throw new Error('Responsibility acceptance is required')
+      }
+      if (req.confirm_server_name.trim() !== srv.name.trim()) {
+        throw new Error('Server confirmation name mismatch')
+      }
+      if (req.reason.trim().length < 8) {
+        throw new Error('Reason must be at least 8 characters')
+      }
+      if (appStatus.enterprise_policy?.require_ticket_for_amber && !req.ticket_id.trim()) {
+        throw new Error('Ticket is required by enterprise policy')
+      }
+      const now = new Date()
+      const ttlMs = req.duration_mode === '7d' ? 7 * 86400_000 : 86400_000
+      const updated: ServerView = {
+        ...srv,
+        ro_override_allowed: true,
+        ro_override_mode: req.duration_mode,
+        ro_override_expires_at: new Date(now.getTime() + ttlMs).toISOString(),
+        ro_override_reason: req.reason.trim(),
+        ro_override_ticket: req.ticket_id.trim(),
+        ro_override_actor: 'mock-operator',
+        ro_override_accepted_at: now.toISOString(),
+        ro_override_audit_codes: srv.ro_override_audit_codes ?? [],
+        ro_override_expired: false,
+      }
+      servers = servers.map((s) => (s.id === updated.id ? updated : s))
+      auditEntries = [
+        {
+          seq: nextAuditSeq++,
+          id: `audit-${Date.now()}`,
+          occurred_at: now.toISOString(),
+          event_type: 'amber_override_granted',
+          severity: 'warning',
+          workspace_id: 'default',
+          actor_os: 'mock-operator',
+          server_id: updated.id,
+          server_name: updated.name,
+          database_name: updated.default_db,
+          summary: `Granted AMBER catalog-only override (${req.duration_mode}) for ${updated.name}`,
+          details_json: JSON.stringify({ mode: req.duration_mode, ticket_id: req.ticket_id.trim() }),
+          prev_hash: '0'.repeat(64),
+          entry_hash: 'a'.repeat(64),
+        },
+        ...auditEntries,
+      ]
+      return { ...updated }
+    },
+    async revokeAmberOverride(serverID: string) {
+      const srv = servers.find((s) => s.id === serverID)
+      if (!srv) throw new Error(`Server ${serverID} not found`)
+      const updated: ServerView = {
+        ...srv,
+        ro_override_allowed: false,
+        ro_override_mode: '',
+        ro_override_expires_at: '',
+        ro_override_reason: '',
+        ro_override_ticket: '',
+        ro_override_actor: '',
+        ro_override_accepted_at: '',
+        ro_override_audit_codes: [],
+        ro_override_expired: false,
+      }
+      servers = servers.map((s) => (s.id === updated.id ? updated : s))
+      auditEntries = [
+        {
+          seq: nextAuditSeq++,
+          id: `audit-${Date.now()}`,
+          occurred_at: new Date().toISOString(),
+          event_type: 'amber_override_revoked_manual',
+          severity: 'info',
+          workspace_id: 'default',
+          actor_os: 'mock-operator',
+          server_id: updated.id,
+          server_name: updated.name,
+          database_name: updated.default_db,
+          summary: `Manually revoked AMBER override for ${updated.name}`,
+          details_json: '{}',
+          prev_hash: '0'.repeat(64),
+          entry_hash: 'b'.repeat(64),
+        },
+        ...auditEntries,
+      ]
+      return { ...updated }
+    },
+    async listSecurityAuditLog(filter: SecurityAuditFilter) {
+      const needle = (filter.search ?? '').trim().toLowerCase()
+      const filtered = auditEntries.filter((e) => {
+        if (filter.server_id && e.server_id !== filter.server_id) return false
+        if (filter.event_type && e.event_type !== filter.event_type) return false
+        if (filter.severity && e.severity.toLowerCase() !== filter.severity.toLowerCase()) return false
+        if (
+          needle &&
+          ![e.event_type, e.summary, e.server_name, e.actor_os, e.details_json].some((v) =>
+            v.toLowerCase().includes(needle)
+          )
+        ) {
+          return false
+        }
+        return true
+      })
+      const offset = Math.max(0, filter.offset ?? 0)
+      const limit = Math.min(200, Math.max(1, filter.limit ?? 50))
+      return {
+        entries: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+      }
+    },
+    async verifySecurityAuditLog() {
+      return {
+        valid: true,
+        total_entries: auditEntries.length,
+        first_broken_seq: 0,
+        detail: `verified ${auditEntries.length} entries`,
+      }
+    },
+    async exportSecurityAuditLog(format: string) {
+      return `tejonmap-security-audit.${format === 'json' ? 'json' : 'csv'}`
     },
     async startScan(id: string) {
       servers = servers.map((s) => (s.id === id ? { ...s, scanning: true } : s))

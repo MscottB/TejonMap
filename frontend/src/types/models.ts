@@ -2,14 +2,35 @@ export type EngineKind = 'mssql' | 'postgres' | 'mysql' | 'mariadb' | 'oracle'
 export type AuthMode = 'sql' | 'windows_sspi' | 'windows_ntlm' | 'pg_password'
 export type TLSMode = 'disable' | 'true' | 'strict' | 'legacy_tls10'
 export type AuditStatus = '' | 'green' | 'amber' | 'red'
+export type AmberDurationMode = 'single_scan' | '24h' | '7d'
+export type EnterprisePolicySource =
+  | 'none'
+  | 'registry'
+  | 'file'
+  | 'registry+file'
+  | 'invalid_file_failsafe'
 export type ConflictPolicy = 'reject_downgrade' | 'keep_newer' | 'force_overwrite'
 export type AnnotationStrategy = 'combine' | 'keep_newer' | 'overwrite'
 export type BundleImportMode = 'merge' | 'separate_workspace'
 export type ExportFormat = 'markdown' | 'mermaid' | 'json'
 
+export interface EnterprisePolicy {
+  active: boolean
+  source: EnterprisePolicySource | string
+  organization_name?: string
+  block_amber_override: boolean
+  disable_adhoc_queries: boolean
+  require_ticket_for_amber: boolean
+  require_tls_strict: boolean
+  disable_remote_ai: boolean
+  enforce_host_redaction: boolean
+  warning?: string
+}
+
 export interface AppStatus {
   disclaimer_accepted: boolean
   disclaimer_accepted_at: string
+  eula_version?: string
   passphrase_enabled: boolean
   vault_unlocked: boolean
   app_version?: string
@@ -18,6 +39,7 @@ export interface AppStatus {
   locale?: string
   active_workspace_id?: string
   active_workspace_name?: string
+  enterprise_policy?: EnterprisePolicy
 }
 
 export interface WorkspaceInfo {
@@ -52,11 +74,66 @@ export interface ServerView {
   save_password: boolean
   has_saved_password: boolean
   ro_override_allowed: boolean
+  ro_override_mode?: AmberDurationMode | string
+  ro_override_expires_at?: string
+  ro_override_reason?: string
+  ro_override_ticket?: string
+  ro_override_actor?: string
+  ro_override_accepted_at?: string
+  ro_override_audit_codes?: string[]
+  ro_override_expired?: boolean
   last_audit_status: AuditStatus
   last_audit_json: string
   last_scanned_at: string
   database_count: number
   scanning: boolean
+}
+
+export interface GrantAmberOverrideRequest {
+  server_id: string
+  confirm_server_name: string
+  duration_mode: AmberDurationMode
+  reason: string
+  ticket_id: string
+  responsibility_accepted: boolean
+}
+
+export interface SecurityAuditRecord {
+  seq: number
+  id: string
+  occurred_at: string
+  event_type: string
+  severity: 'info' | 'warning' | 'critical' | string
+  workspace_id: string
+  actor_os: string
+  server_id: string
+  server_name: string
+  database_name: string
+  summary: string
+  details_json: string
+  prev_hash: string
+  entry_hash: string
+}
+
+export interface SecurityAuditFilter {
+  server_id?: string
+  event_type?: string
+  severity?: string
+  search?: string
+  limit?: number
+  offset?: number
+}
+
+export interface SecurityAuditPage {
+  entries: SecurityAuditRecord[]
+  total: number
+}
+
+export interface SecurityAuditVerification {
+  valid: boolean
+  total_entries: number
+  first_broken_seq: number
+  detail: string
 }
 
 export interface SaveServerRequest {

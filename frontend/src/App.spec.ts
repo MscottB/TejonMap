@@ -393,4 +393,52 @@ describe('App shell', () => {
     expect(switchWorkspace).toHaveBeenCalledWith('default')
     wrapper.unmount()
   })
+
+  it('displays Pergamio commercial EULA notice in DisclaimerModal, IT Policy badge in SidebarNav, and active policy details in AboutModal', async () => {
+    const getAppStatus = vi.fn().mockResolvedValue({
+      disclaimer_accepted: false,
+      disclaimer_accepted_at: '',
+      eula_version: '2026-12-pergamio-v1',
+      passphrase_enabled: false,
+      vault_unlocked: true,
+      app_version: '2.2.0-dev',
+      enterprise_policy: {
+        active: true,
+        source: 'registry+file',
+        organization_name: 'Banco Central Demo',
+        block_amber_override: true,
+        disable_adhoc_queries: true,
+        require_ticket_for_amber: true,
+        require_tls_strict: true,
+        disable_remote_ai: false,
+        enforce_host_redaction: true,
+        warning: '',
+      },
+    })
+    setApiOverride(createMockApi({ getAppStatus }))
+
+    const wrapper = mount(App, { attachTo: document.body })
+    await flushPromises()
+
+    const disclaimer = wrapper.find('[data-testid="disclaimer-modal"]')
+    expect(disclaimer.exists()).toBe(true)
+    expect(disclaimer.text()).toContain('Pergamio')
+    expect(disclaimer.text()).toContain('EULA')
+    expect(disclaimer.text()).toContain('tejonmap_ro')
+    expect(disclaimer.text()).toContain('SHA-256')
+
+    const policyBadge = wrapper.find('[data-testid="sidebar-enterprise-policy-badge"]')
+    expect(policyBadge.exists()).toBe(true)
+    expect(policyBadge.text()).toContain('Política TI')
+
+    await wrapper.find('[data-testid="nav-about-btn"]').trigger('click')
+    await flushPromises()
+
+    const policyBlock = wrapper.find('[data-testid="about-enterprise-policy"]')
+    expect(policyBlock.exists()).toBe(true)
+    expect(policyBlock.text()).toContain('Banco Central Demo')
+    expect(policyBlock.text()).toContain('Política TI')
+
+    wrapper.unmount()
+  })
 })

@@ -14,7 +14,6 @@ import {
   Play,
   Search,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -40,6 +39,7 @@ const props = defineProps<{
   scriptText: string
   busy: boolean
   scanDisabled: boolean
+  blockAmberOverride?: boolean
   scanProgress?: ScanProgressEvent
   scanWarnings?: ScanWarningEvent[]
   lastScanDone?: ScanDoneEvent
@@ -66,8 +66,8 @@ const emit = defineEmits<{
   (e: 'open-map'): void
   (e: 'open-explorer'): void
   (e: 'open-queries'): void
-  (e: 'toggle-override', allowed: boolean): void
   (e: 'request-amber-override'): void
+  (e: 'revoke-amber-override'): void
   (e: 'refresh-script'): void
   (e: 'open-help'): void
   (e: 'open-script'): void
@@ -128,23 +128,48 @@ const detailsMetaLabel = computed(() => {
   })
 })
 
+function formatDateTime(raw?: string): string {
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return ''
+  const dt = new Date(trimmed)
+  if (Number.isNaN(dt.getTime())) return trimmed
+  const dateLocale = locale.value.startsWith('en') ? 'en-US' : 'es-ES'
+  return dt.toLocaleString(dateLocale, {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+}
+
+const amberOverrideActive = computed(
+  () => Boolean(props.server.ro_override_allowed) && !props.blockAmberOverride
+)
+
+const amberExpiryLabel = computed(() => {
+  const mode = (props.server.ro_override_mode ?? '').trim()
+  const formatted = formatDateTime(props.server.ro_override_expires_at)
+  if (mode === 'single_scan') {
+    return formatted
+      ? t('servers.amberExpirySingleScanCap', { date: formatted })
+      : t('servers.amberExpirySingleScan')
+  }
+  if (formatted) {
+    return t('servers.amberExpiryDate', { date: formatted })
+  }
+  return ''
+})
+
+const amberApprovedCodes = computed(() => {
+  const codes = props.server.ro_override_audit_codes ?? []
+  if (codes.length > 0) return codes
+  return (props.report?.issues ?? [])
+    .filter((i) => !i.severity || i.severity.toLowerCase() === 'amber')
+    .map((i) => (i.message ? `${i.code}|${i.message}` : i.code))
+})
+
 function onDetailsToggle(event: Event): void {
   const el = event.target as HTMLDetailsElement | null
   if (el) {
     emit('update:expanded', el.open)
-  }
-}
-
-function handleAmberCheckboxChange(event: Event): void {
-  const input = event.target as HTMLInputElement | null
-  if (!input) return
-  const wantsEnable = input.checked
-  // Always keep DOM aligned with store truth until confirmed and saved.
-  input.checked = props.server.ro_override_allowed
-  if (wantsEnable) {
-    emit('request-amber-override')
-  } else {
-    emit('toggle-override', false)
   }
 }
 </script>
@@ -199,17 +224,25 @@ function handleAmberCheckboxChange(event: Event): void {
             </span>
 
             <span
-              v-if="server.last_audit_status === 'amber' && !server.ro_override_allowed"
+              v-if="server.last_audit_status === 'amber' && blockAmberOverride"
+              :data-testid="`amber-policy-blocked-badge-${server.id}`"
+              class="rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold text-red-900"
+            >
+              {{ t('servers.badgeAmberPolicyBlocked') }}
+            </span>
+            <span
+              v-else-if="server.last_audit_status === 'amber' && amberOverrideActive"
+              :data-testid="`amber-override-badge-${server.id}`"
+              class="rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-950"
+            >
+              {{ t('servers.badgeAmberOverride') }}
+            </span>
+            <span
+              v-else-if="server.last_audit_status === 'amber'"
               :data-testid="`approval-required-badge-${server.id}`"
               class="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900"
             >
               {{ t('servers.badgeApprovalRequired') }}
-            </span>
-            <span
-              v-else-if="server.last_audit_status === 'amber' && server.ro_override_allowed"
-              class="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-            >
-              {{ t('servers.badgeApprovedRo') }}
             </span>
             <span
               v-else-if="server.last_audit_status === 'red'"
@@ -425,22 +458,25 @@ function handleAmberCheckboxChange(event: Event): void {
       <div
         v-if="server.last_audit_status === 'amber'"
         :data-testid="`approval-callout-${server.id}`"
-        class="space-y-2 rounded-lg border p-3 text-xs"
+        class="space-y-2.5 rounded-lg border p-3 text-xs text-amber-950"
         :class="
-          server.ro_override_allowed
-            ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
-            : 'border-amber-300 bg-amber-50/80 text-amber-950'
+          amberOverrideActive
+            ? 'border-amber-400 bg-amber-50/90'
+            : 'border-amber-300 bg-amber-50/80'
         "
       >
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="flex items-start gap-2">
-            <ShieldCheck v-if="server.ro_override_allowed" class="mt-0.5 h-4 w-4 shrink-0 text-tejon-emerald-dark" />
+            <ShieldAlert v-if="amberOverrideActive" class="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <TriangleAlert v-else class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
               <p class="font-bold">
-                {{ server.ro_override_allowed ? t('servers.statusApprovedTitle') : t('servers.statusApprovalTitle') }}
+                {{ amberOverrideActive ? t('servers.statusAmberActiveTitle') : t('servers.statusApprovalTitle') }}
               </p>
-              <p v-if="!server.ro_override_allowed" class="mt-0.5 text-[11px] leading-relaxed text-amber-900">
+              <p v-if="amberOverrideActive && amberExpiryLabel" class="mt-0.5 text-[11px] font-semibold text-amber-900">
+                {{ amberExpiryLabel }}
+              </p>
+              <p v-else-if="!amberOverrideActive" class="mt-0.5 text-[11px] leading-relaxed text-amber-900">
                 {{ t('servers.statusApprovalDesc', { issues: auditSummary.rawCount }) }}
               </p>
             </div>
@@ -467,23 +503,76 @@ function handleAmberCheckboxChange(event: Event): void {
           </div>
         </div>
 
-        <label
-          class="flex items-start gap-2 rounded-md border border-black/10 bg-white/90 px-2.5 py-2"
-          :class="busy || server.scanning || (!report && !server.ro_override_allowed) ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'"
-          :title="!report && !server.ro_override_allowed ? t('servers.amberRequiresAudit') : undefined"
+        <div
+          v-if="amberOverrideActive"
+          class="space-y-1.5 rounded-md border border-amber-300 bg-white/90 p-2.5 text-[11px] text-amber-950"
         >
-          <input
-            type="checkbox"
-            :checked="server.ro_override_allowed"
-            :disabled="busy || server.scanning || (!report && !server.ro_override_allowed)"
-            :data-testid="`ro-override-${server.id}`"
-            class="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 disabled:cursor-not-allowed"
-            @change="handleAmberCheckboxChange"
-          />
-          <span class="font-medium text-slate-800">
-            {{ t('audit.overrideLabel') }}
-          </span>
-        </label>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span v-if="server.ro_override_actor">
+                <strong>{{ t('servers.amberActorLabel') }}</strong>
+                <span class="ml-1 font-mono">{{ server.ro_override_actor }}</span>
+              </span>
+              <span v-if="server.ro_override_ticket">
+                <strong>{{ t('servers.amberTicketLabel') }}</strong>
+                <span class="ml-1 font-mono">{{ server.ro_override_ticket }}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              :data-testid="`revoke-amber-override-${server.id}`"
+              :disabled="busy || server.scanning"
+              class="rounded-md border border-amber-400 bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="emit('revoke-amber-override')"
+            >
+              {{ t('servers.amberRevokeBtn') }}
+            </button>
+          </div>
+
+          <p v-if="server.ro_override_reason">
+            <strong>{{ t('servers.amberReasonLabel') }}</strong> {{ server.ro_override_reason }}
+          </p>
+
+          <p v-if="amberApprovedCodes.length > 0" class="break-words font-mono text-[10px] text-amber-900">
+            <strong>{{ t('servers.amberCodesLabel') }}</strong> {{ amberApprovedCodes.join(' · ') }}
+          </p>
+
+          <p class="font-semibold text-red-900">
+            {{ t('servers.amberAdHocBlockedNote') }}
+          </p>
+        </div>
+
+        <div v-else class="space-y-2">
+          <p
+            v-if="server.ro_override_expired"
+            :data-testid="`amber-expired-notice-${server.id}`"
+            class="rounded-md border border-amber-300 bg-amber-100/70 px-2.5 py-1.5 text-[11px] font-medium text-amber-950"
+          >
+            {{ t('servers.amberExpiredNotice') }}
+          </p>
+
+          <p
+            v-if="blockAmberOverride"
+            :data-testid="`amber-policy-blocked-${server.id}`"
+            class="rounded-md border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-900"
+          >
+            {{ t('servers.amberPolicyBlockedBanner') }}
+          </p>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              :data-testid="`request-amber-override-${server.id}`"
+              :disabled="busy || server.scanning || blockAmberOverride || !report"
+              :title="blockAmberOverride ? t('servers.amberPolicyBlockedBanner') : !report ? t('servers.amberRequiresAudit') : undefined"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="emit('request-amber-override')"
+            >
+              <ShieldAlert class="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+              {{ t('servers.amberRequestBtn') }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div
@@ -601,7 +690,6 @@ function handleAmberCheckboxChange(event: Event): void {
             :ro-override-allowed="server.ro_override_allowed"
             :embedded-in-card="true"
             :script-expanded="scriptExpanded"
-            @toggle-override="(allowed) => emit('toggle-override', allowed)"
             @refresh-script="emit('refresh-script')"
             @open-help="emit('open-help')"
           />

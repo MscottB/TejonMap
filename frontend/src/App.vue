@@ -204,6 +204,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       :active-workspace-id="appStore.activeWorkspaceId"
       :switching-workspace="appStore.switchingWorkspace"
       :has-active-scans="hasActiveScans"
+      :enterprise-policy="appStore.enterprisePolicy"
       @select-tab="appStore.setActiveTab"
       @select-locale="appStore.setLocale"
       @open-bundle="appStore.showBundleModal = true"
@@ -312,6 +313,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       :loading="appStore.loading"
       :error="appStore.error"
       :locale="locale"
+      :eula-version="appStore.status.eula_version"
       :available-locales="availableLocales"
       @select-locale="appStore.setLocale"
       @accept="handleAcceptDisclaimer"
@@ -346,6 +348,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       :app-version="appStore.status.app_version || '1.0.0-dev'"
       :git-commit="appStore.status.git_commit || ''"
       :build-date="appStore.status.build_date || ''"
+      :enterprise-policy="appStore.enterprisePolicy"
       @close="showAboutModal = false"
     />
 

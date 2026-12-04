@@ -28,7 +28,6 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  (e: 'toggle-override', allowed: boolean): void
   (e: 'refresh-script'): void
   (e: 'open-help'): void
 }>()
@@ -162,21 +161,6 @@ function onScriptToggle(event: Event): void {
           ⚠ {{ warn }}
         </li>
       </ul>
-
-      <div v-if="status === 'amber'" class="rounded-md border border-amber-300 bg-white/90 p-2.5">
-        <label class="flex cursor-pointer items-start gap-2">
-          <input
-            type="checkbox"
-            :checked="roOverrideAllowed"
-            :data-testid="`ro-override-${serverId}`"
-            class="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
-            @change="emit('toggle-override', ($event.target as HTMLInputElement).checked)"
-          />
-          <span class="font-medium text-amber-950">
-            {{ t('audit.overrideLabel') }}
-          </span>
-        </label>
-      </div>
     </template>
 
     <details

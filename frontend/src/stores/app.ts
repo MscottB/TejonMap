@@ -1,7 +1,20 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
-import { api, getApi, type AppStatus, type WorkspaceInfo } from '../types/api'
+import { api, getApi, type AppStatus, type EnterprisePolicy, type WorkspaceInfo } from '../types/api'
+
+const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
+  active: false,
+  source: 'none',
+  organization_name: '',
+  block_amber_override: false,
+  disable_adhoc_queries: false,
+  require_ticket_for_amber: false,
+  require_tls_strict: false,
+  disable_remote_ai: false,
+  enforce_host_redaction: false,
+  warning: '',
+}
 
 export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context'
 
@@ -30,12 +43,14 @@ export const useAppStore = defineStore('app', () => {
   const status = ref<AppStatus>({
     disclaimer_accepted: true,
     disclaimer_accepted_at: '',
+    eula_version: '2026-12-pergamio-v1',
     passphrase_enabled: false,
     vault_unlocked: true,
     app_version: '1.0.0-dev',
     git_commit: '',
     build_date: '',
     locale: 'es',
+    enterprise_policy: { ...EMPTY_ENTERPRISE_POLICY },
   })
   const loaded = ref(false)
   const loading = ref(false)
@@ -61,6 +76,11 @@ export const useAppStore = defineStore('app', () => {
   const activeWorkspace = computed<WorkspaceInfo | null>(() => {
     return workspaces.value.find((w) => w.id === activeWorkspaceId.value || w.is_active) ?? null
   })
+
+  const enterprisePolicy = computed<EnterprisePolicy>(() => ({
+    ...EMPTY_ENTERPRISE_POLICY,
+    ...(status.value.enterprise_policy ?? {}),
+  }))
 
   async function loadWorkspaces(): Promise<void> {
     if (!status.value.vault_unlocked) {
@@ -313,6 +333,7 @@ export const useAppStore = defineStore('app', () => {
     switchingWorkspace,
     activeWorkspaceId,
     activeWorkspace,
+    enterprisePolicy,
     loadWorkspaces,
     switchWorkspace,
     renameWorkspace,

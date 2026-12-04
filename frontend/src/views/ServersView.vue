@@ -8,14 +8,22 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-vue-next'
+import AmberOverrideModal from '../components/AmberOverrideModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import SecurityAuditLogModal from '../components/SecurityAuditLogModal.vue'
 import ServerCard from '../components/ServerCard.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
-import { getApi, type AuditStatus, type SaveServerRequest, type ServerView } from '../types/api'
+import {
+  getApi,
+  type AuditStatus,
+  type GrantAmberOverrideRequest,
+  type SaveServerRequest,
+  type ServerView,
+} from '../types/api'
 import { extractMarkerType, type MarkerType } from '../utils/markers'
 
 type StatusFilter = 'all' | 'green' | 'amber' | 'red' | 'none'
@@ -42,6 +50,7 @@ const deleteDialogError = ref<string | null>(null)
 const amberConfirmTarget = ref<ServerView | null>(null)
 const amberConfirmSaving = ref(false)
 const amberConfirmError = ref<string | null>(null)
+const showAuditLogModal = ref(false)
 
 const ephemeralPasswords = reactive<Record<string, string>>({})
 const serverErrors = reactive<Record<string, string>>({})
@@ -307,21 +316,15 @@ async function handleCancelScan(srv: ServerView): Promise<void> {
   }
 }
 
-async function handleToggleOverride(srv: ServerView, allowed: boolean): Promise<void> {
-  delete serverErrors[srv.id]
-  try {
-    await store.toggleROOverride(srv, allowed)
-    serverNotices[srv.id] = allowed ? t('servers.noticeOverrideOn') : t('servers.noticeOverrideOff')
-  } catch (err) {
-    serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
-  }
-}
-
 const amberConfirmReport = computed(() =>
   amberConfirmTarget.value ? store.auditReports[amberConfirmTarget.value.id] ?? null : null
 )
 
 function requestAmberOverride(srv: ServerView): void {
+  if (appStore.enterprisePolicy.block_amber_override) {
+    serverErrors[srv.id] = t('servers.amberPolicyBlockedBanner')
+    return
+  }
   const report = store.auditReports[srv.id]
   if (!report) {
     serverErrors[srv.id] = t('servers.amberRequiresAudit')
@@ -337,23 +340,38 @@ function cancelAmberOverride(): void {
   amberConfirmError.value = null
 }
 
-async function confirmAmberOverride(): Promise<void> {
-  const srv = amberConfirmTarget.value
-  const report = amberConfirmReport.value
-  if (!srv || !report || report.status !== 'amber' || !report.issues?.length) return
+async function handleGrantAmberOverride(req: GrantAmberOverrideRequest): Promise<void> {
   amberConfirmSaving.value = true
   amberConfirmError.value = null
-  delete serverErrors[srv.id]
+  delete serverErrors[req.server_id]
   try {
-    await store.toggleROOverride(srv, true)
-    serverNotices[srv.id] = t('servers.noticeOverrideOn')
+    await store.grantAmberOverride(req)
+    serverNotices[req.server_id] = t('servers.noticeOverrideOn')
     amberConfirmTarget.value = null
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     amberConfirmError.value = msg
-    serverErrors[srv.id] = msg
+    serverErrors[req.server_id] = msg
   } finally {
     amberConfirmSaving.value = false
+  }
+}
+
+async function handleRevokeAmberOverride(srv: ServerView): Promise<void> {
+  delete serverErrors[srv.id]
+  try {
+    await store.revokeAmberOverride(srv.id)
+    serverNotices[srv.id] = t('servers.noticeOverrideOff')
+  } catch (err) {
+    serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleRequestAmberScript(serverID: string): Promise<void> {
+  try {
+    await store.fetchReadOnlyScript(serverID)
+  } catch {
+    // Copy button in AmberOverrideModal handles error feedback if still needed
   }
 }
 
@@ -379,7 +397,12 @@ function handleOpenScript(srv: ServerView): void {
 
 function isScanDisabled(srv: ServerView): boolean {
   if (srv.scanning || store.busyServerIds[srv.id]) return true
-  if (srv.last_audit_status === 'amber' && !srv.ro_override_allowed) return true
+  if (
+    srv.last_audit_status === 'amber' &&
+    (appStore.enterprisePolicy.block_amber_override || !srv.ro_override_allowed)
+  ) {
+    return true
+  }
   return false
 }
 
@@ -405,15 +428,26 @@ function addServerToBasket(srv: ServerView): void {
           {{ t('servers.subtitle') }}
         </p>
       </div>
-      <button
-        type="button"
-        data-testid="add-server-btn"
-        class="inline-flex items-center gap-2 rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-[#07663E]"
-        @click="openCreateModal"
-      >
-        <Plus class="h-4 w-4" />
-        {{ t('servers.addBtn') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="open-security-audit-btn"
+          class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-tejon-navy shadow-sm transition hover:bg-slate-50"
+          @click="showAuditLogModal = true"
+        >
+          <ShieldCheck class="h-4 w-4 text-tejon-emerald-dark" />
+          {{ t('servers.auditLogBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="add-server-btn"
+          class="inline-flex items-center gap-2 rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-[#07663E]"
+          @click="openCreateModal"
+        >
+          <Plus class="h-4 w-4" />
+          {{ t('servers.addBtn') }}
+        </button>
+      </div>
     </header>
 
     <div
@@ -552,6 +586,7 @@ function addServerToBasket(srv: ServerView): void {
         :script-text="store.roScripts[srv.id] ?? ''"
         :busy="Boolean(store.busyServerIds[srv.id])"
         :scan-disabled="isScanDisabled(srv)"
+        :block-amber-override="appStore.enterprisePolicy.block_amber_override"
         :scan-progress="store.scanProgress[srv.id]"
         :scan-warnings="store.scanWarnings[srv.id]"
         :last-scan-done="store.lastScanDone[srv.id]"
@@ -575,8 +610,8 @@ function addServerToBasket(srv: ServerView): void {
         @open-map="appStore.setActiveTab('map')"
         @open-explorer="appStore.setActiveTab('explorer')"
         @open-queries="appStore.openQueriesForServer(srv.id)"
-        @toggle-override="(allowed) => handleToggleOverride(srv, allowed)"
         @request-amber-override="requestAmberOverride(srv)"
+        @revoke-amber-override="handleRevokeAmberOverride(srv)"
         @refresh-script="handleRefreshScript(srv)"
         @open-help="appStore.showHelpModal = true"
         @open-script="handleOpenScript(srv)"
@@ -620,42 +655,23 @@ function addServerToBasket(srv: ServerView): void {
       </div>
     </ConfirmDialog>
 
-    <ConfirmDialog
+    <AmberOverrideModal
       :open="Boolean(amberConfirmTarget)"
-      :title="t('servers.amberConfirmTitle')"
-      :message="
-        amberConfirmTarget
-          ? t('servers.amberConfirmIntro', { name: amberConfirmTarget.name })
-          : ''
-      "
-      :confirm-label="t('servers.amberConfirmBtn')"
+      :server="amberConfirmTarget"
+      :report="amberConfirmReport"
+      :script-text="amberConfirmTarget ? store.roScripts[amberConfirmTarget.id] ?? '' : ''"
+      :require-ticket="appStore.enterprisePolicy.require_ticket_for_amber"
       :loading="amberConfirmSaving"
-      :confirm-disabled="!amberConfirmReport || amberConfirmReport.status !== 'amber' || !amberConfirmReport.issues?.length"
       :error="amberConfirmError"
-      variant="amber"
-      test-id="amber-override-confirm-modal"
-      confirm-test-id="confirm-amber-override-btn"
-      cancel-test-id="cancel-amber-override-btn"
-      @confirm="confirmAmberOverride"
-      @cancel="cancelAmberOverride"
-    >
-      <div v-if="amberConfirmTarget" class="space-y-2 text-xs text-slate-700">
-        <p class="text-[11px] font-medium text-slate-600">
-          {{
-            t('servers.amberAuditDate', {
-              date: amberConfirmReport?.audited_at || t('common.unknownDate'),
-            })
-          }}
-        </p>
-        <ul
-          v-if="amberConfirmReport?.issues?.length"
-          class="max-h-40 list-disc space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-[11px] text-amber-950"
-        >
-          <li v-for="(issue, idx) in amberConfirmReport.issues" :key="`amber-issue-${idx}`">
-            <strong>[{{ issue.code }}]</strong> {{ issue.message }}
-          </li>
-        </ul>
-      </div>
-    </ConfirmDialog>
+      @close="cancelAmberOverride"
+      @submit="handleGrantAmberOverride"
+      @request-script="handleRequestAmberScript"
+    />
+
+    <SecurityAuditLogModal
+      :open="showAuditLogModal"
+      :servers="store.servers"
+      @close="showAuditLogModal = false"
+    />
   </section>
 </template>

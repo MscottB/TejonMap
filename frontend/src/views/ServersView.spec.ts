@@ -163,18 +163,35 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     resetApiOverride()
   })
 
-  it('disables Escanear on amber audit until catalog-only override checkbox is checked and displays minimal RO script', async () => {
+  it('disables Escanear on amber audit until AMBER responsibility gate is completed, enforces never-green AMBER card, and allows revoking via revokeAmberOverride', async () => {
     const amberServer = makeServer({
       last_audit_status: 'amber',
       ro_override_allowed: false,
     })
-    const saveServer = vi.fn().mockResolvedValue({
+    const grantedServer = makeServer({
       ...amberServer,
       ro_override_allowed: true,
+      ro_override_mode: 'single_scan',
+      ro_override_expires_at: '2026-12-05T12:00:00Z',
+      ro_override_reason: 'Escaneo temporal de inventario autorizado',
+      ro_override_ticket: 'CHG-901',
+      ro_override_actor: 'CORP\\dba',
+      ro_override_accepted_at: '2026-12-04T12:00:00Z',
+      ro_override_audit_codes: ['EXCESSIVE_PRIVS|La cuenta tiene rol sysadmin'],
+      ro_override_expired: false,
     })
+    const revokedServer = makeServer({
+      ...amberServer,
+      ro_override_allowed: false,
+    })
+    const grantAmberOverride = vi.fn().mockResolvedValue(grantedServer)
+    const revokeAmberOverride = vi.fn().mockResolvedValue(revokedServer)
+    const saveServer = vi.fn()
     setApiOverride(
       createMockApi({
         listServers: vi.fn().mockResolvedValue([amberServer]),
+        grantAmberOverride,
+        revokeAmberOverride,
         saveServer,
       })
     )
@@ -187,26 +204,77 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     expect((scanBtn.element as HTMLButtonElement).disabled).toBe(true)
     expect(wrapper.text()).toContain('GRANT VIEW ANY DEFINITION')
 
-    const overrideCheckbox = wrapper.find('[data-testid="ro-override-srv-1"]')
-    expect(overrideCheckbox.exists()).toBe(true)
-    await overrideCheckbox.setValue(true)
+    const requestBtn = wrapper.find('[data-testid="request-amber-override-srv-1"]')
+    expect(requestBtn.exists()).toBe(true)
+    await requestBtn.trigger('click')
     await flushPromises()
 
     expect(saveServer).not.toHaveBeenCalled()
+    expect(grantAmberOverride).not.toHaveBeenCalled()
     const amberConfirmModal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
     expect(amberConfirmModal.exists()).toBe(true)
     expect(amberConfirmModal.text()).toContain('EXCESSIVE_PRIVS')
+    const copyScriptBtn = amberConfirmModal.find('[data-testid="amber-copy-ro-script-btn"]')
+    expect(copyScriptBtn.exists()).toBe(true)
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    })
+    await copyScriptBtn.trigger('click')
+    await flushPromises()
+    expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('GRANT VIEW ANY DEFINITION'))
+    expect((amberConfirmModal.find('[data-testid="amber-duration-single_scan"]').element as HTMLInputElement).checked).toBe(true)
 
-    await wrapper.find('[data-testid="confirm-amber-override-btn"]').trigger('click')
+    const confirmBtn = wrapper.find('[data-testid="confirm-amber-override-btn"]')
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    // Short reason (< 8 chars) or mismatched name keeps confirm disabled
+    await amberConfirmModal.find('[data-testid="amber-confirm-name-input"]').setValue('Prod SQL 01')
+    await amberConfirmModal.find('[data-testid="amber-responsibility-checkbox"]').setValue(true)
+    await amberConfirmModal.find('[data-testid="amber-reason-input"]').setValue('corto')
+    await flushPromises()
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    // Valid reason >= 8 chars enables confirm
+    await amberConfirmModal.find('[data-testid="amber-reason-input"]').setValue('Escaneo temporal de inventario autorizado')
+    await amberConfirmModal.find('[data-testid="amber-ticket-input"]').setValue('CHG-901')
+    await flushPromises()
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(false)
+
+    await confirmBtn.trigger('click')
     await flushPromises()
 
-    expect(saveServer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'srv-1',
-        ro_override_allowed: true,
-      })
-    )
+    expect(grantAmberOverride).toHaveBeenCalledWith({
+      server_id: 'srv-1',
+      confirm_server_name: 'Prod SQL 01',
+      duration_mode: 'single_scan',
+      reason: 'Escaneo temporal de inventario autorizado',
+      ticket_id: 'CHG-901',
+      responsibility_accepted: true,
+    })
+    expect(saveServer).not.toHaveBeenCalled()
     expect((wrapper.find('[data-testid="scan-btn-srv-1"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Active AMBER override card MUST NOT render green classes, and must display full responsibility metadata
+    const amberBadge = wrapper.find('[data-testid="amber-override-badge-srv-1"]')
+    expect(amberBadge.exists()).toBe(true)
+    expect(amberBadge.text()).toContain('Solo catálogo · Excepción temporal')
+    expect(amberBadge.classes().some((c) => c.includes('emerald'))).toBe(false)
+    expect(amberBadge.classes().some((c) => c.includes('amber'))).toBe(true)
+
+    const callout = wrapper.find('[data-testid="approval-callout-srv-1"]')
+    expect(callout.classes().some((c) => c.includes('emerald'))).toBe(false)
+    expect(callout.text()).toContain('CORP\\dba')
+    expect(callout.text()).toContain('CHG-901')
+    expect(callout.text()).toContain('ad-hoc')
+
+    const revokeBtn = wrapper.find('[data-testid="revoke-amber-override-srv-1"]')
+    expect(revokeBtn.exists()).toBe(true)
+    await revokeBtn.trigger('click')
+    await flushPromises()
+    expect(revokeAmberOverride).toHaveBeenCalledWith('srv-1')
+    expect((wrapper.find('[data-testid="scan-btn-srv-1"]').element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('renders detected engine version/edition badge and legacy_tls10 badge visibly on server cards', async () => {
@@ -1078,12 +1146,12 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       last_audit_json: '',
     })
 
-    const saveServer = vi.fn().mockResolvedValue({ ...overrideNoReportSrv, ro_override_allowed: false })
+    const revokeAmberOverride = vi.fn().mockResolvedValue({ ...overrideNoReportSrv, ro_override_allowed: false })
     const deleteServer = vi.fn().mockResolvedValue(undefined)
     setApiOverride(
       createMockApi({
         listServers: vi.fn().mockResolvedValue([amberSrv, emptyIssuesSrv, overrideNoReportSrv]),
-        saveServer,
+        revokeAmberOverride,
         deleteServer,
       })
     )
@@ -1095,29 +1163,38 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await flushPromises()
 
     // 1. Audited amber dialog displays audited_at and NEVER last_scanned_at
-    await wrapper.find('[data-testid="ro-override-srv-amber-audit"]').setValue(true)
+    await wrapper.find('[data-testid="request-amber-override-srv-amber-audit"]').trigger('click')
     await flushPromises()
     const modal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
     expect(modal.text()).toContain('2026-12-03T12:00:00Z')
     expect(modal.text()).not.toContain('1999-01-01T00:00:00Z')
+    await modal.find('[data-testid="amber-confirm-name-input"]').setValue('Amber Audited')
+    await modal.find('[data-testid="amber-responsibility-checkbox"]').setValue(true)
+    await modal.find('[data-testid="amber-reason-input"]').setValue('Motivo válido para auditoría')
+    await flushPromises()
     expect((wrapper.find('[data-testid="confirm-amber-override-btn"]').element as HTMLButtonElement).disabled).toBe(false)
     await wrapper.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
     await flushPromises()
 
-    // 2. Empty issues list disables Confirm button
-    await wrapper.find('[data-testid="ro-override-srv-amber-empty"]').setValue(true)
+    // 2. Empty issues list disables Confirm button even with inputs filled
+    await wrapper.find('[data-testid="request-amber-override-srv-amber-empty"]').trigger('click')
+    await flushPromises()
+    const emptyModal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    await emptyModal.find('[data-testid="amber-confirm-name-input"]').setValue('Amber Empty')
+    await emptyModal.find('[data-testid="amber-responsibility-checkbox"]').setValue(true)
+    await emptyModal.find('[data-testid="amber-reason-input"]').setValue('Motivo válido aunque no hay issues')
     await flushPromises()
     expect((wrapper.find('[data-testid="confirm-amber-override-btn"]').element as HTMLButtonElement).disabled).toBe(true)
-    expect(wrapper.find('[data-testid="amber-override-confirm-modal"]').text()).toContain('fecha desconocida')
+    expect(emptyModal.text()).toContain('fecha desconocida')
     await wrapper.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
     await flushPromises()
 
-    // 3. Server with ro_override_allowed=true and no report allows unchecking to revoke exception
-    const revokeCheckbox = wrapper.find('[data-testid="ro-override-srv-amber-noreport"]')
-    expect((revokeCheckbox.element as HTMLInputElement).disabled).toBe(false)
-    await revokeCheckbox.setValue(false)
+    // 3. Server with ro_override_allowed=true and no report allows clicking Revoke override
+    const revokeBtn = wrapper.find('[data-testid="revoke-amber-override-srv-amber-noreport"]')
+    expect(revokeBtn.exists()).toBe(true)
+    await revokeBtn.trigger('click')
     await flushPromises()
-    expect(saveServer).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv-amber-noreport', ro_override_allowed: false }))
+    expect(revokeAmberOverride).toHaveBeenCalledWith('srv-amber-noreport')
 
     // 4. Deleting server with basket items clears basket and shows notice
     await wrapper.find('[data-testid="server-card-srv-amber-audit"] button[aria-label*="Eliminar servidor"]').trigger('click')
@@ -1169,5 +1246,92 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await wrapper.find('[data-testid="server-open-queries-srv-q"]').trigger('click')
     expect(appStore.activeTab).toBe('queries')
     expect(appStore.consumePendingQueriesServerId()).toBe('srv-q')
+  })
+
+  it('enforces enterprise_policy block_amber_override and require_ticket_for_amber, and opens SecurityAuditLogModal from ServersView', async () => {
+    const { useAppStore } = await import('../stores/app')
+    const amberServer = makeServer({
+      id: 'srv-pol',
+      name: 'SQL-Policy',
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+    })
+    const listSecurityAuditLog = vi.fn().mockResolvedValue({ entries: [], total: 0 })
+    const verifySecurityAuditLog = vi.fn().mockResolvedValue({
+      valid: true,
+      total_entries: 0,
+      first_broken_seq: 0,
+      detail: 'verified 0 entries',
+    })
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([amberServer]),
+        listSecurityAuditLog,
+        verifySecurityAuditLog,
+      })
+    )
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'registry',
+        organization_name: 'Acme Corp',
+        block_amber_override: true,
+        disable_adhoc_queries: false,
+        require_ticket_for_amber: true,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: false,
+      },
+    }
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // 1. block_amber_override disables request control and displays IT policy notice
+    const blockedBanner = wrapper.find('[data-testid="amber-policy-blocked-srv-pol"]')
+    expect(blockedBanner.exists()).toBe(true)
+    expect(blockedBanner.text()).toContain('política TI')
+    const reqBtn = wrapper.find('[data-testid="request-amber-override-srv-pol"]')
+    expect((reqBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    // 2. When block_amber_override is false and require_ticket_for_amber is true, ticket_id is mandatory
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        ...appStore.status.enterprise_policy!,
+        block_amber_override: false,
+        require_ticket_for_amber: true,
+      },
+    }
+    await flushPromises()
+
+    expect((reqBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await reqBtn.trigger('click')
+    await flushPromises()
+
+    const modal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    await modal.find('[data-testid="amber-confirm-name-input"]').setValue('SQL-Policy')
+    await modal.find('[data-testid="amber-responsibility-checkbox"]').setValue(true)
+    await modal.find('[data-testid="amber-reason-input"]').setValue('Revisión urgente autorizada por DBA')
+    await flushPromises()
+
+    const confirmBtn = wrapper.find('[data-testid="confirm-amber-override-btn"]')
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    await modal.find('[data-testid="amber-ticket-input"]').setValue('INC-7788')
+    await flushPromises()
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+    await flushPromises()
+
+    // 3. Security audit button opens SecurityAuditLogModal
+    await wrapper.find('[data-testid="open-security-audit-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="security-audit-modal"]').exists()).toBe(true)
+    expect(listSecurityAuditLog).toHaveBeenCalled()
+    expect(verifySecurityAuditLog).toHaveBeenCalled()
   })
 })

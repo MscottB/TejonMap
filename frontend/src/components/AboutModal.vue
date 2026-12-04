@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ShieldCheck } from 'lucide-vue-next'
+import { ShieldAlert, ShieldCheck } from 'lucide-vue-next'
 import iconUrl from '../assets/tejonmap-icon.png'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
+import type { EnterprisePolicy } from '../types/api'
 
 const props = defineProps<{
   open: boolean
   appVersion?: string
   gitCommit?: string
   buildDate?: string
+  enterprisePolicy?: EnterprisePolicy
 }>()
 
 const emit = defineEmits<{
@@ -34,6 +36,34 @@ const firewallLayers = computed(() => [
   { title: t('about.layer3Title'), detail: t('about.layer3Detail') },
   { title: t('about.layer4Title'), detail: t('about.layer4Detail') },
 ])
+
+const policySourceLabel = computed(() => {
+  switch (props.enterprisePolicy?.source) {
+    case 'registry':
+      return t('about.policySourceRegistry')
+    case 'file':
+      return t('about.policySourceFile')
+    case 'registry+file':
+      return t('about.policySourceRegistryFile')
+    case 'invalid_file_failsafe':
+      return t('about.policySourceFailSafe')
+    default:
+      return props.enterprisePolicy?.source || t('about.policySourceNone')
+  }
+})
+
+const policyFlags = computed(() => {
+  const pol = props.enterprisePolicy
+  if (!pol) return []
+  return [
+    { key: 'block_amber_override', label: t('about.policyFlagBlockAmber'), active: pol.block_amber_override },
+    { key: 'disable_adhoc_queries', label: t('about.policyFlagDisableAdHoc'), active: pol.disable_adhoc_queries },
+    { key: 'require_ticket_for_amber', label: t('about.policyFlagRequireTicket'), active: pol.require_ticket_for_amber },
+    { key: 'require_tls_strict', label: t('about.policyFlagRequireTLS'), active: pol.require_tls_strict },
+    { key: 'disable_remote_ai', label: t('about.policyFlagDisableRemoteAI'), active: pol.disable_remote_ai },
+    { key: 'enforce_host_redaction', label: t('about.policyFlagEnforceRedaction'), active: pol.enforce_host_redaction },
+  ]
+})
 </script>
 
 <template>
@@ -91,6 +121,46 @@ const firewallLayers = computed(() => [
           <ul class="mt-2 space-y-1.5 text-emerald-950">
             <li v-for="layer in firewallLayers" :key="layer.title">
               <strong>{{ layer.title }}:</strong> {{ layer.detail }}
+            </li>
+          </ul>
+        </div>
+
+        <div
+          v-if="enterprisePolicy?.active"
+          data-testid="about-enterprise-policy"
+          class="space-y-2 rounded-lg border border-amber-300 bg-amber-50/80 p-3.5 text-amber-950"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 font-semibold">
+              <ShieldAlert class="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <span>{{ t('about.policyTitle') }}</span>
+            </div>
+            <span class="rounded bg-amber-200/70 px-2 py-0.5 font-mono text-[10px] font-semibold">
+              {{ t('about.policySourceLabel') }}: {{ policySourceLabel }}
+            </span>
+          </div>
+          <p v-if="enterprisePolicy.organization_name" class="text-[11px]">
+            <strong>{{ t('about.policyOrgLabel') }}:</strong> {{ enterprisePolicy.organization_name }}
+          </p>
+          <p
+            v-if="enterprisePolicy.warning"
+            class="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-900"
+          >
+            {{ enterprisePolicy.warning }}
+          </p>
+          <ul class="grid gap-1.5 sm:grid-cols-2">
+            <li
+              v-for="flag in policyFlags"
+              :key="flag.key"
+              class="flex items-center justify-between gap-2 rounded border border-amber-200/80 bg-white px-2.5 py-1 text-[11px]"
+            >
+              <span class="text-slate-700">{{ flag.label }}</span>
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                :class="flag.active ? 'bg-amber-200 text-amber-950' : 'bg-slate-100 text-slate-600'"
+              >
+                {{ flag.active ? t('about.policyFlagOn') : t('about.policyFlagOff') }}
+              </span>
             </li>
           </ul>
         </div>

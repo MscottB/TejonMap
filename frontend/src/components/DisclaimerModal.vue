@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { AlertTriangle, ShieldCheck } from 'lucide-vue-next'
+import { AlertTriangle, Lock, ShieldCheck } from 'lucide-vue-next'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n, type LocaleDefinition } from '../i18n'
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   loading?: boolean
   error?: string | null
   locale?: string
+  eulaVersion?: string
   availableLocales?: LocaleDefinition[]
 }>()
 
@@ -51,8 +52,14 @@ function onLocaleChange(code: string): void {
             <h2 id="disclaimer-title" class="text-base font-semibold">
               {{ t('disclaimer.title') }}
             </h2>
-            <p class="text-xs text-slate-300">
-              {{ t('disclaimer.subtitle') }}
+            <p class="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              <span>{{ t('disclaimer.subtitle') }}</span>
+              <span
+                v-if="eulaVersion"
+                class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-slate-200"
+              >
+                {{ t('disclaimer.eulaVersionBadge', { version: eulaVersion }) }}
+              </span>
             </p>
           </div>
         </div>
@@ -77,7 +84,7 @@ function onLocaleChange(code: string): void {
         </div>
       </div>
 
-      <div class="space-y-4 p-6 text-sm text-slate-700">
+      <div class="max-h-[70vh] space-y-3.5 overflow-y-auto p-6 text-sm text-slate-700">
         <div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
           <div class="flex items-center gap-2 font-semibold">
             <ShieldCheck class="h-4 w-4 text-tejon-emerald" />
@@ -88,9 +95,22 @@ function onLocaleChange(code: string): void {
           </p>
         </div>
 
-        <p class="leading-relaxed">
-          {{ t('disclaimer.bodyBefore') }} <strong>{{ t('disclaimer.bodyStrong') }}</strong>{{ t('disclaimer.bodyAfter') }}
-        </p>
+        <div class="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
+          <p class="font-semibold text-tejon-navy">{{ t('disclaimer.eulaTitle') }}</p>
+          <p class="mt-1 leading-relaxed text-slate-700">
+            {{ t('disclaimer.bodyBefore') }} <strong>{{ t('disclaimer.bodyStrong') }}</strong>{{ t('disclaimer.bodyAfter') }}
+          </p>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+          <div class="flex items-center gap-2 font-semibold text-tejon-navy">
+            <Lock class="h-3.5 w-3.5 text-tejon-navy" aria-hidden="true" />
+            <span>{{ t('disclaimer.auditTitle') }}</span>
+          </div>
+          <p class="mt-1 leading-relaxed">
+            {{ t('disclaimer.auditDesc') }}
+          </p>
+        </div>
 
         <label class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
           <input

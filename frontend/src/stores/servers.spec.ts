@@ -168,4 +168,76 @@ describe('useServersStore', () => {
     expect(basket.totalCount).toBe(0)
     expect(store.catalogVersion).toBe(startVersion + 3)
   })
+
+  it('grants and revokes AMBER override via dedicated store actions and updates server state', async () => {
+    const amberSrv: ServerView = {
+      ...makeServer('srv-amber', 'Prod Amber'),
+      last_audit_status: 'amber',
+      ro_override_allowed: false,
+    }
+    const grantedSrv: ServerView = {
+      ...amberSrv,
+      ro_override_allowed: true,
+      ro_override_mode: '24h',
+      ro_override_expires_at: '2026-12-05T12:00:00Z',
+      ro_override_reason: 'Ventana de mantenimiento autorizada',
+      ro_override_ticket: 'CHG-404',
+      ro_override_actor: 'DOMAIN\\dba',
+      ro_override_accepted_at: '2026-12-04T12:00:00Z',
+      ro_override_audit_codes: ['EXCESSIVE_SERVER_ROLE|sysadmin'],
+      ro_override_expired: false,
+    }
+    const revokedSrv: ServerView = {
+      ...amberSrv,
+      ro_override_allowed: false,
+      ro_override_mode: '',
+      ro_override_expires_at: '',
+      ro_override_reason: '',
+      ro_override_ticket: '',
+      ro_override_actor: '',
+      ro_override_accepted_at: '',
+      ro_override_audit_codes: [],
+      ro_override_expired: false,
+    }
+
+    const grantAmberOverride = vi.fn().mockResolvedValue(grantedSrv)
+    const revokeAmberOverride = vi.fn().mockResolvedValue(revokedSrv)
+
+    setApiOverride({
+      ...createFallbackMockApi(),
+      listServers: vi.fn().mockResolvedValue([amberSrv]),
+      grantAmberOverride,
+      revokeAmberOverride,
+    } as TejonApi)
+
+    const store = useServersStore()
+    await store.fetchServers()
+
+    const granted = await store.grantAmberOverride({
+      server_id: 'srv-amber',
+      confirm_server_name: 'Prod Amber',
+      duration_mode: '24h',
+      reason: 'Ventana de mantenimiento autorizada',
+      ticket_id: 'CHG-404',
+      responsibility_accepted: true,
+    })
+
+    expect(grantAmberOverride).toHaveBeenCalledWith({
+      server_id: 'srv-amber',
+      confirm_server_name: 'Prod Amber',
+      duration_mode: '24h',
+      reason: 'Ventana de mantenimiento autorizada',
+      ticket_id: 'CHG-404',
+      responsibility_accepted: true,
+    })
+    expect(granted.ro_override_allowed).toBe(true)
+    expect(store.servers[0]?.ro_override_ticket).toBe('CHG-404')
+    expect(store.busyServerIds['srv-amber']).toBeUndefined()
+
+    const revoked = await store.revokeAmberOverride('srv-amber')
+    expect(revokeAmberOverride).toHaveBeenCalledWith('srv-amber')
+    expect(revoked.ro_override_allowed).toBe(false)
+    expect(store.servers[0]?.ro_override_allowed).toBe(false)
+    expect(store.busyServerIds['srv-amber']).toBeUndefined()
+  })
 })

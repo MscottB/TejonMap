@@ -4,6 +4,7 @@ import {
   api,
   getApi,
   type AuditReport,
+  type GrantAmberOverrideRequest,
   type SaveServerRequest,
   type ScanDoneEvent,
   type ScanProgressEvent,
@@ -284,23 +285,42 @@ export const useServersStore = defineStore('servers', () => {
     return script
   }
 
-  async function toggleROOverride(srv: ServerView, allowed: boolean): Promise<ServerView> {
-    return saveServer({
-      id: srv.id,
-      name: srv.name,
-      engine: srv.engine,
-      host: srv.host,
-      port: srv.port,
-      instance_name: srv.instance_name,
-      default_db: srv.default_db,
-      auth_mode: srv.auth_mode,
-      username: srv.username,
-      password: '',
-      tls_mode: srv.tls_mode,
-      trust_server_cert: srv.trust_server_cert,
-      save_password: srv.save_password,
-      ro_override_allowed: allowed,
-    })
+  async function grantAmberOverride(req: GrantAmberOverrideRequest): Promise<ServerView> {
+    error.value = null
+    setBusy(req.server_id, true)
+    try {
+      const updated = await api.grantAmberOverride(req)
+      const exists = servers.value.some((s) => s.id === updated.id)
+      servers.value = exists
+        ? servers.value.map((s) => (s.id === updated.id ? updated : s))
+        : [...servers.value, updated]
+      hydrateAuditCaches([updated])
+      return updated
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      busyServerIds.value = removeRecordKey(busyServerIds.value, req.server_id)
+    }
+  }
+
+  async function revokeAmberOverride(serverID: string): Promise<ServerView> {
+    error.value = null
+    setBusy(serverID, true)
+    try {
+      const updated = await api.revokeAmberOverride(serverID)
+      const exists = servers.value.some((s) => s.id === updated.id)
+      servers.value = exists
+        ? servers.value.map((s) => (s.id === updated.id ? updated : s))
+        : [...servers.value, updated]
+      hydrateAuditCaches([updated])
+      return updated
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      busyServerIds.value = removeRecordKey(busyServerIds.value, serverID)
+    }
   }
 
   async function startScan(id: string, ephemeralPassword = ''): Promise<string> {
@@ -348,7 +368,8 @@ export const useServersStore = defineStore('servers', () => {
     deleteServer,
     testAndAuditServer,
     fetchReadOnlyScript,
-    toggleROOverride,
+    grantAmberOverride,
+    revokeAmberOverride,
     startScan,
     cancelScan,
   }

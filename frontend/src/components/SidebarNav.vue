@@ -13,6 +13,7 @@ import {
   Network,
   Search,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
 } from 'lucide-vue-next'
@@ -20,7 +21,7 @@ import iconUrl from '../assets/tejonmap-icon.png'
 import WorkspaceSwitcher from './WorkspaceSwitcher.vue'
 import { useI18n, type LocaleDefinition } from '../i18n'
 import type { NavTab } from '../stores/app'
-import type { WorkspaceInfo } from '../types/api'
+import type { EnterprisePolicy, WorkspaceInfo } from '../types/api'
 
 defineProps<{
   activeTab: NavTab
@@ -33,6 +34,7 @@ defineProps<{
   activeWorkspaceId?: string
   switchingWorkspace?: boolean
   hasActiveScans?: boolean
+  enterprisePolicy?: EnterprisePolicy
 }>()
 
 const emit = defineEmits<{
@@ -236,6 +238,26 @@ function onLocaleChange(code: string): void {
             {{ loc.nativeName }}
           </option>
         </select>
+      </div>
+
+      <div
+        v-if="enterprisePolicy?.active"
+        data-testid="sidebar-enterprise-policy-badge"
+        class="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-2 text-[11px] text-amber-100"
+      >
+        <div class="flex items-center gap-1.5 font-semibold text-amber-200">
+          <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+          <span class="truncate">
+            {{
+              enterprisePolicy.organization_name
+                ? t('nav.itPolicyOrg', { org: enterprisePolicy.organization_name })
+                : t('nav.itPolicyBadge')
+            }}
+          </span>
+        </div>
+        <p v-if="enterprisePolicy.warning" class="mt-0.5 text-[10px] leading-snug text-amber-200/90">
+          {{ t('nav.itPolicyWarning') }}
+        </p>
       </div>
 
       <div
