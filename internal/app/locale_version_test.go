@@ -109,8 +109,13 @@ func TestScanRunnerEmitsEnglishMessagesWhenLocaleIsEN(t *testing.T) {
 
 func TestBlockedAmberLocalizationAndListDatabaseCatalog(t *testing.T) {
 	sc := &fakeScanner{
-		engine:      storage.EnginePostgres,
-		serverAudit: scanner.AuditReport{Status: storage.AuditAmber},
+		engine: storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{
+			Status: storage.AuditAmber,
+			Issues: []scanner.AuditIssue{
+				{Code: "EXCESSIVE_SERVER_ROLE", Severity: "amber", Message: "Role has SUPERUSER"},
+			},
+		},
 		meta: scanner.ServerMeta{
 			Databases: []scanner.DatabaseInfo{{Name: "salesdb", Accessible: true}},
 		},
@@ -158,24 +163,19 @@ func TestBlockedAmberLocalizationAndListDatabaseCatalog(t *testing.T) {
 		t.Fatalf("en blocked error = %v, want %q", errEn, msg("en", "scan.blocked_amber"))
 	}
 
-	// Enable override, run scan, and verify ListDatabaseCatalog.
-	srv.ROOverrideAllowed = true
-	if _, err := h.svc.SaveServer(SaveServerRequest{
-		ID:                srv.ID,
-		Name:              srv.Name,
-		Engine:            srv.Engine,
-		Host:              srv.Host,
-		Port:              srv.Port,
-		DefaultDB:         srv.DefaultDB,
-		AuthMode:          srv.AuthMode,
-		Username:          srv.Username,
-		TLSMode:           srv.TLSMode,
-		ROOverrideAllowed: true,
-	}); err != nil {
-		t.Fatalf("SaveServer override: %v", err)
-	}
+	// Enable override via GrantAmberOverride, run scan, and verify ListDatabaseCatalog.
 	if _, err := h.svc.TestAndAuditServer(srv.ID, "pw"); err != nil {
 		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "single_scan",
+		Reason:                 "Approved catalog inspection for i18n test",
+		ResponsibilityAccepted: true,
+	})
+	if err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride: view=%+v err=%v", granted, err)
 	}
 	if _, err := h.svc.StartScan(srv.ID, "pw"); err != nil {
 		t.Fatalf("StartScan: %v", err)

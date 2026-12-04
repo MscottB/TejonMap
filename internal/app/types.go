@@ -49,28 +49,46 @@ type AppStatus struct {
 
 // ServerView is the Wails-safe projection of a database server (never contains passwords).
 type ServerView struct {
-	ID                 string              `json:"id"`
-	Name               string              `json:"name"`
-	Engine             storage.EngineKind  `json:"engine"`
-	EngineVersion      string              `json:"engine_version"`
-	EngineMajorVersion int                 `json:"engine_major_version"`
-	EngineEdition      string              `json:"engine_edition"`
-	Host               string              `json:"host"`
-	Port               int                 `json:"port"`
-	InstanceName       string              `json:"instance_name"`
-	DefaultDB          string              `json:"default_db"`
-	AuthMode           storage.AuthMode    `json:"auth_mode"`
-	Username           string              `json:"username"`
-	TLSMode            storage.TLSMode     `json:"tls_mode"`
-	TrustServerCert    bool                `json:"trust_server_cert"`
-	SavePassword       bool                `json:"save_password"`
-	HasSavedPassword   bool                `json:"has_saved_password"`
-	ROOverrideAllowed  bool                `json:"ro_override_allowed"`
-	LastAuditStatus    storage.AuditStatus `json:"last_audit_status"`
-	LastAuditJSON      string              `json:"last_audit_json"`
-	LastScannedAt      string              `json:"last_scanned_at"`
-	DatabaseCount      int                 `json:"database_count"`
-	Scanning           bool                `json:"scanning"`
+	ID                   string              `json:"id"`
+	Name                 string              `json:"name"`
+	Engine               storage.EngineKind  `json:"engine"`
+	EngineVersion        string              `json:"engine_version"`
+	EngineMajorVersion   int                 `json:"engine_major_version"`
+	EngineEdition        string              `json:"engine_edition"`
+	Host                 string              `json:"host"`
+	Port                 int                 `json:"port"`
+	InstanceName         string              `json:"instance_name"`
+	DefaultDB            string              `json:"default_db"`
+	AuthMode             storage.AuthMode    `json:"auth_mode"`
+	Username             string              `json:"username"`
+	TLSMode              storage.TLSMode     `json:"tls_mode"`
+	TrustServerCert      bool                `json:"trust_server_cert"`
+	SavePassword         bool                `json:"save_password"`
+	HasSavedPassword     bool                `json:"has_saved_password"`
+	ROOverrideAllowed    bool                `json:"ro_override_allowed"`
+	ROOverrideMode       string              `json:"ro_override_mode"`
+	ROOverrideExpiresAt  string              `json:"ro_override_expires_at"`
+	ROOverrideReason     string              `json:"ro_override_reason"`
+	ROOverrideTicket     string              `json:"ro_override_ticket"`
+	ROOverrideActor      string              `json:"ro_override_actor"`
+	ROOverrideAcceptedAt string              `json:"ro_override_accepted_at"`
+	ROOverrideAuditCodes []string            `json:"ro_override_audit_codes"`
+	ROOverrideExpired    bool                `json:"ro_override_expired"`
+	LastAuditStatus      storage.AuditStatus `json:"last_audit_status"`
+	LastAuditJSON        string              `json:"last_audit_json"`
+	LastScannedAt        string              `json:"last_scanned_at"`
+	DatabaseCount        int                 `json:"database_count"`
+	Scanning             bool                `json:"scanning"`
+}
+
+// GrantAmberOverrideRequest records an explicit, time-bounded responsibility gate approval for an AMBER server.
+type GrantAmberOverrideRequest struct {
+	ServerID               string `json:"server_id"`
+	ConfirmServerName      string `json:"confirm_server_name"`
+	DurationMode           string `json:"duration_mode"`
+	Reason                 string `json:"reason"`
+	TicketID               string `json:"ticket_id"`
+	ResponsibilityAccepted bool   `json:"responsibility_accepted"`
 }
 
 // SaveServerRequest creates or updates a database server configuration.

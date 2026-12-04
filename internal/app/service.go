@@ -62,6 +62,7 @@ type Service struct {
 	aiAsk              AIAskFunc
 	aiTest             AITestFunc
 	aiListModels       AIListModelsFunc
+	now                func() time.Time
 	scanThrottleDelay  time.Duration
 
 	mu                 sync.Mutex
@@ -89,6 +90,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		vault:              vault,
 		registry:           registry,
 		policyProvider:     policy.NewSystemProvider(),
+		now:                time.Now,
 		scanThrottleDelay:  defaultScanThrottleDelay,
 		activeScans:        make(map[string]*activeScan),
 		activeQueries:      make(map[string]context.CancelFunc),
@@ -225,6 +227,16 @@ func (s *Service) currentPolicy() policy.EnterprisePolicy {
 		return policy.EnterprisePolicy{Source: policy.SourceNone}
 	}
 	return provider.Current()
+}
+
+func (s *Service) currentTime() time.Time {
+	s.mu.Lock()
+	nowFn := s.now
+	s.mu.Unlock()
+	if nowFn != nil {
+		return nowFn().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (s *Service) enforceStrictTLSPolicy(
@@ -603,10 +615,14 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		TLSMode:            tlsMode,
 		TrustServerCert:    req.TrustServerCert,
 		SavePassword:       req.SavePassword,
-		ROOverrideAllowed:  req.ROOverrideAllowed,
 		LastAuditStatus:    existing.LastAuditStatus,
 		LastAuditJSON:      existing.LastAuditJSON,
 		LastScannedAt:      existing.LastScannedAt,
+	}
+	var clearedOverrideDetails map[string]any
+	if isUpdate && !connectionChanged {
+		// Never allow SaveServer to activate ROOverrideAllowed directly; only preserve existing state on metadata edits.
+		copyServerROOverrideFields(&rec, existing)
 	}
 	if connectionChanged {
 		rec.EngineVersion = ""
@@ -614,7 +630,16 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		rec.EngineEdition = ""
 		rec.LastAuditStatus = storage.AuditNone
 		rec.LastAuditJSON = ""
-		rec.ROOverrideAllowed = false
+		if effectiveROOverrideActive(existing, s.currentPolicy(), s.currentTime()) {
+			clearedOverrideDetails = map[string]any{
+				"source":               "connection_changed",
+				"previous_mode":        existing.ROOverrideMode,
+				"previous_ticket_id":   existing.ROOverrideTicket,
+				"previous_accepted_at": existing.ROOverrideAcceptedAt,
+				"previous_expires_at":  existing.ROOverrideExpiresAt,
+			}
+		}
+		clearServerROOverrideFields(&rec)
 	}
 
 	pwKey := s.serverPasswordKey(rec.ID)
@@ -635,11 +660,21 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	if err := st.UpsertServer(ctx, rec); err != nil {
 		return ServerView{}, err
 	}
-	dbs, err := st.ListDatabases(ctx, rec.ID)
-	if err != nil {
-		return ServerView{}, err
+	if clearedOverrideDetails != nil {
+		if err := s.recordAuditEvent(
+			ctx,
+			"amber_override_revoked_manual",
+			"info",
+			rec.ID,
+			rec.Name,
+			rec.DefaultDB,
+			fmt.Sprintf("Cleared AMBER override after connection change for %s", rec.Name),
+			clearedOverrideDetails,
+		); err != nil {
+			log.Printf("app: record amber_override_revoked_manual on SaveServer(%s): %s", rec.ID, scanner.SanitizeSecrets(err.Error()))
+		}
 	}
-	return s.toServerView(rec, len(dbs)), nil
+	return s.serverViewForRecord(ctx, st, rec)
 }
 
 // DeleteServer cancels any running scan, waits for it to finish, removes stored keyring credentials, and deletes the server.
@@ -687,6 +722,9 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	if err != nil {
 		return scanner.AuditReport{}, err
 	}
+	if err := s.enforceStrictTLSPolicy(ctx, "TestAndAuditServer", srv.ID, srv.Name, srv.DefaultDB, srv.TLSMode, srv.TrustServerCert); err != nil {
+		return scanner.AuditReport{}, err
+	}
 	eng, ok := s.registry.Get(srv.Engine)
 	if !ok {
 		return scanner.AuditReport{}, fmt.Errorf("no scanner registered for engine %q", srv.Engine)
@@ -711,8 +749,39 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	srv.EngineEdition = report.EngineEdition
 	srv.LastAuditStatus = report.Status
 	srv.LastAuditJSON = scanner.SanitizeSecrets(string(reportBytes))
+	if report.Status != storage.AuditAmber && hasAnyROOverrideState(srv) {
+		clearServerROOverrideFields(&srv)
+	}
 
 	if err := st.UpsertServer(ctx, srv); err != nil {
+		return scanner.AuditReport{}, err
+	}
+	auditSeverity := "warning"
+	if report.Status == storage.AuditGreen {
+		auditSeverity = "info"
+	}
+	issueCodes := make([]string, 0, len(report.Issues))
+	for _, iss := range report.Issues {
+		if code := strings.TrimSpace(iss.Code); code != "" {
+			issueCodes = append(issueCodes, code)
+		}
+	}
+	if err := s.recordAuditEvent(
+		ctx,
+		"preflight_audit",
+		auditSeverity,
+		srv.ID,
+		srv.Name,
+		srv.DefaultDB,
+		fmt.Sprintf("Pre-flight audit status %s for %s", report.Status, srv.Name),
+		map[string]any{
+			"status":         string(report.Status),
+			"engine":         string(srv.Engine),
+			"engine_version": report.EngineVersion,
+			"issue_count":    len(report.Issues),
+			"issue_codes":    issueCodes,
+		},
+	); err != nil {
 		return scanner.AuditReport{}, err
 	}
 	return report, nil
@@ -780,7 +849,7 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 		Password:          pw,
 		TLSMode:           tlsMode,
 		TrustServerCert:   req.TrustServerCert,
-		ROOverrideAllowed: req.ROOverrideAllowed,
+		ROOverrideAllowed: false,
 		Timeout:           defaultAuditTimeout,
 	}
 	report, err := eng.TestAndAudit(s.baseContext(), cfg)
@@ -828,29 +897,42 @@ func (s *Service) toServerView(srv storage.ServerRecord, dbCount int) ServerView
 	_, scanning := s.activeScans[srv.ID]
 	s.mu.Unlock()
 
+	now := s.currentTime()
+	pol := s.currentPolicy()
+	overrideActive := effectiveROOverrideActive(srv, pol, now)
+	overrideExpired := isROOverrideExpired(srv, now)
+
 	return ServerView{
-		ID:                 srv.ID,
-		Name:               srv.Name,
-		Engine:             srv.Engine,
-		EngineVersion:      srv.EngineVersion,
-		EngineMajorVersion: srv.EngineMajorVersion,
-		EngineEdition:      srv.EngineEdition,
-		Host:               srv.Host,
-		Port:               srv.Port,
-		InstanceName:       srv.InstanceName,
-		DefaultDB:          srv.DefaultDB,
-		AuthMode:           srv.AuthMode,
-		Username:           srv.Username,
-		TLSMode:            srv.TLSMode,
-		TrustServerCert:    srv.TrustServerCert,
-		SavePassword:       srv.SavePassword,
-		HasSavedPassword:   hasSaved,
-		ROOverrideAllowed:  srv.ROOverrideAllowed,
-		LastAuditStatus:    srv.LastAuditStatus,
-		LastAuditJSON:      srv.LastAuditJSON,
-		LastScannedAt:      srv.LastScannedAt,
-		DatabaseCount:      dbCount,
-		Scanning:           scanning,
+		ID:                   srv.ID,
+		Name:                 srv.Name,
+		Engine:               srv.Engine,
+		EngineVersion:        srv.EngineVersion,
+		EngineMajorVersion:   srv.EngineMajorVersion,
+		EngineEdition:        srv.EngineEdition,
+		Host:                 srv.Host,
+		Port:                 srv.Port,
+		InstanceName:         srv.InstanceName,
+		DefaultDB:            srv.DefaultDB,
+		AuthMode:             srv.AuthMode,
+		Username:             srv.Username,
+		TLSMode:              srv.TLSMode,
+		TrustServerCert:      srv.TrustServerCert,
+		SavePassword:         srv.SavePassword,
+		HasSavedPassword:     hasSaved,
+		ROOverrideAllowed:    overrideActive,
+		ROOverrideMode:       srv.ROOverrideMode,
+		ROOverrideExpiresAt:  srv.ROOverrideExpiresAt,
+		ROOverrideReason:     srv.ROOverrideReason,
+		ROOverrideTicket:     srv.ROOverrideTicket,
+		ROOverrideActor:      srv.ROOverrideActor,
+		ROOverrideAcceptedAt: srv.ROOverrideAcceptedAt,
+		ROOverrideAuditCodes: parseROOverrideAuditCodes(srv.ROOverrideAuditCodes),
+		ROOverrideExpired:    overrideExpired,
+		LastAuditStatus:      srv.LastAuditStatus,
+		LastAuditJSON:        srv.LastAuditJSON,
+		LastScannedAt:        srv.LastScannedAt,
+		DatabaseCount:        dbCount,
+		Scanning:             scanning,
 	}
 }
 

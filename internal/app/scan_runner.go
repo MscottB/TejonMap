@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"tejonmap/internal/policy"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
@@ -39,8 +41,12 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	if !ok {
 		return "", errors.New(msg(s.currentLocale(), "scan.unsupported_engine", srv.Engine))
 	}
+	if err := s.enforceStrictTLSPolicy(ctx, "StartScan", srv.ID, srv.Name, srv.DefaultDB, srv.TLSMode, srv.TrustServerCert); err != nil {
+		return "", err
+	}
 
-	if _, err := s.TestAndAuditServer(id, ephemeralPassword); err != nil {
+	report, err := s.TestAndAuditServer(id, ephemeralPassword)
+	if err != nil {
 		return "", err
 	}
 	srv, err = targetStore.GetServer(ctx, id)
@@ -48,8 +54,11 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 
-	if srv.LastAuditStatus == storage.AuditAmber && !srv.ROOverrideAllowed {
-		return "", errors.New(msg(s.currentLocale(), "scan.blocked_amber"))
+	loc := s.currentLocale()
+	pol := s.currentPolicy()
+	now := s.currentTime()
+	if err := s.validateAmberScanGate(ctx, targetStore, &srv, report, pol, now, loc); err != nil {
+		return "", err
 	}
 
 	pw, err := s.resolveServerPassword(srv, ephemeralPassword)
@@ -57,6 +66,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
+	cfg.ROOverrideAllowed = effectiveROOverrideActive(srv, pol, now)
 
 	scanRunID := uuid.NewString()
 	scanCtx, cancel := context.WithCancel(ctx)
@@ -66,7 +76,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	if _, alreadyRunning := s.activeScans[id]; alreadyRunning {
 		s.mu.Unlock()
 		cancel()
-		return "", errors.New(msg(s.currentLocale(), "scan.already_running", id))
+		return "", errors.New(msg(loc, "scan.already_running", id))
 	}
 	s.activeScans[id] = &activeScan{cancel: cancel, done: done}
 	s.mu.Unlock()
@@ -74,7 +84,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	if err := targetStore.CreateScanRun(context.Background(), storage.ScanRun{
 		ID:        scanRunID,
 		ServerID:  id,
-		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		StartedAt: now.Format(time.RFC3339Nano),
 		Status:    "running",
 	}); err != nil {
 		s.clearActiveScan(id)
@@ -83,8 +93,115 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 
+	if err := s.recordAuditEvent(
+		ctx,
+		"scan_started",
+		"info",
+		srv.ID,
+		srv.Name,
+		srv.DefaultDB,
+		fmt.Sprintf("Started catalog scan %s for %s", scanRunID, srv.Name),
+		map[string]any{
+			"scan_run_id":        scanRunID,
+			"engine":             string(srv.Engine),
+			"audit_status":       string(srv.LastAuditStatus),
+			"ro_override_active": cfg.ROOverrideAllowed,
+			"ro_override_mode":   srv.ROOverrideMode,
+		},
+	); err != nil {
+		log.Printf("scan[%s] server=%s: record scan_started failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+	}
+
 	go s.runScan(scanCtx, cancel, done, targetStore, scanRunID, srv, cfg, eng)
 	return scanRunID, nil
+}
+
+func (s *Service) validateAmberScanGate(
+	ctx context.Context,
+	targetStore *storage.Store,
+	srv *storage.ServerRecord,
+	report scanner.AuditReport,
+	pol policy.EnterprisePolicy,
+	now time.Time,
+	loc string,
+) error {
+	if srv.LastAuditStatus != storage.AuditAmber {
+		return nil
+	}
+	if pol.BlockAmberOverride {
+		_ = s.recordAuditEvent(
+			ctx,
+			"amber_override_denied_policy",
+			"warning",
+			srv.ID,
+			srv.Name,
+			srv.DefaultDB,
+			fmt.Sprintf("Blocked AMBER scan for %s by enterprise policy", srv.Name),
+			map[string]any{
+				"operation":   "StartScan",
+				"policy_flag": "block_amber_override",
+			},
+		)
+		return errors.New(msg(loc, "amber.denied_policy"))
+	}
+	if !srv.ROOverrideAllowed {
+		return errors.New(msg(loc, "scan.blocked_amber"))
+	}
+	if isROOverrideExpired(*srv, now) {
+		prevMode := srv.ROOverrideMode
+		prevExpires := srv.ROOverrideExpiresAt
+		prevTicket := srv.ROOverrideTicket
+		prevAccepted := srv.ROOverrideAcceptedAt
+		clearServerROOverrideFields(srv)
+		if err := targetStore.UpsertServer(ctx, *srv); err != nil {
+			return err
+		}
+		_ = s.recordAuditEvent(
+			ctx,
+			"amber_override_expired",
+			"warning",
+			srv.ID,
+			srv.Name,
+			srv.DefaultDB,
+			fmt.Sprintf("Expired or legacy AMBER override revoked for %s", srv.Name),
+			map[string]any{
+				"previous_mode":        prevMode,
+				"previous_expires_at":  prevExpires,
+				"previous_accepted_at": prevAccepted,
+				"previous_ticket_id":   prevTicket,
+				"legacy_unbounded":     !isValidAmberDurationMode(prevMode),
+			},
+		)
+		return errors.New(msg(loc, "scan.amber_override_expired"))
+	}
+	if escalated, newFPs := detectAmberEscalation(srv.ROOverrideAuditCodes, report); escalated {
+		prevMode := srv.ROOverrideMode
+		prevTicket := srv.ROOverrideTicket
+		prevAccepted := srv.ROOverrideAcceptedAt
+		prevCodes := parseROOverrideAuditCodes(srv.ROOverrideAuditCodes)
+		clearServerROOverrideFields(srv)
+		if err := targetStore.UpsertServer(ctx, *srv); err != nil {
+			return err
+		}
+		_ = s.recordAuditEvent(
+			ctx,
+			"amber_override_revoked_escalation",
+			"critical",
+			srv.ID,
+			srv.Name,
+			srv.DefaultDB,
+			fmt.Sprintf("Revoked AMBER override due to privilege escalation on %s", srv.Name),
+			map[string]any{
+				"new_fingerprints":     newFPs,
+				"approved_codes":       prevCodes,
+				"previous_mode":        prevMode,
+				"previous_ticket_id":   prevTicket,
+				"previous_accepted_at": prevAccepted,
+			},
+		)
+		return errors.New(msg(loc, "scan.amber_escalation_revoked", strings.Join(newFPs, ", ")))
+	}
+	return nil
 }
 
 // CancelScan aborts a running scan for the given server ID (or all active scans if empty).
@@ -161,7 +278,7 @@ func (s *Service) runScan(
 		if status == "completed" || status == "partial" {
 			ts := scannedAt
 			if ts == "" {
-				ts = time.Now().UTC().Format(time.RFC3339Nano)
+				ts = s.currentTime().Format(time.RFC3339Nano)
 			}
 			if err := targetStore.UpdateServerLastScannedAt(context.Background(), srv.ID, ts); err != nil {
 				log.Printf("scan[%s] server=%s: update last_scanned_at failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
@@ -176,7 +293,7 @@ func (s *Service) runScan(
 		if err := targetStore.FinishScanRun(context.Background(), storage.ScanRun{
 			ID:           scanRunID,
 			ServerID:     srv.ID,
-			FinishedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+			FinishedAt:   s.currentTime().Format(time.RFC3339Nano),
 			Status:       status,
 			StatsJSON:    string(statsBytes),
 			WarningsJSON: string(warnBytes),
@@ -184,6 +301,9 @@ func (s *Service) runScan(
 		}); err != nil {
 			log.Printf("scan[%s] server=%s: finish scan run persistence failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 		}
+		s.recordScanOutcomeAuditEvent(scanRunID, srv, status, stats, len(warnings), cleanErr)
+		s.consumeSingleScanAmberOverride(targetStore, scanRunID, srv, status)
+		s.clearActiveScan(srv.ID)
 		s.emitEvent("scan:done", ScanDoneEvent{
 			ScanRunID:    scanRunID,
 			ServerID:     srv.ID,
@@ -257,7 +377,7 @@ func (s *Service) runScan(
 		existingByName[dbNameLookupKey(srv.Engine, db.Name)] = db.ID
 	}
 
-	scannedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	scannedAt = s.currentTime().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	accessibleDBs := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	for _, info := range meta.Databases {
@@ -363,7 +483,7 @@ func (s *Service) runScan(
 			addWarning(db.Name, msg(loc, "scan.db_missing_connect", db.Name))
 			continue
 		}
-		if dbAudit.Status == storage.AuditAmber && !srv.ROOverrideAllowed {
+		if dbAudit.Status == storage.AuditAmber && !effectiveROOverrideActive(srv, s.currentPolicy(), s.currentTime()) {
 			stats.DatabasesSkipped++
 			addWarning(db.Name, msg(loc, "scan.db_amber_blocked", db.Name))
 			continue
@@ -478,6 +598,82 @@ func dbNameLookupKey(engine storage.EngineKind, dbName string) string {
 func stableDBID(engine storage.EngineKind, serverID, dbName string) string {
 	sum := sha256.Sum256([]byte(serverID + "|" + dbNameLookupKey(engine, dbName)))
 	return "db-" + hex.EncodeToString(sum[:8])
+}
+
+func (s *Service) recordScanOutcomeAuditEvent(
+	scanRunID string,
+	srv storage.ServerRecord,
+	status string,
+	stats scanStats,
+	warningCount int,
+	cleanErr string,
+) {
+	eventType := "scan_" + status
+	severity := "warning"
+	switch status {
+	case "completed":
+		severity = "info"
+	case "partial":
+		severity = "warning"
+	case "failed":
+		severity = "warning"
+	case "cancelled":
+		severity = "info"
+	}
+	details := map[string]any{
+		"scan_run_id":       scanRunID,
+		"status":            status,
+		"databases_total":   stats.DatabasesTotal,
+		"databases_scanned": stats.DatabasesScanned,
+		"databases_skipped": stats.DatabasesSkipped,
+		"objects_count":     stats.ObjectsCount,
+		"routines_count":    stats.RoutinesCount,
+		"warning_count":     warningCount,
+	}
+	if cleanErr != "" {
+		details["error_message"] = cleanErr
+	}
+	summary := fmt.Sprintf("Catalog scan %s %s for %s", scanRunID, status, srv.Name)
+	if err := s.recordAuditEvent(context.Background(), eventType, severity, srv.ID, srv.Name, srv.DefaultDB, summary, details); err != nil {
+		log.Printf("scan[%s] server=%s: record %s failed: %s", scanRunID, srv.ID, eventType, scanner.SanitizeSecrets(err.Error()))
+	}
+}
+
+func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, scanRunID string, srv storage.ServerRecord, status string) {
+	ctx := context.Background()
+	latestSrv, err := targetStore.GetServer(ctx, srv.ID)
+	if err != nil {
+		return
+	}
+	if !latestSrv.ROOverrideAllowed || latestSrv.ROOverrideMode != AmberDurationSingleScan {
+		return
+	}
+	prevTicket := latestSrv.ROOverrideTicket
+	prevAccepted := latestSrv.ROOverrideAcceptedAt
+	prevExpires := latestSrv.ROOverrideExpiresAt
+	clearServerROOverrideFields(&latestSrv)
+	if err := targetStore.UpsertServer(ctx, latestSrv); err != nil {
+		log.Printf("scan[%s] server=%s: consume single_scan override upsert failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+		return
+	}
+	if err := s.recordAuditEvent(
+		ctx,
+		"amber_override_consumed_single_scan",
+		"info",
+		latestSrv.ID,
+		latestSrv.Name,
+		latestSrv.DefaultDB,
+		fmt.Sprintf("Consumed single_scan AMBER override after %s scan %s for %s", status, scanRunID, latestSrv.Name),
+		map[string]any{
+			"scan_run_id":          scanRunID,
+			"scan_status":          status,
+			"previous_ticket_id":   prevTicket,
+			"previous_accepted_at": prevAccepted,
+			"previous_expires_at":  prevExpires,
+		},
+	); err != nil {
+		log.Printf("scan[%s] server=%s: record amber_override_consumed_single_scan failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+	}
 }
 
 func maxInt(a, b int) int {

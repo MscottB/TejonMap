@@ -435,14 +435,18 @@ func TestAmberBlocksScanWithoutOverride(t *testing.T) {
 		t.Fatalf("expected AdminDB warning in warnings_json, got %s", runs[0].WarningsJSON)
 	}
 
-	// Scenario 3: server amber WITH ROOverrideAllowed == true -> runs ScanServerMeta and scans both AppDB and AdminDB.
+	// Scenario 3: server amber WITH GrantAmberOverride -> runs ScanServerMeta and scans both AppDB and AdminDB.
 	fake.mu.Lock()
 	fake.serverAudit.Status = storage.AuditAmber
 	fake.scannedDBs = nil
 	fake.metaCalls = 0
 	fake.mu.Unlock()
 
-	if _, err := h.svc.SaveServer(SaveServerRequest{
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer amber: %v", err)
+	}
+	// SaveServer alone cannot activate ROOverrideAllowed.
+	if view, err := h.svc.SaveServer(SaveServerRequest{
 		ID:                srv.ID,
 		Name:              "SQL-PROD",
 		Engine:            storage.EngineMSSQL,
@@ -454,11 +458,17 @@ func TestAmberBlocksScanWithoutOverride(t *testing.T) {
 		TLSMode:           storage.TLSTrue,
 		SavePassword:      true,
 		ROOverrideAllowed: true,
-	}); err != nil {
-		t.Fatalf("SaveServer enable override: %v", err)
+	}); err != nil || view.ROOverrideAllowed {
+		t.Fatalf("SaveServer must not enable ROOverrideAllowed directly: view=%+v err=%v", view, err)
 	}
-	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
-		t.Fatalf("TestAndAuditServer amber: %v", err)
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      "SQL-PROD",
+		DurationMode:           "24h",
+		Reason:                 "Approved catalog scan across AppDB and AdminDB",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride: view=%+v err=%v", granted, err)
 	}
 	h.mu.Lock()
 	h.events = nil
@@ -1044,7 +1054,16 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		t.Fatalf("TestAndAuditServer: %v", err)
 	}
 
-	// Toggling ROOverrideAllowed or editing Name preserves amber audit state.
+	// Granting override via GrantAmberOverride and editing Name preserves both amber audit state and override.
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      "SQL-C1",
+		DurationMode:           "24h",
+		Reason:                 "Catalog inspection before rename check",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride: view=%+v err=%v", granted, err)
+	}
 	updatedMeta, err := h.svc.SaveServer(SaveServerRequest{
 		ID:                srv.ID,
 		Name:              "SQL-C1-RENAMED",
@@ -1056,13 +1075,13 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		Username:          "tejon_ro",
 		TLSMode:           storage.TLSTrue,
 		SavePassword:      true,
-		ROOverrideAllowed: true,
+		ROOverrideAllowed: false,
 	})
 	if err != nil {
 		t.Fatalf("SaveServer rename/override: %v", err)
 	}
 	if updatedMeta.LastAuditStatus != storage.AuditAmber || updatedMeta.LastAuditJSON == "" || updatedMeta.EngineVersion != "16.0.1000.6" || !updatedMeta.ROOverrideAllowed {
-		t.Fatalf("expected amber audit & version preserved on name/override update, got %+v", updatedMeta)
+		t.Fatalf("expected amber audit & version & override preserved on name update, got %+v", updatedMeta)
 	}
 
 	// Changing host resets audit state, version, and ROOverrideAllowed (and requires password re-entry).
@@ -1091,21 +1110,15 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 		t.Fatalf("expected StartScan to block on re-audited amber without override, got %v", err)
 	}
 
-	// Re-enable override, then verify username and password changes also reset audit state.
-	if _, err := h.svc.SaveServer(SaveServerRequest{
-		ID:                srv.ID,
-		Name:              "SQL-C1-RENAMED",
-		Engine:            storage.EngineMSSQL,
-		Host:              "10.0.0.99",
-		Port:              1433,
-		DefaultDB:         "master",
-		AuthMode:          storage.AuthSQL,
-		Username:          "tejon_ro",
-		TLSMode:           storage.TLSTrue,
-		SavePassword:      true,
-		ROOverrideAllowed: true,
-	}); err != nil {
-		t.Fatalf("SaveServer re-enable override: %v", err)
+	// Re-enable override via GrantAmberOverride, then verify username and password changes also reset audit state.
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      "SQL-C1-RENAMED",
+		DurationMode:           "24h",
+		Reason:                 "Re-approve override before username change check",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride re-enable: view=%+v err=%v", granted, err)
 	}
 
 	userChanged, err := h.svc.SaveServer(SaveServerRequest{
@@ -1131,6 +1144,15 @@ func TestSaveServerResetsAuditOnConnectionChangeAndPreservesOnNameOrOverride(t *
 
 	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
 		t.Fatalf("TestAndAuditServer after user change: %v", err)
+	}
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      "SQL-C1-RENAMED",
+		DurationMode:           "24h",
+		Reason:                 "Re-approve override before password change check",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride before password change: view=%+v err=%v", granted, err)
 	}
 	passChanged, err := h.svc.SaveServer(SaveServerRequest{
 		ID:                srv.ID,
@@ -2463,25 +2485,21 @@ func TestAmberQueryBlockAndPasswordReentryAndVaultLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveServer: %v", err)
 	}
+	if srv.ROOverrideAllowed {
+		t.Fatalf("SaveServer must ignore ROOverrideAllowed on create")
+	}
 	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
 		t.Fatalf("TestAndAuditServer: %v", err)
 	}
-	// Enable catalog override on amber server; ad-hoc queries and streaming exports must STILL be blocked.
-	if _, err := h.svc.SaveServer(SaveServerRequest{
-		ID:                srv.ID,
-		Name:              srv.Name,
-		Engine:            srv.Engine,
-		Host:              srv.Host,
-		Port:              srv.Port,
-		DefaultDB:         srv.DefaultDB,
-		AuthMode:          srv.AuthMode,
-		Username:          srv.Username,
-		TLSMode:           srv.TLSMode,
-		TrustServerCert:   srv.TrustServerCert,
-		SavePassword:      true,
-		ROOverrideAllowed: true,
-	}); err != nil {
-		t.Fatalf("SaveServer enable override: %v", err)
+	// Enable catalog override via GrantAmberOverride on amber server; ad-hoc queries and streaming exports must STILL be blocked.
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Catalog inspection only; ad-hoc must stay blocked",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride: view=%+v err=%v", granted, err)
 	}
 
 	if _, err := h.svc.ExecuteReadOnlyQuery(ExecuteReadOnlyQueryRequest{
@@ -2600,25 +2618,18 @@ func TestAdHocQueryAuditGate(t *testing.T) {
 		t.Fatalf("expected AuditNone export block containing %q, got %v", wantUnaudited, err)
 	}
 
-	// 2. AuditAmber must block even with ROOverrideAllowed=true (checked in en locale as well).
+	// 2. AuditAmber must block even with active GrantAmberOverride (checked in en locale as well).
 	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
 		t.Fatalf("TestAndAuditServer amber: %v", err)
 	}
-	if _, err := h.svc.SaveServer(SaveServerRequest{
-		ID:                srv.ID,
-		Name:              srv.Name,
-		Engine:            srv.Engine,
-		Host:              srv.Host,
-		Port:              srv.Port,
-		DefaultDB:         srv.DefaultDB,
-		AuthMode:          srv.AuthMode,
-		Username:          srv.Username,
-		TLSMode:           srv.TLSMode,
-		TrustServerCert:   srv.TrustServerCert,
-		SavePassword:      true,
-		ROOverrideAllowed: true,
-	}); err != nil {
-		t.Fatalf("SaveServer override: %v", err)
+	if granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Catalog inspection only; ad-hoc query must still fail",
+		ResponsibilityAccepted: true,
+	}); err != nil || !granted.ROOverrideAllowed {
+		t.Fatalf("GrantAmberOverride: view=%+v err=%v", granted, err)
 	}
 	if _, err := h.svc.SetLocale("en"); err != nil {
 		t.Fatalf("SetLocale en: %v", err)
