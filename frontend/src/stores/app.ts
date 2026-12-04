@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
 import { api, getApi, type AppStatus, type EnterprisePolicy, type WorkspaceInfo } from '../types/api'
 
-const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
+export const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   active: false,
   source: 'none',
   organization_name: '',

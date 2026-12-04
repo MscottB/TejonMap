@@ -1334,4 +1334,105 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     expect(listSecurityAuditLog).toHaveBeenCalled()
     expect(verifySecurityAuditLog).toHaveBeenCalled()
   })
+
+  it('enforces enterprise_policy require_tls_strict in ServerFormModal and ServerCard', async () => {
+    const { useAppStore } = await import('../stores/app')
+    const insecureServer = makeServer({
+      id: 'srv-legacy',
+      name: 'SQL-Legacy',
+      tls_mode: 'legacy_tls10',
+      trust_server_cert: true,
+      has_saved_password: false,
+      save_password: false,
+      last_audit_status: 'green',
+      last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' }),
+    })
+    const saveServer = vi.fn().mockImplementation(async (req) => makeServer({ ...insecureServer, ...req }))
+    const testConnectionDraft = vi.fn()
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([insecureServer]),
+        saveServer,
+        testConnectionDraft,
+      })
+    )
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'registry',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: false,
+        require_ticket_for_amber: false,
+        require_tls_strict: true,
+        disable_remote_ai: false,
+        enforce_host_redaction: false,
+      },
+    }
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // ServerCard warns when existing server violates strict TLS
+    const cardPolicyWarn = wrapper.find('[data-testid="tls-policy-blocked-srv-legacy"]')
+    expect(cardPolicyWarn.exists()).toBe(true)
+    expect(cardPolicyWarn.text()).toContain('TLS')
+
+    // Opening Create modal shows IT policy banner, disables disable/legacy_tls10, allows true/strict, forces trust_server_cert=false disabled
+    await wrapper.find('[data-testid="add-server-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="server-form-tls-policy-banner"]').exists()).toBe(true)
+    const tlsSelect = wrapper.find('[data-testid="server-tls-select"]')
+    const optionMap = Object.fromEntries(
+      tlsSelect.findAll('option').map((opt) => [opt.attributes('value'), (opt.element as HTMLOptionElement).disabled])
+    )
+    expect(optionMap.disable).toBe(true)
+    expect(optionMap.legacy_tls10).toBe(true)
+    expect(optionMap.true).toBe(false)
+    expect(optionMap.strict).toBe(false)
+
+    const trustCheckbox = wrapper.find('[data-testid="server-trust-cert-checkbox"]').element as HTMLInputElement
+    expect(trustCheckbox.checked).toBe(false)
+    expect(trustCheckbox.disabled).toBe(true)
+
+    // Close create modal
+    await wrapper.find('[data-testid="server-form-modal"] button').trigger('click')
+    await flushPromises()
+
+    // Edit existing non-compliant server: trust_server_cert forced false & disabled, save blocked until TLS switched to true/strict
+    await wrapper.find('[data-testid="server-card-srv-legacy"] button[aria-label*="SQL-Legacy"]').trigger('click')
+    await flushPromises()
+
+    const editTrustCheckbox = wrapper.find('[data-testid="server-trust-cert-checkbox"]').element as HTMLInputElement
+    expect(editTrustCheckbox.checked).toBe(false)
+    expect(editTrustCheckbox.disabled).toBe(true)
+    expect(wrapper.find('[data-testid="server-form-tls-violation"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="server-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="test-connection-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="server-form-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+    expect(saveServer).not.toHaveBeenCalled()
+    expect(testConnectionDraft).not.toHaveBeenCalled()
+
+    // Switching TLS mode to strict clears violation and permits saving with trust_server_cert = false
+    await wrapper.find('[data-testid="server-tls-select"]').setValue('strict')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="server-form-tls-violation"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="server-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.find('[data-testid="server-form-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+    expect(saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'srv-legacy',
+        tls_mode: 'strict',
+        trust_server_cert: false,
+      })
+    )
+  })
 })

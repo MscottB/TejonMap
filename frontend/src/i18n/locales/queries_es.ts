@@ -249,5 +249,7 @@ export const queriesEs = {
   'queries.resultsRowCopied': 'Fila copiada ({format}).',
   'queries.resultsClickCellHint': 'Haz clic en cualquier encabezado para ordenar o en una celda para inspeccionar y copiar su valor completo.',
   'queries.resultsRowsPerPage': 'Filas/pág',
+  'queries.adHocPolicyBanner':
+    'Política TI activa: la ejecución de consultas ad-hoc y exportación de filas están deshabilitadas (biblioteca en modo solo lectura).',
   'unlock.rateLimitedWait': 'Demasiados intentos fallidos de frase maestra. Reintenta en {wait}.',
 } as const

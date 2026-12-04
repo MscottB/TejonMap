@@ -114,4 +114,10 @@ export const logbookEn: Record<LogbookKey, string> = {
   'logbook.askTruncatedNotice': 'Context payload was truncated to fit the configured maximum size limit.',
   'logbook.askUsedTitle': 'Entities included in context ({count}):',
   'logbook.askPrivacyBar': 'Destination: {host} · 0 data rows · Hosts anonymized: {anon}',
+  'logbook.askAdHocPolicyBanner':
+    'IT policy active: live ad-hoc SQL query execution is disabled; "Open as RO query" is locked.',
+  'logbook.askRemotePolicyBanner':
+    'IT policy active: configured AI provider ({host}) is remote and blocked. Configure a local loopback endpoint.',
+  'logbook.askRedactionPolicyBanner':
+    'IT policy active: anonymization of hosts and server names is mandatory.',
 }

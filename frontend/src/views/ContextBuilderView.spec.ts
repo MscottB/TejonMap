@@ -963,4 +963,57 @@ describe('Task 11: ContextBuilderView', () => {
     await wrapper.find('[data-testid="context-open-logbook-btn"]').trigger('click')
     expect(appStore.activeTab).toBe('logbook')
   })
+
+  it('enforces enterprise_policy enforce_host_redaction even after preset application', async () => {
+    setApiOverride(
+      createMockApi({
+        listPresets: vi.fn().mockResolvedValue([
+          {
+            id: 'preset-unredacted',
+            name: 'Unredacted Preset',
+            description: '',
+            selection_json: '{}',
+            format: 'markdown',
+            redact_hosts: false,
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+      })
+    )
+
+    const appStore = useAppStore()
+    const basket = useContextBasketStore()
+    basket.redactHosts = false
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'registry',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: false,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: true,
+      },
+    }
+
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="context-redaction-policy-banner"]').exists()).toBe(true)
+    const toggle = wrapper.find('[data-testid="redact-hosts-toggle"]').element as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    expect(toggle.disabled).toBe(true)
+    expect(basket.redactHosts).toBe(true)
+
+    // Applying a preset that stored redact_hosts=false must still keep redactHosts=true & disabled
+    await wrapper.find('[data-testid="apply-preset-preset-unredacted"]').trigger('click')
+    await flushPromises()
+    expect(basket.redactHosts).toBe(true)
+    expect(toggle.checked).toBe(true)
+    expect(toggle.disabled).toBe(true)
+  })
 })

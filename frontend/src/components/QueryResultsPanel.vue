@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n } from '../i18n'
+import PolicyBanner from './PolicyBanner.vue'
 import {
   formatResultsCSV,
   formatResultsJSON,
@@ -42,6 +44,10 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const enterprisePolicy = useEnterprisePolicy()
+const exportLocked = computed(
+  () => Boolean(props.exportDisabled) || enterprisePolicy.value.disable_adhoc_queries
+)
 
 const selectedColumns = ref<string[]>([])
 const colFilter = ref('')
@@ -355,6 +361,7 @@ async function cancelStreamingExport(): Promise<void> {
 }
 
 async function saveExport(fmt: ExportFmt): Promise<void> {
+  if (exportLocked.value) return
   exportError.value = null
   exportNotice.value = null
   const slug = (props.title || 'consulta-ro')
@@ -521,8 +528,8 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
             :key="`save-${fmt}`"
             type="button"
             :data-testid="`results-save-${fmt}`"
-            :disabled="visibleColumnIndices.length === 0 || streamingExport || Boolean(exportDisabled)"
-            class="inline-flex items-center gap-1 rounded bg-tejon-navy px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+            :disabled="visibleColumnIndices.length === 0 || streamingExport || exportLocked"
+            class="inline-flex items-center gap-1 rounded bg-tejon-navy px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
             @click="saveExport(fmt)"
           >
             <Download class="h-3 w-3" />
@@ -532,6 +539,12 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
       </div>
 
       <p class="text-[11px] text-slate-500">{{ t('queries.exportFullHint') }}</p>
+
+      <PolicyBanner
+        v-if="enterprisePolicy.disable_adhoc_queries"
+        test-id="results-policy-block-banner"
+        :message="t('queries.adHocPolicyBanner')"
+      />
     </div>
 
     <div

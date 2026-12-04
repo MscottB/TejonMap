@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import AuditResultPanel from './AuditResultPanel.vue'
+import PolicyBanner from './PolicyBanner.vue'
 import ServerScanStatusPanel from './ServerScanStatusPanel.vue'
 import { useI18n } from '../i18n'
 import type {
@@ -40,6 +41,7 @@ const props = defineProps<{
   busy: boolean
   scanDisabled: boolean
   blockAmberOverride?: boolean
+  requireTlsStrict?: boolean
   scanProgress?: ScanProgressEvent
   scanWarnings?: ScanWarningEvent[]
   lastScanDone?: ScanDoneEvent
@@ -143,6 +145,12 @@ function formatDateTime(raw?: string): string {
 const amberOverrideActive = computed(
   () => Boolean(props.server.ro_override_allowed) && !props.blockAmberOverride
 )
+
+const tlsPolicyNonCompliant = computed(() => {
+  if (!props.requireTlsStrict) return false
+  const tlsMode = props.server.tls_mode || 'true'
+  return (tlsMode !== 'true' && tlsMode !== 'strict') || Boolean(props.server.trust_server_cert)
+})
 
 const amberExpiryLabel = computed(() => {
   const mode = (props.server.ro_override_mode ?? '').trim()
@@ -404,6 +412,14 @@ function onDetailsToggle(event: Event): void {
       </div>
 
       <!-- Zone B: Clear, separated status callouts -->
+      <PolicyBanner
+        v-if="tlsPolicyNonCompliant"
+        :test-id="`tls-policy-blocked-${server.id}`"
+        variant="red"
+        role="alert"
+        :message="t('servers.tlsPolicyNonCompliantBanner')"
+      />
+
       <div
         v-if="serverError"
         role="alert"

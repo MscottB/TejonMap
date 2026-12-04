@@ -653,4 +653,84 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="results-inspector-col-type"]').text()).toBe('decimal(18,2)')
   })
+
+  it('enforces enterprise_policy disable_adhoc_queries in QueriesView and QueryRunnerModal while keeping saved queries readable', async () => {
+    const executeReadOnlyQuery = vi.fn().mockResolvedValue(execResultFixture)
+    const exportReadOnlyQueryToFile = vi.fn()
+    setApiOverride(makeMockApi({ executeReadOnlyQuery, exportReadOnlyQueryToFile }))
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'file',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: true,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: false,
+      },
+    }
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    // Saved queries remain readable, IT banner is shown, Run button is disabled
+    expect(wrapper.find('[data-testid="queries-policy-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-1"]').text()).toContain('Tickets vigentes')
+    expect((wrapper.find('[data-testid="query-run-btn-sq-1"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Save & Run button in QueryFormModal is disabled
+    await wrapper.find('[data-testid="query-new-btn"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="query-save-run-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('[data-testid="query-form-modal"] button').trigger('click')
+    await flushPromises()
+
+    // Inspecting query opens QueryRunnerModal in read-only mode with IT banner & disabled Execute
+    await wrapper.find('[data-testid="query-menu-btn-sq-1"]').trigger('click')
+    await wrapper.find('[data-testid="query-menu-view-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="runner-policy-block-banner"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+
+    // Direct QueryRunnerModal mount with autoRun=true must also block auto-execution & disable export buttons
+    const { default: QueryRunnerModal } = await import('../components/QueryRunnerModal.vue')
+    const { default: QueryResultsPanel } = await import('../components/QueryResultsPanel.vue')
+    const runnerWrapper = mount(QueryRunnerModal, {
+      props: { open: true, query: savedQueryFixture, server: serverFixture, autoRun: true },
+    })
+    await flushPromises()
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+    expect(runnerWrapper.find('[data-testid="runner-policy-block-banner"]').exists()).toBe(true)
+    expect((runnerWrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    const resultsWrapper = mount(QueryResultsPanel, {
+      props: {
+        result: execResultFixture,
+        title: savedQueryFixture.title,
+        exportContext: {
+          serverId: 'srv-sql',
+          databaseName: 'GSYS_Estacionamientos',
+          sqlText: savedQueryFixture.sql_text,
+          ephemeralPassword: '',
+        },
+      },
+    })
+    await flushPromises()
+    for (const fmt of ['csv', 'tsv', 'json', 'md']) {
+      const btn = resultsWrapper.find(`[data-testid="results-save-${fmt}"]`)
+      expect((btn.element as HTMLButtonElement).disabled).toBe(true)
+      await btn.trigger('click')
+    }
+    await flushPromises()
+    expect(exportReadOnlyQueryToFile).not.toHaveBeenCalled()
+  })
 })

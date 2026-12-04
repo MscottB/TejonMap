@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Activity, Server, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
+import PolicyBanner from './PolicyBanner.vue'
 import {
   api,
   type AuditReport,
@@ -27,6 +29,12 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const enterprisePolicy = useEnterprisePolicy()
+const requireTLSStrict = computed(() => enterprisePolicy.value.require_tls_strict)
+
+function isAllowedStrictTLSMode(mode: TLSMode | string): boolean {
+  return mode === 'true' || mode === 'strict'
+}
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -98,7 +106,7 @@ watch(
       form.username = srv.username
       form.password = ''
       form.tls_mode = srv.tls_mode || 'true'
-      form.trust_server_cert = srv.trust_server_cert
+      form.trust_server_cert = requireTLSStrict.value ? false : srv.trust_server_cert
       form.save_password = srv.save_password
       form.ro_override_allowed = srv.ro_override_allowed
       initialTarget.value = {
@@ -127,6 +135,16 @@ watch(
       form.trust_server_cert = false
       form.save_password = true
       form.ro_override_allowed = false
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => [requireTLSStrict.value, form.trust_server_cert] as const,
+  ([strict, trusted]) => {
+    if (strict && trusted) {
+      form.trust_server_cert = false
     }
   },
   { immediate: true }
@@ -180,6 +198,12 @@ function onInstanceNameInput(): void {
 
 const needsCredentials = computed(() => form.auth_mode !== 'windows_sspi')
 
+const tlsPolicyViolation = computed(
+  () =>
+    requireTLSStrict.value &&
+    (!isAllowedStrictTLSMode(form.tls_mode || 'true') || Boolean(form.trust_server_cert))
+)
+
 const targetChangedRequiringPassword = computed(() => {
   if (!props.server || !props.server.has_saved_password || !initialTarget.value) return false
   if (!needsCredentials.value || !form.save_password) return false
@@ -201,7 +225,7 @@ function buildPayload(): SaveServerRequest {
 }
 
 async function handleTestConnection(): Promise<void> {
-  if (targetChangedRequiringPassword.value) return
+  if (targetChangedRequiringPassword.value || tlsPolicyViolation.value) return
   testingConnection.value = true
   testResult.value = null
   testError.value = null
@@ -215,7 +239,7 @@ async function handleTestConnection(): Promise<void> {
 }
 
 function submit(): void {
-  if (targetChangedRequiringPassword.value) return
+  if (targetChangedRequiringPassword.value || tlsPolicyViolation.value) return
   emit('save', buildPayload())
 }
 </script>
@@ -252,6 +276,13 @@ function submit(): void {
       </div>
 
       <div class="grid grid-cols-1 gap-4 p-6 sm:grid-cols-2">
+        <PolicyBanner
+          v-if="requireTLSStrict"
+          test-id="server-form-tls-policy-banner"
+          :message="t('serverForm.tlsPolicyBanner')"
+          class="sm:col-span-2"
+        />
+
         <div>
           <label for="server-form-name" class="block text-xs font-semibold text-slate-700">{{ t('serverForm.nameLabel') }}</label>
           <input
@@ -388,20 +419,30 @@ function submit(): void {
             data-testid="server-tls-select"
             class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
           >
-            <option v-for="tlsOpt in tlsModes" :key="tlsOpt.value" :value="tlsOpt.value">
+            <option
+              v-for="tlsOpt in tlsModes"
+              :key="tlsOpt.value"
+              :value="tlsOpt.value"
+              :disabled="requireTLSStrict && !isAllowedStrictTLSMode(tlsOpt.value)"
+            >
               {{ tlsOpt.label }}
             </option>
           </select>
         </div>
 
         <div class="flex flex-col justify-end gap-2">
-          <label for="server-form-trust-cert" class="flex items-center gap-2 text-xs text-slate-700">
+          <label
+            for="server-form-trust-cert"
+            class="flex items-center gap-2 text-xs text-slate-700"
+            :class="requireTLSStrict ? 'cursor-not-allowed opacity-65' : ''"
+          >
             <input
               id="server-form-trust-cert"
               v-model="form.trust_server_cert"
               type="checkbox"
+              :disabled="requireTLSStrict"
               data-testid="server-trust-cert-checkbox"
-              class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+              class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
             />
             {{ t('serverForm.trustCert') }}
           </label>
@@ -415,6 +456,15 @@ function submit(): void {
             {{ t('serverForm.savePassword') }}
           </label>
         </div>
+
+        <PolicyBanner
+          v-if="tlsPolicyViolation"
+          test-id="server-form-tls-violation"
+          variant="red"
+          role="alert"
+          :message="t('serverForm.tlsPolicyViolation', { mode: form.tls_mode })"
+          class="sm:col-span-2"
+        />
 
         <div
           v-if="testResult"
@@ -510,7 +560,7 @@ function submit(): void {
         <button
           type="button"
           data-testid="test-connection-btn"
-          :disabled="testingConnection || saving || !form.host.trim() || targetChangedRequiringPassword"
+          :disabled="testingConnection || saving || !form.host.trim() || targetChangedRequiringPassword || tlsPolicyViolation"
           class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-4 py-2 text-sm font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-50"
           @click="handleTestConnection"
         >
@@ -530,7 +580,7 @@ function submit(): void {
           <button
             type="submit"
             data-testid="server-save-btn"
-            :disabled="saving || testingConnection || targetChangedRequiringPassword"
+            :disabled="saving || testingConnection || targetChangedRequiringPassword || tlsPolicyViolation"
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
             {{ saving ? t('common.saving') : t('serverForm.saveBtn') }}

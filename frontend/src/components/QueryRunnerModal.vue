@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, Copy, Pencil, Play, Sparkles, X } from 'lucide-vue-next'
 import { computed, onDeactivated, ref, watch } from 'vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import {
@@ -9,6 +10,7 @@ import {
   type SavedQueryRecord,
   type ServerView,
 } from '../types/api'
+import PolicyBanner from './PolicyBanner.vue'
 import QueryResultsPanel from './QueryResultsPanel.vue'
 
 const props = defineProps<{
@@ -26,6 +28,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const enterprisePolicy = useEnterprisePolicy()
+const policyAdHocDisabled = computed(() => enterprisePolicy.value.disable_adhoc_queries)
 const modalRef = ref<HTMLElement | null>(null)
 const sqlDraft = ref('')
 const sqlExpanded = ref(true)
@@ -54,6 +58,7 @@ const auditStatus = computed<'green' | 'amber' | 'red' | 'none'>(() => {
   return 'none'
 })
 const auditExecutionBlocked = computed(() => auditStatus.value === 'amber' || auditStatus.value === 'none')
+const executionBlocked = computed(() => policyAdHocDisabled.value || auditExecutionBlocked.value)
 const auditBlockMessage = computed(() => {
   if (auditStatus.value === 'amber') return t('queries.auditBlockedAmber')
   if (auditStatus.value === 'none') return t('queries.auditBlockedNone')
@@ -114,7 +119,7 @@ onDeactivated(() => {
 })
 
 async function runQuery(): Promise<void> {
-  if (!props.query || !sqlDraft.value.trim() || auditExecutionBlocked.value) return
+  if (!props.query || !sqlDraft.value.trim() || executionBlocked.value) return
   const seq = ++runSeq
   const ranSql = sqlDraft.value
   const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
@@ -156,8 +161,8 @@ watch(
       return
     }
     sqlDraft.value = q.sql_text
-    sqlExpanded.value = !auto
-    if (auto && !needsEphemeralPassword.value && !auditExecutionBlocked.value) {
+    sqlExpanded.value = !auto || executionBlocked.value
+    if (auto && !needsEphemeralPassword.value && !executionBlocked.value) {
       void runQuery()
     } else if (auto) {
       sqlExpanded.value = true
@@ -241,6 +246,12 @@ watch(
       <div class="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
         <p v-if="query.description" class="text-slate-600">{{ query.description }}</p>
 
+        <PolicyBanner
+          v-if="policyAdHocDisabled"
+          test-id="runner-policy-block-banner"
+          :message="t('queries.adHocPolicyBanner')"
+        />
+
         <p
           v-if="auditExecutionBlocked"
           role="alert"
@@ -276,8 +287,8 @@ watch(
               <button
                 type="button"
                 data-testid="query-execute-btn"
-                :disabled="executing || !sqlDraft.trim() || auditExecutionBlocked"
-                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+                :disabled="executing || !sqlDraft.trim() || executionBlocked"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
                 @click="runQuery"
               >
                 <Play class="h-3.5 w-3.5" />
@@ -300,6 +311,7 @@ watch(
             v-if="sqlExpanded"
             v-model="sqlDraft"
             rows="6"
+            :readonly="policyAdHocDisabled"
             data-testid="runner-sql-textarea"
             class="mt-2.5 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-tejon-emerald focus:outline-none"
           />
@@ -342,7 +354,7 @@ watch(
         <QueryResultsPanel
           :result="result"
           :title="query.title"
-          :export-disabled="draftModifiedSinceRun"
+          :export-disabled="draftModifiedSinceRun || policyAdHocDisabled"
           :export-context="{
             serverId: query.server_id,
             databaseName: executedDb || query.database_name,

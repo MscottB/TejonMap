@@ -16,6 +16,7 @@ import type { SavedQueryRecord } from '../types/api'
 defineProps<{
   query: SavedQueryRecord
   isOpen: boolean
+  adHocDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -38,8 +39,9 @@ const { t } = useI18n()
     <button
       type="button"
       :data-testid="`query-run-btn-${query.id}`"
-      :title="t('queries.runBtn')"
-      class="inline-flex items-center gap-1 rounded-md bg-tejon-navy px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+      :disabled="Boolean(adHocDisabled)"
+      :title="adHocDisabled ? t('queries.adHocPolicyBanner') : t('queries.runBtn')"
+      class="inline-flex items-center gap-1 rounded-md bg-tejon-navy px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
       @click="emit('run', query)"
     >
       <Play class="h-3 w-3" />

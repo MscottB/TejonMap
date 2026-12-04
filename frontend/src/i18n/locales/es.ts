@@ -189,6 +189,8 @@ export const es = {
   'servers.amberRequestBtn': 'Autorizar excepción temporal (ÁMBAR)...',
   'servers.amberPolicyBlockedBanner':
     'Bloqueado por política TI: se requiere cuenta de solo lectura (tejonmap_ro)',
+  'servers.tlsPolicyNonCompliantBanner':
+    'Incumple política TI (TLS estricto): edita este servidor y cambia a modo TLS "true" o "strict" sin certificado autofirmado.',
   'servers.amberExpiredNotice':
     'La excepción temporal ÁMBAR anterior expiró o fue revocada. Solicita una nueva aprobación o cambia a tejonmap_ro.',
   'servers.statusRedTitle':
@@ -252,6 +254,10 @@ export const es = {
   'serverForm.testingBtn': 'Probando conexión...',
   'serverForm.testBtn': 'Probar conexión',
   'serverForm.saveBtn': 'Guardar servidor',
+  'serverForm.tlsPolicyBanner':
+    'Política TI activa: se exige TLS cifrado verificado (true o strict). Los modos disable, legacy_tls10 y confiar en certificado autofirmado están bloqueados.',
+  'serverForm.tlsPolicyViolation':
+    'Este servidor usa una configuración TLS no permitida por la política TI ({mode}). Cambia el modo TLS a "true" o "strict" antes de probar o guardar.',
 
   // Audit panel
   'audit.bannerGreen': 'Auditoría Pre-Flight: VERDE (Permisos mínimos de solo lectura confirmados)',
@@ -685,6 +691,10 @@ export const es = {
   'context.knowledgeStripLabel': 'Incluye automáticamente notas y dependencias declaradas de Bitácora para los elementos seleccionados.',
   'context.openLogbookShortcut': 'Bitácora',
   'context.openQueriesShortcut': 'Consultas',
+  'context.redactionPolicyBanner':
+    'Política TI activa: la anonimización de hosts, servidores y logins es obligatoria y está bloqueada.',
+  'context.remoteAiPolicyBanner':
+    'Política TI activa: el proveedor IA configurado apunta a un host remoto y está bloqueado (usa un endpoint loopback local o prompts manuales).',
 
   // AI settings modal
   'ai.title': 'Proveedor IA Opcional (BYOK)',
@@ -735,6 +745,10 @@ export const es = {
   'ai.testModelUnverified': 'Modelo no confirmado en lista',
   'ai.savedSuccess': 'Configuración de proveedor IA guardada correctamente.',
   'ai.saveBtn': 'Guardar configuración',
+  'ai.remotePolicyBanner':
+    'Política TI activa: los proveedores de IA remotos están deshabilitados. Solo se permiten endpoints locales loopback (localhost, 127.0.0.1, ::1).',
+  'ai.remotePolicyBlockedUrl':
+    'La URL configurada ({url}) no es un destino loopback local permitido por la política TI.',
 
   // Bundle modal & .tejonmap
   'bundle.title': 'Paquete de Conocimiento de Equipo (.tejonmap)',
@@ -752,6 +766,8 @@ export const es = {
   'bundle.encryptionNotice': 'El archivo .tejonmap se cifra por completo (catálogo, SPs, Bitácora, marcadores y consultas). Sin esta frase nadie podrá abrirlo.',
   'bundle.targetWorkspaceHint': 'Origen de exportación: {name}',
   'bundle.anonymizeCheckbox': 'Anonimizar nombres de hosts e inicios de sesión reales antes de exportar',
+  'bundle.redactionPolicyBanner':
+    'Política TI activa: la anonimización de hosts y logins al exportar paquetes .tejonmap es obligatoria.',
   'bundle.exportHintBefore': 'Al exportar se abrirá el diálogo nativo del sistema para elegir el archivo',
   'bundle.exportHintAfter': 'cifrado de destino.',
   'bundle.exportedAt': 'Paquete .tejonmap exportado en:',

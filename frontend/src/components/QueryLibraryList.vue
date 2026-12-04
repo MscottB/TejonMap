@@ -20,6 +20,7 @@ const props = defineProps<{
   page: number
   pageSize: number
   totalFiltered: number
+  adHocDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -235,6 +236,7 @@ onUnmounted(() => {
                   <QueryActionMenu
                     :query="item"
                     :is-open="openMenuId === item.id"
+                    :ad-hoc-disabled="adHocDisabled"
                     @toggle-menu="toggleMenu"
                     @run="onRowAction($event, 'run')"
                     @inspect="onRowAction($event, 'inspect')"
@@ -300,6 +302,7 @@ onUnmounted(() => {
               <QueryActionMenu
                 :query="item"
                 :is-open="openMenuId === item.id"
+                :ad-hoc-disabled="adHocDisabled"
                 @toggle-menu="toggleMenu"
                 @run="onRowAction($event, 'run')"
                 @inspect="onRowAction($event, 'inspect')"

@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BundleModal from './BundleModal.vue'
+import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import { resetApiOverride, setApiOverride } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -187,6 +188,52 @@ describe('BundleModal (.tejonmap Option C)', () => {
     expect(wrapper.emitted('imported')?.[0]).toEqual([true])
     expect(wrapper.find('[data-testid="bundle-import-success"]').exists()).toBe(true)
     expect((wrapper.find('[data-testid="bundle-import-passphrase"]').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('enforces enterprise_policy enforce_host_redaction by locking anonymize_hosts checked and disabled', async () => {
+    const exportTeamBundle = vi.fn().mockResolvedValue('C:/tmp/team-policy.tejonmap')
+    setApiOverride({ ...createFallbackMockApi(), exportTeamBundle })
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'file',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: false,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: true,
+      },
+    }
+
+    const wrapper = mount(BundleModal, { props: { open: true } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="bundle-redaction-policy-banner"]').exists()).toBe(true)
+    const checkbox = wrapper.find('#bundle-anonymize-checkbox').element as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+    expect(checkbox.disabled).toBe(true)
+
+    // Reopening modal keeps anonymize_hosts locked true and exports with anonymize_hosts: true
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(checkbox.checked).toBe(true)
+    expect(checkbox.disabled).toBe(true)
+
+    await wrapper.find('[data-testid="bundle-export-passphrase"]').setValue('strong-secret-99')
+    await wrapper.find('[data-testid="bundle-export-passphrase-confirm"]').setValue('strong-secret-99')
+    await wrapper.find('[data-testid="bundle-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+    expect(exportTeamBundle).toHaveBeenCalledWith(
+      expect.objectContaining({ anonymize_hosts: true })
+    )
     wrapper.unmount()
   })
 })

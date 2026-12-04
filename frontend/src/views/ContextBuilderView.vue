@@ -13,12 +13,14 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ContextBasketCard from '../components/ContextBasketCard.vue'
 import ContextCatalogBrowser from '../components/ContextCatalogBrowser.vue'
 import ContextPresetsCard from '../components/ContextPresetsCard.vue'
+import PolicyBanner from '../components/PolicyBanner.vue'
 import SmartContextPanel from '../components/SmartContextPanel.vue'
 import { useContextPreview } from '../composables/useContextPreview'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
+import { isLoopbackAIUrl } from '../utils/aiPresets'
 import {
   api,
   getApi,
@@ -33,6 +35,14 @@ const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
 const { t } = useI18n()
+
+const enforceHostRedaction = computed(() => appStore.enterprisePolicy.enforce_host_redaction)
+const remoteAIBlocked = computed(
+  () =>
+    appStore.enterprisePolicy.disable_remote_ai &&
+    Boolean(aiConfig.value?.enabled) &&
+    !isLoopbackAIUrl(aiConfig.value?.base_url ?? '')
+)
 
 const error = ref<string | null>(null)
 const statusNotice = ref<string | null>(null)
@@ -144,6 +154,16 @@ watch(
 )
 
 watch(
+  () => [enforceHostRedaction.value, basket.redactHosts] as const,
+  ([enforced, current]) => {
+    if (enforced && !current) {
+      basket.redactHosts = true
+    }
+  },
+  { immediate: true }
+)
+
+watch(
   () => [
     basket.serverIds,
     basket.databaseIds,
@@ -219,7 +239,7 @@ async function expandDatabaseInBasket(dbId: string): Promise<void> {
 }
 
 async function handleInferWithAI(): Promise<void> {
-  if (!aiConfig.value?.enabled) return
+  if (!aiConfig.value?.enabled || remoteAIBlocked.value) return
   inferringAI.value = true
   error.value = null
   try {
@@ -290,6 +310,13 @@ async function confirmDeletePreset(): Promise<void> {
     error.value = msg
   } finally {
     deletingPreset.value = false
+  }
+}
+
+function handleApplyPreset(preset: ContextPresetRecord): void {
+  basket.applyPreset(preset)
+  if (enforceHostRedaction.value) {
+    basket.redactHosts = true
   }
 }
 
@@ -407,13 +434,23 @@ async function runQuickSearch(): Promise<void> {
             </select>
           </div>
 
-          <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+          <PolicyBanner
+            v-if="enforceHostRedaction"
+            test-id="context-redaction-policy-banner"
+            :message="t('context.redactionPolicyBanner')"
+          />
+
+          <label
+            class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5"
+            :class="enforceHostRedaction ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'"
+          >
             <span class="font-medium text-slate-700">{{ t('context.redactHosts') }}</span>
             <input
               v-model="basket.redactHosts"
               type="checkbox"
+              :disabled="enforceHostRedaction"
               data-testid="redact-hosts-toggle"
-              class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+              class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
             />
           </label>
 
@@ -442,7 +479,7 @@ async function runQuickSearch(): Promise<void> {
           :presets="presets"
           :saving="savingPreset"
           @save="handleSavePreset"
-          @apply="(p) => basket.applyPreset(p)"
+          @apply="handleApplyPreset"
           @delete="requestDeletePreset"
         />
       </div>
@@ -531,7 +568,7 @@ async function runQuickSearch(): Promise<void> {
             <button
               type="button"
               data-testid="infer-ai-btn"
-              :disabled="!aiConfig?.enabled || inferringAI"
+              :disabled="!aiConfig?.enabled || inferringAI || remoteAIBlocked"
               class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
               @click="handleInferWithAI"
             >
@@ -556,6 +593,13 @@ async function runQuickSearch(): Promise<void> {
               }}
             </button>
           </div>
+
+          <PolicyBanner
+            v-if="remoteAIBlocked"
+            test-id="context-remote-ai-policy-banner"
+            :message="t('context.remoteAiPolicyBanner')"
+            class="mt-3"
+          />
 
           <div
             data-testid="context-knowledge-strip"

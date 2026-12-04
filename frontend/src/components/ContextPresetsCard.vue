@@ -59,6 +59,7 @@ function submitSave(): void {
       >
         <button
           type="button"
+          :data-testid="`apply-preset-${p.id}`"
           class="text-left font-medium text-tejon-navy hover:text-tejon-emerald"
           @click="emit('apply', p)"
         >

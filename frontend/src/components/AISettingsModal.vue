@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { Bot, CheckCircle2, Eye, EyeOff, Loader2, RefreshCw, ShieldCheck, Trash2, Wifi, XCircle } from 'lucide-vue-next'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
-import { AI_PRESET_MAP, AI_PROVIDER_PRESETS } from '../utils/aiPresets'
+import { AI_PRESET_MAP, AI_PROVIDER_PRESETS, isLoopbackAIUrl, isRemoteAIPreset } from '../utils/aiPresets'
 import { api, type AIConnectionTestResult } from '../types/api'
+import PolicyBanner from './PolicyBanner.vue'
 
 const props = defineProps<{
   open: boolean
@@ -15,6 +17,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const enterprisePolicy = useEnterprisePolicy()
+const disableRemoteAI = computed(() => enterprisePolicy.value.disable_remote_ai)
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
@@ -52,6 +56,17 @@ let testSeq = 0
 let modelsSeq = 0
 
 const activePreset = computed(() => AI_PRESET_MAP[form.provider_id] ?? AI_PRESET_MAP.custom ?? defaultPreset)
+const currentUrlIsLoopback = computed(() => isLoopbackAIUrl(form.base_url))
+const isEffectiveLocal = computed(
+  () => activePreset.value.isLocal || (form.provider_id === 'custom' && currentUrlIsLoopback.value)
+)
+const remoteUrlBlocked = computed(() => disableRemoteAI.value && !currentUrlIsLoopback.value)
+const saveBlockedByPolicy = computed(
+  () =>
+    disableRemoteAI.value &&
+    form.enabled &&
+    (!currentUrlIsLoopback.value || isRemoteAIPreset(form.provider_id))
+)
 const hasApiKeyForSelected = computed(() => savedKeyProviders.value.includes(form.provider_id))
 const baseUrlPlaceholder = computed(() =>
   activePreset.value.baseUrlPlaceholderKey ? t(activePreset.value.baseUrlPlaceholderKey) : activePreset.value.baseUrlPlaceholder
@@ -152,6 +167,7 @@ function applyPreset(providerId: string): void {
 }
 
 async function handleTestConnection(): Promise<void> {
+  if (remoteUrlBlocked.value) return
   const seq = ++testSeq
   testing.value = true
   error.value = null
@@ -179,6 +195,7 @@ async function handleTestConnection(): Promise<void> {
 }
 
 async function handleDetectModels(): Promise<void> {
+  if (remoteUrlBlocked.value) return
   const seq = ++modelsSeq
   loadingModels.value = true
   error.value = null
@@ -221,6 +238,7 @@ async function handleDeleteSavedKey(): Promise<void> {
 }
 
 async function handleSave(): Promise<void> {
+  if (saveBlockedByPolicy.value) return
   saving.value = true
   error.value = null
   notice.value = null
@@ -282,6 +300,12 @@ async function handleSave(): Promise<void> {
       </div>
 
       <div class="space-y-4 overflow-y-auto p-6 text-sm">
+        <PolicyBanner
+          v-if="disableRemoteAI"
+          test-id="ai-remote-policy-banner"
+          :message="t('ai.remotePolicyBanner')"
+        />
+
         <div class="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
           <ShieldCheck class="mt-0.5 h-4 w-4 shrink-0 text-tejon-emerald-dark" />
           <div class="space-y-0.5">
@@ -315,9 +339,9 @@ async function handleSave(): Promise<void> {
             </label>
             <span
               class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-              :class="activePreset.isLocal ? 'bg-sky-50 text-sky-800' : 'bg-slate-100 text-slate-600'"
+              :class="isEffectiveLocal ? 'bg-sky-50 text-sky-800' : 'bg-slate-100 text-slate-600'"
             >
-              {{ activePreset.isLocal ? t('ai.badgeLocal') : t('ai.badgeCloud') }}
+              {{ isEffectiveLocal ? t('ai.badgeLocal') : t('ai.badgeCloud') }}
             </span>
           </div>
           <select
@@ -328,7 +352,12 @@ async function handleSave(): Promise<void> {
             class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
             @change="applyPreset(($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="preset in AI_PROVIDER_PRESETS" :key="preset.id" :value="preset.id">
+            <option
+              v-for="preset in AI_PROVIDER_PRESETS"
+              :key="preset.id"
+              :value="preset.id"
+              :disabled="disableRemoteAI && isRemoteAIPreset(preset.id)"
+            >
               {{ t(preset.labelKey) }}
             </option>
           </select>
@@ -354,6 +383,14 @@ async function handleSave(): Promise<void> {
           <p id="ai-base-url-hint" class="mt-1 text-[11px] text-slate-500">
             {{ activePreset.hintKey === 'ai.azureHint' ? t('ai.azureHint') : t('ai.baseUrlHint') }}
           </p>
+          <PolicyBanner
+            v-if="remoteUrlBlocked"
+            test-id="ai-remote-url-warning"
+            variant="red"
+            role="alert"
+            :message="t('ai.remotePolicyBlockedUrl', { url: form.base_url.trim() || '—' })"
+            class="mt-2"
+          />
         </div>
 
         <div>
@@ -364,7 +401,7 @@ async function handleSave(): Promise<void> {
             <button
               type="button"
               data-testid="ai-load-models-btn"
-              :disabled="loading || loadingModels"
+              :disabled="loading || loadingModels || remoteUrlBlocked"
               class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               @click="handleDetectModels"
             >
@@ -547,7 +584,7 @@ async function handleSave(): Promise<void> {
         <button
           type="button"
           data-testid="ai-test-btn"
-          :disabled="loading || testing || saving"
+          :disabled="loading || testing || saving || remoteUrlBlocked"
           class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-tejon-navy hover:bg-slate-50 disabled:opacity-50"
           @click="handleTestConnection"
         >
@@ -568,7 +605,7 @@ async function handleSave(): Promise<void> {
           <button
             type="submit"
             data-testid="ai-save-btn"
-            :disabled="loading || saving"
+            :disabled="loading || saving || saveBlockedByPolicy"
             class="rounded-lg bg-tejon-emerald-dark px-4 py-2 text-sm font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
           >
             {{ saving ? t('common.saving') : t('ai.saveBtn') }}

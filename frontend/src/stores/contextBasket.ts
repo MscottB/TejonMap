@@ -1,6 +1,7 @@
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { computed, ref } from 'vue'
 import type { ContextPresetRecord, ExportFormat, ExportRequest, SmartContextResult } from '../types/api'
+import { useAppStore } from './app'
 
 interface SelectionSnapshot {
   server_ids?: string[]
@@ -245,6 +246,7 @@ async function readClipboardText(): Promise<string | null> {
   }
 
   function toExportRequest(): ExportRequest {
+    const enforceRedaction = getActivePinia() ? useAppStore().enterprisePolicy.enforce_host_redaction : false
     return {
       server_ids: [...serverIds.value],
       database_ids: [...databaseIds.value],
@@ -254,7 +256,7 @@ async function readClipboardText(): Promise<string | null> {
       saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
       format: format.value,
-      redact_hosts: redactHosts.value,
+      redact_hosts: enforceRedaction ? true : redactHosts.value,
     }
   }
 
@@ -291,7 +293,8 @@ async function readClipboardText(): Promise<string | null> {
     if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
       format.value = preset.format
     }
-    redactHosts.value = preset.redact_hosts
+    const enforceRedaction = getActivePinia() ? useAppStore().enterprisePolicy.enforce_host_redaction : false
+    redactHosts.value = enforceRedaction ? true : preset.redact_hosts
     return true
   }
 

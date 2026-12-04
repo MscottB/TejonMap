@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Play, Save, Star, X } from 'lucide-vue-next'
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
@@ -21,6 +22,7 @@ const props = defineProps<{
   existingTags: string[]
   saving: boolean
   error: string | null
+  adHocDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -30,6 +32,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const serversStore = useServersStore()
+const enterprisePolicy = useEnterprisePolicy()
+const effectiveAdHocDisabled = computed(
+  () => Boolean(props.adHocDisabled) || enterprisePolicy.value.disable_adhoc_queries
+)
 const modalRef = ref<HTMLElement | null>(null)
 const databases = ref<DatabaseRecord[]>([])
 let dbSeq = 0
@@ -148,6 +154,7 @@ function buildRecord(): SavedQueryRecord {
 
 function handleSubmit(runAfter: boolean): void {
   if (!form.title.trim() || !form.server_id || !form.sql_text.trim()) return
+  if (runAfter && effectiveAdHocDisabled.value) return
   emit('save', buildRecord(), runAfter)
 }
 </script>
@@ -338,8 +345,8 @@ function handleSubmit(runAfter: boolean): void {
           <button
             type="button"
             data-testid="query-save-run-btn"
-            :disabled="saving || !form.title.trim() || !form.server_id || !form.sql_text.trim()"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+            :disabled="effectiveAdHocDisabled || saving || !form.title.trim() || !form.server_id || !form.sql_text.trim()"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
             @click="handleSubmit(true)"
           >
             <Play class="h-3.5 w-3.5" />

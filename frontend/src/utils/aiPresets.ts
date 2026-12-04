@@ -115,3 +115,30 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
 export const AI_PRESET_MAP: Record<string, AIProviderPreset> = Object.fromEntries(
   AI_PROVIDER_PRESETS.map((p) => [p.id, p])
 )
+
+const REMOTE_AI_PRESET_IDS = new Set(['openai', 'gemini', 'anthropic', 'azure', 'openrouter'])
+
+/** Reports whether a provider preset targets a remote cloud API rather than local or custom endpoints. */
+export function isRemoteAIPreset(providerId: string): boolean {
+  return REMOTE_AI_PRESET_IDS.has(providerId.trim().toLowerCase())
+}
+
+/** Mirrors backend policy.IsLoopbackURL: accepts http(s) URLs without userinfo targeting localhost or a loopback IP. */
+export function isLoopbackAIUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  let u: URL
+  try {
+    u = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (u.username || u.password) return false
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host) return false
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  return /^127\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/.test(
+    host
+  )
+}

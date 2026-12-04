@@ -190,6 +190,8 @@ export const en: Record<MessageKey, string> = {
   'servers.amberRequestBtn': 'Authorize temporary override (AMBER)...',
   'servers.amberPolicyBlockedBanner':
     'Blocked by IT policy: a least-privilege read-only account (tejonmap_ro) is required',
+  'servers.tlsPolicyNonCompliantBanner':
+    'IT policy violation (strict TLS): edit this server and switch to TLS mode "true" or "strict" without trusting self-signed certificates.',
   'servers.amberExpiredNotice':
     'Previous temporary AMBER override expired or was revoked. Request a new approval or switch to tejonmap_ro.',
   'servers.statusRedTitle':
@@ -253,6 +255,10 @@ export const en: Record<MessageKey, string> = {
   'serverForm.testingBtn': 'Testing connection...',
   'serverForm.testBtn': 'Test connection',
   'serverForm.saveBtn': 'Save server',
+  'serverForm.tlsPolicyBanner':
+    'IT policy active: verified encrypted TLS (true or strict) is required. Modes disable, legacy_tls10, and trusting self-signed certificates are locked.',
+  'serverForm.tlsPolicyViolation':
+    'This server uses a TLS setting prohibited by IT policy ({mode}). Switch TLS mode to "true" or "strict" before testing or saving.',
 
   // Audit panel
   'audit.bannerGreen': 'Pre-Flight Audit: GREEN (Minimum read-only permissions confirmed)',
@@ -685,6 +691,10 @@ export const en: Record<MessageKey, string> = {
   'context.knowledgeStripLabel': 'Automatically includes Logbook notes and declared dependencies for selected items.',
   'context.openLogbookShortcut': 'Logbook',
   'context.openQueriesShortcut': 'Queries',
+  'context.redactionPolicyBanner':
+    'IT policy active: anonymization of hosts, servers, and logins is mandatory and locked.',
+  'context.remoteAiPolicyBanner':
+    'IT policy active: the configured AI provider targets a remote host and is blocked (use a local loopback endpoint or manual prompts).',
 
   // AI settings modal
   'ai.title': 'Optional AI Provider (BYOK)',
@@ -735,6 +745,10 @@ export const en: Record<MessageKey, string> = {
   'ai.testModelUnverified': 'Model not confirmed in list',
   'ai.savedSuccess': 'AI provider configuration saved successfully.',
   'ai.saveBtn': 'Save configuration',
+  'ai.remotePolicyBanner':
+    'IT policy active: remote AI providers are disabled. Only local loopback endpoints (localhost, 127.0.0.1, ::1) are allowed.',
+  'ai.remotePolicyBlockedUrl':
+    'The configured URL ({url}) is not a local loopback endpoint allowed by IT policy.',
 
   // Bundle modal & .tejonmap
   'bundle.title': 'Team Knowledge Package (.tejonmap)',
@@ -752,6 +766,8 @@ export const en: Record<MessageKey, string> = {
   'bundle.encryptionNotice': 'The .tejonmap file is fully encrypted (catalog, routines, Logbook notes, markers, and queries). Without this passphrase nobody can open it.',
   'bundle.targetWorkspaceHint': 'Export source: {name}',
   'bundle.anonymizeCheckbox': 'Anonymize real hostnames and logins before exporting',
+  'bundle.redactionPolicyBanner':
+    'IT policy active: anonymizing hosts and logins when exporting .tejonmap packages is mandatory.',
   'bundle.exportHintBefore': 'Exporting opens the native system dialog to choose the destination encrypted',
   'bundle.exportHintAfter': 'file.',
   'bundle.exportedAt': '.tejonmap package exported to:',

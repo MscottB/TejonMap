@@ -253,5 +253,7 @@ export const queriesEn: Record<QueriesKey, string> = {
   'queries.resultsRowCopied': 'Row copied ({format}).',
   'queries.resultsClickCellHint': 'Click any column header to sort, or click any cell to inspect and copy its full value.',
   'queries.resultsRowsPerPage': 'Rows/page',
+  'queries.adHocPolicyBanner':
+    'IT policy active: live ad-hoc query execution and row exports are disabled (query library is read-only).',
   'unlock.rateLimitedWait': 'Too many failed master passphrase attempts. Retry in {wait}.',
 }

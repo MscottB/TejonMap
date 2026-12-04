@@ -1,17 +1,30 @@
 <script setup lang="ts">
 import { AlertTriangle, FileCode2, Send, ShieldCheck, Sparkles } from 'lucide-vue-next'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { api, getApi, type AIConfigView, type AskAIResult } from '../types/api'
+import { isLoopbackAIUrl } from '../utils/aiPresets'
 import { parseAnswerSegments, type LogbookNodeSelection } from '../utils/logbook'
+import PolicyBanner from './PolicyBanner.vue'
 
 const props = defineProps<{
   selected: LogbookNodeSelection | null
 }>()
 
 const appStore = useAppStore()
+const enterprisePolicy = useEnterprisePolicy()
 const { t } = useI18n()
+
+const enforceHostRedaction = computed(() => enterprisePolicy.value.enforce_host_redaction)
+const adHocDisabled = computed(() => enterprisePolicy.value.disable_adhoc_queries)
+const remoteAIBlocked = computed(
+  () =>
+    enterprisePolicy.value.disable_remote_ai &&
+    aiConfig.value.enabled &&
+    !isLoopbackAIUrl(aiConfig.value.base_url)
+)
 
 const aiConfig = ref<AIConfigView>({
   enabled: false,
@@ -72,6 +85,16 @@ watch(
   }
 )
 
+watch(
+  () => [enforceHostRedaction.value, redactHosts.value] as const,
+  ([enforced, current]) => {
+    if (enforced && !current) {
+      redactHosts.value = true
+    }
+  },
+  { immediate: true }
+)
+
 watch([question, redactHosts, () => props.selected?.canonicalKey], () => {
   askSeq++
   asking.value = false
@@ -80,7 +103,8 @@ watch([question, redactHosts, () => props.selected?.canonicalKey], () => {
 
 async function submitQuestion(): Promise<void> {
   const q = question.value.trim()
-  if (!q || asking.value) return
+  if (!q || asking.value || !aiConfig.value.enabled || remoteAIBlocked.value) return
+  const effectiveRedactHosts = enforceHostRedaction.value || redactHosts.value
   const seq = ++askSeq
   asking.value = true
   askError.value = null
@@ -101,7 +125,7 @@ async function submitQuestion(): Promise<void> {
           link_ids: [],
           include_permissions: false,
           format: 'markdown' as const,
-          redact_hosts: redactHosts.value,
+          redact_hosts: effectiveRedactHosts,
         }
       : undefined
     const res = await api.askAIAboutCatalog({
@@ -109,7 +133,7 @@ async function submitQuestion(): Promise<void> {
       server_id: props.selected?.serverId ?? '',
       database_id: props.selected?.databaseId ?? '',
       selection,
-      redact_hosts: redactHosts.value,
+      redact_hosts: effectiveRedactHosts,
     })
     if (seq !== askSeq) return
     result.value = res
@@ -124,6 +148,7 @@ async function submitQuestion(): Promise<void> {
 }
 
 function openCodeAsQuery(sqlText: string): void {
+  if (adHocDisabled.value) return
   appStore.openNewQueryDraft({
     serverId: props.selected?.serverId ?? '',
     databaseId: props.selected?.databaseId ?? '',
@@ -164,6 +189,32 @@ function openCodeAsQuery(sqlText: string): void {
       </button>
     </div>
 
+    <PolicyBanner
+      v-if="remoteAIBlocked"
+      test-id="ask-ai-remote-policy-banner"
+      :message="t('logbook.askRemotePolicyBanner', { host: targetHost })"
+    >
+      <button
+        type="button"
+        class="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+        @click="appStore.showAISettingsModal = true"
+      >
+        {{ t('logbook.askOpenSettingsBtn') }}
+      </button>
+    </PolicyBanner>
+
+    <PolicyBanner
+      v-if="adHocDisabled"
+      test-id="ask-ai-adhoc-policy-banner"
+      :message="t('logbook.askAdHocPolicyBanner')"
+    />
+
+    <PolicyBanner
+      v-if="enforceHostRedaction"
+      test-id="ask-ai-redaction-policy-banner"
+      :message="t('logbook.askRedactionPolicyBanner')"
+    />
+
     <div
       data-testid="ask-ai-privacy-notice"
       class="flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px]"
@@ -179,12 +230,16 @@ function openCodeAsQuery(sqlText: string): void {
       </div>
     </div>
 
-    <label class="inline-flex cursor-pointer items-center gap-2 text-[11px] font-medium text-slate-700">
+    <label
+      class="inline-flex items-center gap-2 text-[11px] font-medium text-slate-700"
+      :class="enforceHostRedaction ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'"
+    >
       <input
         v-model="redactHosts"
         type="checkbox"
+        :disabled="enforceHostRedaction"
         data-testid="ask-ai-redact-checkbox"
-        class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+        class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
       />
       <span>{{ t('logbook.askRedactHostsLabel') }}</span>
     </label>
@@ -201,8 +256,8 @@ function openCodeAsQuery(sqlText: string): void {
       <button
         type="button"
         data-testid="ask-ai-submit-btn"
-        :disabled="asking || !question.trim() || !aiConfig.enabled"
-        class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3.5 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
+        :disabled="asking || !question.trim() || !aiConfig.enabled || remoteAIBlocked"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3.5 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
         @click="submitQuestion"
       >
         <Send class="h-3.5 w-3.5" />
@@ -240,7 +295,8 @@ function openCodeAsQuery(sqlText: string): void {
               <button
                 type="button"
                 :data-testid="`ask-ai-open-query-btn-${idx}`"
-                class="inline-flex items-center gap-1 rounded bg-tejon-emerald-dark px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#07663E]"
+                :disabled="adHocDisabled"
+                class="inline-flex items-center gap-1 rounded bg-tejon-emerald-dark px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
                 @click="openCodeAsQuery(seg.text)"
               >
                 <FileCode2 class="h-3 w-3" />

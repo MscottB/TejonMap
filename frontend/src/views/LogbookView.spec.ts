@@ -608,4 +608,98 @@ describe('LogbookView', () => {
     expect(metaCard.text()).toContain('LEN(Cliente) > 0')
     expect(metaCard.text()).toContain('Nombre comercial')
   })
+
+  it('enforces enterprise_policy enforce_host_redaction, disable_adhoc_queries, and disable_remote_ai in LogbookAskAIPanel', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const base = createFallbackMockApi()
+    const askAIAboutCatalog = vi.fn(async () => ({
+      answer: 'Sugerencia:\n\n```sql\nSELECT TOP 5 * FROM dbo.Orders;\n```',
+      used: [],
+      target_host: 'localhost:11434',
+      privacy_summary: { row_data_included: false, secrets_redacted: true, hosts_anonymized: true },
+      truncated: false,
+    }))
+    const getAIConfig = vi
+      .fn()
+      .mockResolvedValueOnce({
+        enabled: true,
+        provider_id: 'openai',
+        base_url: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        has_api_key: true,
+      })
+      .mockResolvedValue({
+        enabled: true,
+        provider_id: 'ollama',
+        base_url: 'http://localhost:11434/v1',
+        model: 'llama3.1',
+        has_api_key: false,
+      })
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getAIConfig,
+      askAIAboutCatalog,
+    } as TejonApi)
+
+    const appStore = useAppStore()
+    const openNewQuerySpy = vi.spyOn(appStore, 'openNewQueryDraft')
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'registry',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: true,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: true,
+        enforce_host_redaction: true,
+      },
+    }
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // 1. enforce_host_redaction locks ask-ai-redact-checkbox checked & disabled + shows banner
+    expect(wrapper.find('[data-testid="ask-ai-redaction-policy-banner"]').exists()).toBe(true)
+    const redactCheckbox = wrapper.get('[data-testid="ask-ai-redact-checkbox"]').element as HTMLInputElement
+    expect(redactCheckbox.checked).toBe(true)
+    expect(redactCheckbox.disabled).toBe(true)
+
+    // 2. disable_adhoc_queries shows policy banner
+    expect(wrapper.find('[data-testid="ask-ai-adhoc-policy-banner"]').exists()).toBe(true)
+
+    // 3. disable_remote_ai blocks remote AI endpoint with banner & disabled submit
+    expect(wrapper.find('[data-testid="ask-ai-remote-policy-banner"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="ask-ai-input"]').setValue('¿Qué tablas hay?')
+    expect((wrapper.get('[data-testid="ask-ai-submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.get('[data-testid="ask-ai-submit-btn"]').trigger('click')
+    expect(askAIAboutCatalog).not.toHaveBeenCalled()
+
+    // Switching AI Settings to local loopback Ollama refreshes config and allows Ask AI
+    appStore.showAISettingsModal = true
+    await flushPromises()
+    appStore.showAISettingsModal = false
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="ask-ai-remote-policy-banner"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="ask-ai-submit-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.get('[data-testid="ask-ai-submit-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(askAIAboutCatalog).toHaveBeenCalledWith(expect.objectContaining({ redact_hosts: true }))
+
+    // Even when AI returns a SQL snippet, "Abrir como consulta RO" is disabled under disable_adhoc_queries
+    const openQueryBtn = wrapper.get('[data-testid^="ask-ai-open-query-btn-"]')
+    expect((openQueryBtn.element as HTMLButtonElement).disabled).toBe(true)
+    await openQueryBtn.trigger('click')
+    expect(openNewQuerySpy).not.toHaveBeenCalled()
+  })
 })

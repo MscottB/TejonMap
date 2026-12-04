@@ -587,6 +587,7 @@ function addServerToBasket(srv: ServerView): void {
         :busy="Boolean(store.busyServerIds[srv.id])"
         :scan-disabled="isScanDisabled(srv)"
         :block-amber-override="appStore.enterprisePolicy.block_amber_override"
+        :require-tls-strict="appStore.enterprisePolicy.require_tls_strict"
         :scan-progress="store.scanProgress[srv.id]"
         :scan-warnings="store.scanWarnings[srv.id]"
         :last-scan-done="store.lastScanDone[srv.id]"

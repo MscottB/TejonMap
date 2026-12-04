@@ -2,6 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { FileArchive, Lock } from 'lucide-vue-next'
 import BundleImportPanel from './BundleImportPanel.vue'
+import PolicyBanner from './PolicyBanner.vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
@@ -20,6 +22,8 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const appStore = useAppStore()
 const serversStore = useServersStore()
+const enterprisePolicy = useEnterprisePolicy()
+const enforceHostRedaction = computed(() => enterprisePolicy.value.enforce_host_redaction)
 
 const tab = ref<'export' | 'import'>('export')
 
@@ -49,18 +53,25 @@ useModalA11y({
 })
 
 watch(
-  () => props.open,
-  (isOpen) => {
-    exporting.value = false
-    exportForm.passphrase = ''
-    exportForm.confirm_passphrase = ''
-    importPanelBusy.value = false
-    importConfirmOpen.value = false
-    exportError.value = null
-    if (isOpen) {
-      exportResultPath.value = null
+  () => [props.open, enforceHostRedaction.value, exportForm.anonymize_hosts] as const,
+  ([isOpen, enforced, anonymize], prev) => {
+    const prevOpen = prev?.[0]
+    if (isOpen !== prevOpen) {
+      exporting.value = false
+      exportForm.passphrase = ''
+      exportForm.confirm_passphrase = ''
+      importPanelBusy.value = false
+      importConfirmOpen.value = false
+      exportError.value = null
+      if (isOpen) {
+        exportResultPath.value = null
+      }
     }
-  }
+    if (enforced && !anonymize) {
+      exportForm.anonymize_hosts = true
+    }
+  },
+  { immediate: true }
 )
 
 async function handleExport(): Promise<void> {
@@ -81,7 +92,7 @@ async function handleExport(): Promise<void> {
     const outPath = await api.exportTeamBundle({
       exported_by: exportForm.exported_by,
       passphrase: pass,
-      anonymize_hosts: exportForm.anonymize_hosts,
+      anonymize_hosts: enforceHostRedaction.value ? true : exportForm.anonymize_hosts,
     })
     if (outPath) {
       exportResultPath.value = outPath
@@ -202,12 +213,23 @@ async function handleExport(): Promise<void> {
           <span>{{ t('bundle.encryptionNotice') }}</span>
         </div>
 
-        <label for="bundle-anonymize-checkbox" class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+        <PolicyBanner
+          v-if="enforceHostRedaction"
+          test-id="bundle-redaction-policy-banner"
+          :message="t('bundle.redactionPolicyBanner')"
+        />
+
+        <label
+          for="bundle-anonymize-checkbox"
+          class="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800"
+          :class="enforceHostRedaction ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'"
+        >
           <input
             id="bundle-anonymize-checkbox"
             v-model="exportForm.anonymize_hosts"
             type="checkbox"
-            class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+            :disabled="enforceHostRedaction"
+            class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
           />
           <span>{{ t('bundle.anonymizeCheckbox') }}</span>
         </label>

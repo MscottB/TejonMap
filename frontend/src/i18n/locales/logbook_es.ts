@@ -110,4 +110,10 @@ export const logbookEs = {
   'logbook.askTruncatedNotice': 'El contexto fue recortado al límite máximo de tokens/bytes antes de enviarse.',
   'logbook.askUsedTitle': 'Entidades incluidas en el contexto ({count}):',
   'logbook.askPrivacyBar': 'Destino: {host} · 0 filas de datos · Hosts anonimizados: {anon}',
+  'logbook.askAdHocPolicyBanner':
+    'Política TI activa: la ejecución de consultas SQL ad-hoc está deshabilitada; el botón "Abrir como consulta RO" queda bloqueado.',
+  'logbook.askRemotePolicyBanner':
+    'Política TI activa: el proveedor IA configurado ({host}) es remoto y está bloqueado. Configura un endpoint loopback local.',
+  'logbook.askRedactionPolicyBanner':
+    'Política TI activa: la anonimización de hosts y nombres de servidor es obligatoria.',
 } as const

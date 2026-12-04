@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
+import PolicyBanner from '../components/PolicyBanner.vue'
 import QueryFormModal from '../components/QueryFormModal.vue'
 import QueryLibraryList from '../components/QueryLibraryList.vue'
 import QueryRunnerModal from '../components/QueryRunnerModal.vue'
@@ -28,6 +29,7 @@ const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
 const { t } = useI18n()
+const adHocDisabled = computed(() => appStore.enterprisePolicy.disable_adhoc_queries)
 
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
@@ -204,7 +206,7 @@ function openDuplicateModal(rec: SavedQueryRecord): void {
 
 function openRunnerModal(rec: SavedQueryRecord, autoRun: boolean): void {
   runnerQuery.value = rec
-  runnerAutoRun.value = autoRun
+  runnerAutoRun.value = autoRun && !adHocDisabled.value
   showRunnerModal.value = true
 }
 
@@ -311,7 +313,7 @@ async function handleSaveForm(rec: SavedQueryRecord, runAfter: boolean): Promise
       : [saved, ...queries.value]
     showFormModal.value = false
     notice.value = t('queries.savedNotice', { title: saved.title })
-    if (runAfter) {
+    if (runAfter && !adHocDisabled.value) {
       openRunnerModal(saved, true)
     }
   } catch (err) {
@@ -475,6 +477,12 @@ async function confirmDelete(): Promise<void> {
       </div>
     </header>
 
+    <PolicyBanner
+      v-if="adHocDisabled"
+      test-id="queries-policy-banner"
+      :message="t('queries.adHocPolicyBanner')"
+    />
+
     <div v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
       {{ error }}
     </div>
@@ -602,6 +610,7 @@ async function confirmDelete(): Promise<void> {
       :page="page"
       :page-size="pageSize"
       :total-filtered="filteredQueries.length"
+      :ad-hoc-disabled="adHocDisabled"
       @run="openRunnerModal($event, false)"
       @inspect="openRunnerModal($event, false)"
       @edit="openEditModal"
@@ -625,6 +634,7 @@ async function confirmDelete(): Promise<void> {
       :existing-tags="availableTags"
       :saving="savingForm"
       :error="formError"
+      :ad-hoc-disabled="adHocDisabled"
       @close="showFormModal = false"
       @save="handleSaveForm"
     />

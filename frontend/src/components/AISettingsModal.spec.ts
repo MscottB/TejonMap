@@ -1,6 +1,8 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AISettingsModal from './AISettingsModal.vue'
+import { useAppStore } from '../stores/app'
 import { resetApiOverride, setApiOverride, type TejonApi } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
 
@@ -36,6 +38,7 @@ function makeMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 
 describe('AISettingsModal', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     setApiOverride(makeMockApi())
   })
 
@@ -228,5 +231,104 @@ describe('AISettingsModal', () => {
     })
     await flushPromises()
     expect(wrapper.text()).not.toContain('Stale test result')
+  })
+
+  it('enforces enterprise_policy disable_remote_ai: disables remote presets, blocks remote URLs, and allows loopback presets', async () => {
+    const saveAIConfig = vi.fn().mockResolvedValue(undefined)
+    const testAIConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      latency_ms: 12,
+      provider_id: 'ollama',
+      endpoint: 'http://localhost:11434/v1/models',
+      model: 'llama3.1',
+      model_verified: true,
+      available_models: ['llama3.1'],
+      message: 'OK',
+    })
+    const listAIModels = vi.fn().mockResolvedValue(['llama3.1'])
+    setApiOverride(makeMockApi({ saveAIConfig, testAIConnection, listAIModels }))
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'registry',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: false,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: true,
+        enforce_host_redaction: false,
+      },
+    }
+
+    const wrapper = mount(AISettingsModal, { props: { open: true } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="ai-remote-policy-banner"]').exists()).toBe(true)
+
+    const optionDisabledMap = Object.fromEntries(
+      wrapper
+        .find('[data-testid="ai-provider-select"]')
+        .findAll('option')
+        .map((opt) => [opt.attributes('value'), (opt.element as HTMLOptionElement).disabled])
+    )
+    expect(optionDisabledMap.openai).toBe(true)
+    expect(optionDisabledMap.gemini).toBe(true)
+    expect(optionDisabledMap.anthropic).toBe(true)
+    expect(optionDisabledMap.azure).toBe(true)
+    expect(optionDisabledMap.openrouter).toBe(true)
+    expect(optionDisabledMap.ollama).toBe(false)
+    expect(optionDisabledMap.lmstudio).toBe(false)
+    expect(optionDisabledMap.custom).toBe(false)
+
+    // Existing remote OpenAI URL must block test, detect models, and enabled save
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="ai-load-models-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="ai-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(saveAIConfig).not.toHaveBeenCalled()
+
+    // Custom preset with remote URL remains blocked
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('custom')
+    await wrapper.find('[data-testid="ai-base-url-input"]').setValue('https://remote.example.com/v1')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.find('[data-testid="ai-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Custom preset with loopback IPv4 URL is allowed
+    await wrapper.find('[data-testid="ai-base-url-input"]').setValue('http://127.0.0.1:8080/v1')
+    await wrapper.find('[data-testid="ai-model-input"]').setValue('local-qwen')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect((wrapper.find('[data-testid="ai-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    // Ollama loopback preset works end-to-end
+    await wrapper.find('[data-testid="ai-provider-select"]').setValue('ollama')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="ai-base-url-input"]').element as HTMLInputElement).value).toBe(
+      'http://localhost:11434/v1'
+    )
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect((wrapper.find('[data-testid="ai-load-models-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect((wrapper.find('[data-testid="ai-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.find('[data-testid="ai-test-btn"]').trigger('click')
+    await flushPromises()
+    expect(testAIConnection).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(saveAIConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        provider_id: 'ollama',
+        base_url: 'http://localhost:11434/v1',
+      }),
+      ''
+    )
   })
 })
