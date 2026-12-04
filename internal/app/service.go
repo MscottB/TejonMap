@@ -70,6 +70,8 @@ type Service struct {
 	activeScans        map[string]*activeScan
 	activeQueries      map[string]context.CancelFunc
 	activeQueryExports map[string]context.CancelFunc
+	adHocCacheMu       sync.Mutex
+	adHocCache         map[adHocAuditCacheKey]adHocAuditCacheEntry
 	exportSem          chan struct{}
 	maxExportRows      int64
 	maxExportBytes     int64
@@ -96,6 +98,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		activeScans:        make(map[string]*activeScan),
 		activeQueries:      make(map[string]context.CancelFunc),
 		activeQueryExports: make(map[string]context.CancelFunc),
+		adHocCache:         make(map[adHocAuditCacheKey]adHocAuditCacheEntry),
 		exportSem:          make(chan struct{}, 1),
 	}
 	svc.initActiveWorkspace()
@@ -501,6 +504,7 @@ func (s *Service) LockVault() error {
 	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
 		s.consumeSingleScanOverridesOnLockTimeout(timedOutIDs)
 	}
+	s.invalidateAdHocAuditCache("")
 	s.vault.Lock()
 	return nil
 }
@@ -690,6 +694,7 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	if err := st.UpsertServer(ctx, rec); err != nil {
 		return ServerView{}, err
 	}
+	s.invalidateAdHocAuditCache(rec.ID)
 	if clearedOverrideDetails != nil {
 		if err := s.recordAuditEvent(
 			ctx,
@@ -735,6 +740,9 @@ func (s *Service) DeleteServer(id string) error {
 	if err := s.activeStore().DeleteServer(s.baseContext(), id); err != nil {
 		return err
 	}
+	if trimmedID := strings.TrimSpace(id); trimmedID != "" {
+		s.invalidateAdHocAuditCache(trimmedID)
+	}
 	if err := s.vault.DeleteServerPassword(s.serverPasswordKey(id)); err != nil {
 		return fmt.Errorf("delete server password: %w", err)
 	}
@@ -767,6 +775,7 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
 	report, err := eng.TestAndAudit(ctx, cfg)
 	if err != nil {
+		s.invalidateAdHocAuditCache(srv.ID)
 		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
 	}
 
@@ -786,6 +795,7 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	if err := st.UpsertServer(ctx, srv); err != nil {
 		return scanner.AuditReport{}, err
 	}
+	s.invalidateAdHocAuditCache(srv.ID)
 	auditSeverity := "warning"
 	if report.Status == storage.AuditGreen {
 		auditSeverity = "info"

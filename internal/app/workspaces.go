@@ -372,6 +372,7 @@ func (s *Service) SwitchWorkspace(workspaceID string) (WorkspaceInfo, error) {
 		s.activeWSStore = nextStore
 	}
 	s.storeMu.Unlock()
+	s.invalidateAdHocAuditCache("")
 
 	if prevWSStore != nil && prevWSStore != s.rootStore {
 		_ = prevWSStore.Close()
@@ -592,6 +593,7 @@ func (s *Service) createWorkspaceFromBundle(
 	s.activeWSID = wsID
 	s.activeWSStore = wsStore
 	s.storeMu.Unlock()
+	s.invalidateAdHocAuditCache("")
 
 	if prevWSStore != nil && prevWSStore != s.rootStore {
 		_ = prevWSStore.Close()

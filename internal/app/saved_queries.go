@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -139,13 +140,15 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
 	}
-	if err := s.requireAdHocQueryAllowed(srv); err != nil {
+	effectiveDB := resolveAdHocTargetDB(srv.Engine, srv.DefaultDB, req.DatabaseName)
+	if err := s.checkAdHocPreFlightGates(ctx, "ExecuteReadOnlyQuery", srv, scanner.ServerConfigFromRecord(srv, "", scanner.DefaultAdHocQueryTimeout), effectiveDB); err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
 	}
 	if len(req.SQLText) > MaxQuerySQLLength {
 		return scanner.ReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
+		s.recordAdHocGuardBlocked(ctx, srv, effectiveDB, req.SQLText, err)
 		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
 	}
 
@@ -162,6 +165,11 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
 	}
+	cfg := scanner.ServerConfigFromRecord(srv, pw, scanner.DefaultAdHocQueryTimeout)
+	if _, err := s.verifyAdHocTargetReadOnlyWithOp(ctx, "ExecuteReadOnlyQuery", srv, cfg, eng, effectiveDB); err != nil {
+		return scanner.ReadOnlyQueryResult{}, err
+	}
+
 	runID := strings.TrimSpace(req.RunID)
 	if runID == "" {
 		runID = uuid.NewString()
@@ -181,10 +189,34 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 		s.mu.Unlock()
 	}()
 
-	cfg := scanner.ServerConfigFromRecord(srv, pw, scanner.DefaultAdHocQueryTimeout)
-	res, err := exec.ExecuteReadOnlyQuery(runCtx, cfg, strings.TrimSpace(req.DatabaseName), req.SQLText, req.MaxRows)
+	start := time.Now()
+	res, err := exec.ExecuteReadOnlyQuery(runCtx, cfg, effectiveDB, req.SQLText, req.MaxRows)
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, errors.New(scanner.SanitizeSecrets(err.Error()))
+	}
+	durationMS := res.DurationMS
+	if durationMS <= 0 {
+		durationMS = time.Since(start).Milliseconds()
+	}
+	dbLogged := strings.TrimSpace(res.Database)
+	if dbLogged == "" {
+		dbLogged = effectiveDB
+	}
+	if err := s.recordAuditEvent(
+		ctx,
+		"adhoc_query_executed",
+		"info",
+		srv.ID,
+		srv.Name,
+		dbLogged,
+		fmt.Sprintf("Executed read-only ad-hoc query on %s.%s", srv.Name, dbLogged),
+		buildSQLAuditDetails(req.SQLText, map[string]any{
+			"row_count":   res.RowCount,
+			"duration_ms": durationMS,
+			"truncated":   res.Truncated,
+		}),
+	); err != nil {
+		return scanner.ReadOnlyQueryResult{}, err
 	}
 	return res, nil
 }

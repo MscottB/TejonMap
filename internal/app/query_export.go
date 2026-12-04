@@ -128,13 +128,15 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	if err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
 	}
-	if err := s.requireAdHocQueryAllowed(srv); err != nil {
+	effectiveDB := resolveAdHocTargetDB(srv.Engine, srv.DefaultDB, req.DatabaseName)
+	if err := s.checkAdHocPreFlightGates(ctx, "ExportReadOnlyQueryToFile", srv, scanner.ServerConfigFromRecord(srv, "", scanner.DefaultAdHocQueryTimeout), effectiveDB); err != nil {
 		return ExportReadOnlyQueryResult{}, err
 	}
 	if len(req.SQLText) > MaxQuerySQLLength {
 		return ExportReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.sql_too_long", MaxQuerySQLLength))
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
+		s.recordAdHocGuardBlocked(ctx, srv, effectiveDB, req.SQLText, err)
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
 	}
 
@@ -149,6 +151,10 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 
 	pw, err := s.resolveServerPassword(srv, req.EphemeralPassword)
 	if err != nil {
+		return ExportReadOnlyQueryResult{}, err
+	}
+	cfg := scanner.ServerConfigFromRecord(srv, pw, scanner.DefaultAdHocQueryTimeout)
+	if _, err := s.verifyAdHocTargetReadOnlyWithOp(ctx, "ExportReadOnlyQueryToFile", srv, cfg, eng, effectiveDB); err != nil {
 		return ExportReadOnlyQueryResult{}, err
 	}
 
@@ -235,11 +241,10 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	}
 
 	start := time.Now()
-	cfg := scanner.ServerConfigFromRecord(srv, pw, scanner.DefaultAdHocQueryTimeout)
 	dbUsed, rowCount, streamErr := streamer.StreamReadOnlyQuery(
 		exportCtx,
 		cfg,
-		strings.TrimSpace(req.DatabaseName),
+		effectiveDB,
 		req.SQLText,
 		func(cols []string) error {
 			return sink.initColumns(cols, req.SelectedColumns)
@@ -273,6 +278,28 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("close export file: %w", err)
 	}
 	tmpFile = nil
+	durationMS := time.Since(start).Milliseconds()
+	dbLogged := strings.TrimSpace(dbUsed)
+	if dbLogged == "" {
+		dbLogged = effectiveDB
+	}
+	if err := s.recordAuditEvent(
+		ctx,
+		"adhoc_query_exported",
+		"info",
+		srv.ID,
+		srv.Name,
+		dbLogged,
+		fmt.Sprintf("Exported read-only ad-hoc query (%s) on %s.%s", spec.norm, srv.Name, dbLogged),
+		buildSQLAuditDetails(req.SQLText, map[string]any{
+			"row_count":     rowCount,
+			"duration_ms":   durationMS,
+			"truncated":     truncated,
+			"export_format": spec.norm,
+		}),
+	); err != nil {
+		return ExportReadOnlyQueryResult{}, err
+	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("finalize export file: %w", err)
 	}
@@ -285,7 +312,7 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 		Format:     spec.norm,
 		RowCount:   rowCount,
 		Truncated:  truncated,
-		DurationMS: time.Since(start).Milliseconds(),
+		DurationMS: durationMS,
 		Database:   dbUsed,
 	}, nil
 }
