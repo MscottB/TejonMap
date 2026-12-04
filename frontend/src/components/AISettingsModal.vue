@@ -61,12 +61,7 @@ const isEffectiveLocal = computed(
   () => activePreset.value.isLocal || (form.provider_id === 'custom' && currentUrlIsLoopback.value)
 )
 const remoteUrlBlocked = computed(() => disableRemoteAI.value && !currentUrlIsLoopback.value)
-const saveBlockedByPolicy = computed(
-  () =>
-    disableRemoteAI.value &&
-    form.enabled &&
-    (!currentUrlIsLoopback.value || isRemoteAIPreset(form.provider_id))
-)
+const saveBlockedByPolicy = computed(() => remoteUrlBlocked.value && form.enabled)
 const hasApiKeyForSelected = computed(() => savedKeyProviders.value.includes(form.provider_id))
 const baseUrlPlaceholder = computed(() =>
   activePreset.value.baseUrlPlaceholderKey ? t(activePreset.value.baseUrlPlaceholderKey) : activePreset.value.baseUrlPlaceholder

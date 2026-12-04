@@ -292,6 +292,13 @@ describe('AISettingsModal', () => {
     await flushPromises()
     expect(saveAIConfig).not.toHaveBeenCalled()
 
+    // Editing URL on existing preset to loopback clears warning and keeps save consistent with test
+    await wrapper.find('[data-testid="ai-base-url-input"]').setValue('http://localhost:11434/v1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-remote-url-warning"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="ai-test-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect((wrapper.find('[data-testid="ai-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
     // Custom preset with remote URL remains blocked
     await wrapper.find('[data-testid="ai-provider-select"]').setValue('custom')
     await wrapper.find('[data-testid="ai-base-url-input"]').setValue('https://remote.example.com/v1')
