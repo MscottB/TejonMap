@@ -42,27 +42,34 @@ const (
 )
 
 // ServerRecord stores connection metadata and last audit state for a server.
-// Host, Username, and LastAuditJSON are encrypted at rest in SQLite.
+// Host, Username, LastAuditJSON, ROOverrideReason, ROOverrideTicket, and ROOverrideActor are encrypted at rest in SQLite.
 type ServerRecord struct {
-	ID                 string      `json:"id"`
-	Name               string      `json:"name"`
-	Engine             EngineKind  `json:"engine"`
-	EngineVersion      string      `json:"engine_version"`
-	EngineMajorVersion int         `json:"engine_major_version"`
-	EngineEdition      string      `json:"engine_edition"`
-	Host               string      `json:"host"`
-	Port               int         `json:"port"`
-	InstanceName       string      `json:"instance_name"`
-	DefaultDB          string      `json:"default_db"`
-	AuthMode           AuthMode    `json:"auth_mode"`
-	Username           string      `json:"username"`
-	TLSMode            TLSMode     `json:"tls_mode"`
-	TrustServerCert    bool        `json:"trust_server_cert"`
-	SavePassword       bool        `json:"save_password"`
-	ROOverrideAllowed  bool        `json:"ro_override_allowed"`
-	LastAuditStatus    AuditStatus `json:"last_audit_status"`
-	LastAuditJSON      string      `json:"last_audit_json"`
-	LastScannedAt      string      `json:"last_scanned_at"`
+	ID                   string      `json:"id"`
+	Name                 string      `json:"name"`
+	Engine               EngineKind  `json:"engine"`
+	EngineVersion        string      `json:"engine_version"`
+	EngineMajorVersion   int         `json:"engine_major_version"`
+	EngineEdition        string      `json:"engine_edition"`
+	Host                 string      `json:"host"`
+	Port                 int         `json:"port"`
+	InstanceName         string      `json:"instance_name"`
+	DefaultDB            string      `json:"default_db"`
+	AuthMode             AuthMode    `json:"auth_mode"`
+	Username             string      `json:"username"`
+	TLSMode              TLSMode     `json:"tls_mode"`
+	TrustServerCert      bool        `json:"trust_server_cert"`
+	SavePassword         bool        `json:"save_password"`
+	ROOverrideAllowed    bool        `json:"ro_override_allowed"`
+	ROOverrideMode       string      `json:"ro_override_mode"`
+	ROOverrideExpiresAt  string      `json:"ro_override_expires_at"`
+	ROOverrideReason     string      `json:"ro_override_reason"`
+	ROOverrideTicket     string      `json:"ro_override_ticket"`
+	ROOverrideActor      string      `json:"ro_override_actor"`
+	ROOverrideAcceptedAt string      `json:"ro_override_accepted_at"`
+	ROOverrideAuditCodes string      `json:"ro_override_audit_codes"`
+	LastAuditStatus      AuditStatus `json:"last_audit_status"`
+	LastAuditJSON        string      `json:"last_audit_json"`
+	LastScannedAt        string      `json:"last_scanned_at"`
 }
 
 // ScanRun tracks the lifecycle, stats, and warnings of a server scan.

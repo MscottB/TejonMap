@@ -170,7 +170,7 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 				srv = merged
 			case errors.Is(err, sql.ErrNoRows):
 				srv.SavePassword = false
-				srv.ROOverrideAllowed = false
+				clearServerOverrideFields(&srv)
 				srv.LastAuditStatus = storage.AuditNone
 				srv.LastAuditJSON = ""
 				if bundleScanTS != "" {

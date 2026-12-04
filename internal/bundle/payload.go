@@ -58,6 +58,7 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 	servers := make([]storage.ServerRecord, len(ds.Servers))
 	for i, s := range ds.Servers {
 		s.SavePassword = false
+		clearServerOverrideFields(&s)
 		s.Host = scrubHost(s.Host)
 		s.Username = scrubLogin(s.Username)
 		s.LastAuditJSON = scrubText(s.LastAuditJSON)
@@ -268,6 +269,17 @@ func nonNilSlice[T any](in []T) []T {
 	out := make([]T, len(in))
 	copy(out, in)
 	return out
+}
+
+func clearServerOverrideFields(s *storage.ServerRecord) {
+	s.ROOverrideAllowed = false
+	s.ROOverrideMode = ""
+	s.ROOverrideExpiresAt = ""
+	s.ROOverrideReason = ""
+	s.ROOverrideTicket = ""
+	s.ROOverrideActor = ""
+	s.ROOverrideAcceptedAt = ""
+	s.ROOverrideAuditCodes = ""
 }
 
 func sanitizeBundleText(s string) string {

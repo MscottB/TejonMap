@@ -83,21 +83,21 @@ func TestStoreEncryptsSensitiveFieldsOnDisk(t *testing.T) {
 	store, dbPath, _ := openTestStore(t)
 
 	srv := ServerRecord{
-		ID:                "srv-1",
-		Name:              "ERP Produccion",
-		Engine:            EngineMSSQL,
-		EngineVersion:     "15.0.2000.5",
+		ID:                 "srv-1",
+		Name:               "ERP Produccion",
+		Engine:             EngineMSSQL,
+		EngineVersion:      "15.0.2000.5",
 		EngineMajorVersion: 15,
-		EngineEdition:     "Standard Edition",
-		Host:              "10.20.30.40",
-		Port:              1433,
-		DefaultDB:         "ERP",
-		AuthMode:          AuthSQL,
-		Username:          "svc_secret",
-		TLSMode:           TLSTrue,
-		TrustServerCert:   true,
-		LastAuditStatus:   AuditGreen,
-		LastAuditJSON:     `{"status":"green","secret_host":"10.20.30.40"}`,
+		EngineEdition:      "Standard Edition",
+		Host:               "10.20.30.40",
+		Port:               1433,
+		DefaultDB:          "ERP",
+		AuthMode:           AuthSQL,
+		Username:           "svc_secret",
+		TLSMode:            TLSTrue,
+		TrustServerCert:    true,
+		LastAuditStatus:    AuditGreen,
+		LastAuditJSON:      `{"status":"green","secret_host":"10.20.30.40"}`,
 	}
 	if err := store.UpsertServer(ctx, srv); err != nil {
 		t.Fatalf("UpsertServer failed: %v", err)
@@ -1450,5 +1450,89 @@ func TestMigration003BookmarksSetNullDeleteServerCleansAnnotationsAndPreservesCo
 	anns, err := store.ListAnnotations(ctx, "", "")
 	if err != nil || len(anns) != 1 || anns[0].TargetKey != "srv-other/CoreERP/dbo.Orders" {
 		t.Fatalf("expected srv-m3 annotations cleaned on DeleteServer, remaining: %+v err=%v", anns, err)
+	}
+}
+
+func TestServerOverrideFieldsEncryptedRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, dbPath, _ := openTestStore(t)
+
+	srv := ServerRecord{
+		ID:                   "srv-amber-1",
+		Name:                 "Prod-Amber",
+		Engine:               EngineMSSQL,
+		Host:                 "10.30.40.50",
+		Port:                 1433,
+		AuthMode:             AuthSQL,
+		Username:             "sa_audit",
+		TLSMode:              TLSTrue,
+		ROOverrideAllowed:    true,
+		ROOverrideMode:       "24h",
+		ROOverrideExpiresAt:  "2026-12-05T12:00:00Z",
+		ROOverrideReason:     "Incident INC-9988 emergency catalog inspection",
+		ROOverrideTicket:     "CHG-2026-441",
+		ROOverrideActor:      `CORP\dba_operator`,
+		ROOverrideAcceptedAt: "2026-12-04T12:00:00Z",
+		ROOverrideAuditCodes: `["EXCESSIVE_SERVER_ROLE|Login belongs to sysadmin"]`,
+		LastAuditStatus:      AuditAmber,
+		LastAuditJSON:        `{"status":"amber"}`,
+	}
+	if err := store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer failed: %v", err)
+	}
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite failed: %v", err)
+	}
+	defer rawDB.Close()
+
+	var rawReason, rawTicket, rawActor, rawMode, rawExpires, rawAccepted, rawCodes string
+	if err := rawDB.QueryRow(`
+		SELECT ro_override_mode, ro_override_expires_at, ro_override_reason,
+		       ro_override_ticket, ro_override_actor, ro_override_accepted_at, ro_override_audit_codes
+		FROM servers WHERE id = ?`, srv.ID).Scan(
+		&rawMode, &rawExpires, &rawReason, &rawTicket, &rawActor, &rawAccepted, &rawCodes,
+	); err != nil {
+		t.Fatalf("query raw server override columns failed: %v", err)
+	}
+
+	for name, val := range map[string]string{
+		"ro_override_reason": rawReason,
+		"ro_override_ticket": rawTicket,
+		"ro_override_actor":  rawActor,
+	} {
+		if !strings.HasPrefix(val, "enc:v1:") {
+			t.Fatalf("expected %s to be encrypted with enc:v1: prefix, got %q", name, val)
+		}
+	}
+	if strings.Contains(rawReason, "INC-9988") || strings.Contains(rawTicket, "CHG-2026-441") || strings.Contains(rawActor, "dba_operator") {
+		t.Fatalf("raw SQLite columns leaked plaintext override metadata")
+	}
+	if rawMode != "24h" || rawExpires != srv.ROOverrideExpiresAt || rawAccepted != srv.ROOverrideAcceptedAt || rawCodes != srv.ROOverrideAuditCodes {
+		t.Fatalf("unexpected non-encrypted override columns: mode=%q expires=%q accepted=%q codes=%q", rawMode, rawExpires, rawAccepted, rawCodes)
+	}
+
+	got, err := store.GetServer(ctx, srv.ID)
+	if err != nil {
+		t.Fatalf("GetServer failed: %v", err)
+	}
+	if !got.ROOverrideAllowed ||
+		got.ROOverrideMode != srv.ROOverrideMode ||
+		got.ROOverrideExpiresAt != srv.ROOverrideExpiresAt ||
+		got.ROOverrideReason != srv.ROOverrideReason ||
+		got.ROOverrideTicket != srv.ROOverrideTicket ||
+		got.ROOverrideActor != srv.ROOverrideActor ||
+		got.ROOverrideAcceptedAt != srv.ROOverrideAcceptedAt ||
+		got.ROOverrideAuditCodes != srv.ROOverrideAuditCodes {
+		t.Fatalf("GetServer override mismatch: got %+v, want %+v", got, srv)
+	}
+
+	listed, err := store.ListServers(ctx)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListServers failed: len=%d err=%v", len(listed), err)
+	}
+	if listed[0] != got {
+		t.Fatalf("ListServers[0] mismatch: got %+v, want %+v", listed[0], got)
 	}
 }

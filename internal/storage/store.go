@@ -247,7 +247,15 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 	if srv.ID == "" {
 		return errors.New("server id must not be empty")
 	}
-	if err := encryptStrings(s.vault, &srv.Host, &srv.Username, &srv.LastAuditJSON); err != nil {
+	if err := encryptStrings(
+		s.vault,
+		&srv.Host,
+		&srv.Username,
+		&srv.LastAuditJSON,
+		&srv.ROOverrideReason,
+		&srv.ROOverrideTicket,
+		&srv.ROOverrideActor,
+	); err != nil {
 		return fmt.Errorf("encrypt server fields: %w", err)
 	}
 
@@ -256,8 +264,10 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 			id, name, engine, engine_version, engine_major_version, engine_edition,
 			host, port, instance_name, default_db, auth_mode, username,
 			tls_mode, trust_server_cert, save_password, ro_override_allowed,
+			ro_override_mode, ro_override_expires_at, ro_override_reason,
+			ro_override_ticket, ro_override_actor, ro_override_accepted_at, ro_override_audit_codes,
 			last_audit_status, last_audit_json, last_scanned_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			engine = excluded.engine,
@@ -274,12 +284,21 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 			trust_server_cert = excluded.trust_server_cert,
 			save_password = excluded.save_password,
 			ro_override_allowed = excluded.ro_override_allowed,
+			ro_override_mode = excluded.ro_override_mode,
+			ro_override_expires_at = excluded.ro_override_expires_at,
+			ro_override_reason = excluded.ro_override_reason,
+			ro_override_ticket = excluded.ro_override_ticket,
+			ro_override_actor = excluded.ro_override_actor,
+			ro_override_accepted_at = excluded.ro_override_accepted_at,
+			ro_override_audit_codes = excluded.ro_override_audit_codes,
 			last_audit_status = excluded.last_audit_status,
 			last_audit_json = excluded.last_audit_json,
 			last_scanned_at = excluded.last_scanned_at`,
 		srv.ID, srv.Name, string(srv.Engine), srv.EngineVersion, srv.EngineMajorVersion, srv.EngineEdition,
 		srv.Host, srv.Port, srv.InstanceName, srv.DefaultDB, string(srv.AuthMode), srv.Username,
 		string(srv.TLSMode), boolToInt(srv.TrustServerCert), boolToInt(srv.SavePassword), boolToInt(srv.ROOverrideAllowed),
+		srv.ROOverrideMode, srv.ROOverrideExpiresAt, srv.ROOverrideReason,
+		srv.ROOverrideTicket, srv.ROOverrideActor, srv.ROOverrideAcceptedAt, srv.ROOverrideAuditCodes,
 		string(srv.LastAuditStatus), srv.LastAuditJSON, srv.LastScannedAt)
 	if err != nil {
 		return fmt.Errorf("upsert server: %w", err)
@@ -293,6 +312,8 @@ func (s *Store) GetServer(ctx context.Context, id string) (ServerRecord, error) 
 		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
 		       host, port, instance_name, default_db, auth_mode, username,
 		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
+		       ro_override_mode, ro_override_expires_at, ro_override_reason,
+		       ro_override_ticket, ro_override_actor, ro_override_accepted_at, ro_override_audit_codes,
 		       last_audit_status, last_audit_json, last_scanned_at
 		FROM servers WHERE id = ?`, id)
 	srv, err := s.scanServer(row)
@@ -311,6 +332,8 @@ func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
 		SELECT id, name, engine, engine_version, engine_major_version, engine_edition,
 		       host, port, instance_name, default_db, auth_mode, username,
 		       tls_mode, trust_server_cert, save_password, ro_override_allowed,
+		       ro_override_mode, ro_override_expires_at, ro_override_reason,
+		       ro_override_ticket, ro_override_actor, ro_override_accepted_at, ro_override_audit_codes,
 		       last_audit_status, last_audit_json, last_scanned_at
 		FROM servers ORDER BY name ASC, id ASC`)
 	if err != nil {
@@ -817,6 +840,8 @@ func (s *Store) scanServer(row rowScanner) (ServerRecord, error) {
 		&srv.ID, &srv.Name, &engine, &srv.EngineVersion, &srv.EngineMajorVersion, &srv.EngineEdition,
 		&srv.Host, &srv.Port, &srv.InstanceName, &srv.DefaultDB, &authMode, &srv.Username,
 		&tlsMode, &trust, &savePw, &roOverride,
+		&srv.ROOverrideMode, &srv.ROOverrideExpiresAt, &srv.ROOverrideReason,
+		&srv.ROOverrideTicket, &srv.ROOverrideActor, &srv.ROOverrideAcceptedAt, &srv.ROOverrideAuditCodes,
 		&auditStatus, &srv.LastAuditJSON, &srv.LastScannedAt,
 	)
 	if err != nil {
@@ -830,7 +855,15 @@ func (s *Store) scanServer(row rowScanner) (ServerRecord, error) {
 	srv.SavePassword = savePw != 0
 	srv.ROOverrideAllowed = roOverride != 0
 
-	if err := decryptStrings(s.vault, &srv.Host, &srv.Username, &srv.LastAuditJSON); err != nil {
+	if err := decryptStrings(
+		s.vault,
+		&srv.Host,
+		&srv.Username,
+		&srv.LastAuditJSON,
+		&srv.ROOverrideReason,
+		&srv.ROOverrideTicket,
+		&srv.ROOverrideActor,
+	); err != nil {
 		return ServerRecord{}, fmt.Errorf("decrypt server %s: %w", srv.ID, err)
 	}
 	return srv, nil

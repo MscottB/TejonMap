@@ -3,6 +3,8 @@ package bundle
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -840,4 +842,125 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("expected 1 human dependency after round-trip, got %+v err=%v", gotDeps, err)
 		}
 	})
+}
+
+func TestBundleStripsAMBEROverrideOnExportAndImport(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Exporting a server with active AMBER override metadata strips ROOverrideAllowed and all ROOverride* fields.
+	ds := sampleDataset()
+	ds.Servers[0].ROOverrideAllowed = true
+	ds.Servers[0].ROOverrideMode = "7d"
+	ds.Servers[0].ROOverrideExpiresAt = "2026-12-11T12:00:00Z"
+	ds.Servers[0].ROOverrideReason = "Temporary migration audit"
+	ds.Servers[0].ROOverrideTicket = "CHG-5544"
+	ds.Servers[0].ROOverrideActor = `CORP\admin_user`
+	ds.Servers[0].ROOverrideAcceptedAt = "2026-12-04T12:00:00Z"
+	ds.Servers[0].ROOverrideAuditCodes = `["EXCESSIVE_SERVER_ROLE|sysadmin"]`
+
+	raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle failed: %v", err)
+	}
+	_, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
+	if err != nil {
+		t.Fatalf("PreviewImport failed: %v", err)
+	}
+	expSrv := parsed.Payload.Servers[0]
+	if expSrv.ROOverrideAllowed ||
+		expSrv.ROOverrideMode != "" ||
+		expSrv.ROOverrideExpiresAt != "" ||
+		expSrv.ROOverrideReason != "" ||
+		expSrv.ROOverrideTicket != "" ||
+		expSrv.ROOverrideActor != "" ||
+		expSrv.ROOverrideAcceptedAt != "" ||
+		expSrv.ROOverrideAuditCodes != "" {
+		t.Fatalf("expected exported server payload to strip all ROOverride* fields, got %+v", expSrv)
+	}
+
+	// 2. Even if an incoming .tejonmap package is crafted manually with ROOverrideAllowed=true and ROOverride* set,
+	// ApplyImport strips them before persisting to SQLite.
+	forgedPayload := BundlePayload{
+		Servers: []storage.ServerRecord{
+			{
+				ID:                   "srv-forged",
+				Name:                 "Forged-Amber-Srv",
+				Engine:               storage.EngineMSSQL,
+				Host:                 "10.88.88.88",
+				Port:                 1433,
+				AuthMode:             storage.AuthSQL,
+				Username:             "sa",
+				TLSMode:              storage.TLSTrue,
+				SavePassword:         true,
+				ROOverrideAllowed:    true,
+				ROOverrideMode:       "7d",
+				ROOverrideExpiresAt:  "2099-01-01T00:00:00Z",
+				ROOverrideReason:     "Smuggled override",
+				ROOverrideTicket:     "CHG-SMUGGLE",
+				ROOverrideActor:      "attacker",
+				ROOverrideAcceptedAt: "2026-12-04T12:00:00Z",
+				ROOverrideAuditCodes: `["EXCESSIVE_SERVER_ROLE|sysadmin"]`,
+				LastAuditStatus:      storage.AuditAmber,
+				LastAuditJSON:        `{"status":"amber"}`,
+			},
+		},
+		Databases:      []storage.DatabaseRecord{},
+		Objects:        []storage.DBObjectRecord{},
+		Columns:        []storage.ColumnRecord{},
+		ForeignKeys:    []storage.ForeignKeyRecord{},
+		Routines:       []storage.RoutineRecord{},
+		Links:          []storage.ExternalLinkRecord{},
+		Refs:           []storage.CodeReferenceRecord{},
+		ManualLinks:    []storage.ManualLinkRecord{},
+		Presets:        []storage.ContextPresetRecord{},
+		Annotations:    []storage.AnnotationRecord{},
+		ScanTimestamps: map[string]string{},
+	}
+	canonicalBytes, err := marshalCanonicalPayload(forgedPayload)
+	if err != nil {
+		t.Fatalf("marshalCanonicalPayload: %v", err)
+	}
+	forgedSum := sha256.Sum256(canonicalBytes)
+	forgedEnv := Bundle{
+		SchemaVersion: SchemaVersion,
+		BundleID:      "forged-bundle-id",
+		ExportedAt:    "2026-12-04T12:00:00Z",
+		ExportedBy:    "mallory",
+		ContentSHA256: hex.EncodeToString(forgedSum[:]),
+		Payload:       &forgedPayload,
+	}
+	forgedEnvBytes, err := json.Marshal(forgedEnv)
+	if err != nil {
+		t.Fatalf("marshal forged envelope: %v", err)
+	}
+	forgedRaw, err := secrets.SealTejonMapPackage(forgedEnvBytes, testBundlePassphrase)
+	if err != nil {
+		t.Fatalf("SealTejonMapPackage: %v", err)
+	}
+
+	store := openTestStore(t)
+	preview, parsedForged, err := PreviewImport(forgedRaw, testBundlePassphrase, LocalState{})
+	if err != nil {
+		t.Fatalf("PreviewImport forged failed: %v", err)
+	}
+	if err := ApplyImport(ctx, store, preview, parsedForged, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport forged failed: %v", err)
+	}
+	persisted, err := store.GetServer(ctx, "srv-forged")
+	if err != nil {
+		t.Fatalf("GetServer forged failed: %v", err)
+	}
+	if persisted.SavePassword ||
+		persisted.ROOverrideAllowed ||
+		persisted.ROOverrideMode != "" ||
+		persisted.ROOverrideExpiresAt != "" ||
+		persisted.ROOverrideReason != "" ||
+		persisted.ROOverrideTicket != "" ||
+		persisted.ROOverrideActor != "" ||
+		persisted.ROOverrideAcceptedAt != "" ||
+		persisted.ROOverrideAuditCodes != "" ||
+		persisted.LastAuditStatus != storage.AuditNone ||
+		persisted.LastAuditJSON != "" {
+		t.Fatalf("expected persisted server from forged bundle to strip all trust/override fields, got %+v", persisted)
+	}
 }
