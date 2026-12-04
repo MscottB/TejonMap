@@ -9,8 +9,10 @@ import {
   Clock,
   FileCode2,
   HelpCircle,
+  Network,
   Pencil,
   Play,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -30,6 +32,7 @@ import type {
   ServerView,
 } from '../types/api'
 import { summarizeAuditReport } from '../utils/auditSummary'
+import { markerBadgeClass, type MarkerType } from '../utils/markers'
 
 const props = defineProps<{
   server: ServerView
@@ -49,6 +52,7 @@ const props = defineProps<{
   expanded: boolean
   scriptExpanded: boolean
   serverNote?: string
+  serverMarker?: MarkerType | ''
 }>()
 
 const emit = defineEmits<{
@@ -59,6 +63,9 @@ const emit = defineEmits<{
   (e: 'delete'): void
   (e: 'add-basket'): void
   (e: 'open-logbook'): void
+  (e: 'open-map'): void
+  (e: 'open-explorer'): void
+  (e: 'open-queries'): void
   (e: 'toggle-override', allowed: boolean): void
   (e: 'request-amber-override'): void
   (e: 'refresh-script'): void
@@ -71,6 +78,19 @@ const emit = defineEmits<{
 }>()
 
 const { locale, t } = useI18n()
+
+function markerLabel(tier: MarkerType): string {
+  switch (tier) {
+    case 'critical':
+      return t('bookmarks.marker_critical')
+    case 'important':
+      return t('bookmarks.marker_important')
+    case 'review':
+      return t('bookmarks.marker_review')
+    case 'deprecated':
+      return t('bookmarks.marker_deprecated')
+  }
+}
 
 const auditSummary = computed(() =>
   summarizeAuditReport(props.server.last_audit_status, props.report, t)
@@ -146,6 +166,14 @@ function handleAmberCheckboxChange(event: Event): void {
         <div class="min-w-0 space-y-1.5">
           <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-base font-bold text-tejon-navy">{{ server.name }}</h3>
+            <span
+              v-if="serverMarker"
+              :data-testid="`server-marker-${server.id}`"
+              class="rounded border px-2 py-0.5 text-[10px] font-bold"
+              :class="markerBadgeClass(serverMarker)"
+            >
+              {{ markerLabel(serverMarker) }}
+            </span>
             <span class="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold uppercase text-slate-700">
               {{ server.engine }}
             </span>
@@ -227,6 +255,39 @@ function handleAmberCheckboxChange(event: Event): void {
             <BookOpen class="h-3 w-3 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
             <span class="truncate">{{ serverNote }}</span>
           </p>
+
+          <div
+            v-if="server.database_count > 0 || server.last_scanned_at"
+            class="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              :data-testid="`server-open-map-${server.id}`"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700 hover:border-tejon-navy hover:bg-slate-100"
+              @click="emit('open-map')"
+            >
+              <Network class="h-3 w-3 text-sky-700" aria-hidden="true" />
+              {{ t('servers.quickOpenMap') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`server-open-explorer-${server.id}`"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700 hover:border-tejon-navy hover:bg-slate-100"
+              @click="emit('open-explorer')"
+            >
+              <Search class="h-3 w-3 text-tejon-emerald-dark" aria-hidden="true" />
+              {{ t('servers.quickOpenExplorer') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`server-open-queries-${server.id}`"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700 hover:border-tejon-navy hover:bg-slate-100"
+              @click="emit('open-queries')"
+            >
+              <FileCode2 class="h-3 w-3 text-indigo-700" aria-hidden="true" />
+              {{ t('servers.quickOpenQueries') }}
+            </button>
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">

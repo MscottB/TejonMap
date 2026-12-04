@@ -1,24 +1,34 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Columns3, Database, FileText, GitFork, Server, Table2 } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Columns3, Database, FileCode2, FileText, GitFork, Server, Table2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import type {
   AnnotationRecord,
+  CatalogBookmarkRecord,
   CatalogDependencyRecord,
   ColumnRecord,
   DatabaseCatalogView,
   DatabaseRecord,
   DBObjectRecord,
+  RoutineRecord,
   ServerView,
 } from '../types/api'
 import {
   buildColumnNode,
   buildDatabaseNode,
   buildObjectNode,
+  buildRoutineNode,
   buildServerNode,
   hasHumanOrDraftNote,
   type LogbookNodeSelection,
 } from '../utils/logbook'
+import {
+  extractMarkerType,
+  MARKER_TYPES,
+  markerBadgeClass,
+  markerDotClass,
+  type MarkerType,
+} from '../utils/markers'
 
 const props = defineProps<{
   servers: ServerView[]
@@ -27,9 +37,12 @@ const props = defineProps<{
   columnsByObj: Record<string, ColumnRecord[]>
   annotations: AnnotationRecord[]
   dependencies: CatalogDependencyRecord[]
+  bookmarks: CatalogBookmarkRecord[]
   expandedServers: Record<string, boolean>
   expandedDbs: Record<string, boolean>
   expandedObjs: Record<string, boolean>
+  loadingDbs: Record<string, boolean>
+  loadingObjs: Record<string, boolean>
   selectedKey: string
   loading: boolean
 }>()
@@ -46,6 +59,7 @@ const { t } = useI18n()
 const searchText = ref('')
 const withoutDescOnly = ref(false)
 const withDepsOnly = ref(false)
+const markerFilter = ref<'all' | 'any' | MarkerType>('all')
 
 const depCountByKey = computed(() => {
   const counts = new Map<string, number>()
@@ -56,6 +70,16 @@ const depCountByKey = computed(() => {
   return counts
 })
 
+const markerByTarget = computed(() => {
+  const map = new Map<string, MarkerType>()
+  for (const bm of props.bookmarks) {
+    const tier = extractMarkerType(bm.tags)
+    if (!tier) continue
+    map.set(`${bm.target_kind.toLowerCase()}|${bm.target_id.toLowerCase()}`, tier)
+  }
+  return map
+})
+
 function hasNote(kind: string, key: string): boolean {
   return hasHumanOrDraftNote(props.annotations, kind, key)
 }
@@ -64,7 +88,22 @@ function depCount(kind: string, key: string): number {
   return depCountByKey.value.get(`${kind.toLowerCase()}|${key.toLowerCase()}`) ?? 0
 }
 
-function matchesEntityFilters(kind: string, key: string, label: string): boolean {
+function nodeMarker(kind: LogbookNodeSelection['kind'], markerIdOrKey: string): MarkerType | '' {
+  if (!markerIdOrKey) return ''
+  return markerByTarget.value.get(`${kind}|${markerIdOrKey.toLowerCase()}`) ?? ''
+}
+
+function markerLabel(kind: LogbookNodeSelection['kind'], markerIdOrKey: string): string {
+  const tier = nodeMarker(kind, markerIdOrKey)
+  return tier ? t(`bookmarks.marker_${tier}`) : ''
+}
+
+function matchesEntityFilters(
+  kind: LogbookNodeSelection['kind'],
+  key: string,
+  label: string,
+  markerIdOrKey: string
+): boolean {
   const needle = searchText.value.trim().toLowerCase()
   if (needle && !label.toLowerCase().includes(needle) && !key.toLowerCase().includes(needle)) {
     return false
@@ -75,20 +114,37 @@ function matchesEntityFilters(kind: string, key: string, label: string): boolean
   if (withDepsOnly.value && depCount(kind, key) === 0) {
     return false
   }
+  if (markerFilter.value !== 'all') {
+    const m = nodeMarker(kind, markerIdOrKey)
+    if (markerFilter.value === 'any') {
+      if (!m) return false
+    } else if (m !== markerFilter.value) {
+      return false
+    }
+  }
   return true
 }
 
 function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] {
   const objs = props.catalogByDb[db.id]?.objects ?? []
   return objs.filter((obj) => {
+    if (obj.parent_object_id) return false
     const node = buildObjectNode(srv, db, obj)
-    const selfOk = matchesEntityFilters('object', node.canonicalKey, node.label)
+    const selfOk = matchesEntityFilters('object', node.canonicalKey, node.label, obj.id)
     if (selfOk) return true
     const cols = props.columnsByObj[obj.id] ?? []
     return cols.some((col) => {
       const colNode = buildColumnNode(srv, db, obj, col.name)
-      return matchesEntityFilters('column', colNode.canonicalKey, colNode.label)
+      return matchesEntityFilters('column', colNode.canonicalKey, `${colNode.label} ${col.data_type || ''}`, colNode.canonicalKey)
     })
+  })
+}
+
+function filteredRoutines(srv: ServerView, db: DatabaseRecord): RoutineRecord[] {
+  const routines = props.catalogByDb[db.id]?.routines ?? []
+  return routines.filter((rt) => {
+    const node = buildRoutineNode(srv, db, rt)
+    return matchesEntityFilters('routine', node.canonicalKey, node.label, rt.id)
   })
 }
 
@@ -96,7 +152,7 @@ function filteredColumns(srv: ServerView, db: DatabaseRecord, obj: DBObjectRecor
   const cols = props.columnsByObj[obj.id] ?? []
   return cols.filter((col) => {
     const colNode = buildColumnNode(srv, db, obj, col.name)
-    return matchesEntityFilters('column', colNode.canonicalKey, colNode.label)
+    return matchesEntityFilters('column', colNode.canonicalKey, `${colNode.label} ${col.data_type || ''}`, colNode.canonicalKey)
   })
 }
 
@@ -104,18 +160,25 @@ function filteredDbs(srv: ServerView): DatabaseRecord[] {
   const dbs = props.databasesByServer[srv.id] ?? []
   return dbs.filter((db) => {
     const node = buildDatabaseNode(srv, db)
-    if (matchesEntityFilters('database', node.canonicalKey, node.label)) return true
-    return filteredObjects(srv, db).length > 0
+    if (matchesEntityFilters('database', node.canonicalKey, node.label, db.id)) return true
+    return filteredObjects(srv, db).length > 0 || filteredRoutines(srv, db).length > 0
   })
 }
 
 const visibleServers = computed(() =>
   props.servers.filter((srv) => {
     const node = buildServerNode(srv)
-    if (matchesEntityFilters('server', node.canonicalKey, node.label)) return true
+    if (matchesEntityFilters('server', node.canonicalKey, node.label, srv.id)) return true
     return filteredDbs(srv).length > 0
   })
 )
+
+function routineShortBadge(routineType: string): string {
+  const norm = routineType.trim().toLowerCase()
+  if (norm.includes('trig')) return 'TRG'
+  if (norm.includes('func')) return 'FN'
+  return 'SP'
+}
 </script>
 
 <template>
@@ -131,7 +194,7 @@ const visibleServers = computed(() =>
       class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
     />
 
-    <div class="flex flex-wrap gap-3 text-[11px] text-slate-700">
+    <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
       <label class="inline-flex cursor-pointer items-center gap-1.5">
         <input
           v-model="withoutDescOnly"
@@ -149,6 +212,21 @@ const visibleServers = computed(() =>
           class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
         />
         <span>{{ t('logbook.filterWithDeps') }}</span>
+      </label>
+      <label class="inline-flex items-center gap-1.5">
+        <span class="font-medium text-slate-600">{{ t('logbook.filterMarkerLabel') }}:</span>
+        <select
+          v-model="markerFilter"
+          data-testid="logbook-filter-marker"
+          :aria-label="t('logbook.filterMarkerLabel')"
+          class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="all">{{ t('logbook.filterMarkerAll') }}</option>
+          <option value="any">{{ t('logbook.filterMarkerAny') }}</option>
+          <option v-for="tier in MARKER_TYPES" :key="tier" :value="tier">
+            {{ t(`bookmarks.marker_${tier}`) }}
+          </option>
+        </select>
       </label>
     </div>
 
@@ -183,13 +261,21 @@ const visibleServers = computed(() =>
               <Server class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
               <span class="truncate">{{ srv.name }}</span>
             </span>
-            <span
-              v-if="hasNote('server', srv.id)"
-              class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-              :class="selectedKey === `server|${srv.id}` ? 'bg-white/20 text-white' : 'bg-emerald-50 text-tejon-emerald-dark'"
-            >
-              <FileText class="h-2.5 w-2.5" />
-              {{ t('logbook.hasDescBadge') }}
+            <span class="flex shrink-0 items-center gap-1">
+              <span
+                v-if="nodeMarker('server', srv.id)"
+                class="h-2 w-2 rounded-full"
+                :class="markerDotClass(nodeMarker('server', srv.id) as MarkerType)"
+                :title="markerLabel('server', srv.id)"
+              />
+              <span
+                v-if="hasNote('server', srv.id)"
+                class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                :class="selectedKey === `server|${srv.id}` ? 'bg-white/20 text-white' : 'bg-emerald-50 text-tejon-emerald-dark'"
+              >
+                <FileText class="h-2.5 w-2.5" />
+                {{ t('logbook.hasDescBadge') }}
+              </span>
             </span>
           </button>
         </div>
@@ -223,6 +309,12 @@ const visibleServers = computed(() =>
                   <span class="truncate">{{ db.name }}</span>
                 </span>
                 <span class="flex shrink-0 items-center gap-1">
+                  <span
+                    v-if="nodeMarker('database', db.id)"
+                    class="h-2 w-2 rounded-full"
+                    :class="markerDotClass(nodeMarker('database', db.id) as MarkerType)"
+                    :title="markerLabel('database', db.id)"
+                  />
                   <FileText v-if="hasNote('database', `${srv.id}/${db.name}`)" class="h-3 w-3 text-tejon-emerald" />
                   <span
                     v-if="depCount('database', `${srv.id}/${db.name}`) > 0"
@@ -235,79 +327,176 @@ const visibleServers = computed(() =>
               </button>
             </div>
 
-            <div v-if="expandedDbs[db.id]" class="ml-4 space-y-0.5 border-l border-slate-200 pl-2">
-              <div v-for="obj in filteredObjects(srv, db)" :key="obj.id" class="space-y-0.5">
-                <div class="flex items-center gap-1">
+            <div v-if="expandedDbs[db.id]" class="ml-4 space-y-1.5 border-l border-slate-200 pl-2">
+              <p v-if="loadingDbs[db.id] && !catalogByDb[db.id]" class="py-1 text-[11px] text-slate-500">
+                {{ t('logbook.loadingDbCatalog') }}
+              </p>
+              <p
+                v-else-if="filteredObjects(srv, db).length === 0 && filteredRoutines(srv, db).length === 0"
+                class="py-1 text-[11px] text-slate-500"
+              >
+                {{ t('logbook.emptyDbCatalog') }}
+              </p>
+
+              <template v-else>
+                <div v-if="filteredObjects(srv, db).length > 0" class="space-y-0.5">
+                  <p class="px-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                    {{ t('logbook.objectsSection', { count: filteredObjects(srv, db).length }) }}
+                  </p>
+                  <div v-for="obj in filteredObjects(srv, db)" :key="obj.id" class="space-y-0.5">
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        :data-testid="`logbook-toggle-obj-${obj.id}`"
+                        :aria-label="obj.name"
+                        class="rounded p-1 text-slate-500 hover:bg-slate-100"
+                        @click="emit('toggle-object', obj.id)"
+                      >
+                        <ChevronDown v-if="expandedObjs[obj.id]" class="h-3 w-3" />
+                        <ChevronRight v-else class="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        :data-testid="`logbook-node-object-${obj.id}`"
+                        class="flex flex-1 items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition"
+                        :class="
+                          selectedKey === `object|${buildObjectNode(srv, db, obj).canonicalKey}`
+                            ? 'bg-tejon-navy text-white'
+                            : 'hover:bg-slate-100 text-slate-700'
+                        "
+                        @click="emit('select', buildObjectNode(srv, db, obj))"
+                      >
+                        <span class="flex min-w-0 items-center gap-1.5">
+                          <Table2 class="h-3 w-3 shrink-0 text-amber-600" />
+                          <span class="truncate font-mono text-[11px]">
+                            {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}
+                          </span>
+                        </span>
+                        <span class="flex shrink-0 items-center gap-1">
+                          <span
+                            v-if="nodeMarker('object', obj.id)"
+                            class="rounded border px-1 py-0 text-[9px] font-bold"
+                            :class="markerBadgeClass(nodeMarker('object', obj.id) as MarkerType)"
+                          >
+                            {{ markerLabel('object', obj.id) }}
+                          </span>
+                          <FileText v-if="hasNote('object', buildObjectNode(srv, db, obj).canonicalKey)" class="h-3 w-3 text-tejon-emerald" />
+                          <span
+                            v-if="depCount('object', buildObjectNode(srv, db, obj).canonicalKey) > 0"
+                            class="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] font-semibold text-indigo-700"
+                          >
+                            <GitFork class="h-2.5 w-2.5" />
+                            {{ depCount('object', buildObjectNode(srv, db, obj).canonicalKey) }}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+
+                    <div v-if="expandedObjs[obj.id]" class="ml-4 space-y-0.5 border-l border-slate-200 pl-2">
+                      <p v-if="loadingObjs[obj.id] && !columnsByObj[obj.id]" class="py-0.5 text-[10px] text-slate-500">
+                        {{ t('logbook.loadingColumns') }}
+                      </p>
+                      <p v-else-if="filteredColumns(srv, db, obj).length === 0" class="py-0.5 text-[10px] text-slate-500">
+                        {{ t('logbook.emptyColumns') }}
+                      </p>
+                      <button
+                        v-for="col in filteredColumns(srv, db, obj)"
+                        :key="col.id"
+                        type="button"
+                        :data-testid="`logbook-node-column-${col.id}`"
+                        class="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition"
+                        :class="
+                          selectedKey === `column|${buildColumnNode(srv, db, obj, col.name).canonicalKey}`
+                            ? 'bg-tejon-navy text-white'
+                            : 'hover:bg-slate-100 text-slate-600'
+                        "
+                        @click="emit('select', buildColumnNode(srv, db, obj, col.name))"
+                      >
+                        <span class="flex min-w-0 items-center gap-1.5">
+                          <Columns3 class="h-3 w-3 shrink-0 text-slate-400" />
+                          <span
+                            v-if="col.is_pk"
+                            class="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800"
+                          >PK</span>
+                          <span class="truncate font-mono text-[11px]">{{ col.name }}</span>
+                        </span>
+                        <span class="flex shrink-0 items-center gap-1">
+                          <span
+                            v-if="col.data_type"
+                            :data-testid="`logbook-col-type-${col.id}`"
+                            class="rounded px-1 py-0.2 font-mono text-[10px]"
+                            :class="
+                              selectedKey === `column|${buildColumnNode(srv, db, obj, col.name).canonicalKey}`
+                                ? 'bg-white/15 text-slate-100'
+                                : 'bg-slate-100 text-slate-600'
+                            "
+                            :title="`${col.data_type} (${col.is_nullable ? 'NULL' : 'NOT NULL'})`"
+                          >{{ col.data_type }}</span>
+                          <span
+                            v-if="nodeMarker('column', buildColumnNode(srv, db, obj, col.name).canonicalKey)"
+                            class="h-2 w-2 rounded-full"
+                            :class="markerDotClass(nodeMarker('column', buildColumnNode(srv, db, obj, col.name).canonicalKey) as MarkerType)"
+                            :title="markerLabel('column', buildColumnNode(srv, db, obj, col.name).canonicalKey)"
+                          />
+                          <FileText v-if="hasNote('column', buildColumnNode(srv, db, obj, col.name).canonicalKey)" class="h-3 w-3 text-tejon-emerald" />
+                          <span
+                            v-if="depCount('column', buildColumnNode(srv, db, obj, col.name).canonicalKey) > 0"
+                            class="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] font-semibold text-indigo-700"
+                          >
+                            {{ depCount('column', buildColumnNode(srv, db, obj, col.name).canonicalKey) }}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="filteredRoutines(srv, db).length > 0" class="space-y-0.5 pt-1">
+                  <p class="px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                    {{ t('logbook.routinesSection', { count: filteredRoutines(srv, db).length }) }}
+                  </p>
                   <button
+                    v-for="rt in filteredRoutines(srv, db)"
+                    :key="rt.id"
                     type="button"
-                    :data-testid="`logbook-toggle-obj-${obj.id}`"
-                    :aria-label="obj.name"
-                    class="rounded p-1 text-slate-500 hover:bg-slate-100"
-                    @click="emit('toggle-object', obj.id)"
-                  >
-                    <ChevronDown v-if="expandedObjs[obj.id]" class="h-3 w-3" />
-                    <ChevronRight v-else class="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    :data-testid="`logbook-node-object-${obj.id}`"
-                    class="flex flex-1 items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition"
+                    :data-testid="`logbook-node-routine-${rt.id}`"
+                    class="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition"
                     :class="
-                      selectedKey === `object|${buildObjectNode(srv, db, obj).canonicalKey}`
+                      selectedKey === `routine|${buildRoutineNode(srv, db, rt).canonicalKey}`
                         ? 'bg-tejon-navy text-white'
                         : 'hover:bg-slate-100 text-slate-700'
                     "
-                    @click="emit('select', buildObjectNode(srv, db, obj))"
+                    @click="emit('select', buildRoutineNode(srv, db, rt))"
                   >
                     <span class="flex min-w-0 items-center gap-1.5">
-                      <Table2 class="h-3 w-3 shrink-0 text-amber-600" />
+                      <FileCode2 class="h-3 w-3 shrink-0 text-indigo-500" />
+                      <span class="rounded bg-indigo-100 px-1 text-[9px] font-bold text-indigo-900">
+                        {{ routineShortBadge(rt.routine_type) }}
+                      </span>
                       <span class="truncate font-mono text-[11px]">
-                        {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}
+                        {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}
                       </span>
                     </span>
                     <span class="flex shrink-0 items-center gap-1">
-                      <FileText v-if="hasNote('object', buildObjectNode(srv, db, obj).canonicalKey)" class="h-3 w-3 text-tejon-emerald" />
                       <span
-                        v-if="depCount('object', buildObjectNode(srv, db, obj).canonicalKey) > 0"
+                        v-if="nodeMarker('routine', rt.id)"
+                        class="rounded border px-1 py-0 text-[9px] font-bold"
+                        :class="markerBadgeClass(nodeMarker('routine', rt.id) as MarkerType)"
+                      >
+                        {{ markerLabel('routine', rt.id) }}
+                      </span>
+                      <FileText v-if="hasNote('routine', buildRoutineNode(srv, db, rt).canonicalKey)" class="h-3 w-3 text-tejon-emerald" />
+                      <span
+                        v-if="depCount('routine', buildRoutineNode(srv, db, rt).canonicalKey) > 0"
                         class="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] font-semibold text-indigo-700"
                       >
                         <GitFork class="h-2.5 w-2.5" />
-                        {{ depCount('object', buildObjectNode(srv, db, obj).canonicalKey) }}
+                        {{ depCount('routine', buildRoutineNode(srv, db, rt).canonicalKey) }}
                       </span>
                     </span>
                   </button>
                 </div>
-
-                <div v-if="expandedObjs[obj.id]" class="ml-4 space-y-0.5 border-l border-slate-200 pl-2">
-                  <button
-                    v-for="col in filteredColumns(srv, db, obj)"
-                    :key="col.id"
-                    type="button"
-                    :data-testid="`logbook-node-column-${col.id}`"
-                    class="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition"
-                    :class="
-                      selectedKey === `column|${buildColumnNode(srv, db, obj, col.name).canonicalKey}`
-                        ? 'bg-tejon-navy text-white'
-                        : 'hover:bg-slate-100 text-slate-600'
-                    "
-                    @click="emit('select', buildColumnNode(srv, db, obj, col.name))"
-                  >
-                    <span class="flex min-w-0 items-center gap-1.5">
-                      <Columns3 class="h-3 w-3 shrink-0 text-slate-400" />
-                      <span class="truncate font-mono text-[11px]">{{ col.name }}</span>
-                    </span>
-                    <span class="flex shrink-0 items-center gap-1">
-                      <FileText v-if="hasNote('column', buildColumnNode(srv, db, obj, col.name).canonicalKey)" class="h-3 w-3 text-tejon-emerald" />
-                      <span
-                        v-if="depCount('column', buildColumnNode(srv, db, obj, col.name).canonicalKey) > 0"
-                        class="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] font-semibold text-indigo-700"
-                      >
-                        {{ depCount('column', buildColumnNode(srv, db, obj, col.name).canonicalKey) }}
-                      </span>
-                    </span>
-                  </button>
-                </div>
-              </div>
+              </template>
             </div>
           </div>
         </div>

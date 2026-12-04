@@ -145,6 +145,25 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		}
 	}
 
+	var bookmarks []storage.CatalogBookmarkRecord
+	if len(ds.Bookmarks) > 0 {
+		bookmarks = append([]storage.CatalogBookmarkRecord(nil), ds.Bookmarks...)
+		for i := range bookmarks {
+			bookmarks[i].RecommendedAccount = scrubLogin(bookmarks[i].RecommendedAccount)
+			bookmarks[i].Notes = scrubText(bookmarks[i].Notes)
+		}
+	}
+
+	var savedQueries []storage.SavedQueryRecord
+	if len(ds.SavedQueries) > 0 {
+		savedQueries = append([]storage.SavedQueryRecord(nil), ds.SavedQueries...)
+		for i := range savedQueries {
+			savedQueries[i].Description = scrubText(savedQueries[i].Description)
+			savedQueries[i].SQLText = scrubText(savedQueries[i].SQLText)
+			savedQueries[i].RecommendedAccount = scrubLogin(savedQueries[i].RecommendedAccount)
+		}
+	}
+
 	return BundlePayload{
 		AnonymizedHosts: anonymizeHosts,
 		Servers:         servers,
@@ -159,6 +178,8 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		Presets:         presets,
 		Annotations:     annotations,
 		Dependencies:    dependencies,
+		Bookmarks:       bookmarks,
+		SavedQueries:    savedQueries,
 		ScanTimestamps:  scanTS,
 	}
 }
@@ -167,17 +188,17 @@ func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 	cp := BundlePayload{
 		AnonymizedHosts: p.AnonymizedHosts,
 		Servers:         nonNilSlice(p.Servers),
-		Databases:      nonNilSlice(p.Databases),
-		Objects:        nonNilSlice(p.Objects),
-		Columns:        nonNilSlice(p.Columns),
-		ForeignKeys:    nonNilSlice(p.ForeignKeys),
-		Routines:       nonNilSlice(p.Routines),
-		Links:          nonNilSlice(p.Links),
-		Refs:           nonNilSlice(p.Refs),
-		ManualLinks:    nonNilSlice(p.ManualLinks),
-		Presets:        nonNilSlice(p.Presets),
-		Annotations:    nonNilSlice(p.Annotations),
-		ScanTimestamps: p.ScanTimestamps,
+		Databases:       nonNilSlice(p.Databases),
+		Objects:         nonNilSlice(p.Objects),
+		Columns:         nonNilSlice(p.Columns),
+		ForeignKeys:     nonNilSlice(p.ForeignKeys),
+		Routines:        nonNilSlice(p.Routines),
+		Links:           nonNilSlice(p.Links),
+		Refs:            nonNilSlice(p.Refs),
+		ManualLinks:     nonNilSlice(p.ManualLinks),
+		Presets:         nonNilSlice(p.Presets),
+		Annotations:     nonNilSlice(p.Annotations),
+		ScanTimestamps:  p.ScanTimestamps,
 	}
 	if len(p.Dependencies) > 0 {
 		cp.Dependencies = nonNilSlice(p.Dependencies)
@@ -192,6 +213,24 @@ func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 				return cp.Dependencies[i].TargetKind < cp.Dependencies[j].TargetKind
 			}
 			return cp.Dependencies[i].TargetKey < cp.Dependencies[j].TargetKey
+		})
+	}
+	if len(p.Bookmarks) > 0 {
+		cp.Bookmarks = nonNilSlice(p.Bookmarks)
+		sort.Slice(cp.Bookmarks, func(i, j int) bool {
+			if cp.Bookmarks[i].TargetKind != cp.Bookmarks[j].TargetKind {
+				return cp.Bookmarks[i].TargetKind < cp.Bookmarks[j].TargetKind
+			}
+			return cp.Bookmarks[i].TargetID < cp.Bookmarks[j].TargetID
+		})
+	}
+	if len(p.SavedQueries) > 0 {
+		cp.SavedQueries = nonNilSlice(p.SavedQueries)
+		sort.Slice(cp.SavedQueries, func(i, j int) bool {
+			if cp.SavedQueries[i].ServerID != cp.SavedQueries[j].ServerID {
+				return cp.SavedQueries[i].ServerID < cp.SavedQueries[j].ServerID
+			}
+			return cp.SavedQueries[i].ID < cp.SavedQueries[j].ID
 		})
 	}
 	if cp.ScanTimestamps == nil {
@@ -233,43 +272,4 @@ func nonNilSlice[T any](in []T) []T {
 
 func sanitizeBundleText(s string) string {
 	return scanner.SanitizeSecrets(s)
-}
-
-func extractHostFromTargetRaw(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	if strings.Contains(trimmed, "=") || strings.Contains(trimmed, ";") {
-		parts := strings.Split(trimmed, ";")
-		if len(parts) == 1 && !strings.Contains(trimmed, ";") {
-			parts = strings.Fields(trimmed)
-		}
-		for _, part := range parts {
-			idx := strings.IndexByte(part, '=')
-			if idx <= 0 {
-				continue
-			}
-			key := strings.ToLower(strings.TrimSpace(part[:idx]))
-			val := strings.Trim(strings.TrimSpace(part[idx+1:]), `"'`)
-			switch key {
-			case "server", "data source", "host", "hostaddr", "addr", "address", "network address":
-				if isHostLike(val) {
-					return val
-				}
-			}
-		}
-		return ""
-	}
-	if isHostLike(trimmed) {
-		return trimmed
-	}
-	return ""
-}
-
-func isHostLike(s string) bool {
-	if s == "" || strings.ContainsAny(s, " \t\r\n;='\"()[]/*") {
-		return false
-	}
-	return true
 }

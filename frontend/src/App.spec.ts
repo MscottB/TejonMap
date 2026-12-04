@@ -284,7 +284,7 @@ describe('App shell', () => {
     const aboutModal = wrapper.find('[data-testid="about-modal"]')
     expect(aboutModal.exists()).toBe(true)
     expect(aboutModal.find('[data-testid="about-version-value"]').text()).toBe('1.0.0-dev')
-    expect(aboutModal.text()).toContain('FSL-1.1-MIT')
+    expect(aboutModal.text()).toContain('Propietaria · © 2026 Pergamio')
     expect(aboutModal.text()).toContain('Firewall de Solo Lectura en 4 Capas')
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -337,6 +337,60 @@ describe('App shell', () => {
     await flushPromises()
     expect(appStore.error).toBeNull()
     expect(wrapper.find('[data-testid="unlock-modal"] [role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('switches workspaces, displays imported workspace banner, and deletes non-default workspace after confirmation', async () => {
+    const workspacesList = [
+      { id: 'default', name: 'Mi espacio local', is_default: true, is_active: false, server_count: 1, annotation_count: 2 },
+      {
+        id: 'ws-ana',
+        name: 'Paquete de Ana',
+        is_default: false,
+        is_active: true,
+        source_author: 'ana',
+        source_exported_at: '2026-12-03T10:00:00Z',
+        server_count: 2,
+        annotation_count: 5,
+      },
+    ]
+    const switchWorkspace = vi.fn().mockResolvedValue(workspacesList[0])
+    const deleteWorkspace = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(
+      createMockApi({
+        getAppStatus: vi.fn().mockResolvedValue({
+          disclaimer_accepted: true,
+          disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+          passphrase_enabled: false,
+          vault_unlocked: true,
+          active_workspace_id: 'ws-ana',
+          active_workspace_name: 'Paquete de Ana',
+        }),
+        listWorkspaces: vi.fn().mockResolvedValue(workspacesList),
+        switchWorkspace,
+        deleteWorkspace,
+      })
+    )
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const banner = wrapper.find('[data-testid="imported-workspace-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('Paquete de Ana')
+    expect(banner.text()).toContain('ana')
+
+    // ConfirmDialog is required before deleting an imported workspace.
+    await wrapper.find('[data-testid="workspace-delete-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteWorkspace).not.toHaveBeenCalled()
+    await wrapper.find('[data-testid="workspace-delete-confirm-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteWorkspace).toHaveBeenCalledWith('ws-ana')
+
+    await wrapper.find('[data-testid="return-default-workspace-btn"]').trigger('click')
+    await flushPromises()
+    expect(switchWorkspace).toHaveBeenCalledWith('default')
     wrapper.unmount()
   })
 })

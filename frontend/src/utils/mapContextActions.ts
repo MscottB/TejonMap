@@ -25,6 +25,7 @@ export interface NodeMenuCallbacks {
   onAddObjectBasket: (id: string, label: string) => void
   onAddRoutineBasket: (id: string, label: string) => void
   onAddLinkBasket: (id: string, label: string) => void
+  onOpenLogbook?: (node: GraphNode) => void
   onCopyText: (text: string) => void
 }
 
@@ -197,6 +198,15 @@ export function buildNodeContextMenuSections(
 
   const utilItems = [
     ...basketItems,
+    ...(cb.onOpenLogbook && (nodeType === 'server' || nodeType === 'database' || isTableLike)
+      ? [
+          {
+            id: 'open-logbook',
+            label: cb.t('mapMenu.openLogbook'),
+            onSelect: () => cb.onOpenLogbook?.(node),
+          },
+        ]
+      : []),
     cb.selectedNodeId === node.id
       ? {
           id: 'clear-focus',

@@ -197,3 +197,34 @@ func TestRetrieveMatchesDependencyNoteOnBothSourceAndTarget(t *testing.T) {
 		t.Fatalf("expected dependency note query to retrieve both source and target objects, got ObjectIDs=%v", res.ObjectIDs)
 	}
 }
+
+func TestRetrieveMatchesRoutineDependencyNote(t *testing.T) {
+	ds := Dataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL_ERP"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-1", ServerID: "srv-1", Name: "SalesDB"}},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "usp_SyncERP", RoutineType: "procedure", Definition: "SELECT 1"},
+		},
+		Dependencies: []storage.CatalogDependencyRecord{
+			{
+				ID:         "dep-rt",
+				SourceKind: "routine",
+				SourceKey:  storage.AnnotationKeyRoutine("srv-1", "SalesDB", "dbo", "usp_SyncERP"),
+				TargetKind: "external",
+				TargetKey:  "ERP API",
+				Notes:      "Envía cierre kxrutinafacturacion nocturno",
+			},
+		},
+	}
+
+	res, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:           "kxrutinafacturacion",
+		IncludeRoutines: true,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve routine failed: %v", err)
+	}
+	if len(res.RoutineIDs) != 1 || res.RoutineIDs[0] != "rt-1" {
+		t.Fatalf("expected routine dependency note to retrieve rt-1, got RoutineIDs=%v", res.RoutineIDs)
+	}
+}

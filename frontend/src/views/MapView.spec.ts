@@ -799,4 +799,165 @@ describe('Task 11: MapView', () => {
 
     expect(wrapper.find('[data-testid="level-btn-1"]').classes()).toContain('bg-tejon-navy')
   })
+
+  it('groups system databases separately and filters server databases in MapInspectorCard without horizontal overflow controls', async () => {
+    const serverPayload: GraphPayload = {
+      level: 1,
+      nodes: [
+        {
+          id: 'srv-1',
+          type: 'server',
+          label: 'Prod SQL 01',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: {
+            databases: [
+              { id: 'db-core', name: 'CoreERP', state: 'ONLINE', accessible: true },
+              { id: 'db-bill', name: 'BillingDB', state: 'ONLINE', accessible: true },
+              { id: 'db-rep', name: 'ReportingDWH', state: 'ONLINE', accessible: true },
+              { id: 'db-park', name: 'Estacionamiento', state: 'ONLINE', accessible: true },
+              { id: 'db-master', name: 'master', state: 'ONLINE', accessible: true },
+            ],
+          },
+        },
+      ],
+      edges: [],
+    }
+    setApiOverride(createMockApi({ getGraph: vi.fn().mockResolvedValue(serverPayload) }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="map-node-srv-1"]').trigger('click')
+    await flushPromises()
+
+    const filterInput = wrapper.get('[data-testid="inspector-db-filter"]')
+    expect(wrapper.text()).toContain('Bases de sistema (1)')
+
+    await filterInput.setValue('Estacion')
+    expect(wrapper.find('[data-testid="drill-db-db-park"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="drill-db-db-core"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="map-add-db-basket-db-park"]').exists()).toBe(true)
+  })
+
+  it('opens Logbook and creates dialect-aware SELECT draft directly from MapInspectorCard', async () => {
+    const { useAppStore } = await import('../stores/app')
+    const level2Payload: GraphPayload = {
+      level: 2,
+      nodes: [
+        { id: 'db-1', type: 'database', label: 'CoreERP', engine: 'postgres', provenance: 'catalog', data: { database_id: 'db-1', server_id: 'srv-1' } },
+        { id: 'obj-orders', type: 'table', label: 'public.orders', engine: 'postgres', provenance: 'catalog', data: { object_id: 'obj-orders', database_id: 'db-1', server_id: 'srv-1', database_name: 'CoreERP' } },
+      ],
+      edges: [],
+    }
+    setApiOverride(createMockApi({ getGraph: vi.fn().mockResolvedValue(level2Payload) }))
+
+    const appStore = useAppStore()
+    const wrapper = mount(MapView)
+    await flushPromises()
+    await wrapper.get('[data-testid="level-btn-2"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="map-node-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="map-create-query-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('queries')
+    expect(appStore.pendingQueryDraft?.sqlText).toBe('SELECT * FROM "public"."orders" LIMIT 100;')
+
+    await wrapper.get('[data-testid="map-open-logbook-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('logbook')
+    expect(appStore.pendingLogbookTarget).toEqual(
+      expect.objectContaining({ kind: 'object', serverId: 'srv-1', databaseId: 'db-1', objectId: 'obj-orders' })
+    )
+  })
+
+  it('displays full column data types in MapInspectorCard for Level 2 fetch and Level 3 embedded columns', async () => {
+    const level2Payload: GraphPayload = {
+      level: 2,
+      nodes: [
+        { id: 'db-1', type: 'database', label: 'CoreERP', engine: 'mssql', provenance: 'catalog', data: { database_id: 'db-1', server_id: 'srv-1' } },
+        { id: 'obj-orders', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { object_id: 'obj-orders', database_id: 'db-1', server_id: 'srv-1' } },
+      ],
+      edges: [],
+    }
+    const eightCols = [
+      { id: 'c1', object_id: 'obj-orders', ordinal_pos: 1, name: 'id', data_type: 'int', is_nullable: false, is_pk: true, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c2', object_id: 'obj-orders', ordinal_pos: 2, name: 'c2', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c3', object_id: 'obj-orders', ordinal_pos: 3, name: 'c3', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c4', object_id: 'obj-orders', ordinal_pos: 4, name: 'c4', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c5', object_id: 'obj-orders', ordinal_pos: 5, name: 'c5', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c6', object_id: 'obj-orders', ordinal_pos: 6, name: 'c6', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c7', object_id: 'obj-orders', ordinal_pos: 7, name: 'monto', data_type: 'decimal(18,2)', is_nullable: false, is_pk: false, default_expr: '0', description: '', check_or_enum_values: '' },
+      { id: 'c8', object_id: 'obj-orders', ordinal_pos: 8, name: 'patente', data_type: 'varchar(64)', is_nullable: false, is_pk: false, default_expr: '', description: 'Placa', check_or_enum_values: '' },
+    ]
+    const level3Payload: GraphPayload = {
+      level: 3,
+      nodes: [
+        {
+          id: 'obj-orders',
+          type: 'table',
+          label: 'dbo.Orders',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: { object_id: 'obj-orders', database_id: 'db-1', server_id: 'srv-1', columns: eightCols },
+        },
+      ],
+      edges: [],
+    }
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 2) return level2Payload
+      if (lvl === 3) return level3Payload
+      return level2Payload
+    })
+    const getObjectDetail = vi.fn().mockResolvedValue({
+      object: {
+        id: 'obj-orders',
+        database_id: 'db-1',
+        schema_name: 'dbo',
+        name: 'Orders',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 100,
+        description: '',
+        is_encrypted: false,
+        metadata_json: '{}',
+        content_hash: 'h1',
+        last_seen_at: '2026-12-01T00:00:00Z',
+      },
+      database: { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 10, metadata_json: '{}', last_seen_at: '2026-12-01T00:00:00Z' },
+      server: { id: 'srv-1', name: 'Prod SQL 01', engine: 'mssql', engine_version: '', engine_major_version: 15, engine_edition: '', host: '10.0.0.10', port: 1433, instance_name: '', default_db: 'CoreERP', auth_mode: 'sql', username: 'ro', tls_mode: 'true', trust_server_cert: true, save_password: false, has_saved_password: false, ro_override_allowed: false, last_audit_status: 'green', last_audit_json: '', last_scanned_at: '2026-12-01T00:00:00Z', database_count: 1, scanning: false },
+      columns: eightCols.slice(0, 2),
+      foreign_keys: [],
+      annotations: [],
+    })
+
+    setApiOverride(createMockApi({ getGraph, getObjectDetail }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+    await wrapper.get('[data-testid="level-btn-2"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="map-node-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(getObjectDetail).toHaveBeenCalledWith('obj-orders')
+    const l2Cols = wrapper.get('[data-testid="map-inspector-columns"]')
+    expect(l2Cols.text()).toContain('PK')
+    expect(l2Cols.text()).toContain('int')
+
+    await wrapper.get('[data-testid="drill-er-obj-orders"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="map-node-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    // Level 3 renders all 8 embedded columns (>6) and filters by type/name
+    const l3Cols = wrapper.get('[data-testid="map-inspector-columns"]')
+    expect(l3Cols.text()).toContain('patente')
+    expect(l3Cols.text()).toContain('varchar(64)')
+    await wrapper.get('[data-testid="map-inspector-columns-filter"]').setValue('varchar(64)')
+    expect(wrapper.find('[data-testid="map-inspector-columns-item-patente"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="map-inspector-columns-item-id"]').exists()).toBe(false)
+  })
 })

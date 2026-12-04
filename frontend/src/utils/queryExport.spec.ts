@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { formatResultsCSV, formatResultsJSON, formatResultsMarkdown, stringifyCell } from './queryExport'
+import {
+  buildSelectTableSQL,
+  formatResultsCSV,
+  formatResultsJSON,
+  formatResultsMarkdown,
+  formatResultsTSV,
+  formatRowJSON,
+  formatRowTSV,
+  stringifyCell,
+} from './queryExport'
 
 describe('queryExport utilities', () => {
   const cols = ['id', 'name', 'notes', 'meta']
@@ -68,5 +77,28 @@ describe('queryExport utilities', () => {
 
     const md = formatResultsMarkdown(secCols, secRows, secCols)
     expect(md).toContain('a\\\\b\\|c\\`d\\<script\\>')
+  })
+
+  it('formats TSV with formula sanitization and builds dialect-specific SELECT templates & row exports', () => {
+    const tsv = formatResultsTSV(
+      ['id', '=note'],
+      [
+        [1, 'hello\tworld\nline2'],
+        [2, '=SUM(A1)'],
+      ],
+      ['id', '=note'],
+      { includeBom: true }
+    )
+    expect(tsv.startsWith('\uFEFF')).toBe(true)
+    expect(tsv).toBe("\uFEFFid\t'=note\r\n1\thello world line2\r\n2\t'=SUM(A1)")
+
+    expect(formatRowTSV(['a', 'b', 'c'], [10, 'x\ty', null], ['a', 'b'])).toBe('10\tx y')
+    expect(JSON.parse(formatRowJSON(['a', 'b', 'c'], [10, 'ok', null], ['a', 'c']))).toEqual({
+      a: 10,
+      c: null,
+    })
+
+    expect(buildSelectTableSQL('mssql', 'dbo', 'Orders')).toBe('SELECT TOP 100 * FROM [dbo].[Orders];')
+    expect(buildSelectTableSQL('postgres', 'public', 'orders')).toBe('SELECT * FROM "public"."orders" LIMIT 100;')
   })
 })

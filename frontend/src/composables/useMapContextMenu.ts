@@ -3,6 +3,7 @@ import { reactive, type Ref } from 'vue'
 import type { ContextMenuSection } from '../components/MapContextMenu.vue'
 import type { ServerOption } from '../components/ManualLinkModal.vue'
 import type { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import type { GraphEdge, GraphNode } from '../types/api'
 
 type TranslateFn = ReturnType<typeof useI18n>['t']
@@ -39,6 +40,7 @@ interface UseMapContextMenuOptions {
 }
 
 export function useMapContextMenu(opts: UseMapContextMenuOptions) {
+  const appStore = useAppStore()
   const ctxMenu = reactive<{
     open: boolean
     x: number
@@ -80,6 +82,30 @@ export function useMapContextMenu(opts: UseMapContextMenuOptions) {
       onAddObjectBasket: (id, lbl) => opts.addBasketItem('object', id, lbl),
       onAddRoutineBasket: (id, lbl) => opts.addBasketItem('routine', id, lbl),
       onAddLinkBasket: (id, lbl) => opts.addBasketItem('link', id, lbl),
+      onOpenLogbook: (targetNode) => {
+        const kind = (targetNode.type || '').toLowerCase()
+        if (kind === 'server') {
+          appStore.openInLogbook({ kind: 'server', serverId: targetNode.id })
+          return
+        }
+        if (kind === 'database') {
+          const srvId =
+            (typeof targetNode.data?.server_id === 'string' && targetNode.data.server_id) ||
+            opts.knownServers.value.find((s) => s.databases.some((d) => d.id === targetNode.id))?.id ||
+            ''
+          if (srvId) appStore.openInLogbook({ kind: 'database', serverId: srvId, databaseId: targetNode.id })
+          return
+        }
+        const dbId = typeof targetNode.data?.database_id === 'string' ? targetNode.data.database_id : ''
+        const srvId =
+          (typeof targetNode.data?.server_id === 'string' && targetNode.data.server_id) ||
+          opts.knownServers.value.find((s) => s.databases.some((d) => d.id === dbId))?.id ||
+          ''
+        const objId = (typeof targetNode.data?.object_id === 'string' && targetNode.data.object_id) || targetNode.id
+        if (srvId && dbId && objId) {
+          appStore.openInLogbook({ kind: 'object', serverId: srvId, databaseId: dbId, objectId: objId })
+        }
+      },
       onCopyText: (txt) => void opts.copyToClipboard(txt),
     })
     ctxMenu.open = true

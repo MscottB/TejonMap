@@ -11,7 +11,6 @@ import type {
   BindManualLinkRequest,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
-  ConflictPolicy,
   ContextPresetRecord,
   DatabaseCatalogView,
   DatabaseRecord,
@@ -23,9 +22,12 @@ import type {
   ExportResult,
   GraphFilter,
   GraphPayload,
+  ImportBundleResult,
   ImportPreview,
+  ImportTeamBundleRequest,
   ManualLinkRecord,
   ObjectDetail,
+  PreviewBundleRequest,
   PrincipalAccessView,
   PrincipalRecord,
   ReadOnlyQueryResult,
@@ -41,6 +43,7 @@ import type {
   UnsubscribeFn,
   UpsertAnnotationRequest,
   UpsertCatalogDependencyRequest,
+  WorkspaceInfo,
 } from './models'
 
 export * from './models'
@@ -72,8 +75,12 @@ export interface TejonApi {
 
   selectBundleFile?(): Promise<string>
   exportTeamBundle(req: ExportBundleRequest): Promise<string>
-  previewTeamBundle(passphrase: string): Promise<ImportPreview>
-  importTeamBundle(passphrase: string, policy: ConflictPolicy, expectedSha256: string): Promise<ImportPreview>
+  previewTeamBundle(req: PreviewBundleRequest): Promise<ImportPreview>
+  importTeamBundle(req: ImportTeamBundleRequest): Promise<ImportBundleResult>
+  listWorkspaces?(): Promise<WorkspaceInfo[]>
+  switchWorkspace?(workspaceID: string): Promise<WorkspaceInfo>
+  renameWorkspace?(workspaceID: string, newName: string): Promise<WorkspaceInfo>
+  deleteWorkspace?(workspaceID: string): Promise<void>
 
   getGraph?(level: number, focusID: string, objectIDs: string[], filter: GraphFilter): Promise<GraphPayload>
   bindManualLink?(req: BindManualLinkRequest): Promise<ManualLinkRecord>
@@ -220,8 +227,12 @@ interface WailsServiceProxy {
   SuggestSmartContext(req: SmartContextRequest): Promise<SmartContextResult>
   SelectBundleFile(): Promise<string>
   ExportTeamBundle(req: ExportBundleRequest): Promise<string>
-  PreviewTeamBundle(passphrase: string): Promise<ImportPreview>
-  ImportTeamBundle(passphrase: string, policy: ConflictPolicy, expectedSHA256: string): Promise<ImportPreview>
+  PreviewTeamBundle(req: PreviewBundleRequest): Promise<ImportPreview>
+  ImportTeamBundle(req: ImportTeamBundleRequest): Promise<ImportBundleResult>
+  ListWorkspaces(): Promise<WorkspaceInfo[]>
+  SwitchWorkspace(workspaceID: string): Promise<WorkspaceInfo>
+  RenameWorkspace(workspaceID: string, newName: string): Promise<WorkspaceInfo>
+  DeleteWorkspace(workspaceID: string): Promise<void>
   DeleteAnnotation(id: string): Promise<void>
   UpsertCatalogDependency(req: UpsertCatalogDependencyRequest): Promise<CatalogDependencyRecord>
   ListCatalogDependencies(keyPrefix: string): Promise<CatalogDependencyRecord[]>
@@ -282,9 +293,12 @@ function wailsApi(): TejonApi | null {
     listAIModels: (cfg, apiKey) => svc.ListAIModels(cfg, apiKey),
     selectBundleFile: () => svc.SelectBundleFile(),
     exportTeamBundle: (req) => svc.ExportTeamBundle(req),
-    previewTeamBundle: (passphrase) => svc.PreviewTeamBundle(passphrase),
-    importTeamBundle: (passphrase, policy, expectedSha256) =>
-      svc.ImportTeamBundle(passphrase, policy, expectedSha256),
+    previewTeamBundle: (req) => svc.PreviewTeamBundle(req),
+    importTeamBundle: (req) => svc.ImportTeamBundle(req),
+    listWorkspaces: () => svc.ListWorkspaces(),
+    switchWorkspace: (workspaceID) => svc.SwitchWorkspace(workspaceID),
+    renameWorkspace: (workspaceID, newName) => svc.RenameWorkspace(workspaceID, newName),
+    deleteWorkspace: (workspaceID) => svc.DeleteWorkspace(workspaceID),
     getGraph: (level, focusID, objectIDs, filter) => svc.GetGraph(level, focusID, objectIDs, filter),
     bindManualLink: (req) => svc.BindManualLink(req),
     deleteManualLink: (id) => svc.DeleteManualLink(id),
@@ -384,9 +398,12 @@ export const api: Required<TejonApi> = {
   listAIModels: (cfg, apiKey) => requireMethod('listAIModels')(cfg, apiKey),
   selectBundleFile: () => requireMethod('selectBundleFile')(),
   exportTeamBundle: (req) => getApi().exportTeamBundle(req),
-  previewTeamBundle: (passphrase) => getApi().previewTeamBundle(passphrase),
-  importTeamBundle: (passphrase, policy, expectedSha256) =>
-    getApi().importTeamBundle(passphrase, policy, expectedSha256),
+  previewTeamBundle: (req) => getApi().previewTeamBundle(req),
+  importTeamBundle: (req) => getApi().importTeamBundle(req),
+  listWorkspaces: () => requireMethod('listWorkspaces')(),
+  switchWorkspace: (workspaceID) => requireMethod('switchWorkspace')(workspaceID),
+  renameWorkspace: (workspaceID, newName) => requireMethod('renameWorkspace')(workspaceID, newName),
+  deleteWorkspace: (workspaceID) => requireMethod('deleteWorkspace')(workspaceID),
   getGraph: (level, focusID, objectIDs, filter) =>
     requireMethod('getGraph')(level, focusID, objectIDs, filter),
   bindManualLink: (req) => requireMethod('bindManualLink')(req),

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Lock, Search } from 'lucide-vue-next'
+import { CheckCircle2, Eye, Lock, Search } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
+import { isSystemPrincipalName } from '../utils/graphLayout'
+import { formatPrincipalType } from '../utils/principals'
 import {
   api,
   getApi,
@@ -18,13 +21,20 @@ const props = defineProps<{
   defaultObjectName?: string
 }>()
 
+const emit = defineEmits<{
+  (e: 'principal-access', res: PrincipalAccessView): void
+  (e: 'target-access', res: TargetAccessView): void
+}>()
+
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 const lensMode = ref<'principal' | 'target'>('principal')
 
 const servers = ref<ServerView[]>([])
 const principalServerId = ref('')
 const principalQuery = ref('')
+const hideSystemPrincipals = ref(true)
 const principals = ref<PrincipalRecord[]>([])
 const principalsLoading = ref(false)
 const selectedPrincipalId = ref('')
@@ -43,6 +53,23 @@ let principalsSeq = 0
 let databasesSeq = 0
 let principalQuerySeq = 0
 let targetQuerySeq = 0
+
+const serverNameById = computed(() => {
+  const m = new Map<string, string>()
+  for (const s of servers.value) m.set(s.id, s.name)
+  return m
+})
+
+const systemPrincipalsCount = computed(
+  () => principals.value.filter((p) => isSystemPrincipalName(p.name)).length
+)
+
+const visiblePrincipals = computed(() => {
+  if (principalQuery.value.trim().length > 0 || !hideSystemPrincipals.value) {
+    return principals.value
+  }
+  return principals.value.filter((p) => !isSystemPrincipalName(p.name))
+})
 
 const targetServerOptions = computed<Array<{ id: string; name: string }>>(() => {
   const opts = servers.value.map((s) => ({ id: s.id, name: s.name }))
@@ -117,6 +144,17 @@ onMounted(() => {
 })
 
 watch(
+  () => serversStore.catalogVersion,
+  () => {
+    void loadServers()
+    void loadPrincipals()
+    if (targetServerId.value) {
+      void loadServerDatabases(targetServerId.value)
+    }
+  }
+)
+
+watch(
   () => [props.defaultServerId, props.defaultDbName, props.defaultObjectName] as const,
   ([srvId, dbName, objName]) => {
     if (srvId !== undefined) targetServerId.value = srvId
@@ -152,6 +190,7 @@ async function runPrincipalQuery(principalID = selectedPrincipalId.value): Promi
     const res = await api.queryPrincipalAccess(principalID.trim())
     if (seq !== principalQuerySeq) return
     principalAccess.value = res
+    emit('principal-access', res)
   } catch (err) {
     if (seq === principalQuerySeq) {
       lensError.value = err instanceof Error ? err.message : String(err)
@@ -175,6 +214,7 @@ async function runTargetQuery(): Promise<void> {
     )
     if (seq !== targetQuerySeq) return
     targetAccess.value = res
+    emit('target-access', res)
   } catch (err) {
     if (seq === targetQuerySeq) {
       lensError.value = err instanceof Error ? err.message : String(err)
@@ -190,7 +230,7 @@ async function runTargetQuery(): Promise<void> {
 <template>
   <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
     <div class="flex items-center gap-2 border-b border-slate-200 pb-2">
-      <Lock class="h-4 w-4 text-tejon-emerald" />
+      <Lock class="h-4 w-4 shrink-0 text-tejon-emerald" />
       <h3 class="text-sm font-bold text-tejon-navy">{{ t('permissions.title') }}</h3>
     </div>
 
@@ -198,8 +238,8 @@ async function runTargetQuery(): Promise<void> {
       <button
         type="button"
         data-testid="lens-tab-principal"
-        class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-        :class="lensMode === 'principal' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700'"
+        class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition"
+        :class="lensMode === 'principal' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'"
         @click="lensMode = 'principal'"
       >
         {{ t('permissions.principalTab') }}
@@ -207,20 +247,22 @@ async function runTargetQuery(): Promise<void> {
       <button
         type="button"
         data-testid="lens-tab-target"
-        class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-        :class="lensMode === 'target' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700'"
+        class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition"
+        :class="lensMode === 'target' ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'"
         @click="lensMode = 'target'"
       >
         {{ t('permissions.targetTab') }}
       </button>
     </div>
 
-    <div v-if="lensMode === 'principal'" class="mt-3 space-y-2 text-xs">
+    <div v-if="lensMode === 'principal'" class="mt-3 space-y-2.5 text-xs">
+      <p class="text-[11px] text-slate-500">{{ t('permissions.principalHint') }}</p>
+
       <select
         v-model="principalServerId"
         data-testid="principal-server-select"
         :aria-label="t('permissions.principalServerAria')"
-        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
       >
         <option value="">{{ t('permissions.allServers') }}</option>
         <option v-for="srv in servers" :key="srv.id" :value="srv.id">
@@ -235,65 +277,117 @@ async function runTargetQuery(): Promise<void> {
           type="text"
           data-testid="principal-search-input"
           :placeholder="t('permissions.searchPlaceholder')"
-          class="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+          class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
         />
       </div>
 
+      <label
+        v-if="systemPrincipalsCount > 0 && !principalQuery.trim()"
+        class="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 select-none"
+      >
+        <input
+          v-model="hideSystemPrincipals"
+          type="checkbox"
+          data-testid="lens-hide-system-toggle"
+          class="h-3.5 w-3.5 rounded border-slate-300 text-tejon-emerald-dark focus:ring-tejon-emerald"
+        />
+        <span>{{ t('permissions.hideSystemPrincipals', { count: systemPrincipalsCount }) }}</span>
+      </label>
+
       <div
         data-testid="principal-picker-list"
-        class="max-h-40 space-y-1 overflow-y-auto rounded border border-slate-200 bg-slate-50/70 p-1.5"
+        class="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-1.5"
       >
-        <p v-if="principalsLoading" class="px-2 py-1 text-[11px] text-slate-500">
+        <p v-if="principalsLoading" class="px-2 py-2 text-[11px] text-slate-500">
           {{ t('permissions.searchingPrincipals') }}
         </p>
-        <p v-else-if="principals.length === 0" class="px-2 py-1 text-[11px] text-slate-500">
+        <p v-else-if="principals.length === 0" class="px-2 py-2 text-[11px] text-slate-500">
           {{ t('permissions.noPrincipals') }}
         </p>
+        <div
+          v-else-if="visiblePrincipals.length === 0"
+          class="space-y-2 px-2 py-2 text-[11px] text-slate-600"
+        >
+          <p>{{ t('permissions.onlySystemPrincipalsHint', { count: systemPrincipalsCount }) }}</p>
+          <button
+            type="button"
+            data-testid="lens-show-system-btn"
+            class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-50"
+            @click="hideSystemPrincipals = false"
+          >
+            <Eye class="h-3 w-3" />
+            {{ t('permissions.showSystemBtn') }}
+          </button>
+        </div>
         <button
-          v-for="p in principals"
+          v-for="p in visiblePrincipals"
           :key="p.id"
           type="button"
           :data-testid="`principal-option-${p.id}`"
-          class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
+          class="w-full rounded-lg border px-2.5 py-2 text-left transition"
           :class="
             selectedPrincipalId === p.id
-              ? 'bg-tejon-emerald-dark text-white'
-              : 'bg-white text-slate-800 hover:bg-emerald-50'
+              ? 'border-tejon-emerald-dark bg-tejon-emerald-dark text-white'
+              : 'border-slate-200 bg-white text-slate-800 hover:border-tejon-emerald hover:bg-emerald-50/40'
           "
           @click="selectPrincipal(p)"
         >
-          <span class="truncate font-medium">{{ p.name }} · {{ p.principal_type }}</span>
-          <span
-            v-if="p.is_superuser_or_sysadmin"
-            class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-            :class="selectedPrincipalId === p.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'"
-          >
-            {{ t('explorer.adminBadge') }}
-          </span>
+          <span class="block truncate font-semibold" :title="p.name">{{ p.name }}</span>
+          <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+            <span
+              class="rounded px-1.5 py-0.5 font-medium"
+              :class="
+                selectedPrincipalId === p.id
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 text-slate-700'
+              "
+            >
+              {{ formatPrincipalType(p.principal_type, t) }}
+            </span>
+            <span
+              v-if="p.is_superuser_or_sysadmin"
+              class="rounded px-1.5 py-0.5 font-semibold"
+              :class="selectedPrincipalId === p.id ? 'bg-amber-300/30 text-white' : 'bg-amber-100 text-amber-900'"
+            >
+              {{ t('explorer.adminBadge') }}
+            </span>
+            <span
+              v-if="p.is_disabled"
+              class="rounded px-1.5 py-0.5 font-medium"
+              :class="selectedPrincipalId === p.id ? 'bg-rose-300/30 text-white' : 'bg-rose-100 text-rose-800'"
+            >
+              {{ t('permissions.disabledBadge') }}
+            </span>
+            <span
+              v-if="!principalServerId && serverNameById.get(p.server_id)"
+              class="truncate"
+              :class="selectedPrincipalId === p.id ? 'text-white/80' : 'text-slate-500'"
+            >
+              · {{ serverNameById.get(p.server_id) }}
+            </span>
+          </div>
         </button>
       </div>
 
-      <div v-if="principalAccess" class="space-y-1.5 rounded bg-slate-50 p-2.5">
-        <p class="font-bold text-tejon-navy">
-          {{ principalAccess.principal.name }} ({{ principalAccess.principal.principal_type }})
-        </p>
-        <p v-if="principalAccess.inherited_roles.length" class="text-[11px] text-slate-600">
-          {{ t('permissions.inheritedRoles', { roles: principalAccess.inherited_roles.map((r) => r.name).join(', ') }) }}
-        </p>
-        <ul class="space-y-1">
-          <li v-for="perm in principalAccess.permissions" :key="perm.id" class="font-mono text-[11px]">
-            {{ perm.state }} {{ perm.permission_name }} → {{ perm.object_name || perm.scope_type }}
-          </li>
-        </ul>
+      <div
+        v-if="principalAccess"
+        class="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] font-medium text-emerald-900"
+      >
+        <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
+        <span class="min-w-0 truncate">
+          {{ t('permissions.showingInPanel', { count: principalAccess.permissions.length, name: principalAccess.principal.name }) }}
+        </span>
       </div>
     </div>
 
-    <div v-else class="mt-3 space-y-2 text-xs">
+    <div v-else class="mt-3 space-y-2.5 text-xs">
+      <p class="text-[11px] text-slate-500">{{ t('permissions.targetHint') }}</p>
+
       <select
         v-model="targetServerId"
         data-testid="target-server-select"
         :aria-label="t('permissions.targetServerAria')"
-        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
       >
         <option value="">{{ t('permissions.selectServer') }}</option>
         <option v-for="srv in targetServerOptions" :key="srv.id" :value="srv.id">
@@ -305,7 +399,7 @@ async function runTargetQuery(): Promise<void> {
         v-model="targetDbName"
         data-testid="target-db-select"
         :aria-label="t('permissions.targetDbAria')"
-        class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
       >
         <option value="">{{ t('permissions.allDatabases') }}</option>
         <option v-for="db in targetDatabaseOptions" :key="db.id" :value="db.name">
@@ -317,30 +411,26 @@ async function runTargetQuery(): Promise<void> {
         v-model="targetObjectName"
         data-testid="target-object-input"
         :placeholder="t('permissions.targetObjectPlaceholder')"
-        class="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+        class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
       />
       <button
         type="button"
         data-testid="query-target-access-btn"
         :disabled="lensLoading"
-        class="w-full rounded bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
+        class="w-full rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
         @click="runTargetQuery"
       >
         {{ t('permissions.queryTargetBtn') }}
       </button>
-      <div v-if="targetAccess" class="space-y-1 rounded bg-slate-50 p-2.5">
-        <p v-if="targetAccess.entries.length === 0" class="text-slate-500">{{ t('permissions.noRecordedPerms') }}</p>
-        <div
-          v-for="(entry, idx) in targetAccess.entries"
-          :key="idx"
-          class="flex items-center justify-between border-b border-slate-200 py-1 last:border-0"
-        >
-          <span class="font-semibold text-tejon-navy">{{ entry.principal.name }}</span>
-          <span class="text-[11px] text-slate-600">
-            {{ entry.permission.state }} {{ entry.permission.permission_name }}
-            <em v-if="entry.via_role" class="text-indigo-700"> {{ t('permissions.viaRole', { role: entry.via_role }) }}</em>
-          </span>
-        </div>
+
+      <div
+        v-if="targetAccess"
+        class="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] font-medium text-emerald-900"
+      >
+        <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
+        <span class="min-w-0 truncate">
+          {{ t('permissions.showingTargetInPanel', { count: targetAccess.entries.length }) }}
+        </span>
       </div>
     </div>
 

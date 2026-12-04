@@ -5,6 +5,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"tejonmap/internal/ai"
+	"tejonmap/internal/bundle"
 	"tejonmap/internal/storage"
 )
 
@@ -29,7 +30,7 @@ type AITestFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) 
 // AIListModelsFunc retrieves available model identifiers from a candidate AI provider.
 type AIListModelsFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey string) ([]string, error)
 
-// AppStatus summarizes onboarding disclaimer acceptance, vault lock state, build info, and locale.
+// AppStatus summarizes onboarding disclaimer acceptance, vault lock state, build info, locale, and active workspace.
 type AppStatus struct {
 	DisclaimerAccepted   bool   `json:"disclaimer_accepted"`
 	DisclaimerAcceptedAt string `json:"disclaimer_accepted_at"`
@@ -39,6 +40,8 @@ type AppStatus struct {
 	GitCommit            string `json:"git_commit"`
 	BuildDate            string `json:"build_date"`
 	Locale               string `json:"locale"`
+	ActiveWorkspaceID    string `json:"active_workspace_id"`
+	ActiveWorkspaceName  string `json:"active_workspace_name"`
 }
 
 // ServerView is the Wails-safe projection of a database server (never contains passwords).
@@ -191,11 +194,51 @@ type AIConfigView struct {
 	SavedKeyProviders []string `json:"saved_key_providers,omitempty"`
 }
 
-// ExportBundleRequest configures team knowledge bundle export options.
+// ExportBundleRequest configures team knowledge package export options.
 type ExportBundleRequest struct {
 	ExportedBy     string `json:"exported_by"`
 	Passphrase     string `json:"passphrase"`
 	AnonymizeHosts bool   `json:"anonymize_hosts"`
+}
+
+// PreviewBundleRequest configures .tejonmap package decryption and merge preview options.
+type PreviewBundleRequest struct {
+	Passphrase         string            `json:"passphrase"`
+	ServerMapping      map[string]string `json:"server_mapping,omitempty"`
+	AnnotationStrategy string            `json:"annotation_strategy,omitempty"`
+}
+
+// ImportTeamBundleRequest configures Option C hybrid import (merge or separate workspace).
+type ImportTeamBundleRequest struct {
+	Passphrase         string            `json:"passphrase"`
+	ExpectedSHA256     string            `json:"expected_sha256"`
+	ImportMode         string            `json:"import_mode"`
+	WorkspaceName      string            `json:"workspace_name,omitempty"`
+	Policy             string            `json:"policy,omitempty"`
+	AnnotationStrategy string            `json:"annotation_strategy,omitempty"`
+	ServerMapping      map[string]string `json:"server_mapping,omitempty"`
+}
+
+// WorkspaceInfo describes either the default local workspace or an isolated imported .tejonmap workspace.
+type WorkspaceInfo struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	IsDefault        bool   `json:"is_default"`
+	IsActive         bool   `json:"is_active"`
+	SourceAuthor     string `json:"source_author,omitempty"`
+	SourceExportedAt string `json:"source_exported_at,omitempty"`
+	ImportedAt       string `json:"imported_at,omitempty"`
+	SourceFileName   string `json:"source_file_name,omitempty"`
+	ContentSHA256    string `json:"content_sha256,omitempty"`
+	ServerCount      int    `json:"server_count"`
+	AnnotationCount  int    `json:"annotation_count"`
+}
+
+// ImportBundleResult returns the merge preview and, when imported separately, the created workspace metadata.
+type ImportBundleResult struct {
+	Preview           bundle.ImportPreview `json:"preview"`
+	Workspace         *WorkspaceInfo       `json:"workspace,omitempty"`
+	SwitchedWorkspace bool                 `json:"switched_workspace"`
 }
 
 // ScanProgressEvent is emitted on "scan:progress" while a server scan runs.

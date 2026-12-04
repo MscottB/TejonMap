@@ -88,6 +88,22 @@ export const useServersStore = defineStore('servers', () => {
     catalogVersion.value += 1
   }
 
+  function resetForWorkspaceSwitch(): void {
+    fetchSeq += 1
+    notesSeq += 1
+    servers.value = []
+    error.value = null
+    busyServerIds.value = {}
+    auditReports.value = {}
+    roScripts.value = {}
+    scanProgress.value = {}
+    scanWarnings.value = {}
+    lastScanDone.value = {}
+    scanErrors.value = {}
+    serverNotes.value = {}
+    databaseNotes.value = {}
+  }
+
   function removeRecordKey<T>(map: Record<string, T>, id: string): Record<string, T> {
     if (!(id in map)) return map
     const next = { ...map }
@@ -323,6 +339,7 @@ export const useServersStore = defineStore('servers', () => {
     serverNotes,
     databaseNotes,
     bumpCatalogVersion,
+    resetForWorkspaceSwitch,
     refreshNotes,
     bindScanEvents,
     unbindScanEvents,

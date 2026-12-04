@@ -1,17 +1,13 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
-import {
-  BookOpen,
-  CheckCircle2,
-  Database,
-  FileJson,
-  Search,
-  Sparkles,
-} from 'lucide-vue-next'
-import CatalogBookmarkControl from '../components/CatalogBookmarkControl.vue'
+import { ArrowLeft, FileJson, Search } from 'lucide-vue-next'
+import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
 import ExplorerImportDraftsPanel from '../components/ExplorerImportDraftsPanel.vue'
 import ExplorerNotesCard from '../components/ExplorerNotesCard.vue'
+import ExplorerObjectDetailCard from '../components/ExplorerObjectDetailCard.vue'
+import ExplorerPermissionResultsCard from '../components/ExplorerPermissionResultsCard.vue'
+import ExplorerQuickCatalogCard from '../components/ExplorerQuickCatalogCard.vue'
 import ExplorerRoutineHitsCard from '../components/ExplorerRoutineHitsCard.vue'
 import ExplorerSearchResultsCard from '../components/ExplorerSearchResultsCard.vue'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
@@ -25,17 +21,23 @@ import {
   annotationKeyObject,
   filterObjectAnnotations,
   findScopedColumnAnnotation,
+  matchesParsedTarget,
+  mergeAnnotationRecord,
   parseAnnotationKey,
 } from '../utils/annotations'
+import { buildSelectTableSQL } from '../utils/queryExport'
 import {
   api,
   getApi,
   type AnnotationRecord,
   type CatalogBookmarkRecord,
+  type CatalogDependencyRecord,
   type ObjectDetail,
+  type PrincipalAccessView,
   type RoutineHit,
   type RoutineRecord,
   type SearchResults,
+  type TargetAccessView,
 } from '../types/api'
 
 const appStore = useAppStore()
@@ -59,6 +61,10 @@ const columnFilter = ref('')
 const routineHits = ref<RoutineHit[]>([])
 const routineDetail = ref<RoutineRecord | null>(null)
 const selectedAnnotationHit = ref<AnnotationRecord | null>(null)
+const objectDependencies = ref<CatalogDependencyRecord[]>([])
+
+const activePrincipalAccess = ref<PrincipalAccessView | null>(null)
+const activeTargetAccess = ref<TargetAccessView | null>(null)
 
 const objNoteDraft = ref('')
 const colNoteTarget = ref('')
@@ -84,6 +90,56 @@ const bookmarkMap = computed(() => {
   for (const b of bookmarks.value) m.set(`${b.target_kind}:${b.target_id}`, b)
   return m
 })
+
+const hasRightSelection = computed(() =>
+  Boolean(
+    activePrincipalAccess.value ||
+      activeTargetAccess.value ||
+      detailLoading.value ||
+      detail.value ||
+      routineDetail.value ||
+      selectedAnnotationHit.value
+  )
+)
+
+const permissionServerName = computed(() => {
+  const srvId =
+    activeTargetAccess.value?.server_id ||
+    activePrincipalAccess.value?.principal.server_id ||
+    ''
+  return serversStore.servers.find((s) => s.id === srvId)?.name || srvId
+})
+
+function clearPermissionResults(): void {
+  activePrincipalAccess.value = null
+  activeTargetAccess.value = null
+}
+
+function handlePrincipalAccess(res: PrincipalAccessView): void {
+  activeTargetAccess.value = null
+  activePrincipalAccess.value = res
+}
+
+function handleTargetAccess(res: TargetAccessView): void {
+  activePrincipalAccess.value = null
+  activeTargetAccess.value = res
+}
+
+function resetToQuickCatalog(): void {
+  detail.value = null
+  routineHits.value = []
+  routineDetail.value = null
+  selectedAnnotationHit.value = null
+  objectDependencies.value = []
+  detailError.value = null
+  clearPermissionResults()
+}
+
+function clearSearch(): void {
+  searchQuery.value = ''
+  searchResults.value = null
+  searchError.value = null
+}
 
 async function loadBookmarks(): Promise<void> {
   const client = getApi()
@@ -186,10 +242,13 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
     preserveSameObject && prevColTarget ? (findColumnAnnotation(prevColTarget)?.notes ?? '') : ''
   const prevColDraft = preserveSameObject ? colNoteDraft.value : ''
 
+  clearPermissionResults()
   detailLoading.value = true
   detailError.value = null
   noteStatus.value = null
   if (!preserveSameObject) {
+    routineDetail.value = null
+    selectedAnnotationHit.value = null
     columnFilter.value = ''
     colNoteTarget.value = ''
     colNoteDraft.value = ''
@@ -229,9 +288,27 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
       }
     }
 
+    if (!preserveSameObject) {
+      objectDependencies.value = []
+    }
     const hits = await api.findReferencingRoutines(objDetail.database.id, qName, '')
     if (seq !== detailSeq || hitsSeq !== routineHitsSeq) return
     routineHits.value = hits
+
+    const depsFn = getApi().listCatalogDependencies
+    if (typeof depsFn === 'function') {
+      const objKey =
+        objDetail.annotation_key?.trim() ||
+        annotationKeyObject(objDetail.server.id, objDetail.database.name, objDetail.object.schema_name, objDetail.object.name)
+      try {
+        const deps = (await depsFn(objKey)) ?? []
+        if (seq === detailSeq) {
+          objectDependencies.value = deps.filter((d) => d.source_kind.toLowerCase() === 'object')
+        }
+      } catch {
+        if (seq === detailSeq) objectDependencies.value = []
+      }
+    }
   } catch (err) {
     if (seq !== detailSeq) return
     if (preserveSameObject) {
@@ -256,6 +333,10 @@ watch(colNoteTarget, (colName) => {
 })
 
 async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
+  clearPermissionResults()
+  detail.value = null
+  routineHits.value = []
+  routineDetail.value = null
   selectedAnnotationHit.value = ann
   detailError.value = null
   const kind = ann.target_kind.toLowerCase()
@@ -266,30 +347,14 @@ async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
       const objTerm = parsed.objectOrRoutine
       if (!objTerm) return
       const res = await api.searchCatalog(objTerm)
-      const hit = res.objects.find((o) => {
-        if (o.server_id !== parsed.serverId) return false
-        if (o.database_name.toLowerCase() !== parsed.databaseName.toLowerCase()) return false
-        if (o.name.toLowerCase() !== objTerm.toLowerCase()) return false
-        if (parsed.schemaName && o.schema_name.toLowerCase() !== parsed.schemaName.toLowerCase()) {
-          return false
-        }
-        return true
-      })
+      const hit = res.objects.find((o) => matchesParsedTarget(o, parsed))
       if (hit) await selectObject(hit.id)
     } else if (kind === 'column') {
       const colTerm = parsed.columnName
       const tblTerm = parsed.objectOrRoutine
       if (!colTerm || !tblTerm) return
       const res = await api.searchCatalog(tblTerm)
-      const hit = res.objects.find((o) => {
-        if (o.server_id !== parsed.serverId) return false
-        if (o.database_name.toLowerCase() !== parsed.databaseName.toLowerCase()) return false
-        if (o.name.toLowerCase() !== tblTerm.toLowerCase()) return false
-        if (parsed.schemaName && o.schema_name.toLowerCase() !== parsed.schemaName.toLowerCase()) {
-          return false
-        }
-        return true
-      })
+      const hit = res.objects.find((o) => matchesParsedTarget(o, parsed))
       if (hit) {
         await selectObject(hit.id)
         colNoteTarget.value = colTerm
@@ -298,15 +363,7 @@ async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
       const rtTerm = parsed.objectOrRoutine
       if (!rtTerm) return
       const res = await api.searchCatalog(rtTerm)
-      const hit = res.routines.find((r) => {
-        if (r.server_id !== parsed.serverId) return false
-        if (r.database_name.toLowerCase() !== parsed.databaseName.toLowerCase()) return false
-        if (r.name.toLowerCase() !== rtTerm.toLowerCase()) return false
-        if (parsed.schemaName && r.schema_name.toLowerCase() !== parsed.schemaName.toLowerCase()) {
-          return false
-        }
-        return true
-      })
+      const hit = res.routines.find((r) => matchesParsedTarget(r, parsed))
       if (hit) await openRoutine(hit.id)
     }
   } catch (err) {
@@ -335,7 +392,12 @@ async function openRoutine(
   ctx?: { serverId?: string; databaseId?: string; databaseName?: string }
 ): Promise<void> {
   const seq = ++routineSeq
+  clearPermissionResults()
   detailError.value = null
+  if (!detail.value || (ctx?.databaseId && detail.value.database.id !== ctx.databaseId)) {
+    detail.value = null
+    routineHits.value = []
+  }
   try {
     const rt = await api.getRoutineDetail(routineId)
     if (seq !== routineSeq) return
@@ -367,12 +429,61 @@ async function openRoutine(
   }
 }
 
+async function handleQuickOpenRoutine(
+  routineId: string,
+  ctx: { serverId: string; databaseId: string; databaseName: string }
+): Promise<void> {
+  detail.value = null
+  routineHits.value = []
+  selectedAnnotationHit.value = null
+  await openRoutine(routineId, ctx)
+}
+
 async function openBookmark(rec: CatalogBookmarkRecord): Promise<void> {
   if (rec.target_kind === 'routine') {
+    detail.value = null
+    routineHits.value = []
     await openRoutine(rec.target_id, { serverId: rec.server_id, databaseId: rec.database_id })
     return
   }
   await selectObject(rec.target_id)
+}
+
+function openDetailInLogbook(): void {
+  if (!detail.value) return
+  appStore.openInLogbook({
+    kind: 'object',
+    serverId: detail.value.server.id,
+    databaseId: detail.value.database.id,
+    objectId: detail.value.object.id,
+  })
+}
+
+function createQueryFromObject(): void {
+  if (!detail.value) return
+  appStore.openNewQueryDraft({
+    serverId: detail.value.server.id,
+    databaseId: detail.value.database.id,
+    databaseName: detail.value.database.name,
+    title: t('explorer.queryDraftTitle', { name: qualifiedObjectName.value }),
+    sqlText: buildSelectTableSQL(
+      detail.value.server.engine,
+      detail.value.object.schema_name,
+      detail.value.object.name
+    ),
+  })
+}
+
+function openRoutineInLogbook(rt: RoutineRecord): void {
+  const srvId = routineContext.value.serverId || targetServerId.value
+  const dbId = routineContext.value.databaseId || rt.database_id
+  if (!srvId || !dbId) return
+  appStore.openInLogbook({
+    kind: 'routine',
+    serverId: srvId,
+    databaseId: dbId,
+    routineId: rt.id,
+  })
 }
 
 function createQueryFromRoutine(rt: RoutineRecord, recommendedAccount: string): void {
@@ -406,104 +517,54 @@ function createQueryFromBookmark(rec: CatalogBookmarkRecord): void {
 
 function replaceOrAppendAnnotation(saved: AnnotationRecord): void {
   if (!detail.value) return
-  const exists = detail.value.annotations.some(
-    (a) =>
-      a.id === saved.id ||
-      (a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
-        a.target_key.toLowerCase() === saved.target_key.toLowerCase())
-  )
-  detail.value = {
-    ...detail.value,
-    annotations: exists
-      ? detail.value.annotations.map((a) =>
-          a.id === saved.id ||
-          (a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
-            a.target_key.toLowerCase() === saved.target_key.toLowerCase())
-            ? saved
-            : a
-        )
-      : [...detail.value.annotations, saved],
+  detail.value = { ...detail.value, annotations: mergeAnnotationRecord(detail.value.annotations, saved) }
+}
+
+async function saveHumanAnnotation(
+  targetKind: string,
+  targetKey: string,
+  notes: string,
+  successMsg: string,
+  onSaved?: (saved: AnnotationRecord) => void
+): Promise<void> {
+  savingNote.value = true
+  detailError.value = null
+  try {
+    const saved = await api.upsertAnnotation({ target_kind: targetKind, target_key: targetKey, notes, source: 'human' })
+    replaceOrAppendAnnotation(saved)
+    onSaved?.(saved)
+    noteStatus.value = successMsg
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingNote.value = false
   }
 }
 
 async function validateAnnotation(ann: AnnotationRecord): Promise<void> {
-  savingNote.value = true
-  detailError.value = null
-  try {
-    const saved = await api.upsertAnnotation({
-      target_kind: ann.target_kind,
-      target_key: ann.target_key,
-      notes: ann.notes,
-      source: 'human',
-    })
-    replaceOrAppendAnnotation(saved)
-    if (selectedAnnotationHit.value?.id === ann.id) {
-      selectedAnnotationHit.value = saved
-    }
-    noteStatus.value = t('explorer.noteValidated')
-  } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    savingNote.value = false
-  }
+  await saveHumanAnnotation(ann.target_kind, ann.target_key, ann.notes, t('explorer.noteValidated'), (saved) => {
+    if (selectedAnnotationHit.value?.id === ann.id) selectedAnnotationHit.value = saved
+  })
 }
 
 async function saveObjectNote(): Promise<void> {
   if (!detail.value || !objNoteDraft.value.trim()) return
-  savingNote.value = true
-  detailError.value = null
-  try {
-    const targetKey =
-      detail.value.annotation_key?.trim() ||
-      annotationKeyObject(
-        detail.value.server.id,
-        detail.value.database.name,
-        detail.value.object.schema_name,
-        detail.value.object.name
-      )
-    const saved = await api.upsertAnnotation({
-      target_kind: 'object',
-      target_key: targetKey,
-      notes: objNoteDraft.value.trim(),
-      source: 'human',
-    })
-    replaceOrAppendAnnotation(saved)
-    noteStatus.value = t('explorer.noteObjSaved')
-  } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    savingNote.value = false
-  }
+  const d = detail.value
+  const targetKey =
+    d.annotation_key?.trim() || annotationKeyObject(d.server.id, d.database.name, d.object.schema_name, d.object.name)
+  await saveHumanAnnotation('object', targetKey, objNoteDraft.value.trim(), t('explorer.noteObjSaved'))
 }
 
 async function saveColumnNote(): Promise<void> {
   if (!detail.value || !colNoteTarget.value || !colNoteDraft.value.trim()) return
-  savingNote.value = true
-  detailError.value = null
-  try {
-    const targetKey =
-      detail.value.column_annotation_keys?.[colNoteTarget.value]?.trim() ||
-      annotationKeyColumn(
-        detail.value.server.id,
-        detail.value.database.name,
-        detail.value.object.schema_name,
-        detail.value.object.name,
-        colNoteTarget.value
-      )
-    const saved = await api.upsertAnnotation({
-      target_kind: 'column',
-      target_key: targetKey,
-      notes: colNoteDraft.value.trim(),
-      source: 'human',
-    })
-    replaceOrAppendAnnotation(saved)
+  const d = detail.value
+  const col = colNoteTarget.value
+  const targetKey =
+    d.column_annotation_keys?.[col]?.trim() ||
+    annotationKeyColumn(d.server.id, d.database.name, d.object.schema_name, d.object.name, col)
+  await saveHumanAnnotation('column', targetKey, colNoteDraft.value.trim(), t('explorer.noteColSaved', { column: col }), (saved) => {
     colNoteDraft.value = saved.notes
-    noteStatus.value = t('explorer.noteColSaved', { column: colNoteTarget.value })
-  } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    savingNote.value = false
-  }
+  })
 }
 
 async function handleImportDrafts(): Promise<void> {
@@ -579,18 +640,22 @@ async function handleImportDrafts(): Promise<void> {
     </p>
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <div class="space-y-4 lg:col-span-4">
+      <div class="min-w-0 space-y-4 lg:col-span-5 xl:col-span-4">
         <ExplorerSearchResultsCard
+          v-if="searchResults !== null"
           :results="searchResults"
           @select-object="selectObject"
           @open-routine="openRoutine"
           @open-annotation="openAnnotationHit"
+          @clear="clearSearch"
         />
 
         <PermissionLensPanel
           :default-server-id="targetServerId"
           :default-db-name="targetDbName"
           :default-object-name="targetObjectName"
+          @principal-access="handlePrincipalAccess"
+          @target-access="handleTargetAccess"
         />
 
         <ExplorerBookmarksPanel
@@ -600,174 +665,102 @@ async function handleImportDrafts(): Promise<void> {
         />
       </div>
 
-      <div class="space-y-4 lg:col-span-8">
-        <div
-          v-if="selectedAnnotationHit"
-          data-testid="selected-annotation-hit-card"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
-        >
-          <div class="space-y-1">
-            <div class="flex items-center gap-2">
-              <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
-                {{ selectedAnnotationHit.target_kind }}
-              </span>
-              <span class="font-mono font-bold text-tejon-navy">{{ selectedAnnotationHit.target_key }}</span>
-              <span
-                v-if="selectedAnnotationHit.source === 'ai_draft'"
-                class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
-              >
-                {{ t('explorer.aiDraftBadge') }}
-              </span>
-            </div>
-            <p class="text-slate-700">{{ selectedAnnotationHit.notes }}</p>
-          </div>
+      <div class="min-w-0 space-y-4 lg:col-span-7 xl:col-span-8">
+        <div v-if="hasRightSelection" class="flex items-center justify-start">
           <button
-            v-if="selectedAnnotationHit.source === 'ai_draft'"
             type="button"
-            :disabled="savingNote"
-            class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald-dark px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#07663E]"
-            @click="validateAnnotation(selectedAnnotationHit)"
+            data-testid="explorer-back-to-catalog-btn"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            @click="resetToQuickCatalog"
           >
-            <CheckCircle2 class="h-3.5 w-3.5" />
-            {{ t('explorer.validateBtn') }}
+            <ArrowLeft class="h-3.5 w-3.5" />
+            {{ t('explorer.backToCatalogBtn') }}
           </button>
         </div>
 
+        <ExplorerPermissionResultsCard
+          v-if="activePrincipalAccess || activeTargetAccess"
+          :principal-access="activePrincipalAccess"
+          :target-access="activeTargetAccess"
+          :server-name="permissionServerName"
+          @close="clearPermissionResults"
+        />
+
         <div
-          v-if="detailLoading"
-          class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
+          v-else-if="detailLoading || detail || routineDetail || selectedAnnotationHit"
+          class="space-y-4"
         >
-          {{ t('explorer.loadingObject') }}
-        </div>
+          <ExplorerAnnotationHitCard
+            v-if="selectedAnnotationHit"
+            :annotation="selectedAnnotationHit"
+            :saving="savingNote"
+            @validate="validateAnnotation"
+          />
 
-        <div v-else-if="detail" class="space-y-4">
-          <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div class="flex items-center gap-2 text-xs text-slate-500">
-                  <Database class="h-3.5 w-3.5" />
-                  <span>{{ detail.server.name }} / {{ detail.database.name }}</span>
-                  <span>· {{ t('explorer.rowsEstimate', { count: detail.object.row_estimate }) }}</span>
-                </div>
-                <h3 class="mt-1 text-lg font-bold text-tejon-navy">{{ qualifiedObjectName }}</h3>
-                <p v-if="detail.object.description" class="mt-1 text-sm text-slate-700">
-                  {{ detail.object.description }}
-                </p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="explorer-open-logbook-btn"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
-                  @click="
-                    appStore.openInLogbook({
-                      kind: 'object',
-                      serverId: detail.server.id,
-                      databaseId: detail.database.id,
-                      objectId: detail.object.id,
-                    })
-                  "
-                >
-                  <BookOpen class="h-3.5 w-3.5" />
-                  {{ t('explorer.openInLogbookBtn') }}
-                </button>
-                <button
-                  type="button"
-                  data-testid="explorer-add-basket-btn"
-                  class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
-                  @click="basket.addObject(detail.object.id, qualifiedObjectName)"
-                >
-                  <Sparkles class="h-3.5 w-3.5" />
-                  {{ t('explorer.addToBasket') }}
-                </button>
-              </div>
-            </div>
-
-            <CatalogBookmarkControl
-              class="mt-3"
-              target-kind="object"
-              :target-id="detail.object.id"
-              :server-id="detail.server.id"
-              :database-id="detail.database.id"
-              :label="qualifiedObjectName"
-              :bookmark="bookmarkMap.get(`object:${detail.object.id}`) ?? null"
-              @saved="handleBookmarkSaved"
-              @deleted="handleBookmarkDeleted"
-            />
-
-            <div class="mt-4 overflow-x-auto">
-              <table class="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                    <th class="py-2 pr-3">{{ t('explorer.colHeader') }}</th>
-                    <th class="py-2 pr-3">{{ t('explorer.typeHeader') }}</th>
-                    <th class="py-2 pr-3">{{ t('explorer.rulesHeader') }}</th>
-                    <th class="py-2">{{ t('explorer.nativeDescHeader') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="col in detail.columns"
-                    :key="col.id"
-                    class="border-b border-slate-100 align-top"
-                  >
-                    <td class="py-2 pr-3 font-mono font-semibold text-tejon-navy">
-                      <span v-if="col.is_pk" class="mr-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">PK</span>
-                      {{ col.name }}
-                    </td>
-                    <td class="py-2 pr-3 font-mono text-slate-600">
-                      {{ col.data_type }}
-                      <span class="text-[10px] text-slate-400">{{ col.is_nullable ? 'NULL' : 'NOT NULL' }}</span>
-                    </td>
-                    <td class="py-2 pr-3 text-slate-700">
-                      <span v-if="col.check_or_enum_values" class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-800">
-                        {{ col.check_or_enum_values }}
-                      </span>
-                      <span v-if="col.default_expr" class="ml-1 text-[11px] text-slate-500">
-                        DEFAULT {{ col.default_expr }}
-                      </span>
-                    </td>
-                    <td class="py-2 text-slate-700">{{ col.description || '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+          <div
+            v-if="detailLoading"
+            class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
+          >
+            {{ t('explorer.loadingObject') }}
           </div>
 
-          <ExplorerRoutineHitsCard
-            :columns="detail.columns"
-            :column-filter="columnFilter"
-            :routine-hits="routineHits"
-            @filter-column="filterRoutinesByColumn"
-            @open-routine="openRoutine"
-          />
+          <div v-else-if="detail" class="space-y-4">
+            <ExplorerObjectDetailCard
+              :detail="detail"
+              :qualified-object-name="qualifiedObjectName"
+              :bookmark="bookmarkMap.get(`object:${detail.object.id}`) ?? null"
+              :dependencies="objectDependencies"
+              :servers="serversStore.servers"
+              @create-query="createQueryFromObject"
+              @open-logbook="openDetailInLogbook"
+              @add-to-basket="basket.addObject(detail.object.id, qualifiedObjectName)"
+              @bookmark-saved="handleBookmarkSaved"
+              @bookmark-deleted="handleBookmarkDeleted"
+            />
 
-          <ExplorerNotesCard
-            v-model:obj-note-draft="objNoteDraft"
-            v-model:col-note-target="colNoteTarget"
-            v-model:col-note-draft="colNoteDraft"
-            :qualified-object-name="qualifiedObjectName"
-            :object-annotations="objectAnnotations"
-            :columns="detail.columns"
-            :saving-note="savingNote"
-            :note-status="noteStatus"
-            @validate="validateAnnotation"
-            @save-object="saveObjectNote"
-            @save-column="saveColumnNote"
+            <ExplorerRoutineHitsCard
+              :columns="detail.columns"
+              :column-filter="columnFilter"
+              :routine-hits="routineHits"
+              @filter-column="filterRoutinesByColumn"
+              @open-routine="openRoutine"
+            />
+
+            <ExplorerNotesCard
+              v-model:obj-note-draft="objNoteDraft"
+              v-model:col-note-target="colNoteTarget"
+              v-model:col-note-draft="colNoteDraft"
+              :qualified-object-name="qualifiedObjectName"
+              :object-annotations="objectAnnotations"
+              :columns="detail.columns"
+              :saving-note="savingNote"
+              :note-status="noteStatus"
+              @validate="validateAnnotation"
+              @save-object="saveObjectNote"
+              @save-column="saveColumnNote"
+            />
+          </div>
+
+          <RoutineSourceCard
+            v-if="routineDetail"
+            :routine="routineDetail"
+            :server-id="routineContext.serverId"
+            :database-id="routineContext.databaseId"
+            :database-name="routineContext.databaseName"
+            :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
+            @add-to-basket="(id, label) => basket.addRoutine(id, label)"
+            @bookmark-saved="handleBookmarkSaved"
+            @bookmark-deleted="handleBookmarkDeleted"
+            @create-query="createQueryFromRoutine"
+            @open-logbook="routineDetail && openRoutineInLogbook(routineDetail)"
           />
         </div>
 
-        <RoutineSourceCard
-          v-if="routineDetail"
-          :routine="routineDetail"
-          :server-id="routineContext.serverId"
-          :database-id="routineContext.databaseId"
-          :database-name="routineContext.databaseName"
-          :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
-          @add-to-basket="(id, label) => basket.addRoutine(id, label)"
-          @bookmark-saved="handleBookmarkSaved"
-          @bookmark-deleted="handleBookmarkDeleted"
-          @create-query="createQueryFromRoutine"
+        <ExplorerQuickCatalogCard
+          v-else
+          :bookmarks="bookmarks"
+          @select-object="selectObject"
+          @open-routine="handleQuickOpenRoutine"
         />
       </div>
     </div>

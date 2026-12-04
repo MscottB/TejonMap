@@ -28,7 +28,7 @@ func (s *Service) ListSavedQueries(
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	all, err := s.store.ListSavedQueries(s.baseContext())
+	all, err := s.activeStore().ListSavedQueries(s.baseContext())
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,8 @@ func (s *Service) SaveSavedQuery(rec storage.SavedQueryRecord) (storage.SavedQue
 	}
 
 	ctx := s.baseContext()
-	srv, err := s.store.GetServer(ctx, rec.ServerID)
+	st := s.activeStore()
+	srv, err := st.GetServer(ctx, rec.ServerID)
 	if err != nil {
 		return storage.SavedQueryRecord{}, fmt.Errorf("load server: %w", err)
 	}
@@ -94,11 +95,11 @@ func (s *Service) SaveSavedQuery(rec storage.SavedQueryRecord) (storage.SavedQue
 		return storage.SavedQueryRecord{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
 	}
 	if rec.DatabaseName == "" && strings.TrimSpace(rec.DatabaseID) != "" {
-		if db, dbErr := s.store.GetDatabase(ctx, rec.DatabaseID); dbErr == nil {
+		if db, dbErr := st.GetDatabase(ctx, rec.DatabaseID); dbErr == nil {
 			rec.DatabaseName = db.Name
 		}
 	}
-	return s.store.SaveSavedQuery(ctx, rec)
+	return st.SaveSavedQuery(ctx, rec)
 }
 
 // DeleteSavedQuery removes a saved query from local SQLite storage.
@@ -106,7 +107,7 @@ func (s *Service) DeleteSavedQuery(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.store.DeleteSavedQuery(s.baseContext(), strings.TrimSpace(id))
+	return s.activeStore().DeleteSavedQuery(s.baseContext(), strings.TrimSpace(id))
 }
 
 // ExecuteReadOnlyQuery runs a bounded (max 500 rows) read-only SQL query against a registered server.
@@ -134,7 +135,7 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 		return scanner.ReadOnlyQueryResult{}, errors.New("server_id is required")
 	}
 	ctx := s.baseContext()
-	srv, err := s.store.GetServer(ctx, srvID)
+	srv, err := s.activeStore().GetServer(ctx, srvID)
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
 	}
@@ -219,7 +220,7 @@ func (s *Service) ExportSavedQueriesJSON(ids []string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
-	all, err := s.store.ListSavedQueries(s.baseContext())
+	all, err := s.activeStore().ListSavedQueries(s.baseContext())
 	if err != nil {
 		return "", err
 	}
@@ -269,7 +270,8 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 	}
 
 	ctx := s.baseContext()
-	servers, err := s.store.ListServers(ctx)
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +308,7 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 			return nil, fmt.Errorf("query[%d] (%q): %s (%w)", i, item.Title, msg(s.currentLocale(), "query.blocked_write"), err)
 		}
 		if item.DatabaseName == "" && strings.TrimSpace(item.DatabaseID) != "" {
-			if db, dbErr := s.store.GetDatabase(ctx, item.DatabaseID); dbErr == nil {
+			if db, dbErr := st.GetDatabase(ctx, item.DatabaseID); dbErr == nil {
 				item.DatabaseName = db.Name
 			}
 		}
@@ -315,7 +317,7 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 		item.CreatedAt = ""
 		prepared = append(prepared, item)
 	}
-	return s.store.SaveSavedQueriesTx(ctx, prepared)
+	return st.SaveSavedQueriesTx(ctx, prepared)
 }
 
 // SaveTextExportFile prompts for a save destination (or writes targetPath in headless tests) for CSV/JSON/MD exports.

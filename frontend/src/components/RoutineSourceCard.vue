@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Play, ShieldCheck, Sparkles } from 'lucide-vue-next'
+import { BookOpen, Play, ShieldCheck, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { formatPrincipalType } from '../utils/principals'
 import {
   getApi,
   type CatalogBookmarkRecord,
@@ -28,6 +29,7 @@ const emit = defineEmits<{
   (e: 'bookmark-saved', rec: CatalogBookmarkRecord): void
   (e: 'bookmark-deleted', targetKind: string, targetId: string): void
   (e: 'create-query', routine: RoutineRecord, recommendedAccount: string): void
+  (e: 'open-logbook'): void
 }>()
 
 const { t } = useI18n()
@@ -119,6 +121,16 @@ watch(
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button
+          v-if="serverId && (databaseId || routine.database_id)"
+          type="button"
+          data-testid="routine-open-logbook-btn"
+          class="inline-flex items-center gap-1 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
+          @click="emit('open-logbook')"
+        >
+          <BookOpen class="h-3.5 w-3.5" />
+          {{ t('routine.openInLogbookBtn') }}
+        </button>
+        <button
           type="button"
           data-testid="routine-create-query-btn"
           class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
@@ -172,7 +184,7 @@ watch(
           "
         >
           <strong class="font-mono">{{ entry.principal.name }}</strong>
-          <span class="text-[10px] text-slate-500">{{ entry.principal.principal_type }}</span>
+          <span class="text-[10px] text-slate-500">{{ formatPrincipalType(entry.principal.principal_type, t) }}</span>
           <span class="rounded bg-slate-100 px-1 font-mono text-[10px]">
             {{ entry.permission.state }} {{ entry.permission.permission_name }}
           </span>

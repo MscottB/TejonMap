@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   ChevronsDownUp,
   ChevronsUpDown,
@@ -15,7 +15,8 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
-import type { AuditStatus, SaveServerRequest, ServerView } from '../types/api'
+import { getApi, type AuditStatus, type SaveServerRequest, type ServerView } from '../types/api'
+import { extractMarkerType, type MarkerType } from '../utils/markers'
 
 type StatusFilter = 'all' | 'green' | 'amber' | 'red' | 'none'
 
@@ -49,8 +50,28 @@ const expandedMap = reactive<Record<string, boolean>>({})
 const scriptExpandedMap = reactive<Record<string, boolean>>({})
 
 const basketFeedbackId = ref<string | null>(null)
+const serverMarkers = ref<Record<string, MarkerType | ''>>({})
 let basketFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 let loadedCatalogVersion = 0
+let markersSeq = 0
+
+async function loadServerMarkers(): Promise<void> {
+  const client = getApi()
+  if (typeof client.listCatalogBookmarks !== 'function') return
+  const seq = ++markersSeq
+  try {
+    const list = (await client.listCatalogBookmarks('server', '', '', false, '')) ?? []
+    if (seq !== markersSeq) return
+    const next: Record<string, MarkerType | ''> = {}
+    for (const bm of list) {
+      const tier = extractMarkerType(bm.tags)
+      if (bm.target_id && tier) next[bm.target_id] = tier
+    }
+    serverMarkers.value = next
+  } catch {
+    // Non-fatal in server list badges
+  }
+}
 
 function clearAllEphemeralPasswords(): void {
   for (const key of Object.keys(ephemeralPasswords)) {
@@ -62,15 +83,24 @@ onMounted(() => {
   store.bindScanEvents()
   loadedCatalogVersion = store.catalogVersion
   void store.fetchServers()
+  void loadServerMarkers()
 })
 
 onActivated(() => {
   store.bindScanEvents()
+  void loadServerMarkers()
   if (store.catalogVersion !== loadedCatalogVersion) {
     loadedCatalogVersion = store.catalogVersion
     void store.fetchServers()
   }
 })
+
+watch(
+  () => store.catalogVersion,
+  () => {
+    void loadServerMarkers()
+  }
+)
 
 onDeactivated(() => {
   clearAllEphemeralPasswords()
@@ -527,6 +557,7 @@ function addServerToBasket(srv: ServerView): void {
         :last-scan-done="store.lastScanDone[srv.id]"
         :scan-error="store.scanErrors[srv.id] ?? null"
         :server-note="store.serverNotes[srv.id]"
+        :server-marker="serverMarkers[srv.id] ?? ''"
         :ephemeral-password="ephemeralPasswords[srv.id] ?? ''"
         :server-error="serverErrors[srv.id] ?? null"
         :server-notice="serverNotices[srv.id] ?? null"
@@ -541,6 +572,9 @@ function addServerToBasket(srv: ServerView): void {
         @delete="requestDelete(srv)"
         @add-basket="addServerToBasket(srv)"
         @open-logbook="appStore.openInLogbook({ kind: 'server', serverId: srv.id })"
+        @open-map="appStore.setActiveTab('map')"
+        @open-explorer="appStore.setActiveTab('explorer')"
+        @open-queries="appStore.openQueriesForServer(srv.id)"
         @toggle-override="(allowed) => handleToggleOverride(srv, allowed)"
         @request-amber-override="requestAmberOverride(srv)"
         @refresh-script="handleRefreshScript(srv)"

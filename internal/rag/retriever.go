@@ -218,6 +218,7 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		srvByID[srv.ID] = srv
 	}
 	depByObjKey := make(map[string][]string)
+	depByRoutineKey := make(map[string][]string)
 	depByDBKey := make(map[string][]string)
 	formatReadableKey := func(kind, rawKey string) string {
 		if strings.EqualFold(kind, "external") {
@@ -253,6 +254,10 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		case "database":
 			k := strings.ToLower(parsed.ServerID + "/" + parsed.DatabaseName)
 			depByDBKey[k] = append(depByDBKey[k], text)
+		case "routine":
+			qRt := qualifiedName(parsed.SchemaName, parsed.ObjectOrRoutine)
+			k := strings.ToLower(parsed.ServerID + "/" + parsed.DatabaseName + "/" + qRt)
+			depByRoutineKey[k] = append(depByRoutineKey[k], text)
 		case "object", "column":
 			qObj := qualifiedName(parsed.SchemaName, parsed.ObjectOrRoutine)
 			k := strings.ToLower(parsed.ServerID + "/" + parsed.DatabaseName + "/" + qObj)
@@ -351,6 +356,7 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 			bodyParts = append(bodyParts, rt.Description)
 		}
 		bodyParts = append(bodyParts, annByKey[keyFull]...)
+		bodyParts = append(bodyParts, depByRoutineKey[keyFull]...)
 		bodyParts = append(bodyParts, depByDBKey[dbKey]...)
 		bm := bmByTarget["routine|"+rt.ID]
 		if bm.Notes != "" {

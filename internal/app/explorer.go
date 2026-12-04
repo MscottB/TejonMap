@@ -36,8 +36,9 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	}
 
 	ctx := s.baseContext()
+	st := s.activeStore()
 
-	objRows, err := s.store.SearchDBObjects(ctx, query, searchResultCap)
+	objRows, err := st.SearchDBObjects(ctx, query, searchResultCap)
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -50,7 +51,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		})
 	}
 
-	colRows, err := s.store.SearchColumns(ctx, query, searchResultCap)
+	colRows, err := st.SearchColumns(ctx, query, searchResultCap)
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -64,7 +65,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		})
 	}
 
-	servers, err := s.store.ListServers(ctx)
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -73,7 +74,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		srvNameByID[srv.ID] = srv.Name
 	}
 
-	dbs, err := s.store.ListAllDatabases(ctx)
+	dbs, err := st.ListAllDatabases(ctx)
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -82,7 +83,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	var nonNameMatchIDs []string
 	for _, db := range dbs {
 		dbByID[db.ID] = db
-		metaList, err := s.store.ListRoutinesMetadata(ctx, db.ID)
+		metaList, err := st.ListRoutinesMetadata(ctx, db.ID)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -117,7 +118,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	}
 
 	if len(nameMatchIDs) > 0 {
-		rts, err := s.store.ListRoutinesByIDs(ctx, nameMatchIDs)
+		rts, err := st.ListRoutinesByIDs(ctx, nameMatchIDs)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -144,7 +145,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 			end = len(nonNameMatchIDs)
 		}
 		batch := nonNameMatchIDs[start:end]
-		rts, err := s.store.ListRoutinesByIDs(ctx, batch)
+		rts, err := st.ListRoutinesByIDs(ctx, batch)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -164,7 +165,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		}
 	}
 
-	anns, err := s.store.ListAnnotations(ctx, "", "")
+	anns, err := st.ListAnnotations(ctx, "", "")
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -186,26 +187,27 @@ func (s *Service) GetObjectDetail(objectID string) (ObjectDetail, error) {
 		return ObjectDetail{}, err
 	}
 	ctx := s.baseContext()
-	obj, err := s.store.GetDBObjectByID(ctx, objectID)
+	st := s.activeStore()
+	obj, err := st.GetDBObjectByID(ctx, objectID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ObjectDetail{}, fmt.Errorf("object %q not found", objectID)
 		}
 		return ObjectDetail{}, err
 	}
-	db, err := s.store.GetDatabase(ctx, obj.DatabaseID)
+	db, err := st.GetDatabase(ctx, obj.DatabaseID)
 	if err != nil {
 		return ObjectDetail{}, err
 	}
-	srv, err := s.store.GetServer(ctx, db.ServerID)
+	srv, err := st.GetServer(ctx, db.ServerID)
 	if err != nil {
 		return ObjectDetail{}, err
 	}
-	cols, err := s.store.ListColumns(ctx, obj.ID)
+	cols, err := st.ListColumns(ctx, obj.ID)
 	if err != nil {
 		return ObjectDetail{}, err
 	}
-	allFKs, err := s.store.ListForeignKeys(ctx, db.ID)
+	allFKs, err := st.ListForeignKeys(ctx, db.ID)
 	if err != nil {
 		return ObjectDetail{}, err
 	}
@@ -242,7 +244,7 @@ func (s *Service) GetRoutineDetail(routineID string) (storage.RoutineRecord, err
 	if err := s.requireUnlocked(); err != nil {
 		return storage.RoutineRecord{}, err
 	}
-	rt, err := s.store.GetRoutineByID(s.baseContext(), routineID)
+	rt, err := s.activeStore().GetRoutineByID(s.baseContext(), routineID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return storage.RoutineRecord{}, fmt.Errorf("routine %q not found", routineID)
@@ -257,7 +259,7 @@ func (s *Service) FindReferencingRoutines(databaseID, tableName, columnName stri
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	routines, err := s.store.ListRoutines(s.baseContext(), databaseID)
+	routines, err := s.activeStore().ListRoutines(s.baseContext(), databaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +277,7 @@ func (s *Service) ListPrincipals(serverID, query string) ([]storage.PrincipalRec
 		return nil, err
 	}
 	ctx := s.baseContext()
+	st := s.activeStore()
 	trimmedServer := strings.TrimSpace(serverID)
 	needle := strings.ToLower(strings.TrimSpace(query))
 
@@ -282,7 +285,7 @@ func (s *Service) ListPrincipals(serverID, query string) ([]storage.PrincipalRec
 	if trimmedServer != "" {
 		serverIDs = []string{trimmedServer}
 	} else {
-		servers, err := s.store.ListServers(ctx)
+		servers, err := st.ListServers(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +296,7 @@ func (s *Service) ListPrincipals(serverID, query string) ([]storage.PrincipalRec
 
 	out := make([]storage.PrincipalRecord, 0)
 	for _, sid := range serverIDs {
-		principals, err := s.store.ListPrincipals(ctx, sid)
+		principals, err := st.ListPrincipals(ctx, sid)
 		if err != nil {
 			return nil, err
 		}
@@ -316,11 +319,12 @@ func (s *Service) ListServerDatabases(serverID string) ([]storage.DatabaseRecord
 		return nil, err
 	}
 	ctx := s.baseContext()
+	st := s.activeStore()
 	trimmed := strings.TrimSpace(serverID)
 	if trimmed == "" {
-		return s.store.ListAllDatabases(ctx)
+		return st.ListAllDatabases(ctx)
 	}
-	return s.store.ListDatabases(ctx, trimmed)
+	return st.ListDatabases(ctx, trimmed)
 }
 
 // ListDatabaseCatalog returns cataloged objects and routine metadata for a single database.
@@ -333,18 +337,19 @@ func (s *Service) ListDatabaseCatalog(databaseID string) (DatabaseCatalogView, e
 		return DatabaseCatalogView{}, errors.New("databaseID is required")
 	}
 	ctx := s.baseContext()
-	db, err := s.store.GetDatabase(ctx, trimmed)
+	st := s.activeStore()
+	db, err := st.GetDatabase(ctx, trimmed)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DatabaseCatalogView{}, fmt.Errorf("database %q not found", trimmed)
 		}
 		return DatabaseCatalogView{}, err
 	}
-	objects, err := s.store.ListDBObjects(ctx, trimmed)
+	objects, err := st.ListDBObjects(ctx, trimmed)
 	if err != nil {
 		return DatabaseCatalogView{}, err
 	}
-	routines, err := s.store.ListRoutinesMetadata(ctx, trimmed)
+	routines, err := st.ListRoutinesMetadata(ctx, trimmed)
 	if err != nil {
 		return DatabaseCatalogView{}, err
 	}
@@ -361,13 +366,14 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 		return PrincipalAccessView{}, err
 	}
 	ctx := s.baseContext()
-	servers, err := s.store.ListServers(ctx)
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return PrincipalAccessView{}, err
 	}
 
 	for _, srv := range servers {
-		principals, err := s.store.ListPrincipals(ctx, srv.ID)
+		principals, err := st.ListPrincipals(ctx, srv.ID)
 		if err != nil {
 			return PrincipalAccessView{}, err
 		}
@@ -380,7 +386,7 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 			continue
 		}
 
-		memberships, err := s.store.ListMemberships(ctx, srv.ID)
+		memberships, err := st.ListMemberships(ctx, srv.ID)
 		if err != nil {
 			return PrincipalAccessView{}, err
 		}
@@ -407,7 +413,7 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 			}
 		}
 
-		perms, err := s.store.ListPermissions(ctx, srv.ID)
+		perms, err := st.ListPermissions(ctx, srv.ID)
 		if err != nil {
 			return PrincipalAccessView{}, err
 		}
@@ -434,19 +440,20 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		return TargetAccessView{}, err
 	}
 	ctx := s.baseContext()
-	principals, err := s.store.ListPrincipals(ctx, serverID)
+	st := s.activeStore()
+	principals, err := st.ListPrincipals(ctx, serverID)
 	if err != nil {
 		return TargetAccessView{}, err
 	}
-	memberships, err := s.store.ListMemberships(ctx, serverID)
+	memberships, err := st.ListMemberships(ctx, serverID)
 	if err != nil {
 		return TargetAccessView{}, err
 	}
-	permissions, err := s.store.ListPermissions(ctx, serverID)
+	permissions, err := st.ListPermissions(ctx, serverID)
 	if err != nil {
 		return TargetAccessView{}, err
 	}
-	dbs, err := s.store.ListDatabases(ctx, serverID)
+	dbs, err := st.ListDatabases(ctx, serverID)
 	if err != nil {
 		return TargetAccessView{}, err
 	}
@@ -528,7 +535,7 @@ func (s *Service) UpsertAnnotation(req UpsertAnnotationRequest) (storage.Annotat
 	if err := s.requireUnlocked(); err != nil {
 		return storage.AnnotationRecord{}, err
 	}
-	return s.store.UpsertAnnotation(s.baseContext(), storage.AnnotationRecord{
+	return s.activeStore().UpsertAnnotation(s.baseContext(), storage.AnnotationRecord{
 		TargetKind: strings.TrimSpace(req.TargetKind),
 		TargetKey:  strings.TrimSpace(req.TargetKey),
 		Notes:      req.Notes,
@@ -541,7 +548,7 @@ func (s *Service) ListAnnotations(targetKind, targetKeyPrefix string) ([]storage
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	return s.store.ListAnnotations(s.baseContext(), targetKind, targetKeyPrefix)
+	return s.activeStore().ListAnnotations(s.baseContext(), targetKind, targetKeyPrefix)
 }
 
 // DeleteAnnotation removes a stored annotation by ID (used e.g. to discard an AI draft).
@@ -552,7 +559,7 @@ func (s *Service) DeleteAnnotation(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("annotation id must not be empty")
 	}
-	return s.store.DeleteAnnotation(s.baseContext(), id)
+	return s.activeStore().DeleteAnnotation(s.baseContext(), id)
 }
 
 // ImportAnnotationDraftsJSON parses pasted LLM JSON output and saves drafts with source="ai_draft".
@@ -578,7 +585,7 @@ func (s *Service) saveAnnotationDrafts(drafts []ai.AnnotationDraft) ([]storage.A
 			Source:     "ai_draft",
 		})
 	}
-	return s.store.UpsertAIDraftAnnotationsTx(ctx, records)
+	return s.activeStore().UpsertAIDraftAnnotationsTx(ctx, records)
 }
 
 func (s *Service) matchingObjectAnnotations(
@@ -587,7 +594,7 @@ func (s *Service) matchingObjectAnnotations(
 	srv storage.ServerRecord,
 	cols []storage.ColumnRecord,
 ) ([]storage.AnnotationRecord, error) {
-	all, err := s.store.ListAnnotations(s.baseContext(), "", "")
+	all, err := s.activeStore().ListAnnotations(s.baseContext(), "", "")
 	if err != nil {
 		return nil, err
 	}

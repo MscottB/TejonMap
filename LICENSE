@@ -1,58 +1,28 @@
-Functional Source License, Version 1.1, MIT Future License
+TejonMap Proprietary Commercial License
 
-Copyright 2026 TejonMap Contributors
+Copyright (c) 2026 Pergamio. All rights reserved.
 
-## Terms and Conditions
+This software, including its source code, compiled binaries, documentation,
+visual assets, and related materials (the "Software"), is the proprietary and
+confidential intellectual property of Pergamio ("Licensor").
 
-### Licensor ("We")
+1. Reservation of Rights
+No license or right is granted by implication, estoppel, or otherwise under any
+intellectual property rights owned or controlled by Pergamio. You may not copy,
+modify, adapt, translate, distribute, publish, sublicense, rent, lease, lend,
+decompile, reverse engineer, disassemble, or create derivative works of the
+Software, in whole or in part, except as expressly authorized in writing by
+Pergamio under a valid commercial license agreement (EULA).
 
-The party offering the Software under these Terms and Conditions.
+2. Trademarks
+"TejonMap", "Pergamio", and associated logos and brand assets are trademarks of
+Pergamio. Nothing in this notice grants any right to use them without prior
+written permission.
 
-### The Software
-
-The "Software" is TejonMap and each version of the software that we make available under these Terms and Conditions, as indicated by our inclusion of these Terms and Conditions with the Software.
-
-### License Grant
-
-Subject to your compliance with this License Grant and the Patents, Redistribution and Trademark clauses below, we hereby grant you the right to use, copy, modify, create derivative works, publicly perform, publicly display and redistribute the Software for any Permitted Purpose identified below.
-
-### Permitted Purpose
-
-A Permitted Purpose is any purpose other than a Competing Use. A Competing Use means making the Software available to others in a commercial product or service that:
-
-1. substitutes for the Software;
-2. substitutes for any other product or service we offer using the Software that exists as of the date we make the Software available; or
-3. offers the same or substantially similar functionality as the Software.
-
-Permitted Purposes specifically include using the Software:
-
-1. for your internal use and access;
-2. for non-commercial education;
-3. for non-commercial research; and
-4. in connection with professional services that you provide to a licensee using the Software in accordance with these Terms and Conditions.
-
-### Change License
-
-Two years after each version of the Software is published under these Terms and Conditions, that version (and all code contained within it) automatically and permanently changes its license to the MIT License, becoming free open-source software under the following terms:
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-### Patents
-
-If you institute patent litigation against us over patents that you claim are infringed by the Software, your license from us terminates immediately.
-
-### Redistribution
-
-You must retain all copyright, patent, trademark, and attribution notices that are present in the Software. You must also provide a copy of these Terms and Conditions with any redistribution of the Software.
-
-### Trademark
-
-This license does not grant you any right to use our trademarks, trade names, service marks, or product names except as required to reasonably and customarily describe the origin of the Software.
-
-### Disclaimer
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT SHALL WE BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+3. Disclaimer of Warranty and Limitation of Liability (AS-IS)
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT. IN NO EVENT
+SHALL PERGAMIO OR ITS AFFILIATES BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES ARISING OUT OF OR IN CONNECTION
+WITH THE USE OR INABILITY TO USE THE SOFTWARE.

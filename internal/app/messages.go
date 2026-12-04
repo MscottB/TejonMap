@@ -51,8 +51,17 @@ var backendMessages = map[string]map[string]string{
 		"scan.already_running":         "Ya hay un escaneo en ejecución para el servidor %s",
 		"scan.unsupported_engine":      "No hay escáner registrado para el motor %q",
 		"dialog.export_ai_title":       "Exportar contexto para IA",
-		"dialog.select_bundle_title":   "Seleccionar paquete TejonMap",
-		"dialog.export_bundle_title":   "Exportar paquete de equipo TejonMap",
+		"dialog.select_bundle_title":   "Seleccionar paquete .tejonmap",
+		"dialog.export_bundle_title":   "Exportar paquete cifrado .tejonmap",
+		"bundle.passphrase_min":        "La frase de paso es obligatoria y debe tener al menos 8 caracteres para cifrar el paquete .tejonmap.",
+		"bundle.invalid_format":        "El archivo no es un paquete cifrado .tejonmap válido.",
+		"workspace.default_name":       "Mi espacio local",
+		"workspace.busy_switch":        "Espera o cancela los escaneos, consultas o exportaciones activos antes de cambiar o borrar espacios.",
+		"workspace.not_found":          "No se encontró el espacio de trabajo solicitado.",
+		"workspace.cannot_delete_default": "El espacio local principal no se puede eliminar.",
+		"workspace.cannot_rename_default": "El espacio local principal no se puede renombrar.",
+		"workspace.name_required":      "El nombre del espacio de trabajo es obligatorio.",
+		"workspace.name_too_long":      "El nombre del espacio de trabajo supera el máximo de 80 caracteres.",
 		"ai.test_ok":                   "Conexión verificada correctamente.",
 		"ai.test_ok_unverified_model":  "Endpoint accesible, pero no se pudo confirmar el modelo \"%s\".",
 		"ai.hint_unverified_model":     "Verifica que el ID del modelo exista en tu proveedor o usa \"Detectar modelos\".",
@@ -110,8 +119,17 @@ var backendMessages = map[string]map[string]string{
 		"scan.already_running":         "A scan is already running for server %s",
 		"scan.unsupported_engine":      "No scanner registered for engine %q",
 		"dialog.export_ai_title":       "Export AI context",
-		"dialog.select_bundle_title":   "Select TejonMap bundle",
-		"dialog.export_bundle_title":   "Export TejonMap team bundle",
+		"dialog.select_bundle_title":   "Select .tejonmap package",
+		"dialog.export_bundle_title":   "Export encrypted .tejonmap package",
+		"bundle.passphrase_min":        "Passphrase is required and must be at least 8 characters to encrypt a .tejonmap package.",
+		"bundle.invalid_format":        "File is not a valid encrypted .tejonmap package.",
+		"workspace.default_name":       "My local workspace",
+		"workspace.busy_switch":        "Wait for or cancel active scans, queries, or exports before switching or deleting workspaces.",
+		"workspace.not_found":          "Requested workspace was not found.",
+		"workspace.cannot_delete_default": "The default local workspace cannot be deleted.",
+		"workspace.cannot_rename_default": "The default local workspace cannot be renamed.",
+		"workspace.name_required":      "Workspace name is required.",
+		"workspace.name_too_long":      "Workspace name exceeds the 80-character limit.",
 		"ai.test_ok":                   "Connection verified successfully.",
 		"ai.test_ok_unverified_model":  "Endpoint reachable, but model \"%s\" could not be verified.",
 		"ai.hint_unverified_model":     "Double-check the model ID with your provider or click \"Detect models\".",
@@ -174,4 +192,106 @@ func msg(locale, key string, args ...any) string {
 		return fmt.Sprintf(tmpl, args...)
 	}
 	return tmpl
+}
+
+type warningPrefixRule struct {
+	rawPrefix string
+	esPrefix  string
+}
+
+var simpleWarningPrefixes = []warningPrefixRule{
+	{"server principals skipped:", "Inicios de sesión y roles del servidor omitidos:"},
+	{"server memberships skipped:", "Membresías de roles del servidor omitidas:"},
+	{"server permissions skipped:", "Permisos a nivel de servidor omitidos:"},
+	{"linked servers skipped:", "Linked Servers omitidos:"},
+	{"active sessions skipped:", "Sesiones activas omitidas:"},
+	{"synonyms skipped:", "Sinónimos omitidos:"},
+	{"database principals skipped:", "Usuarios y roles de la base de datos omitidos:"},
+	{"database role memberships skipped:", "Membresías de roles de la base omitidas:"},
+	{"database permissions skipped:", "Permisos a nivel de base omitidos:"},
+	{"postgres roles skipped:", "Roles de PostgreSQL omitidos:"},
+	{"postgres role memberships skipped:", "Membresías de roles de PostgreSQL omitidas:"},
+	{"postgres database ACLs skipped:", "Permisos de bases en PostgreSQL omitidos:"},
+	{"pg_stat_activity sessions skipped:", "Sesiones de pg_stat_activity omitidas:"},
+}
+
+var dbScopedWarningPrefixes = []warningPrefixRule{
+	{"check constraints in ", "Restricciones CHECK en "},
+	{"enum values in ", "Valores ENUM en "},
+	{"routine parameters in ", "Parámetros de rutinas en "},
+	{"triggers in ", "Triggers en "},
+	{"foreign servers in ", "Servidores externos en "},
+	{"user mappings in ", "Mapeos de usuario en "},
+}
+
+func localizeScannerWarning(locale, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	norm := NormalizeLocale(locale)
+	isEN := norm == "en"
+	lower := strings.ToLower(trimmed)
+
+	if strings.HasPrefix(lower, "msdb sql agent job steps skipped:") {
+		if isEN {
+			return "Optional: SQL Server Agent scheduled jobs in msdb were skipped (the read-only account lacks SELECT on msdb.dbo.sysjobs; your SPs, tables, and views are still scanned in full)."
+		}
+		return "Opcional: se omitieron los jobs programados de SQL Server Agent en msdb (la cuenta de solo lectura no tiene SELECT en msdb.dbo.sysjobs; tus SPs, tablas y vistas sí se escanean completos)."
+	}
+	if isEN {
+		return trimmed
+	}
+
+	if strings.HasPrefix(lower, "postgresql < 10 detected:") {
+		return "PostgreSQL < 10 detectado: pg_monitor no está disponible, por lo que pg_stat_activity solo muestra sesiones del rol conectado."
+	}
+	if strings.HasPrefix(lower, "database ") && strings.Contains(lower, `schema "public" grants create to public`) {
+		rest := trimmed[len("Database "):]
+		if dbPart, _, ok := strings.Cut(rest, " schema "); ok {
+			return fmt.Sprintf("La base %s otorga CREATE a PUBLIC en el esquema \"public\" (PostgreSQL <= 14); se recomienda ejecutar: REVOKE CREATE ON SCHEMA public FROM PUBLIC;", dbPart)
+		}
+	}
+	if strings.HasPrefix(lower, "column ") && strings.HasSuffix(lower, " skipped: parent object not found in catalog") {
+		col := strings.TrimSuffix(strings.TrimPrefix(trimmed, "column "), " skipped: parent object not found in catalog")
+		return fmt.Sprintf("Columna %s omitida: no se encontró su tabla o vista padre en el catálogo.", col)
+	}
+	if strings.HasPrefix(lower, "foreign key ") && strings.HasSuffix(lower, " skipped: referenced object not found in catalog") {
+		fk := strings.TrimSuffix(strings.TrimPrefix(trimmed, "foreign key "), " skipped: referenced object not found in catalog")
+		return fmt.Sprintf("Clave foránea %s omitida: el objeto referenciado no está en el catálogo.", fk)
+	}
+
+	for _, rule := range simpleWarningPrefixes {
+		if strings.HasPrefix(lower, strings.ToLower(rule.rawPrefix)) {
+			detail := strings.TrimSpace(trimmed[len(rule.rawPrefix):])
+			if detail == "" {
+				return strings.TrimSuffix(rule.esPrefix, ":")
+			}
+			return rule.esPrefix + " " + detail
+		}
+	}
+
+	for _, rule := range dbScopedWarningPrefixes {
+		if strings.HasPrefix(lower, strings.ToLower(rule.rawPrefix)) {
+			rest := trimmed[len(rule.rawPrefix):]
+			if dbName, detail, ok := strings.Cut(rest, " skipped:"); ok {
+				return fmt.Sprintf("%s%s omitidos: %s", rule.esPrefix, strings.TrimSpace(dbName), strings.TrimSpace(detail))
+			}
+		}
+		iterPrefix := strings.TrimSuffix(rule.rawPrefix, " in ") + " iteration in "
+		if strings.HasPrefix(lower, strings.ToLower(iterPrefix)) {
+			rest := trimmed[len(iterPrefix):]
+			if dbName, detail, ok := strings.Cut(rest, " skipped:"); ok {
+				return fmt.Sprintf("%s%s omitidos al iterar: %s", rule.esPrefix, strings.TrimSpace(dbName), strings.TrimSpace(detail))
+			}
+		}
+		rowPrefix := strings.TrimSuffix(strings.TrimSuffix(rule.rawPrefix, " in "), "s") + " row in "
+		if strings.HasPrefix(lower, strings.ToLower(rowPrefix)) {
+			rest := trimmed[len(rowPrefix):]
+			if dbName, detail, ok := strings.Cut(rest, " skipped:"); ok {
+				return fmt.Sprintf("Fila de %s%s omitida: %s", strings.ToLower(strings.TrimSuffix(rule.esPrefix, " en ")), " en "+strings.TrimSpace(dbName), strings.TrimSpace(detail))
+			}
+		}
+	}
+	return trimmed
 }

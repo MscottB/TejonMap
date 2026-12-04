@@ -2,6 +2,12 @@
 import { Code2, Play, Star, Table2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
+import {
+  extractMarkerType,
+  markerBadgeClass,
+  stripMarkerTags,
+  type MarkerType,
+} from '../utils/markers'
 import type { CatalogBookmarkRecord } from '../types/api'
 
 const props = defineProps<{
@@ -16,6 +22,19 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const filterText = ref('')
 const onlyFavorites = ref(false)
+
+function markerLabel(tier: MarkerType): string {
+  switch (tier) {
+    case 'critical':
+      return t('bookmarks.marker_critical')
+    case 'important':
+      return t('bookmarks.marker_important')
+    case 'review':
+      return t('bookmarks.marker_review')
+    case 'deprecated':
+      return t('bookmarks.marker_deprecated')
+  }
+}
 
 const filtered = computed(() => {
   const needle = filterText.value.trim().toLowerCase()
@@ -40,7 +59,7 @@ const filtered = computed(() => {
       </h3>
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
+        class="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
         :class="
           onlyFavorites
             ? 'border-amber-300 bg-amber-50 text-amber-800'
@@ -81,14 +100,28 @@ const filtered = computed(() => {
           <div class="flex items-center gap-1.5">
             <Code2 v-if="item.target_kind === 'routine'" class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
             <Table2 v-else class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-            <span class="truncate font-semibold text-tejon-navy">{{ item.label || item.target_id }}</span>
+            <span class="truncate font-semibold text-tejon-navy" :title="item.label || item.target_id">
+              {{ item.label || item.target_id }}
+            </span>
             <Star v-if="item.is_favorite" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
           </div>
           <div class="mt-1 flex flex-wrap gap-1">
+            <span
+              v-if="extractMarkerType(item.tags)"
+              data-testid="bookmark-marker-badge"
+              class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+              :class="markerBadgeClass(extractMarkerType(item.tags) as MarkerType)"
+            >
+              {{ markerLabel(extractMarkerType(item.tags) as MarkerType) }}
+            </span>
             <span v-if="item.group_name" class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-800">
               {{ item.group_name }}
             </span>
-            <span v-for="tag in item.tags" :key="tag" class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+            <span
+              v-for="tag in stripMarkerTags(item.tags)"
+              :key="tag"
+              class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
+            >
               #{{ tag }}
             </span>
             <span v-if="item.recommended_account" class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">

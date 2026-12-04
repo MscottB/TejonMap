@@ -11,12 +11,14 @@ var (
 	allowedDependencySourceKinds = map[string]struct{}{
 		"database": {},
 		"object":   {},
+		"routine":  {},
 		"column":   {},
 	}
 	allowedDependencyTargetKinds = map[string]struct{}{
 		"server":   {},
 		"database": {},
 		"object":   {},
+		"routine":  {},
 		"column":   {},
 		"external": {},
 	}
@@ -42,10 +44,10 @@ func (s *Service) UpsertCatalogDependency(req UpsertCatalogDependencyRequest) (s
 	dstKey := strings.TrimSpace(req.TargetKey)
 
 	if _, ok := allowedDependencySourceKinds[srcKind]; !ok {
-		return storage.CatalogDependencyRecord{}, errors.New("source_kind must be database, object, or column")
+		return storage.CatalogDependencyRecord{}, errors.New("source_kind must be database, object, routine, or column")
 	}
 	if _, ok := allowedDependencyTargetKinds[dstKind]; !ok {
-		return storage.CatalogDependencyRecord{}, errors.New("target_kind must be server, database, object, column, or external")
+		return storage.CatalogDependencyRecord{}, errors.New("target_kind must be server, database, object, routine, column, or external")
 	}
 	if srcKey == "" || dstKey == "" {
 		return storage.CatalogDependencyRecord{}, errors.New("source_key and target_key must not be empty")
@@ -54,7 +56,7 @@ func (s *Service) UpsertCatalogDependency(req UpsertCatalogDependencyRequest) (s
 		return storage.CatalogDependencyRecord{}, errors.New(msg(s.currentLocale(), "dep.self_not_allowed"))
 	}
 
-	return s.store.UpsertCatalogDependency(s.baseContext(), storage.CatalogDependencyRecord{
+	return s.activeStore().UpsertCatalogDependency(s.baseContext(), storage.CatalogDependencyRecord{
 		SourceKind: srcKind,
 		SourceKey:  srcKey,
 		TargetKind: dstKind,
@@ -69,7 +71,7 @@ func (s *Service) ListCatalogDependencies(keyPrefix string) ([]storage.CatalogDe
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	return s.store.ListCatalogDependencies(s.baseContext(), keyPrefix)
+	return s.activeStore().ListCatalogDependencies(s.baseContext(), keyPrefix)
 }
 
 // DeleteCatalogDependency removes a declared catalog dependency by ID.
@@ -80,5 +82,5 @@ func (s *Service) DeleteCatalogDependency(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("dependency id must not be empty")
 	}
-	return s.store.DeleteCatalogDependency(s.baseContext(), id)
+	return s.activeStore().DeleteCatalogDependency(s.baseContext(), id)
 }

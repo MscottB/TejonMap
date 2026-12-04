@@ -666,10 +666,24 @@ func TestD3ServerDBAnnotationsAndDeclaredDependenciesWithAnonymization(t *testin
 		},
 	}
 
+	ds.Routines = []storage.RoutineRecord{
+		{ID: "rt-ped", DatabaseID: "db-src", SchemaName: "dbo", Name: "usp_CerrarPedidos", RoutineType: "procedure", Definition: "SELECT 1"},
+	}
+	ds.Dependencies = append(ds.Dependencies, storage.CatalogDependencyRecord{
+		ID:         "d-rt",
+		SourceKind: "routine",
+		SourceKey:  "srv-src-uuid/VentasDB/dbo.usp_CerrarPedidos",
+		TargetKind: "database",
+		TargetKey:  "srv-dst-uuid/CobrosDB",
+		Notes:      "Notifica cierre hacia PG-COBRO-REAL",
+		Source:     "human",
+	})
+
 	req := ExportRequest{
 		ServerIDs:   []string{"srv-src-uuid"},
 		DatabaseIDs: []string{"db-src"},
 		ObjectIDs:   []string{"obj-ped"},
+		RoutineIDs:  []string{"rt-ped"},
 		Format:      FormatMarkdown,
 		RedactHosts: false,
 	}
@@ -683,6 +697,7 @@ func TestD3ServerDBAnnotationsAndDeclaredDependenciesWithAnonymization(t *testin
 		"Depende de: PG-COBRO-REAL / CobrosDB — Replica conciliación",
 		"Depende de: PG-COBRO-REAL / CobrosDB / public.facturas — Alimenta facturas por ETL nocturno",
 		"Depende de: ERP Externo 10.50.2.20 — Tarifa enviada",
+		"Depende de: PG-COBRO-REAL / CobrosDB — Notifica cierre",
 	} {
 		if !strings.Contains(mdPlain.Content, want) {
 			t.Fatalf("expected %q in plain markdown:\n%s", want, mdPlain.Content)

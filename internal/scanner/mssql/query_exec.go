@@ -2,6 +2,8 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
@@ -129,6 +131,20 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 	if err != nil {
 		return scanner.ReadOnlyQueryResult{}, err
 	}
+	var colTypes []string
+	if ctMeta, ctErr := rows.ColumnTypes(); ctErr == nil && len(ctMeta) == len(cols) {
+		hasType := false
+		formatted := make([]string, len(cols))
+		for i, ct := range ctMeta {
+			formatted[i] = formatSQLColumnType(ct)
+			if formatted[i] != "" {
+				hasType = true
+			}
+		}
+		if hasType {
+			colTypes = formatted
+		}
+	}
 
 	outRows := make([][]any, 0)
 	truncated := false
@@ -157,12 +173,43 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 	}
 
 	return scanner.ReadOnlyQueryResult{
-		Columns:    cols,
-		Rows:       outRows,
-		RowCount:   len(outRows),
-		Truncated:  truncated,
-		MaxRows:    limit,
-		DurationMS: time.Since(start).Milliseconds(),
-		Database:   targetDB,
+		Columns:     cols,
+		ColumnTypes: colTypes,
+		Rows:        outRows,
+		RowCount:    len(outRows),
+		Truncated:   truncated,
+		MaxRows:     limit,
+		DurationMS:  time.Since(start).Milliseconds(),
+		Database:    targetDB,
 	}, nil
+}
+
+func formatSQLColumnType(ct *sql.ColumnType) string {
+	if ct == nil {
+		return ""
+	}
+	dbType := strings.ToLower(strings.TrimSpace(ct.DatabaseTypeName()))
+	if dbType == "" {
+		return ""
+	}
+	switch dbType {
+	case "decimal", "numeric":
+		if prec, scale, ok := ct.DecimalSize(); ok && prec > 0 {
+			return fmt.Sprintf("%s(%d,%d)", dbType, prec, scale)
+		}
+	case "varchar", "nvarchar", "varbinary":
+		if length, ok := ct.Length(); ok {
+			if length <= 0 || length >= 1073741823 {
+				return dbType + "(max)"
+			}
+			if length <= 8000 {
+				return fmt.Sprintf("%s(%d)", dbType, length)
+			}
+		}
+	case "char", "nchar", "binary":
+		if length, ok := ct.Length(); ok && length > 0 && length <= 8000 {
+			return fmt.Sprintf("%s(%d)", dbType, length)
+		}
+	}
+	return dbType
 }

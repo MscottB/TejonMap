@@ -19,7 +19,7 @@ func (s *Service) ListCatalogBookmarks(
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	all, err := s.store.ListCatalogBookmarks(s.baseContext())
+	all, err := s.activeStore().ListCatalogBookmarks(s.baseContext())
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func (s *Service) UpsertCatalogBookmark(rec storage.CatalogBookmarkRecord) (stor
 	if rec.ServerID == "" {
 		return storage.CatalogBookmarkRecord{}, errors.New("server_id is required")
 	}
-	return s.store.UpsertCatalogBookmark(s.baseContext(), rec)
+	return s.activeStore().UpsertCatalogBookmark(s.baseContext(), rec)
 }
 
 // DeleteCatalogBookmark deletes a bookmark identified by (targetKind, targetID).
@@ -73,7 +73,7 @@ func (s *Service) DeleteCatalogBookmark(targetKind, targetID string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.store.DeleteCatalogBookmark(s.baseContext(), targetKind, targetID)
+	return s.activeStore().DeleteCatalogBookmark(s.baseContext(), targetKind, targetID)
 }
 
 // SuggestSmartContext uses an ephemeral in-memory SQLite FTS5 index plus FK/routine/query graph expansion
@@ -87,11 +87,12 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 	if err != nil {
 		return rag.SmartContextResult{}, err
 	}
-	savedQueries, err := s.store.ListSavedQueries(ctx)
+	st := s.activeStore()
+	savedQueries, err := st.ListSavedQueries(ctx)
 	if err != nil {
 		return rag.SmartContextResult{}, err
 	}
-	bookmarks, err := s.store.ListCatalogBookmarks(ctx)
+	bookmarks, err := st.ListCatalogBookmarks(ctx)
 	if err != nil {
 		return rag.SmartContextResult{}, err
 	}

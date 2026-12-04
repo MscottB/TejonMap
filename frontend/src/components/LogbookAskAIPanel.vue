@@ -94,7 +94,10 @@ async function submitQuestion(): Promise<void> {
             (props.selected.kind === 'object' || props.selected.kind === 'column') && props.selected.objectId
               ? [props.selected.objectId]
               : [],
-          routine_ids: [],
+          routine_ids:
+            props.selected.kind === 'routine' && props.selected.routineId
+              ? [props.selected.routineId]
+              : [],
           link_ids: [],
           include_permissions: false,
           format: 'markdown' as const,

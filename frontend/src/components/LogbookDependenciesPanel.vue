@@ -12,12 +12,13 @@ import {
   annotationKeyColumn,
   annotationKeyDatabase,
   annotationKeyObject,
+  annotationKeyRoutine,
   annotationKeyServer,
 } from '../utils/annotations'
 import { formatDependencyTargetLabel, type LogbookNodeSelection } from '../utils/logbook'
 
 interface TargetOption {
-  kind: 'server' | 'database' | 'object' | 'column'
+  kind: 'server' | 'database' | 'object' | 'routine' | 'column'
   key: string
   label: string
 }
@@ -115,6 +116,17 @@ async function runCatalogSearch(): Promise<void> {
           kind: 'object',
           key,
           label: `[OBJ] ${obj.server_name} / ${obj.database_name} / ${qName}`,
+        })
+      }
+    }
+    for (const rt of res.routines ?? []) {
+      const key = annotationKeyRoutine(rt.server_id, rt.database_name, rt.schema_name, rt.name)
+      if (key) {
+        const qName = rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name
+        next.push({
+          kind: 'routine',
+          key,
+          label: `[SP] ${rt.server_name} / ${rt.database_name} / ${qName}`,
         })
       }
     }

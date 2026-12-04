@@ -189,10 +189,10 @@ export function createFallbackMockApi(): TejonApi {
       return cfg.model ? [cfg.model] : ['gpt-4o-mini']
     },
     async selectBundleFile() {
-      return 'team.tejonbundle.json'
+      return 'team.tejonmap'
     },
     async exportTeamBundle(_req: ExportBundleRequest) {
-      return 'team.tejonbundle.json'
+      return 'team.tejonmap'
     },
     async previewTeamBundle() {
       return {
@@ -212,30 +212,80 @@ export function createFallbackMockApi(): TejonApi {
           annotations_updated: 0,
           manual_links_added: 0,
           presets_added: 0,
+          bookmarks_added: 0,
+          saved_queries_added: 0,
+        },
+        package_summary: {
+          servers: 0,
+          databases: 0,
+          objects: 0,
+          routines: 0,
+          annotations: 0,
+          dependencies: 0,
+          manual_links: 0,
+          presets: 0,
+          bookmarks: 0,
+          saved_queries: 0,
         },
       }
     },
-    async importTeamBundle() {
+    async importTeamBundle(req) {
       return {
-        status: 'ready_to_merge',
-        bundle_id: 'mock-bundle',
-        exported_at: new Date().toISOString(),
-        exported_by: 'mock',
-        content_sha256: 'mock-sha256',
-        diff_summary: {
-          servers_added: 0,
-          servers_updated: 0,
-          objects_added: 0,
-          objects_updated: 0,
-          routines_added: 0,
-          routines_updated: 0,
-          annotations_added: 0,
-          annotations_updated: 0,
-          manual_links_added: 0,
-          presets_added: 0,
+        preview: {
+          status: 'ready_to_merge',
+          bundle_id: 'mock-bundle',
+          exported_at: new Date().toISOString(),
+          exported_by: 'mock',
+          content_sha256: req.expected_sha256 || 'mock-sha256',
+          diff_summary: {
+            servers_added: 0,
+            servers_updated: 0,
+            objects_added: 0,
+            objects_updated: 0,
+            routines_added: 0,
+            routines_updated: 0,
+            annotations_added: 0,
+            annotations_updated: 0,
+            manual_links_added: 0,
+            presets_added: 0,
+          },
         },
+        switched_workspace: req.import_mode === 'separate_workspace',
       }
     },
+    async listWorkspaces() {
+      return [
+        {
+          id: 'default',
+          name: 'Mi espacio local',
+          is_default: true,
+          is_active: true,
+          server_count: servers.length,
+          annotation_count: 0,
+        },
+      ]
+    },
+    async switchWorkspace(workspaceID) {
+      return {
+        id: workspaceID || 'default',
+        name: workspaceID === 'default' ? 'Mi espacio local' : workspaceID,
+        is_default: workspaceID === 'default',
+        is_active: true,
+        server_count: servers.length,
+        annotation_count: 0,
+      }
+    },
+    async renameWorkspace(workspaceID, newName) {
+      return {
+        id: workspaceID,
+        name: newName,
+        is_default: false,
+        is_active: true,
+        server_count: 0,
+        annotation_count: 0,
+      }
+    },
+    async deleteWorkspace() {},
     async getGraph(level) {
       return { level, nodes: [], edges: [] }
     },
@@ -395,6 +445,7 @@ export function createFallbackMockApi(): TejonApi {
     async executeReadOnlyQuery(req) {
       return {
         columns: ['id', 'resultado'],
+        column_types: ['int', 'varchar(50)'],
         rows: [[1, 'ok']],
         row_count: 1,
         truncated: false,

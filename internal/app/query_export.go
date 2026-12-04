@@ -47,6 +47,8 @@ func resolveQueryExportFormat(raw string) (exportFormatSpec, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "csv":
 		return exportFormatSpec{norm: "csv", ext: "csv", filterName: "CSV Files (*.csv)", filterPat: "*.csv"}, nil
+	case "tsv":
+		return exportFormatSpec{norm: "tsv", ext: "tsv", filterName: "TSV Files (*.tsv)", filterPat: "*.tsv"}, nil
 	case "json":
 		return exportFormatSpec{norm: "json", ext: "json", filterName: "JSON Files (*.json)", filterPat: "*.json"}, nil
 	case "md", "markdown":
@@ -122,7 +124,7 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	}
 
 	ctx := s.baseContext()
-	srv, err := s.store.GetServer(ctx, srvID)
+	srv, err := s.activeStore().GetServer(ctx, srvID)
 	if err != nil {
 		return ExportReadOnlyQueryResult{}, fmt.Errorf("load server: %w", err)
 	}
@@ -331,11 +333,14 @@ func (s *streamFileSink) initColumns(allCols, requested []string) error {
 	}
 	s.cols = cols
 	switch s.spec.norm {
-	case "csv":
+	case "csv", "tsv":
 		if _, err := s.bw.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
 			return err
 		}
 		s.csvW = csv.NewWriter(s.bw)
+		if s.spec.norm == "tsv" {
+			s.csvW.Comma = '\t'
+		}
 		s.csvW.UseCRLF = true
 		hdr := make([]string, len(cols))
 		for i, c := range cols {
@@ -367,7 +372,7 @@ func (s *streamFileSink) writeRow(row []any) error {
 		return errExportLimitReached
 	}
 	switch s.spec.norm {
-	case "csv":
+	case "csv", "tsv":
 		rec := make([]string, len(s.cols))
 		for i, c := range s.cols {
 			if c.idx < len(row) {
@@ -439,7 +444,7 @@ func (s *streamFileSink) writeRow(row []any) error {
 }
 
 func (s *streamFileSink) finish(rowCount int64) error {
-	if s.spec.norm == "csv" && s.csvW != nil {
+	if (s.spec.norm == "csv" || s.spec.norm == "tsv") && s.csvW != nil {
 		s.csvW.Flush()
 		if err := s.csvW.Error(); err != nil {
 			return err

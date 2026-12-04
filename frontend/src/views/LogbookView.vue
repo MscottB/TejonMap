@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { BookOpen, CheckCircle2, KeyRound, Save, Trash2 } from 'lucide-vue-next'
+import { BookOpen, CheckCircle2, FileCode2, KeyRound, Save, Trash2 } from 'lucide-vue-next'
 import { computed, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
+import CatalogBookmarkControl from '../components/CatalogBookmarkControl.vue'
+import CatalogColumnMetaList from '../components/CatalogColumnMetaList.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import LogbookAskAIPanel from '../components/LogbookAskAIPanel.vue'
 import LogbookDependenciesPanel from '../components/LogbookDependenciesPanel.vue'
@@ -10,7 +12,9 @@ import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
   api,
+  getApi,
   type AnnotationRecord,
+  type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
   type ColumnRecord,
   type DatabaseCatalogView,
@@ -21,6 +25,7 @@ import {
   buildColumnNode,
   buildDatabaseNode,
   buildObjectNode,
+  buildRoutineNode,
   buildServerNode,
   formatDependencyTargetLabel,
   type LogbookNodeSelection,
@@ -40,10 +45,13 @@ const catalogByDb = reactive<Record<string, DatabaseCatalogView>>({})
 const columnsByObj = reactive<Record<string, ColumnRecord[]>>({})
 const annotations = ref<AnnotationRecord[]>([])
 const dependencies = ref<CatalogDependencyRecord[]>([])
+const bookmarks = ref<CatalogBookmarkRecord[]>([])
 
 const expandedServers = reactive<Record<string, boolean>>({})
 const expandedDbs = reactive<Record<string, boolean>>({})
 const expandedObjs = reactive<Record<string, boolean>>({})
+const loadingDbs = reactive<Record<string, boolean>>({})
+const loadingObjs = reactive<Record<string, boolean>>({})
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -71,6 +79,59 @@ const nodeDrafts = computed(() => {
       a.target_key.toLowerCase() === cur.canonicalKey.toLowerCase()
   )
 })
+
+const selectedBookmarkTarget = computed(() => {
+  const cur = selectedNode.value
+  if (!cur) return null
+  if (cur.kind === 'object' && cur.objectId) {
+    return { targetKind: 'object', targetId: cur.objectId }
+  }
+  if (cur.kind === 'routine' && cur.routineId) {
+    return { targetKind: 'routine', targetId: cur.routineId }
+  }
+  if (cur.kind === 'database' && cur.databaseId) {
+    return { targetKind: 'database', targetId: cur.databaseId }
+  }
+  if (cur.kind === 'server' && cur.serverId) {
+    return { targetKind: 'server', targetId: cur.serverId }
+  }
+  return { targetKind: cur.kind, targetId: cur.canonicalKey }
+})
+
+const selectedBookmark = computed(() => {
+  const target = selectedBookmarkTarget.value
+  if (!target) return null
+  return (
+    bookmarks.value.find(
+      (b) =>
+        b.target_kind.toLowerCase() === target.targetKind.toLowerCase() &&
+        b.target_id.toLowerCase() === target.targetId.toLowerCase()
+    ) ?? null
+  )
+})
+
+function handleBookmarkSaved(rec: CatalogBookmarkRecord): void {
+  bookmarks.value = [
+    rec,
+    ...bookmarks.value.filter(
+      (b) =>
+        !(
+          b.target_kind.toLowerCase() === rec.target_kind.toLowerCase() &&
+          b.target_id.toLowerCase() === rec.target_id.toLowerCase()
+        )
+    ),
+  ]
+}
+
+function handleBookmarkDeleted(targetKind: string, targetId: string): void {
+  bookmarks.value = bookmarks.value.filter(
+    (b) =>
+      !(
+        b.target_kind.toLowerCase() === targetKind.toLowerCase() &&
+        b.target_id.toLowerCase() === targetId.toLowerCase()
+      )
+  )
+}
 
 function findBestNoteText(kind: string, canonicalKey: string): string {
   const matches = annotations.value.filter(
@@ -104,22 +165,40 @@ function selectNode(node: LogbookNodeSelection, preserveUnsaved = false): void {
 
 async function ensureServerDatabasesLoaded(serverId: string): Promise<void> {
   if (!serverId) return
-  const dbs = (await api.listServerDatabases(serverId)) ?? []
-  databasesByServer[serverId] = dbs
+  try {
+    const dbs = (await api.listServerDatabases(serverId)) ?? []
+    databasesByServer[serverId] = dbs
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  }
 }
 
 async function ensureDatabaseCatalogLoaded(dbId: string): Promise<void> {
   if (!dbId) return
-  const cat = await api.listDatabaseCatalog(dbId)
-  catalogByDb[dbId] = cat
+  loadingDbs[dbId] = true
+  try {
+    const cat = await api.listDatabaseCatalog(dbId)
+    catalogByDb[dbId] = cat
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingDbs[dbId] = false
+  }
 }
 
 async function ensureObjectDetailLoaded(objectId: string): Promise<void> {
   if (!objectId) return
-  const detail = await api.getObjectDetail(objectId)
-  columnsByObj[objectId] = detail.columns ?? []
-  if (selectedNode.value?.kind === 'object' && selectedNode.value.objectId === objectId) {
-    selectedNode.value = { ...selectedNode.value, foreignKeys: detail.foreign_keys ?? [] }
+  loadingObjs[objectId] = true
+  try {
+    const detail = await api.getObjectDetail(objectId)
+    columnsByObj[objectId] = detail.columns ?? []
+    if (selectedNode.value?.kind === 'object' && selectedNode.value.objectId === objectId) {
+      selectedNode.value = { ...selectedNode.value, foreignKeys: detail.foreign_keys ?? [] }
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingObjs[objectId] = false
   }
 }
 
@@ -149,9 +228,52 @@ async function toggleObject(objectId: string): Promise<void> {
 
 async function handleSelectNode(node: LogbookNodeSelection): Promise<void> {
   selectNode(node, false)
+  if (node.kind === 'server' && node.serverId) {
+    expandedServers[node.serverId] = true
+    if (!databasesByServer[node.serverId]) {
+      await ensureServerDatabasesLoaded(node.serverId)
+    }
+    return
+  }
+  if (node.kind === 'database' && node.databaseId) {
+    expandedDbs[node.databaseId] = true
+    if (!catalogByDb[node.databaseId]) {
+      await ensureDatabaseCatalogLoaded(node.databaseId)
+    }
+    return
+  }
   if (node.kind === 'object' && node.objectId) {
+    expandedObjs[node.objectId] = true
+    await ensureObjectDetailLoaded(node.objectId)
+    return
+  }
+  if (node.kind === 'column' && node.objectId && !columnsByObj[node.objectId]) {
     await ensureObjectDetailLoaded(node.objectId)
   }
+}
+
+const selectedColumnRecord = computed<ColumnRecord | null>(() => {
+  const cur = selectedNode.value
+  if (!cur || cur.kind !== 'column' || !cur.objectId) return null
+  const cols = columnsByObj[cur.objectId] ?? []
+  const targetName = cur.columnName.trim().toLowerCase()
+  return cols.find((c) => c.name.trim().toLowerCase() === targetName) ?? null
+})
+
+const selectedObjectColumns = computed<ColumnRecord[]>(() => {
+  const cur = selectedNode.value
+  if (!cur || cur.kind !== 'object' || !cur.objectId) return []
+  return columnsByObj[cur.objectId] ?? []
+})
+
+async function selectObjectColumnFromList(col: ColumnRecord): Promise<void> {
+  const cur = selectedNode.value
+  if (!cur || cur.kind !== 'object' || !cur.serverId || !cur.databaseId || !cur.objectId) return
+  const srv = servers.value.find((s) => s.id === cur.serverId)
+  const db = (databasesByServer[cur.serverId] ?? []).find((d) => d.id === cur.databaseId)
+  const obj = (catalogByDb[cur.databaseId]?.objects ?? []).find((o) => o.id === cur.objectId)
+  if (!srv || !db || !obj) return
+  await handleSelectNode(buildColumnNode(srv, db, obj, col.name))
 }
 
 async function applyPendingTargetIfPresent(): Promise<void> {
@@ -172,6 +294,15 @@ async function applyPendingTargetIfPresent(): Promise<void> {
   }
   expandedDbs[db.id] = true
   await ensureDatabaseCatalogLoaded(db.id)
+  if (intent.kind === 'routine' && intent.routineId) {
+    const rt = (catalogByDb[db.id]?.routines ?? []).find((r) => r.id === intent.routineId)
+    if (rt) {
+      selectNode(buildRoutineNode(srv, db, rt), false)
+    } else {
+      selectNode(buildDatabaseNode(srv, db), false)
+    }
+    return
+  }
   if (intent.kind === 'database' || !intent.objectId) {
     selectNode(buildDatabaseNode(srv, db), false)
     return
@@ -203,15 +334,20 @@ async function loadAll(preserveUnsaved = false): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [srvList, annList, depList] = await Promise.all([
+    const client = getApi()
+    const [srvList, annList, depList, bmList] = await Promise.all([
       api.listServers(),
       api.listAnnotations('', ''),
       api.listCatalogDependencies(''),
+      typeof client.listCatalogBookmarks === 'function'
+        ? client.listCatalogBookmarks('', '', '', false, '')
+        : Promise.resolve([]),
     ])
     if (seq !== loadSeq) return
     servers.value = srvList ?? []
     annotations.value = annList ?? []
     dependencies.value = depList ?? []
+    bookmarks.value = bmList ?? []
 
     for (const srv of servers.value) {
       if (expandedServers[srv.id] || databasesByServer[srv.id]) {
@@ -426,9 +562,12 @@ async function confirmDeleteDependency(): Promise<void> {
           :columns-by-obj="columnsByObj"
           :annotations="annotations"
           :dependencies="dependencies"
+          :bookmarks="bookmarks"
           :expanded-servers="expandedServers"
           :expanded-dbs="expandedDbs"
           :expanded-objs="expandedObjs"
+          :loading-dbs="loadingDbs"
+          :loading-objs="loadingObjs"
           :selected-key="selectedCompoundKey"
           :loading="loading"
           @select="handleSelectNode"
@@ -462,6 +601,52 @@ async function confirmDeleteDependency(): Promise<void> {
               </div>
             </div>
 
+            <div
+              v-if="selectedNode.kind === 'column' && selectedColumnRecord"
+              data-testid="logbook-column-meta"
+              class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-[11px]"
+            >
+              <p class="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                {{ t('logbook.columnMetaTitle') }}
+              </p>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-slate-500">{{ t('logbook.typeLabel') }}:</span>
+                <span class="rounded bg-white px-2 py-0.5 font-mono font-semibold text-tejon-navy ring-1 ring-slate-200">
+                  {{ selectedColumnRecord.data_type || t('common.none') }}
+                </span>
+                <span
+                  v-if="selectedColumnRecord.is_pk"
+                  class="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800"
+                >PK</span>
+                <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                  {{ selectedColumnRecord.is_nullable ? 'NULL' : 'NOT NULL' }}
+                </span>
+              </div>
+              <p v-if="selectedColumnRecord.default_expr" class="font-mono text-slate-600">
+                <span class="font-sans font-semibold text-slate-500">{{ t('logbook.defaultLabel') }}:</span>
+                {{ selectedColumnRecord.default_expr }}
+              </p>
+              <p v-if="selectedColumnRecord.check_or_enum_values" class="font-mono text-indigo-800">
+                <span class="font-sans font-semibold text-slate-500">{{ t('logbook.rulesLabel') }}:</span>
+                {{ selectedColumnRecord.check_or_enum_values }}
+              </p>
+              <p v-if="selectedColumnRecord.description" class="text-slate-700">
+                <span class="font-semibold text-slate-500">{{ t('logbook.nativeDescLabel') }}:</span>
+                {{ selectedColumnRecord.description }}
+              </p>
+            </div>
+
+            <CatalogColumnMetaList
+              v-if="selectedNode.kind === 'object'"
+              :columns="selectedObjectColumns"
+              :loading="Boolean(loadingObjs[selectedNode.objectId])"
+              :title="t('logbook.tableColumnsTitle', { count: selectedObjectColumns.length })"
+              selectable
+              test-id="logbook-object-columns"
+              max-height-class="max-h-48"
+              @select="selectObjectColumnFromList"
+            />
+
             <div class="space-y-2">
               <label for="logbook-desc-textarea" class="block font-bold text-tejon-navy">
                 {{ t('logbook.descTitle') }}
@@ -485,6 +670,19 @@ async function confirmDeleteDependency(): Promise<void> {
                 <Save class="h-3.5 w-3.5" />
                 {{ savingDesc ? t('logbook.savingDescBtn') : t('logbook.saveDescBtn') }}
               </button>
+            </div>
+
+            <div v-if="selectedBookmarkTarget" class="border-t border-slate-100 pt-3">
+              <CatalogBookmarkControl
+                :target-kind="selectedBookmarkTarget.targetKind"
+                :target-id="selectedBookmarkTarget.targetId"
+                :server-id="selectedNode.serverId"
+                :database-id="selectedNode.databaseId"
+                :label="selectedNode.label"
+                :bookmark="selectedBookmark"
+                @saved="handleBookmarkSaved"
+                @deleted="handleBookmarkDeleted"
+              />
             </div>
 
             <div v-if="nodeDrafts.length > 0" class="space-y-2 border-t border-slate-100 pt-3">
@@ -528,6 +726,31 @@ async function confirmDeleteDependency(): Promise<void> {
             @add="handleAddDependency"
             @request-delete="deleteDepTarget = $event"
           />
+
+          <div
+            v-if="selectedNode.kind === 'routine'"
+            class="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <FileCode2 class="h-4 w-4 text-indigo-600" />
+                <h4 class="font-bold text-tejon-navy">{{ t('logbook.routineDefinitionTitle') }}</h4>
+              </div>
+              <span v-if="selectedNode.routineType" class="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-indigo-800">
+                {{ selectedNode.routineType }}
+              </span>
+            </div>
+            <p v-if="selectedNode.routineSignature" class="rounded bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700">
+              {{ selectedNode.routineSignature }}
+            </p>
+            <p v-if="selectedNode.routineIsEncrypted && !selectedNode.routineDefinition" class="text-amber-800">
+              {{ t('logbook.routineEncryptedNotice') }}
+            </p>
+            <pre
+              v-else-if="selectedNode.routineDefinition"
+              class="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-slate-100"
+            ><code>{{ selectedNode.routineDefinition }}</code></pre>
+          </div>
 
           <div
             v-if="selectedNode.kind === 'object'"

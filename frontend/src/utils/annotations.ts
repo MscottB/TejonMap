@@ -181,3 +181,27 @@ export function findScopedColumnAnnotation(
     (a) => a.target_kind.toLowerCase() === 'column' && expectedKeys.has(a.target_key.toLowerCase())
   )
 }
+
+export function matchesParsedTarget(
+  hit: { server_id: string; database_name: string; schema_name: string; name: string },
+  parsed: ParsedAnnotationKey
+): boolean {
+  if (hit.server_id !== parsed.serverId) return false
+  if (hit.database_name.toLowerCase() !== parsed.databaseName.toLowerCase()) return false
+  if (hit.name.toLowerCase() !== parsed.objectOrRoutine.toLowerCase()) return false
+  if (parsed.schemaName && hit.schema_name.toLowerCase() !== parsed.schemaName.toLowerCase()) {
+    return false
+  }
+  return true
+}
+
+export function mergeAnnotationRecord(
+  list: AnnotationRecord[],
+  saved: AnnotationRecord
+): AnnotationRecord[] {
+  const isSame = (a: AnnotationRecord) =>
+    a.id === saved.id ||
+    (a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+      a.target_key.toLowerCase() === saved.target_key.toLowerCase())
+  return list.some(isSame) ? list.map((a) => (isSame(a) ? saved : a)) : [...list, saved]
+}

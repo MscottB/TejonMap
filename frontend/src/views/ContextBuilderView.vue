@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import {
+  BookOpen,
   Bot,
   Copy,
   Download,
+  FileCode2,
   Settings2,
   ShieldCheck,
 } from 'lucide-vue-next'
@@ -360,6 +362,7 @@ async function runQuickSearch(): Promise<void> {
 
         <ContextCatalogBrowser
           @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
+          @important-added="(count) => { statusNotice = t('context.importantAddedNotice', { count }) }"
         />
 
         <ContextBasketCard
@@ -552,6 +555,36 @@ async function runQuickSearch(): Promise<void> {
                   : t('context.configureAiBtn')
               }}
             </button>
+          </div>
+
+          <div
+            data-testid="context-knowledge-strip"
+            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700"
+          >
+            <span class="flex items-center gap-1.5">
+              <BookOpen class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
+              <span>{{ t('context.knowledgeStripLabel') }}</span>
+            </span>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="context-open-logbook-btn"
+                class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-tejon-navy hover:bg-slate-100"
+                @click="appStore.setActiveTab('logbook')"
+              >
+                <BookOpen class="h-3 w-3 text-tejon-emerald-dark" />
+                {{ t('context.openLogbookShortcut') }}
+              </button>
+              <button
+                type="button"
+                data-testid="context-open-queries-btn"
+                class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-tejon-navy hover:bg-slate-100"
+                @click="appStore.setActiveTab('queries')"
+              >
+                <FileCode2 class="h-3 w-3 text-indigo-600" />
+                {{ t('context.openQueriesShortcut') }}
+              </button>
+            </div>
           </div>
 
           <div

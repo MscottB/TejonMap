@@ -11,6 +11,7 @@ import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
 import { useI18n } from './i18n'
 import { useAppStore, type NavTab } from './stores/app'
+import { useContextBasketStore } from './stores/contextBasket'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
@@ -21,8 +22,10 @@ import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
 const serversStore = useServersStore()
+const basketStore = useContextBasketStore()
 const { locale, availableLocales, t } = useI18n()
 const showAboutModal = ref(false)
+const hasActiveScans = computed(() => serversStore.servers.some((s) => s.scanning))
 
 const workspaceTabs: Record<NavTab, Component> = {
   servers: ServersView,
@@ -142,7 +145,47 @@ async function handleLockVault(): Promise<void> {
   }
 }
 
-async function handleBundleImported(): Promise<void> {
+async function refreshWorkspaceCatalog(): Promise<void> {
+  basketStore.clearBasket()
+  serversStore.resetForWorkspaceSwitch()
+  await serversStore.fetchServers()
+  serversStore.bumpCatalogVersion()
+}
+
+async function handleSwitchWorkspace(workspaceID: string): Promise<void> {
+  try {
+    await appStore.switchWorkspace(workspaceID)
+    await refreshWorkspaceCatalog()
+  } catch {
+    // Error captured in appStore.error
+  }
+}
+
+async function handleRenameWorkspace(workspaceID: string, newName: string): Promise<void> {
+  try {
+    await appStore.renameWorkspace(workspaceID, newName)
+  } catch {
+    // Error captured in appStore.error
+  }
+}
+
+async function handleDeleteWorkspace(workspaceID: string): Promise<void> {
+  try {
+    await appStore.deleteWorkspace(workspaceID)
+    await refreshWorkspaceCatalog()
+  } catch {
+    // Error captured in appStore.error
+  }
+}
+
+async function handleBundleImported(switched = false): Promise<void> {
+  await appStore.loadWorkspaces()
+  if (switched) {
+    const nextStatus = await appStore.loadStatus().catch(() => null)
+    void nextStatus
+    await refreshWorkspaceCatalog()
+    return
+  }
   await serversStore.fetchServers()
   serversStore.bumpCatalogVersion()
 }
@@ -157,6 +200,10 @@ async function handleBundleImported(): Promise<void> {
       :app-version="appStore.status.app_version || '1.0.0-dev'"
       :locale="locale"
       :available-locales="availableLocales"
+      :workspaces="appStore.workspaces"
+      :active-workspace-id="appStore.activeWorkspaceId"
+      :switching-workspace="appStore.switchingWorkspace"
+      :has-active-scans="hasActiveScans"
       @select-tab="appStore.setActiveTab"
       @select-locale="appStore.setLocale"
       @open-bundle="appStore.showBundleModal = true"
@@ -165,6 +212,9 @@ async function handleBundleImported(): Promise<void> {
       @lock-vault="handleLockVault"
       @open-help="appStore.showHelpModal = true"
       @open-about="showAboutModal = true"
+      @switch-workspace="handleSwitchWorkspace"
+      @rename-workspace="handleRenameWorkspace"
+      @delete-workspace="handleDeleteWorkspace"
     />
 
     <main class="relative flex-1 overflow-y-auto p-6 lg:p-8">
@@ -222,9 +272,38 @@ async function handleBundleImported(): Promise<void> {
           </p>
         </section>
 
-        <KeepAlive v-else>
-          <component :is="activeWorkspaceComponent" />
-        </KeepAlive>
+        <div v-else class="space-y-4">
+          <div
+            v-if="appStore.activeWorkspace && !appStore.activeWorkspace.is_default"
+            data-testid="imported-workspace-banner"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shadow-sm"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold">{{ t('workspace.bannerText') }}</span>
+              <span class="rounded bg-amber-200/80 px-2 py-0.5 font-bold">{{ appStore.activeWorkspace.name }}</span>
+              <span v-if="appStore.activeWorkspace.source_author" class="text-amber-900">
+                {{
+                  t('workspace.bannerAuthor', {
+                    author: appStore.activeWorkspace.source_author,
+                    date: (appStore.activeWorkspace.source_exported_at || '').slice(0, 10) || '—',
+                  })
+                }}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="return-default-workspace-btn"
+              :disabled="appStore.switchingWorkspace || hasActiveScans"
+              class="rounded-lg border border-amber-400 bg-white px-3 py-1 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+              @click="handleSwitchWorkspace('default')"
+            >
+              {{ t('workspace.returnDefaultBtn') }}
+            </button>
+          </div>
+          <KeepAlive :key="appStore.activeWorkspaceId">
+            <component :is="activeWorkspaceComponent" />
+          </KeepAlive>
+        </div>
       </div>
     </main>
 

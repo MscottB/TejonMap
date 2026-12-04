@@ -17,8 +17,10 @@ import {
   Sparkles,
 } from 'lucide-vue-next'
 import iconUrl from '../assets/tejonmap-icon.png'
+import WorkspaceSwitcher from './WorkspaceSwitcher.vue'
 import { useI18n, type LocaleDefinition } from '../i18n'
 import type { NavTab } from '../stores/app'
+import type { WorkspaceInfo } from '../types/api'
 
 defineProps<{
   activeTab: NavTab
@@ -27,6 +29,10 @@ defineProps<{
   appVersion?: string
   locale?: string
   availableLocales?: LocaleDefinition[]
+  workspaces?: WorkspaceInfo[]
+  activeWorkspaceId?: string
+  switchingWorkspace?: boolean
+  hasActiveScans?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +44,9 @@ const emit = defineEmits<{
   (e: 'lock-vault'): void
   (e: 'open-help'): void
   (e: 'open-about'): void
+  (e: 'switch-workspace', workspaceId: string): void
+  (e: 'rename-workspace', workspaceId: string, newName: string): void
+  (e: 'delete-workspace', workspaceId: string): void
 }>()
 
 const { locale: activeLocale, availableLocales: registryLocales, setLocale: applyLocalLocale, t } = useI18n()
@@ -74,6 +83,18 @@ function onLocaleChange(code: string): void {
           <p class="truncate text-[11px] text-slate-300">{{ t('app.subtitle') }}</p>
         </div>
       </div>
+
+      <WorkspaceSwitcher
+        v-if="vaultUnlocked && (workspaces?.length ?? 0) > 0"
+        :workspaces="workspaces || []"
+        :active-workspace-id="activeWorkspaceId || 'default'"
+        :busy="switchingWorkspace"
+        :scanning="hasActiveScans"
+        @switch="emit('switch-workspace', $event)"
+        @rename="(id, name) => emit('rename-workspace', id, name)"
+        @delete="emit('delete-workspace', $event)"
+        @open-import="emit('open-bundle')"
+      />
 
       <nav :aria-label="t('nav.ariaLabel')" class="space-y-4">
         <div class="space-y-1">

@@ -4,12 +4,13 @@ import type {
   DatabaseRecord,
   DBObjectRecord,
   ForeignKeyRecord,
+  RoutineRecord,
   ServerView,
 } from '../types/api'
-import { parseAnnotationKey } from './annotations'
+import { annotationKeyRoutine, parseAnnotationKey } from './annotations'
 
 export interface LogbookNodeSelection {
-  kind: 'server' | 'database' | 'object' | 'column'
+  kind: 'server' | 'database' | 'object' | 'routine' | 'column'
   canonicalKey: string
   label: string
   serverId: string
@@ -20,6 +21,11 @@ export interface LogbookNodeSelection {
   schemaName: string
   objectName: string
   columnName: string
+  routineId?: string
+  routineType?: string
+  routineSignature?: string
+  routineDefinition?: string
+  routineIsEncrypted?: boolean
   foreignKeys?: ForeignKeyRecord[]
 }
 
@@ -147,6 +153,32 @@ export function buildColumnNode(
     schemaName: obj.schema_name,
     objectName: obj.name,
     columnName: colName,
+  }
+}
+
+export function buildRoutineNode(
+  srv: ServerView,
+  db: DatabaseRecord,
+  rt: RoutineRecord
+): LogbookNodeSelection {
+  const qName = rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name
+  return {
+    kind: 'routine',
+    canonicalKey: annotationKeyRoutine(srv.id, db.name, rt.schema_name, rt.name),
+    label: `${srv.name} / ${db.name} / ${qName}`,
+    serverId: srv.id,
+    serverName: srv.name,
+    databaseId: db.id,
+    databaseName: db.name,
+    objectId: '',
+    schemaName: rt.schema_name,
+    objectName: rt.name,
+    columnName: '',
+    routineId: rt.id,
+    routineType: rt.routine_type,
+    routineSignature: rt.signature,
+    routineDefinition: rt.definition,
+    routineIsEncrypted: rt.is_encrypted,
   }
 }
 

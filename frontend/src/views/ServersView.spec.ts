@@ -105,8 +105,8 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
       has_api_key: false,
     }),
     saveAIConfig: vi.fn().mockResolvedValue(undefined),
-    selectBundleFile: vi.fn().mockResolvedValue('C:/tmp/team.tejonbundle.json'),
-    exportTeamBundle: vi.fn().mockResolvedValue('C:/tmp/team.tejonbundle.json'),
+    selectBundleFile: vi.fn().mockResolvedValue('C:/tmp/team.tejonmap'),
+    exportTeamBundle: vi.fn().mockResolvedValue('C:/tmp/team.tejonmap'),
     previewTeamBundle: vi.fn().mockResolvedValue({
       status: 'ready_to_merge',
       bundle_id: 'b-1',
@@ -127,22 +127,25 @@ function createMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
       },
     }),
     importTeamBundle: vi.fn().mockResolvedValue({
-      status: 'ready_to_merge',
-      bundle_id: 'b-1',
-      exported_at: '2026-12-01T00:00:00Z',
-      exported_by: 'alice',
-      content_sha256: 'abc123',
-      diff_summary: {
-        servers_added: 1,
-        servers_updated: 0,
-        objects_added: 5,
-        objects_updated: 0,
-        routines_added: 2,
-        routines_updated: 0,
-        annotations_added: 1,
-        annotations_updated: 0,
-        manual_links_added: 0,
-        presets_added: 0,
+      switched_workspace: false,
+      preview: {
+        status: 'ready_to_merge',
+        bundle_id: 'b-1',
+        exported_at: '2026-12-01T00:00:00Z',
+        exported_by: 'alice',
+        content_sha256: 'abc123',
+        diff_summary: {
+          servers_added: 1,
+          servers_updated: 0,
+          objects_added: 5,
+          objects_updated: 0,
+          routines_added: 2,
+          routines_updated: 0,
+          annotations_added: 1,
+          annotations_updated: 0,
+          manual_links_added: 0,
+          presets_added: 0,
+        },
       },
     }),
     eventsOn: vi.fn().mockReturnValue(() => {}),
@@ -292,8 +295,8 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       },
     }
 
-    const selectBundleFile = vi.fn().mockResolvedValue('C:/tmp/old.tejonbundle.json')
-    const exportTeamBundle = vi.fn().mockResolvedValue('C:/tmp/exported.tejonbundle.json')
+    const selectBundleFile = vi.fn().mockResolvedValue('C:/tmp/old.tejonmap')
+    const exportTeamBundle = vi.fn().mockResolvedValue('C:/tmp/exported.tejonmap')
     const previewFn = vi
       .fn()
       .mockResolvedValueOnce(downgradePreview)
@@ -305,16 +308,19 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       props: { open: true },
     })
 
+    await wrapper.find('[data-testid="bundle-export-passphrase"]').setValue('strong-secret-pass')
+    await wrapper.find('[data-testid="bundle-export-passphrase-confirm"]').setValue('strong-secret-pass')
     await wrapper.find('[data-testid="bundle-modal"] form').trigger('submit.prevent')
     await flushPromises()
-    expect(exportTeamBundle).toHaveBeenCalledWith(expect.any(Object))
-    expect(wrapper.text()).toContain('C:/tmp/exported.tejonbundle.json')
+    expect(exportTeamBundle).toHaveBeenCalledWith(expect.objectContaining({ passphrase: 'strong-secret-pass' }))
+    expect(wrapper.text()).toContain('C:/tmp/exported.tejonmap')
 
     await wrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
     await wrapper.find('[data-testid="select-bundle-file-btn"]').trigger('click')
     await flushPromises()
     expect(selectBundleFile).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="bundle-selected-file"]').text()).toContain('old.tejonbundle.json')
+    expect(wrapper.find('[data-testid="bundle-selected-file"]').text()).toContain('old.tejonmap')
+    await wrapper.find('[data-testid="bundle-import-passphrase"]').setValue('strong-secret-pass')
     await wrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
     await flushPromises()
 
@@ -943,16 +949,19 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
 
     // BundleModal force_overwrite requires confirmation dialog before calling importTeamBundle.
     const importTeamBundle = vi.fn().mockResolvedValue({
-      status: 'ready_to_merge',
-      exported_by: 'alice',
-      exported_at: '2026-12-01',
-      content_sha256: 'abc123def456',
-      conflicts: [],
-      diff_summary: { servers_added: 1, servers_updated: 0, objects_added: 1, objects_updated: 0, routines_added: 0, routines_updated: 0, annotations_added: 0, annotations_updated: 0, manual_links_added: 0, presets_added: 0 },
+      switched_workspace: false,
+      preview: {
+        status: 'ready_to_merge',
+        exported_by: 'alice',
+        exported_at: '2026-12-01',
+        content_sha256: 'abc123def456',
+        conflicts: [],
+        diff_summary: { servers_added: 1, servers_updated: 0, objects_added: 1, objects_updated: 0, routines_added: 0, routines_updated: 0, annotations_added: 0, annotations_updated: 0, manual_links_added: 0, presets_added: 0 },
+      },
     })
     setApiOverride(
       createMockApi({
-        selectBundleFile: vi.fn().mockResolvedValue('team.tejonbundle.json'),
+        selectBundleFile: vi.fn().mockResolvedValue('team.tejonmap'),
         previewTeamBundle: vi.fn().mockResolvedValue({
           status: 'ready_to_merge',
           exported_by: 'alice',
@@ -968,6 +977,7 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await bundleWrapper.find('[data-testid="bundle-tab-import"]').trigger('click')
     await bundleWrapper.find('[data-testid="select-bundle-file-btn"]').trigger('click')
     await flushPromises()
+    await bundleWrapper.find('[data-testid="bundle-import-passphrase"]').setValue('import-secret-pass')
     await bundleWrapper.find('[data-testid="bundle-preview-btn"]').trigger('click')
     await flushPromises()
     await bundleWrapper.find('[data-testid="bundle-policy-select"]').setValue('force_overwrite')
@@ -978,7 +988,14 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     expect(bundleWrapper.find('[data-testid="bundle-force-confirm-modal"]').exists()).toBe(true)
     await bundleWrapper.find('[data-testid="bundle-force-confirm-btn"]').trigger('click')
     await flushPromises()
-    expect(importTeamBundle).toHaveBeenCalledWith('', 'force_overwrite', 'abc123def456')
+    expect(importTeamBundle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        passphrase: 'import-secret-pass',
+        expected_sha256: 'abc123def456',
+        import_mode: 'merge',
+        policy: 'force_overwrite',
+      })
+    )
 
     // Changing passphrase invalidates previous preview
     await bundleWrapper.find('[data-testid="bundle-import-passphrase"]').setValue('changed-pass')
@@ -1109,5 +1126,48 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     await flushPromises()
     expect(basket.totalCount).toBe(0)
     expect(wrapper.find('[data-testid="servers-global-notice"]').exists()).toBe(true)
+  })
+
+  it('displays server importance marker badge and quick-jumps to Map, Explorer, and server-filtered Queries', async () => {
+    const { useAppStore } = await import('../stores/app')
+    const srv = makeServer({ id: 'srv-q', name: 'SQL-CORE', database_count: 3, last_scanned_at: '2026-12-02T00:00:00Z' })
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv]),
+        listCatalogBookmarks: vi.fn().mockResolvedValue([
+          {
+            id: 'bm-srv',
+            target_kind: 'server',
+            target_id: 'srv-q',
+            server_id: 'srv-q',
+            database_id: '',
+            label: 'SQL-CORE',
+            group_name: '',
+            tags: ['marker:critical'],
+            is_favorite: true,
+            recommended_account: '',
+            notes: '',
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+      })
+    )
+
+    const appStore = useAppStore()
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="server-marker-srv-q"]').text()).toBe('Crítico')
+
+    await wrapper.find('[data-testid="server-open-map-srv-q"]').trigger('click')
+    expect(appStore.activeTab).toBe('map')
+
+    await wrapper.find('[data-testid="server-open-explorer-srv-q"]').trigger('click')
+    expect(appStore.activeTab).toBe('explorer')
+
+    await wrapper.find('[data-testid="server-open-queries-srv-q"]').trigger('click')
+    expect(appStore.activeTab).toBe('queries')
+    expect(appStore.consumePendingQueriesServerId()).toBe('srv-q')
   })
 })

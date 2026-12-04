@@ -49,15 +49,16 @@ type jsonObject struct {
 }
 
 type jsonRoutine struct {
-	TargetKey   string           `json:"target_key"`
-	Database    string           `json:"database"`
-	SchemaName  string           `json:"schema_name"`
-	Name        string           `json:"name"`
-	RoutineType string           `json:"routine_type"`
-	Signature   string           `json:"signature,omitempty"`
-	Description string           `json:"description,omitempty"`
-	Definition  string           `json:"definition"`
-	Annotations []jsonAnnotation `json:"annotations"`
+	TargetKey    string           `json:"target_key"`
+	Database     string           `json:"database"`
+	SchemaName   string           `json:"schema_name"`
+	Name         string           `json:"name"`
+	RoutineType  string           `json:"routine_type"`
+	Signature    string           `json:"signature,omitempty"`
+	Description  string           `json:"description,omitempty"`
+	Definition   string           `json:"definition"`
+	Annotations  []jsonAnnotation `json:"annotations"`
+	Dependencies []jsonDependency `json:"dependencies,omitempty"`
 }
 
 type jsonServer struct {
@@ -207,15 +208,16 @@ func renderJSON(re *resolvedExport) (string, error) {
 		db := re.dbByID[rt.DatabaseID]
 		srv := re.serverByID[db.ServerID]
 		payload.Routines = append(payload.Routines, jsonRoutine{
-			TargetKey:   re.scrubText(routineTargetKey(rt, db, srv)),
-			Database:    db.Name,
-			SchemaName:  rt.SchemaName,
-			Name:        rt.Name,
-			RoutineType: rt.RoutineType,
-			Signature:   re.scrubText(rt.Signature),
-			Description: re.scrubText(rt.Description),
-			Definition:  re.scrubText(rt.Definition),
-			Annotations: toJSONAnnotations(re.anns.forRoutine(rt, db, srv), re.scrubText),
+			TargetKey:    re.scrubText(routineTargetKey(rt, db, srv)),
+			Database:     db.Name,
+			SchemaName:   rt.SchemaName,
+			Name:         rt.Name,
+			RoutineType:  rt.RoutineType,
+			Signature:    re.scrubText(rt.Signature),
+			Description:  re.scrubText(rt.Description),
+			Definition:   re.scrubText(rt.Definition),
+			Annotations:  toJSONAnnotations(re.anns.forRoutine(rt, db, srv), re.scrubText),
+			Dependencies: re.deps.toJSONDependencies(re.deps.forRoutine(rt, db, srv), re),
 		})
 	}
 

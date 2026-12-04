@@ -80,7 +80,7 @@ func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.store.SetAppSetting(s.baseContext(), settingAIConfig, string(raw)); err != nil {
+	if err := s.rootStore.SetAppSetting(s.baseContext(), settingAIConfig, string(raw)); err != nil {
 		return err
 	}
 	if trimmedKey := strings.TrimSpace(apiKey); trimmedKey != "" {
@@ -321,7 +321,7 @@ func filterDraftsToExportedKeys(drafts []ai.AnnotationDraft, ds exporter.ExportD
 }
 
 func (s *Service) loadAIProviderConfig() (ai.ProviderConfig, error) {
-	raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingAIConfig)
+	raw, ok, err := s.rootStore.GetAppSetting(s.baseContext(), settingAIConfig)
 	if err != nil {
 		return ai.ProviderConfig{}, err
 	}

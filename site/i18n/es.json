@@ -39,7 +39,7 @@
   "features.f2Title": "Explorador SQL & Lente Dual de Permisos",
   "features.f2Desc": "Busca offline en definiciones de SPs/triggers descifradas, inspecciona qué usuario accede a cada tabla y documenta reglas condicionales.",
   "features.f3Title": "Sincronización por paquetes versionados",
-  "features.f3Desc": "Comparte inventario y anotaciones con tu equipo mediante archivos .tejonbundle.json cifrables, sin credenciales y con protección anti-downgrade por SHA-256.",
+  "features.f3Desc": "Comparte inventario, Bitácora, marcadores y consultas solo lectura en paquetes binarios cifrados .tejonmap (Argon2id + AES-256-GCM), con fusión inteligente o espacios de trabajo aislados.",
   "features.f4Title": "Constructor de Contexto IA + BYOK opcional",
   "features.f4Desc": "Exporta DDL, Mermaid o JSON anonimizando hosts reales para pegar en cualquier LLM, o conecta opcionalmente OpenAI, Gemini u Ollama local.",
   "quickstart.title": "Compilación local y pruebas",
@@ -53,7 +53,7 @@
   "faq.q3": "¿Cómo contribuyo un nuevo idioma?",
   "faq.a3": "Tanto la aplicación de escritorio (frontend/src/i18n/) como este sitio (site/i18n/) usan diccionarios declarativos con respaldo automático al español. Agregar un idioma requiere añadir su archivo de traducción y registrarlo en el catálogo.",
   "faq.q4": "¿Bajo qué licencia se distribuye?",
-  "faq.a4": "Bajo FSL-1.1-MIT (Functional Source License 1.1 con conversión futura a MIT). El software se entrega \"TAL CUAL\" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.",
-  "footer.license": "Licencia FSL-1.1-MIT · Entregado \"TAL CUAL\" (AS-IS) sin garantías.",
+  "faq.a4": "Licencia comercial propietaria de Pergamio (© 2026 Pergamio, todos los derechos reservados). El software se entrega \"TAL CUAL\" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.",
+  "footer.license": "© 2026 Pergamio · Licencia comercial propietaria · Entregado \"TAL CUAL\" (AS-IS) sin garantías.",
   "footer.metaPrefix": "Compilación del sitio:"
 }

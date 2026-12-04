@@ -132,6 +132,13 @@ func NewVault(appDir string, kr Keyring, dp DataProtector) (*Vault, error) {
 	return v, nil
 }
 
+// AppDir returns the vault's restricted base directory path.
+func (v *Vault) AppDir() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.appDir
+}
+
 // IsPassphraseEnabled reports whether a master passphrase is configured.
 func (v *Vault) IsPassphraseEnabled() bool {
 	v.mu.RLock()

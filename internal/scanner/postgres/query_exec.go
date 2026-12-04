@@ -2,12 +2,15 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -20,6 +23,7 @@ var (
 
 type adHocRows interface {
 	Columns() []string
+	ColumnTypes() []string
 	Next() bool
 	Values() ([]any, error)
 	Err() error
@@ -27,7 +31,8 @@ type adHocRows interface {
 }
 
 type pgxAdHocRows struct {
-	rows pgx.Rows
+	rows    pgx.Rows
+	typeMap *pgtype.Map
 }
 
 func (r pgxAdHocRows) Columns() []string {
@@ -37,6 +42,73 @@ func (r pgxAdHocRows) Columns() []string {
 		cols[i] = string(d.Name)
 	}
 	return cols
+}
+
+func (r pgxAdHocRows) ColumnTypes() []string {
+	descs := r.rows.FieldDescriptions()
+	types := make([]string, len(descs))
+	for i, d := range descs {
+		types[i] = formatPGFieldType(d, r.typeMap)
+	}
+	return types
+}
+
+func formatPGFieldType(fd pgconn.FieldDescription, tm *pgtype.Map) string {
+	if fd.DataTypeOID == 0 {
+		return ""
+	}
+	if tm == nil {
+		tm = pgtype.NewMap()
+	}
+	t, ok := tm.TypeForOID(fd.DataTypeOID)
+	if !ok || strings.TrimSpace(t.Name) == "" {
+		return fmt.Sprintf("oid:%d", fd.DataTypeOID)
+	}
+	base := strings.ToLower(strings.TrimSpace(t.Name))
+	isArray := false
+	if strings.HasPrefix(base, "_") && len(base) > 1 {
+		isArray = true
+		base = base[1:]
+	}
+	switch base {
+	case "int2":
+		base = "smallint"
+	case "int4":
+		base = "integer"
+	case "int8":
+		base = "bigint"
+	case "float4":
+		base = "real"
+	case "float8":
+		base = "double precision"
+	case "bool":
+		base = "boolean"
+	case "bpchar":
+		base = "char"
+	}
+	switch base {
+	case "varchar", "char":
+		if fd.TypeModifier > 4 {
+			base = fmt.Sprintf("%s(%d)", base, fd.TypeModifier-4)
+		}
+	case "numeric":
+		if fd.TypeModifier > 4 {
+			adj := fd.TypeModifier - 4
+			prec := (adj >> 16) & 0xffff
+			scale := adj & 0xffff
+			if prec > 0 {
+				base = fmt.Sprintf("numeric(%d,%d)", prec, scale)
+			}
+		}
+	case "time", "timetz", "timestamp", "timestamptz", "interval":
+		if fd.TypeModifier >= 0 && fd.TypeModifier <= 6 {
+			base = fmt.Sprintf("%s(%d)", base, fd.TypeModifier)
+		}
+	}
+	if isArray {
+		base += "[]"
+	}
+	return base
 }
 
 func (r pgxAdHocRows) Next() bool            { return r.rows.Next() }
@@ -72,6 +144,10 @@ func openPGReadOnlyTxQuery(ctx context.Context, conn pgxReadOnlyConn, sqlText st
 		_ = conn.Close(context.Background())
 		return nil, nil, err
 	}
+	var typeMap *pgtype.Map
+	if provider, ok := conn.(interface{ TypeMap() *pgtype.Map }); ok {
+		typeMap = provider.TypeMap()
+	}
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
@@ -80,7 +156,7 @@ func openPGReadOnlyTxQuery(ctx context.Context, conn pgxReadOnlyConn, sqlText st
 			_ = conn.Close(context.Background())
 		})
 	}
-	return pgxAdHocRows{rows: rows}, cleanup, nil
+	return pgxAdHocRows{rows: rows, typeMap: typeMap}, cleanup, nil
 }
 
 func openPGReadOnlyConn(ctx context.Context, connCfg *pgx.ConnConfig, sqlText string) (adHocRows, func(), error) {
@@ -128,6 +204,21 @@ func (s *Scanner) executeReadOnlyQueryWithOpener(
 	defer cleanup()
 
 	cols := rows.Columns()
+	rawColTypes := rows.ColumnTypes()
+	var colTypes []string
+	if len(rawColTypes) == len(cols) {
+		hasType := false
+		formatted := make([]string, len(cols))
+		for i, ct := range rawColTypes {
+			formatted[i] = strings.TrimSpace(ct)
+			if formatted[i] != "" {
+				hasType = true
+			}
+		}
+		if hasType {
+			colTypes = formatted
+		}
+	}
 	outRows := make([][]any, 0)
 	truncated := false
 
@@ -157,13 +248,14 @@ func (s *Scanner) executeReadOnlyQueryWithOpener(
 	}
 
 	return scanner.ReadOnlyQueryResult{
-		Columns:    cols,
-		Rows:       outRows,
-		RowCount:   len(outRows),
-		Truncated:  truncated,
-		MaxRows:    limit,
-		DurationMS: time.Since(start).Milliseconds(),
-		Database:   targetDB,
+		Columns:     cols,
+		ColumnTypes: colTypes,
+		Rows:        outRows,
+		RowCount:    len(outRows),
+		Truncated:   truncated,
+		MaxRows:     limit,
+		DurationMS:  time.Since(start).Milliseconds(),
+		Database:    targetDB,
 	}, nil
 }
 

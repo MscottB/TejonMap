@@ -552,4 +552,105 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect((wrapper.find('[data-testid="query-server-filter"]').element as HTMLSelectElement).value).toBe('')
     expect((wrapper.find('#import-target-srv').element as HTMLSelectElement).value).toBe('')
   })
+
+  it('supports DBeaver-style column sorting, cell/row JSON inspector, and TSV copy + streaming export', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    const exportReadOnlyQueryToFile = vi.fn().mockResolvedValue({
+      export_id: 'exp-tsv',
+      file_path: 'C:/exports/tickets.tsv',
+      format: 'tsv',
+      row_count: 3,
+      truncated: false,
+      duration_ms: 9,
+      database: 'GSYS_Estacionamientos',
+      cancelled: false,
+    })
+    setApiOverride(
+      makeMockApi({
+        exportReadOnlyQueryToFile,
+        executeReadOnlyQuery: vi.fn().mockResolvedValue({
+          columns: ['ticket_id', 'monto', 'payload'],
+          rows: [
+            [1, 100, '{"ok":true}'],
+            [2, 20, null],
+            [3, 5, 'nota'],
+          ],
+          row_count: 3,
+          truncated: false,
+          max_rows: 500,
+          duration_ms: 6,
+          database: 'GSYS_Estacionamientos',
+        }),
+      })
+    )
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+
+    // Numeric sort ascending puts monto=5 in first row
+    await wrapper.find('[data-testid="results-sort-monto"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="result-cell-0-monto"]').text()).toBe('5')
+
+    // Second click sorts descending (monto=100 first)
+    await wrapper.find('[data-testid="results-sort-monto"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="result-cell-0-monto"]').text()).toBe('100')
+
+    // Click JSON payload cell -> opens Value Inspector pretty-printed and allows copy
+    await wrapper.find('[data-testid="result-cell-0-payload"]').trigger('click')
+    await flushPromises()
+    const inspector = wrapper.find('[data-testid="results-cell-inspector"]')
+    expect(inspector.exists()).toBe(true)
+    expect(inspector.text()).toContain('"ok": true')
+    await wrapper.find('[data-testid="results-inspector-copy-cell"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"ok": true'))
+
+    // TSV clipboard copy and TSV streaming export
+    await wrapper.find('[data-testid="results-copy-tsv"]').trigger('click')
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('ticket_id\tmonto\tpayload'))
+
+    await wrapper.find('[data-testid="results-save-tsv"]').trigger('click')
+    await flushPromises()
+    expect(exportReadOnlyQueryToFile).toHaveBeenCalledWith(
+      expect.objectContaining({ format: 'tsv' })
+    )
+  })
+
+  it('displays SQL column types in result headers, column selector, and cell inspector', async () => {
+    setApiOverride(
+      makeMockApi({
+        executeReadOnlyQuery: vi.fn().mockResolvedValue({
+          ...execResultFixture,
+          column_types: ['int', 'varchar(20)', 'decimal(18,2)'],
+        }),
+      })
+    )
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="results-col-type-ticket_id"]').text()).toBe('int')
+    expect(wrapper.get('[data-testid="results-col-type-patente"]').text()).toBe('varchar(20)')
+    expect(wrapper.get('[data-testid="results-col-type-monto"]').text()).toBe('decimal(18,2)')
+
+    const montoCheckboxLabel = wrapper.get('[data-testid="result-col-checkbox-monto"]').element.parentElement
+    expect(montoCheckboxLabel?.textContent).toContain('(decimal(18,2))')
+
+    await wrapper.find('[data-testid="result-cell-0-monto"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="results-inspector-col-type"]').text()).toBe('decimal(18,2)')
+  })
 })

@@ -440,4 +440,172 @@ describe('LogbookView', () => {
 
     expect(wrapper.find('[data-testid="ask-ai-answer"]').exists()).toBe(false)
   })
+
+  it('auto-expands DB on click to list SPs, supports routine annotations/dependencies, and filters by marker tier', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat: DatabaseCatalogView = {
+      ...makeCatalog(),
+      routines: [
+        {
+          id: 'rt-1',
+          database_id: 'db-1',
+          schema_name: 'dbo',
+          name: 'usp_CloseShift',
+          routine_type: 'procedure',
+          signature: '(@ShiftId INT)',
+          description: '',
+          definition: 'CREATE PROCEDURE dbo.usp_CloseShift AS SELECT 1;',
+          is_encrypted: false,
+          content_hash: 'rh1',
+          last_seen_at: '2026-12-03T00:00:00Z',
+        },
+      ],
+    }
+
+    const base = createFallbackMockApi()
+    const upsertAnnotation = vi.fn(async (req: { target_kind: string; target_key: string; notes: string; source: string }) => ({
+      id: `ann-${req.target_kind}`,
+      target_kind: req.target_kind,
+      target_key: req.target_key,
+      notes: req.notes,
+      source: req.source,
+      revision: 1,
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+    const upsertCatalogBookmark = vi.fn(async (rec) => ({
+      ...rec,
+      id: rec.id || 'bm-rt-1',
+      created_at: rec.created_at || '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listCatalogBookmarks: vi.fn(async () => []),
+      upsertAnnotation,
+      upsertCatalogBookmark,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Clicking the database row auto-expands it and renders both objects and SPs.
+    await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="logbook-node-object-obj-orders"]').exists()).toBe(true)
+    const routineBtn = wrapper.get('[data-testid="logbook-node-routine-rt-1"]')
+
+    await routineBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('CREATE PROCEDURE dbo.usp_CloseShift')
+
+    await wrapper.get('[data-testid="logbook-desc-input"]').setValue('Cierra turno de caja diario')
+    await wrapper.get('[data-testid="logbook-save-desc-btn"]').trigger('click')
+    await flushPromises()
+    expect(upsertAnnotation).toHaveBeenCalledWith({
+      target_kind: 'routine',
+      target_key: 'srv-1/CoreERP/dbo.usp_CloseShift',
+      notes: 'Cierra turno de caja diario',
+      source: 'human',
+    })
+
+    // Mark routine as critical via 1-click marker tier pill and filter tree by critical.
+    await wrapper.get('[data-testid="marker-tier-critical"]').trigger('click')
+    await flushPromises()
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target_kind: 'routine',
+        target_id: 'rt-1',
+        tags: ['marker:critical'],
+        is_favorite: true,
+      })
+    )
+
+    await wrapper.get('[data-testid="logbook-filter-marker"]').setValue('critical')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="logbook-node-routine-rt-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="logbook-node-object-obj-orders"]').exists()).toBe(false)
+  })
+
+  it('shows column data types, PK, and technical metadata in tree, table card, and column detail panel', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog()
+    const base = createFallbackMockApi()
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      getObjectDetail: vi.fn(async () => ({
+        object: cat.objects[0]!,
+        database: db,
+        server,
+        columns: [
+          {
+            id: 'col-1',
+            object_id: 'obj-orders',
+            ordinal_pos: 1,
+            name: 'OrderId',
+            data_type: 'int',
+            is_nullable: false,
+            is_pk: true,
+            default_expr: '',
+            description: '',
+            check_or_enum_values: '',
+          },
+          {
+            id: 'col-2',
+            object_id: 'obj-orders',
+            ordinal_pos: 2,
+            name: 'Cliente',
+            data_type: 'nvarchar(120)',
+            is_nullable: true,
+            is_pk: false,
+            default_expr: "N''",
+            description: 'Nombre comercial',
+            check_or_enum_values: 'LEN(Cliente) > 0',
+          },
+        ],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listCatalogBookmarks: vi.fn(async () => []),
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-node-object-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="logbook-col-type-col-1"]').text()).toBe('int')
+    expect(wrapper.get('[data-testid="logbook-col-type-col-2"]').text()).toBe('nvarchar(120)')
+
+    const tableCols = wrapper.get('[data-testid="logbook-object-columns"]')
+    expect(tableCols.text()).toContain('PK')
+    expect(tableCols.text()).toContain('int')
+    expect(tableCols.text()).toContain('nvarchar(120)')
+
+    await wrapper.get('[data-testid="logbook-object-columns-item-Cliente"]').trigger('click')
+    await flushPromises()
+
+    const metaCard = wrapper.get('[data-testid="logbook-column-meta"]')
+    expect(metaCard.text()).toContain('nvarchar(120)')
+    expect(metaCard.text()).toContain('NULL')
+    expect(metaCard.text()).toContain("N''")
+    expect(metaCard.text()).toContain('LEN(Cliente) > 0')
+    expect(metaCard.text()).toContain('Nombre comercial')
+  })
 })

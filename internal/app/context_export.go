@@ -1,0 +1,445 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"tejonmap/internal/ai"
+	"tejonmap/internal/exporter"
+	"tejonmap/internal/storage"
+)
+
+// ExpandOneHopFK returns objectIDs plus all direct 1-hop foreign-key neighbor object IDs.
+func (s *Service) ExpandOneHopFK(objectIDs []string) ([]string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	if len(objectIDs) == 0 {
+		return []string{}, nil
+	}
+	ctx := s.baseContext()
+	st := s.activeStore()
+	objs, err := st.ListDBObjectsByIDs(ctx, objectIDs)
+	if err != nil {
+		return nil, err
+	}
+	dbIDs := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		if obj.DatabaseID != "" {
+			dbIDs = append(dbIDs, obj.DatabaseID)
+		}
+	}
+	fks, err := st.ListForeignKeysByDatabaseIDs(ctx, dbIDs)
+	if err != nil {
+		return nil, err
+	}
+	return exporter.ExpandOneHopFK(objectIDs, fks), nil
+}
+
+// ExpandReferencingRoutines returns IDs of stored procedures, functions, or triggers referencing objectIDs.
+func (s *Service) ExpandReferencingRoutines(objectIDs []string) ([]string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	st := s.activeStore()
+	dbs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		allObjects  []storage.DBObjectRecord
+		allRoutines []storage.RoutineRecord
+	)
+	for _, db := range dbs {
+		objs, err := st.ListDBObjects(ctx, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		allObjects = append(allObjects, objs...)
+		rts, err := st.ListRoutines(ctx, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		allRoutines = append(allRoutines, rts...)
+	}
+	return exporter.ExpandReferencingRoutines(objectIDs, allObjects, allRoutines), nil
+}
+
+// BuildManualInferencePrompt renders the selected AI context wrapped in a copy/paste inference prompt.
+func (s *Service) BuildManualInferencePrompt(req exporter.ExportRequest) (string, error) {
+	res, err := s.PreviewAIContext(req)
+	if err != nil {
+		return "", err
+	}
+	cfg, _ := s.loadAIProviderConfig()
+	return ai.BuildInferencePrompt(res.Content, s.resolveResponseLanguage(cfg.ResponseLanguage)), nil
+}
+
+// PreviewAIContext renders the privacy-safe AI context payload and token estimate.
+func (s *Service) PreviewAIContext(req exporter.ExportRequest) (exporter.ExportResult, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return exporter.ExportResult{}, err
+	}
+	ds, err := s.buildExportDatasetForRequest(s.baseContext(), req)
+	if err != nil {
+		return exporter.ExportResult{}, err
+	}
+	return exporter.Render(req, ds)
+}
+
+// SaveAIContextFile renders the AI context export and writes it via the native save dialog.
+func (s *Service) SaveAIContextFile(req exporter.ExportRequest) (string, error) {
+	return s.saveAIContextFileToPath(req, "")
+}
+
+func (s *Service) saveAIContextFileToPath(req exporter.ExportRequest, targetPath string) (string, error) {
+	res, err := s.PreviewAIContext(req)
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSpace(targetPath)
+	if s.hasDesktopContext() || path == "" {
+		defaultName := "tejonmap-context.md"
+		switch req.Format {
+		case exporter.FormatMermaid:
+			defaultName = "tejonmap-context.mmd"
+		case exporter.FormatJSON:
+			defaultName = "tejonmap-context.json"
+		}
+		chosen, err := s.promptSavePath(runtime.SaveDialogOptions{
+			Title:           msg(s.currentLocale(), "dialog.export_ai_title"),
+			DefaultFilename: defaultName,
+			Filters: []runtime.FileFilter{
+				{DisplayName: "Context Files (*.md, *.mmd, *.json)", Pattern: "*.md;*.mmd;*.json"},
+			},
+			CanCreateDirectories: true,
+		})
+		if err != nil {
+			return "", err
+		}
+		if chosen == "" {
+			return "", nil
+		}
+		path = chosen
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("create export directory: %w", err)
+		}
+	}
+	content := res.Content
+	if prefix := strings.TrimSpace(req.PromptPrefix); prefix != "" {
+		content = prefix + "\n\n" + content
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", fmt.Errorf("write AI context file: %w", err)
+	}
+	return path, nil
+}
+
+// ListPresets returns all saved AI context presets.
+func (s *Service) ListPresets() ([]storage.ContextPresetRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.activeStore().ListContextPresets(s.baseContext())
+}
+
+// SavePreset creates or updates a reusable AI context selection preset.
+func (s *Service) SavePreset(preset storage.ContextPresetRecord) (storage.ContextPresetRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return storage.ContextPresetRecord{}, err
+	}
+	if strings.TrimSpace(preset.Name) == "" {
+		return storage.ContextPresetRecord{}, errors.New("preset name must not be empty")
+	}
+	if preset.ID == "" {
+		preset.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if preset.CreatedAt == "" {
+		preset.CreatedAt = now
+	}
+	preset.UpdatedAt = now
+	if err := s.activeStore().SaveContextPreset(s.baseContext(), preset); err != nil {
+		return storage.ContextPresetRecord{}, err
+	}
+	return preset, nil
+}
+
+// DeletePreset deletes an AI context preset by ID.
+func (s *Service) DeletePreset(id string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.activeStore().DeleteContextPreset(s.baseContext(), id)
+}
+
+func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter.ExportRequest) (exporter.ExportDataset, error) {
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	allDBs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	anns, err := st.ListAnnotations(ctx, "", "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+
+	dbByID := make(map[string]storage.DatabaseRecord, len(allDBs))
+	for _, db := range allDBs {
+		dbByID[db.ID] = db
+	}
+
+	deps, err := st.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	ds := exporter.ExportDataset{
+		Servers:      servers,
+		Databases:    allDBs,
+		Annotations:  anns,
+		Dependencies: deps,
+	}
+	if len(req.SavedQueryIDs) > 0 {
+		savedQueries, err := st.ListSavedQueries(ctx)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.SavedQueries = savedQueries
+	}
+
+	relevantDBSet := make(map[string]struct{}, len(req.DatabaseIDs)+len(req.ObjectIDs)+len(req.RoutineIDs))
+	for _, id := range req.DatabaseIDs {
+		if id != "" {
+			relevantDBSet[id] = struct{}{}
+		}
+	}
+	relevantSrvSet := make(map[string]struct{}, len(req.ServerIDs))
+	for _, id := range req.ServerIDs {
+		if id != "" {
+			relevantSrvSet[id] = struct{}{}
+		}
+	}
+
+	if len(req.ObjectIDs) > 0 {
+		objs, err := st.ListDBObjectsByIDs(ctx, req.ObjectIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Objects = objs
+
+		cols, err := st.ListColumnsByObjectIDs(ctx, req.ObjectIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Columns = cols
+
+		objDBSet := make(map[string]struct{}, len(objs))
+		objDBIDs := make([]string, 0, len(objs))
+		loadedObjSet := make(map[string]struct{}, len(objs))
+		selObjSet := make(map[string]struct{}, len(req.ObjectIDs))
+		for _, id := range req.ObjectIDs {
+			if id != "" {
+				selObjSet[id] = struct{}{}
+			}
+		}
+		for _, obj := range objs {
+			loadedObjSet[obj.ID] = struct{}{}
+			if obj.DatabaseID != "" {
+				relevantDBSet[obj.DatabaseID] = struct{}{}
+				if _, seen := objDBSet[obj.DatabaseID]; !seen {
+					objDBSet[obj.DatabaseID] = struct{}{}
+					objDBIDs = append(objDBIDs, obj.DatabaseID)
+				}
+			}
+		}
+
+		fks, err := st.ListForeignKeysByDatabaseIDs(ctx, objDBIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.ForeignKeys = fks
+
+		var missingDstIDs []string
+		for _, fk := range fks {
+			if _, isSrc := selObjSet[fk.SrcObjectID]; !isSrc || fk.DstObjectID == "" {
+				continue
+			}
+			if _, loaded := loadedObjSet[fk.DstObjectID]; !loaded {
+				loadedObjSet[fk.DstObjectID] = struct{}{}
+				missingDstIDs = append(missingDstIDs, fk.DstObjectID)
+			}
+		}
+		if len(missingDstIDs) > 0 {
+			extraObjs, err := st.ListDBObjectsByIDs(ctx, missingDstIDs)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Objects = append(ds.Objects, extraObjs...)
+		}
+	}
+
+	if len(req.RoutineIDs) > 0 {
+		rts, err := st.ListRoutinesByIDs(ctx, req.RoutineIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Routines = rts
+		for _, rt := range rts {
+			if rt.DatabaseID != "" {
+				relevantDBSet[rt.DatabaseID] = struct{}{}
+			}
+		}
+	}
+
+	if len(req.LinkIDs) > 0 {
+		linkSet := make(map[string]struct{}, len(req.LinkIDs))
+		for _, id := range req.LinkIDs {
+			if id != "" {
+				linkSet[id] = struct{}{}
+			}
+		}
+		for _, srv := range servers {
+			links, err := st.ListExternalLinks(ctx, srv.ID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			for _, l := range links {
+				if _, ok := linkSet[l.ID]; ok {
+					ds.Links = append(ds.Links, l)
+					if l.SourceDatabaseID != "" {
+						relevantDBSet[l.SourceDatabaseID] = struct{}{}
+					}
+					if l.SourceServerID != "" {
+						relevantSrvSet[l.SourceServerID] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
+	for dbID := range relevantDBSet {
+		if db, ok := dbByID[dbID]; ok && db.ServerID != "" {
+			relevantSrvSet[db.ServerID] = struct{}{}
+		}
+		refs, err := st.ListCodeReferences(ctx, dbID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.CodeReferences = append(ds.CodeReferences, refs...)
+	}
+	for _, srv := range servers {
+		links, err := st.ListExternalLinks(ctx, srv.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.AllLinks = append(ds.AllLinks, links...)
+	}
+
+	if req.IncludePermissions {
+		for srvID := range relevantSrvSet {
+			perms, err := st.ListPermissions(ctx, srvID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Permissions = append(ds.Permissions, perms...)
+			snaps, err := st.ListSessionSnapshots(ctx, srvID)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
+			ds.Snapshots = append(ds.Snapshots, snaps...)
+		}
+	}
+
+	return ds, nil
+}
+
+func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDataset, error) {
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	dbs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	anns, err := st.ListAnnotations(ctx, "", "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+	deps, err := st.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return exporter.ExportDataset{}, err
+	}
+
+	ds := exporter.ExportDataset{
+		Servers:      servers,
+		Databases:    dbs,
+		Annotations:  anns,
+		Dependencies: deps,
+	}
+
+	for _, srv := range servers {
+		links, err := st.ListExternalLinks(ctx, srv.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Links = append(ds.Links, links...)
+		perms, err := st.ListPermissions(ctx, srv.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Permissions = append(ds.Permissions, perms...)
+		snaps, err := st.ListSessionSnapshots(ctx, srv.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Snapshots = append(ds.Snapshots, snaps...)
+	}
+
+	allObjIDs := make([]string, 0)
+	for _, db := range dbs {
+		objs, err := st.ListDBObjects(ctx, db.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Objects = append(ds.Objects, objs...)
+		for _, obj := range objs {
+			allObjIDs = append(allObjIDs, obj.ID)
+		}
+		fks, err := st.ListForeignKeys(ctx, db.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.ForeignKeys = append(ds.ForeignKeys, fks...)
+		rts, err := st.ListRoutines(ctx, db.ID)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Routines = append(ds.Routines, rts...)
+	}
+	if len(allObjIDs) > 0 {
+		cols, err := st.ListColumnsByObjectIDs(ctx, allObjIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Columns = append(ds.Columns, cols...)
+	}
+
+	return ds, nil
+}

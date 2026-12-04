@@ -1,0 +1,476 @@
+package bundle
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+// ApplyImport merges a previewed Bundle into store according to policy using default
+// annotation combine behavior and suggested server matching.
+func ApplyImport(ctx context.Context, store *storage.Store, preview ImportPreview, bundle *Bundle, policy ConflictPolicy) error {
+	return ApplyImportWithOptions(ctx, store, preview, bundle, ApplyOptions{
+		Policy:             policy,
+		AnnotationStrategy: AnnotationStrategyCombine,
+	})
+}
+
+// ApplyImportWithOptions merges a previewed Bundle into store atomically, supporting
+// server ID remapping, non-destructive annotation combining, bookmarks, and read-only validated saved queries.
+func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview ImportPreview, bnd *Bundle, opts ApplyOptions) error {
+	if store == nil {
+		return errors.New("store must not be nil")
+	}
+	if preview.Status == "no_changes" {
+		return nil
+	}
+	if bnd == nil || bnd.Payload == nil {
+		return errors.New("bundle payload must not be nil")
+	}
+
+	policy := opts.Policy
+	if policy == "" {
+		policy = ConflictRejectDowngrade
+	}
+	switch policy {
+	case ConflictRejectDowngrade, ConflictKeepNewer, ConflictForceOverwrite:
+	default:
+		return fmt.Errorf("unsupported conflict policy %q", policy)
+	}
+
+	annStrategy := normalizeAnnotationStrategy(opts.AnnotationStrategy)
+	switch annStrategy {
+	case AnnotationStrategyCombine, AnnotationStrategyKeepNewer, AnnotationStrategyOverwrite:
+	default:
+		return fmt.Errorf("unsupported annotation strategy %q", opts.AnnotationStrategy)
+	}
+	if policy == ConflictForceOverwrite {
+		annStrategy = AnnotationStrategyOverwrite
+	}
+
+	if (preview.Status == "downgrade_blocked" || len(preview.Conflicts) > 0) && policy == ConflictRejectDowngrade {
+		reason := preview.BlockedReason
+		if reason == "" {
+			reason = "downgrade conflict detected"
+		}
+		return fmt.Errorf("bundle import blocked: %s", reason)
+	}
+
+	skippedServers := make(map[string]bool)
+	skippedAnnotations := make(map[string]bool)
+	skippedDeps := make(map[string]bool)
+	if policy == ConflictKeepNewer {
+		for _, c := range preview.Conflicts {
+			switch c.EntityKind {
+			case "server":
+				skippedServers[c.TargetKey] = true
+			case "annotation":
+				skippedAnnotations[strings.ToLower(c.TargetKey)] = true
+			case "dependency":
+				skippedDeps[strings.ToLower(c.TargetKey)] = true
+			}
+		}
+	}
+
+	return store.ApplyBundleTx(ctx, func(txStore *storage.Store) error {
+		localInTx, err := loadTxLocalState(ctx, txStore)
+		if err != nil {
+			return err
+		}
+		effectiveMapping := resolveEffectiveServerMapping(opts.ServerMapping, preview.ServerMatches)
+		if err := ValidateServerMapping(effectiveMapping); err != nil {
+			return err
+		}
+		p := RemapPayload(*bnd.Payload, effectiveMapping, localInTx)
+
+		dbsByServer := make(map[string][]storage.DatabaseRecord)
+		dbServerMap := make(map[string]string)
+		for _, db := range p.Databases {
+			dbsByServer[db.ServerID] = append(dbsByServer[db.ServerID], db)
+			dbServerMap[db.ID] = db.ServerID
+		}
+
+		serverLinksByServer := make(map[string][]storage.ExternalLinkRecord)
+		dbLinksByDB := make(map[string][]storage.ExternalLinkRecord)
+		for _, lnk := range p.Links {
+			if lnk.SourceDatabaseID == "" {
+				serverLinksByServer[lnk.SourceServerID] = append(serverLinksByServer[lnk.SourceServerID], lnk)
+			} else {
+				dbLinksByDB[lnk.SourceDatabaseID] = append(dbLinksByDB[lnk.SourceDatabaseID], lnk)
+			}
+		}
+
+		anonymizedPreserveLocal := p.AnonymizedHosts && policy != ConflictForceOverwrite
+		localDBHasScan := make(map[string]bool)
+		serverHasLocalScan := make(map[string]bool)
+		if anonymizedPreserveLocal {
+			for _, db := range p.Databases {
+				hasScan, err := txStore.HasDatabaseCatalog(ctx, db.ID)
+				if err != nil {
+					return err
+				}
+				if hasScan {
+					localDBHasScan[db.ID] = true
+					serverHasLocalScan[db.ServerID] = true
+				}
+			}
+			for _, obj := range p.Objects {
+				if localDBHasScan[obj.DatabaseID] {
+					continue
+				}
+				hasScan, err := txStore.HasDatabaseCatalog(ctx, obj.DatabaseID)
+				if err != nil {
+					return err
+				}
+				if hasScan {
+					localDBHasScan[obj.DatabaseID] = true
+					if srvID := dbServerMap[obj.DatabaseID]; srvID != "" {
+						serverHasLocalScan[srvID] = true
+					}
+				}
+			}
+		}
+
+		for _, srv := range p.Servers {
+			if skippedServers[srv.ID] {
+				continue
+			}
+			bundleScanTS := srv.LastScannedAt
+			if ts := p.ScanTimestamps[srv.ID]; ts != "" {
+				bundleScanTS = ts
+			}
+
+			existingSrv, err := txStore.GetServer(ctx, srv.ID)
+			switch {
+			case err == nil:
+				merged := existingSrv
+				if merged.Name == "" && srv.Name != "" {
+					merged.Name = srv.Name
+				}
+				if srv.EngineVersion != "" {
+					merged.EngineVersion = srv.EngineVersion
+				}
+				if srv.EngineMajorVersion != 0 {
+					merged.EngineMajorVersion = srv.EngineMajorVersion
+				}
+				if srv.EngineEdition != "" {
+					merged.EngineEdition = srv.EngineEdition
+				}
+				if bundleScanTS != "" && !(anonymizedPreserveLocal && serverHasLocalScan[srv.ID]) {
+					merged.LastScannedAt = bundleScanTS
+				}
+				srv = merged
+			case errors.Is(err, sql.ErrNoRows):
+				srv.SavePassword = false
+				srv.ROOverrideAllowed = false
+				srv.LastAuditStatus = storage.AuditNone
+				srv.LastAuditJSON = ""
+				if bundleScanTS != "" {
+					srv.LastScannedAt = bundleScanTS
+				}
+			default:
+				return fmt.Errorf("lookup server %s: %w", srv.ID, err)
+			}
+
+			if err := txStore.UpsertServer(ctx, srv); err != nil {
+				return fmt.Errorf("apply server %s: %w", srv.ID, err)
+			}
+			serverDBs := dbsByServer[srv.ID]
+			serverLinks := serverLinksByServer[srv.ID]
+			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
+			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
+				if err := txStore.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+					Databases:             serverDBs,
+					ExternalLinks:         serverLinks,
+					ScannedAt:             srv.LastScannedAt,
+					LinksFailed:           linksFailed,
+					SessionsFailed:        true,
+					PreserveSecurity:      true,
+					PruneMissingDatabases: false,
+				}); err != nil {
+					return fmt.Errorf("apply server meta %s: %w", srv.ID, err)
+				}
+			}
+		}
+
+		objsByDB := make(map[string][]storage.DBObjectRecord)
+		objDBMap := make(map[string]string, len(p.Objects))
+		dbIDSet := make(map[string]bool)
+		for _, db := range p.Databases {
+			dbIDSet[db.ID] = true
+		}
+		for _, obj := range p.Objects {
+			objsByDB[obj.DatabaseID] = append(objsByDB[obj.DatabaseID], obj)
+			objDBMap[obj.ID] = obj.DatabaseID
+			dbIDSet[obj.DatabaseID] = true
+		}
+		colsByDB := make(map[string][]storage.ColumnRecord)
+		for _, col := range p.Columns {
+			if dbID := objDBMap[col.ObjectID]; dbID != "" {
+				colsByDB[dbID] = append(colsByDB[dbID], col)
+			}
+		}
+		fksByDB := make(map[string][]storage.ForeignKeyRecord)
+		for _, fk := range p.ForeignKeys {
+			dbID := fk.DatabaseID
+			if dbID == "" {
+				dbID = objDBMap[fk.SrcObjectID]
+			}
+			if dbID != "" {
+				fksByDB[dbID] = append(fksByDB[dbID], fk)
+				dbIDSet[dbID] = true
+			}
+		}
+		rtsByDB := make(map[string][]storage.RoutineRecord)
+		for _, rt := range p.Routines {
+			rtsByDB[rt.DatabaseID] = append(rtsByDB[rt.DatabaseID], rt)
+			dbIDSet[rt.DatabaseID] = true
+		}
+		refsByDB := make(map[string][]storage.CodeReferenceRecord)
+		for _, ref := range p.Refs {
+			refsByDB[ref.SourceDatabaseID] = append(refsByDB[ref.SourceDatabaseID], ref)
+			dbIDSet[ref.SourceDatabaseID] = true
+		}
+		for dbID := range dbLinksByDB {
+			dbIDSet[dbID] = true
+		}
+
+		dbIDs := make([]string, 0, len(dbIDSet))
+		for dbID := range dbIDSet {
+			if dbID != "" {
+				dbIDs = append(dbIDs, dbID)
+			}
+		}
+		sort.Strings(dbIDs)
+
+		for _, dbID := range dbIDs {
+			srvID := dbServerMap[dbID]
+			if skippedServers[srvID] {
+				continue
+			}
+			if anonymizedPreserveLocal {
+				hasScan := localDBHasScan[dbID]
+				if !hasScan {
+					hasScan, err = txStore.HasDatabaseCatalog(ctx, dbID)
+					if err != nil {
+						return err
+					}
+				}
+				if hasScan {
+					continue
+				}
+			}
+			snap := storage.DatabaseSnapshot{
+				ServerID:         srvID,
+				Objects:          objsByDB[dbID],
+				Columns:          colsByDB[dbID],
+				ForeignKeys:      fksByDB[dbID],
+				Routines:         rtsByDB[dbID],
+				ExternalLinks:    dbLinksByDB[dbID],
+				CodeReferences:   refsByDB[dbID],
+				PreserveSecurity: true,
+			}
+			if err := txStore.ReplaceDatabaseSnapshot(ctx, dbID, snap); err != nil {
+				return fmt.Errorf("apply database snapshot %s: %w", dbID, err)
+			}
+		}
+
+		for _, ml := range p.ManualLinks {
+			if skippedServers[ml.SourceServerID] || skippedServers[ml.TargetServerID] {
+				continue
+			}
+			if err := txStore.SaveManualLink(ctx, ml); err != nil {
+				return fmt.Errorf("apply manual link %s: %w", ml.ID, err)
+			}
+		}
+
+		for _, preset := range p.Presets {
+			if err := txStore.SaveContextPreset(ctx, preset); err != nil {
+				return fmt.Errorf("apply context preset %s: %w", preset.ID, err)
+			}
+		}
+
+		for _, ann := range p.Annotations {
+			key := strings.ToLower(ann.TargetKind + ":" + ann.TargetKey)
+			if skippedAnnotations[key] && annStrategy == AnnotationStrategyKeepNewer {
+				continue
+			}
+			existing, found, err := txStore.GetAnnotation(ctx, ann.TargetKind, ann.TargetKey)
+			if err != nil {
+				return fmt.Errorf("lookup annotation %s:%s: %w", ann.TargetKind, ann.TargetKey, err)
+			}
+			if found {
+				if existing.Source != "ai_draft" && ann.Source == "ai_draft" && policy != ConflictForceOverwrite {
+					continue
+				}
+				if annStrategy == AnnotationStrategyCombine && existing.Source != "ai_draft" && ann.Source != "ai_draft" {
+					ann.Notes = combineAnnotationNotes(existing.Notes, ann.Notes, bnd.ExportedBy, ann.UpdatedAt)
+				}
+			}
+			if _, err := txStore.UpsertAnnotation(ctx, ann); err != nil {
+				return fmt.Errorf("apply annotation %s:%s: %w", ann.TargetKind, ann.TargetKey, err)
+			}
+		}
+
+		for _, dep := range p.Dependencies {
+			conflictKey := strings.ToLower(dep.SourceKind + ":" + dep.SourceKey + "->" + dep.TargetKey)
+			if skippedDeps[conflictKey] {
+				continue
+			}
+			if policy != ConflictForceOverwrite {
+				existing, found, err := txStore.GetCatalogDependency(ctx, dep.SourceKind, dep.SourceKey, dep.TargetKind, dep.TargetKey)
+				if err != nil {
+					return fmt.Errorf("lookup dependency %s->%s: %w", dep.SourceKey, dep.TargetKey, err)
+				}
+				isBundleAI := dep.Source == "ai" || dep.Source == "ai_draft"
+				isLocalHuman := existing.Source != "ai" && existing.Source != "ai_draft"
+				if found && isLocalHuman && isBundleAI {
+					continue
+				}
+			}
+			if _, err := txStore.UpsertCatalogDependency(ctx, dep); err != nil {
+				return fmt.Errorf("apply dependency %s->%s: %w", dep.SourceKey, dep.TargetKey, err)
+			}
+		}
+
+		allDBs, err := txStore.ListAllDatabases(ctx)
+		if err != nil {
+			return fmt.Errorf("list post-merge databases: %w", err)
+		}
+		validDBs := make(map[string]bool, len(allDBs))
+		for _, db := range allDBs {
+			validDBs[db.ID] = true
+		}
+		allSrvs, err := txStore.ListServers(ctx)
+		if err != nil {
+			return fmt.Errorf("list post-merge servers: %w", err)
+		}
+		srvEngines := make(map[string]storage.EngineKind, len(allSrvs))
+		for _, srv := range allSrvs {
+			srvEngines[srv.ID] = srv.Engine
+		}
+
+		existingBMs, err := txStore.ListCatalogBookmarks(ctx)
+		if err != nil {
+			return fmt.Errorf("list bookmarks in tx: %w", err)
+		}
+		bmMap := make(map[string]storage.CatalogBookmarkRecord, len(existingBMs))
+		for _, bm := range existingBMs {
+			bmMap[strings.ToLower(bm.TargetKind+"|"+bm.TargetID)] = bm
+		}
+		for _, bm := range p.Bookmarks {
+			if _, srvOK := srvEngines[bm.ServerID]; !srvOK {
+				continue
+			}
+			if bm.DatabaseID != "" && !validDBs[bm.DatabaseID] {
+				bm.DatabaseID = ""
+			}
+			k := strings.ToLower(strings.TrimSpace(bm.TargetKind) + "|" + strings.TrimSpace(bm.TargetID))
+			if cur, found := bmMap[k]; found {
+				bm = mergeBookmarkRecords(cur, bm, bnd.ExportedBy)
+			}
+			savedBM, err := txStore.UpsertCatalogBookmark(ctx, bm)
+			if err != nil {
+				return fmt.Errorf("apply bookmark %s: %w", k, err)
+			}
+			bmMap[k] = savedBM
+		}
+
+		existingSQs, err := txStore.ListSavedQueries(ctx)
+		if err != nil {
+			return fmt.Errorf("list saved queries in tx: %w", err)
+		}
+		sqByID := make(map[string]storage.SavedQueryRecord, len(existingSQs))
+		sqSigs := make(map[string]bool, len(existingSQs))
+		for _, sq := range existingSQs {
+			sqByID[sq.ID] = sq
+			sqSigs[savedQuerySignature(sq)] = true
+		}
+		for _, q := range p.SavedQueries {
+			engine, srvOK := srvEngines[q.ServerID]
+			if !srvOK {
+				continue
+			}
+			if err := scanner.ValidateReadOnlyQueryForEngine(engine, q.SQLText); err != nil {
+				return fmt.Errorf("bundle saved query %q failed read-only validation: %w", q.Title, err)
+			}
+			if q.DatabaseID != "" && !validDBs[q.DatabaseID] {
+				q.DatabaseID = ""
+			}
+			sig := savedQuerySignature(q)
+			if sqSigs[sig] {
+				continue
+			}
+			if cur, taken := sqByID[q.ID]; taken && cur.ServerID != q.ServerID {
+				q.ID = uuid.NewString()
+			}
+			savedQ, err := txStore.SaveSavedQuery(ctx, q)
+			if err != nil {
+				return fmt.Errorf("apply saved query %q: %w", q.Title, err)
+			}
+			sqByID[savedQ.ID] = savedQ
+			sqSigs[sig] = true
+		}
+
+		summaryBytes, err := json.Marshal(preview.DiffSummary)
+		if err != nil {
+			return fmt.Errorf("marshal diff summary: %w", err)
+		}
+		if err := txStore.RecordBundleImport(ctx, storage.BundleImportRecord{
+			BundleID:      bnd.BundleID,
+			ContentSHA256: bnd.ContentSHA256,
+			ExportedAt:    bnd.ExportedAt,
+			ExportedBy:    bnd.ExportedBy,
+			SummaryJSON:   string(summaryBytes),
+		}); err != nil {
+			return fmt.Errorf("record bundle import: %w", err)
+		}
+
+		return nil
+	})
+}
+
+func loadTxLocalState(ctx context.Context, txStore *storage.Store) (LocalState, error) {
+	srvs, err := txStore.ListServers(ctx)
+	if err != nil {
+		return LocalState{}, err
+	}
+	existingServers := make(map[string]storage.ServerRecord, len(srvs))
+	for _, srv := range srvs {
+		existingServers[srv.ID] = srv
+	}
+	dbs, err := txStore.ListAllDatabases(ctx)
+	if err != nil {
+		return LocalState{}, err
+	}
+	existingDBs := make(map[string][]storage.DatabaseRecord)
+	existingObjsByDB := make(map[string][]storage.DBObjectRecord)
+	existingRtsByDB := make(map[string][]storage.RoutineRecord)
+	for _, db := range dbs {
+		existingDBs[db.ServerID] = append(existingDBs[db.ServerID], db)
+		objs, err := txStore.ListDBObjects(ctx, db.ID)
+		if err != nil {
+			return LocalState{}, err
+		}
+		existingObjsByDB[db.ID] = objs
+		rts, err := txStore.ListRoutines(ctx, db.ID)
+		if err != nil {
+			return LocalState{}, err
+		}
+		existingRtsByDB[db.ID] = rts
+	}
+	return LocalState{
+		ExistingServers:      existingServers,
+		ExistingDatabases:    existingDBs,
+		ExistingObjectsByDB:  existingObjsByDB,
+		ExistingRoutinesByDB: existingRtsByDB,
+	}, nil
+}

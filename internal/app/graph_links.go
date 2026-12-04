@@ -19,6 +19,7 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 		return graph.GraphPayload{}, err
 	}
 	ctx := s.baseContext()
+	st := s.activeStore()
 
 	switch level {
 	case 1:
@@ -51,19 +52,19 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 			return graph.GraphPayload{}, fmt.Errorf("database %q not found", focusID)
 		}
 		_, resolvedRefs, _ := analyzer.ResolveLinks(servers, dbs, links, refs)
-		objects, err := s.store.ListDBObjects(ctx, focusID)
+		objects, err := st.ListDBObjects(ctx, focusID)
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
-		routines, err := s.store.ListRoutines(ctx, focusID)
+		routines, err := st.ListRoutines(ctx, focusID)
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
-		principals, err := s.store.ListPrincipals(ctx, targetDB.ServerID)
+		principals, err := st.ListPrincipals(ctx, targetDB.ServerID)
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
-		permissions, err := s.store.ListPermissions(ctx, targetDB.ServerID)
+		permissions, err := st.ListPermissions(ctx, targetDB.ServerID)
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
@@ -79,7 +80,7 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 		if focusID != "" {
 			dbIDs = []string{focusID}
 		} else {
-			dbs, err := s.store.ListAllDatabases(ctx)
+			dbs, err := st.ListAllDatabases(ctx)
 			if err != nil {
 				return graph.GraphPayload{}, err
 			}
@@ -88,19 +89,19 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 			}
 		}
 		for _, dbID := range dbIDs {
-			objs, err := s.store.ListDBObjects(ctx, dbID)
+			objs, err := st.ListDBObjects(ctx, dbID)
 			if err != nil {
 				return graph.GraphPayload{}, err
 			}
 			objects = append(objects, objs...)
 			for _, o := range objs {
-				cols, err := s.store.ListColumns(ctx, o.ID)
+				cols, err := st.ListColumns(ctx, o.ID)
 				if err != nil {
 					return graph.GraphPayload{}, err
 				}
 				columns = append(columns, cols...)
 			}
-			dbFKs, err := s.store.ListForeignKeys(ctx, dbID)
+			dbFKs, err := st.ListForeignKeys(ctx, dbID)
 			if err != nil {
 				return graph.GraphPayload{}, err
 			}
@@ -134,7 +135,7 @@ func (s *Service) BindManualLink(req BindManualLinkRequest) (storage.ManualLinkR
 		Label:            strings.TrimSpace(req.Label),
 		Notes:            strings.TrimSpace(req.Notes),
 	}
-	if err := s.store.SaveManualLink(s.baseContext(), rec); err != nil {
+	if err := s.activeStore().SaveManualLink(s.baseContext(), rec); err != nil {
 		return storage.ManualLinkRecord{}, err
 	}
 	return rec, nil
@@ -145,7 +146,7 @@ func (s *Service) DeleteManualLink(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.store.DeleteManualLink(s.baseContext(), id)
+	return s.activeStore().DeleteManualLink(s.baseContext(), id)
 }
 
 func (s *Service) loadTopologyInputs(ctx context.Context) (
@@ -157,15 +158,16 @@ func (s *Service) loadTopologyInputs(ctx context.Context) (
 	[]storage.SessionSnapshotRecord,
 	error,
 ) {
-	servers, err := s.store.ListServers(ctx)
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
 	}
-	dbs, err := s.store.ListAllDatabases(ctx)
+	dbs, err := st.ListAllDatabases(ctx)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
 	}
-	manuals, err := s.store.ListManualLinks(ctx)
+	manuals, err := st.ListManualLinks(ctx)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
 	}
@@ -173,13 +175,13 @@ func (s *Service) loadTopologyInputs(ctx context.Context) (
 	var links []storage.ExternalLinkRecord
 	var sessions []storage.SessionSnapshotRecord
 	for _, srv := range servers {
-		srvLinks, err := s.store.ListExternalLinks(ctx, srv.ID)
+		srvLinks, err := st.ListExternalLinks(ctx, srv.ID)
 		if err != nil {
 			return nil, nil, nil, nil, nil, nil, err
 		}
 		links = append(links, srvLinks...)
 
-		srvSessions, err := s.store.ListSessionSnapshots(ctx, srv.ID)
+		srvSessions, err := st.ListSessionSnapshots(ctx, srv.ID)
 		if err != nil {
 			return nil, nil, nil, nil, nil, nil, err
 		}
@@ -188,7 +190,7 @@ func (s *Service) loadTopologyInputs(ctx context.Context) (
 
 	var refs []storage.CodeReferenceRecord
 	for _, db := range dbs {
-		dbRefs, err := s.store.ListCodeReferences(ctx, db.ID)
+		dbRefs, err := st.ListCodeReferences(ctx, db.ID)
 		if err != nil {
 			return nil, nil, nil, nil, nil, nil, err
 		}

@@ -104,9 +104,9 @@ const activeDbMeta = computed(() => {
   if (!focusId.value) return null
   for (const srv of knownServers.value) {
     const db = srv.databases.find((d) => d.id === focusId.value)
-    if (db) return { id: db.id, name: db.name, serverLabel: srv.label }
+    if (db) return { id: db.id, name: db.name, serverLabel: srv.label, serverId: srv.id }
   }
-  return { id: focusId.value, name: focusLabel.value || focusId.value, serverLabel: '' }
+  return { id: focusId.value, name: focusLabel.value || focusId.value, serverLabel: '', serverId: '' }
 })
 
 const activeServerLabel = computed(() => activeDbMeta.value?.serverLabel ?? '')
@@ -681,9 +681,9 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       {{ mapNotice }}
     </div>
 
-    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-4">
+    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
       <div
-        class="relative flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-3"
+        class="relative flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9"
         @contextmenu.prevent
       >
         <MapCanvasToolbar
@@ -739,6 +739,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       </div>
 
       <MapInspectorCard
+        class="min-w-0 lg:col-span-4 xl:col-span-3"
         :level="level"
         :nodes-count="filteredView.payload.nodes.length"
         :edges="filteredView.payload.edges"
@@ -747,6 +748,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
         :level2-table-nodes="level2TableNodes"
         :node-labels-by-id="nodeLabelsById"
         :db-catalog-objects="dbCatalogObjects"
+        :active-context="activeDbMeta"
         @open-manual-link="openManualLinkModal"
         @drill-db="drillToDatabase"
         @drill-er="drillToER"

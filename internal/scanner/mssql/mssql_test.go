@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1440,5 +1441,43 @@ func TestMSSQLROScriptCommentSanitizationWindowsLoginAndAuditedAt(t *testing.T) 
 	}
 	if !meta.JobStepsFailed || meta.LinksFailed {
 		t.Fatalf("expected JobStepsFailed=true and LinksFailed=false on msdb denial, got %+v", meta)
+	}
+}
+
+func TestExecuteReadOnlyQueryColumnTypes(t *testing.T) {
+	if got := formatSQLColumnType(nil); got != "" {
+		t.Fatalf("expected empty type for nil ColumnType, got %q", got)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	rows := mock.NewRowsWithColumnDefinition(
+		mock.NewColumn("id").OfType("INT", int64(1)),
+		mock.NewColumn("nombre").OfType("NVARCHAR", "alpha").WithLength(120),
+		mock.NewColumn("total").OfType("DECIMAL", "12.50").WithPrecisionAndScale(18, 2),
+		mock.NewColumn("detalle").OfType("VARCHAR", "texto").WithLength(2147483647),
+	).AddRow(1, "alpha", "12.50", "texto")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, nombre, total, detalle FROM dbo\.Items`).WillReturnRows(rows)
+	mock.ExpectRollback()
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+	res, err := s.ExecuteReadOnlyQuery(context.Background(), scanner.ServerConfig{DefaultDB: "ERP"}, "ERP", "SELECT id, nombre, total, detalle FROM dbo.Items", 10)
+	if err != nil {
+		t.Fatalf("ExecuteReadOnlyQuery failed: %v", err)
+	}
+	want := []string{"int", "nvarchar(120)", "decimal(18,2)", "varchar(max)"}
+	if !reflect.DeepEqual(res.ColumnTypes, want) {
+		t.Fatalf("expected ColumnTypes %v, got %v", want, res.ColumnTypes)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("mock unmet expectations: %v", err)
 	}
 }

@@ -57,7 +57,7 @@ const firewallLayers = computed(() => [
           <div>
             <h2 id="about-modal-title" class="text-base font-semibold">{{ t('about.title') }}</h2>
             <p class="text-xs text-slate-300">
-              {{ t('about.versionPrefix') }} {{ displayVersion }} · {{ t('about.licenseLabel') }} FSL-1.1-MIT
+              {{ t('about.versionPrefix') }} {{ displayVersion }} · {{ t('about.licenseLabel') }}: {{ t('about.licenseValue') }}
             </p>
           </div>
         </div>
@@ -79,7 +79,7 @@ const firewallLayers = computed(() => [
             <span v-if="buildDate" class="ml-2 text-slate-500">· {{ t('about.buildDateLabel') }}: {{ buildDate }}</span>
           </div>
           <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
-            FSL-1.1-MIT
+            {{ t('about.licenseValue') }}
           </span>
         </div>
 

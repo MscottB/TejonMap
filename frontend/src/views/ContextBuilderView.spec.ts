@@ -882,4 +882,85 @@ describe('Task 11: ContextBuilderView', () => {
     await flushPromises()
     expect(suggestSmartContext).toHaveBeenCalledTimes(2)
   })
+
+  it('browses saved RO queries & Logbook bookmarks, adds critical/important items in one click, and shortcuts to Logbook/Queries', async () => {
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([
+          { id: 'srv-1', name: 'ProdSQL', engine: 'mssql', last_audit_status: 'green' },
+        ]),
+        listServerDatabases: vi.fn().mockResolvedValue([
+          { id: 'db-master', server_id: 'srv-1', name: 'master', state: 'ONLINE', accessible: true },
+          { id: 'db-erp', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true },
+        ]),
+        listDatabaseCatalog: vi.fn().mockResolvedValue({
+          database: { id: 'db-erp', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true },
+          objects: [
+            { id: 'obj-orders', database_id: 'db-erp', schema_name: 'dbo', name: 'Orders', object_type: 'table', parent_object_id: '' },
+          ],
+          routines: [],
+        }),
+        listSavedQueries: vi.fn().mockResolvedValue([
+          {
+            id: 'sq-10',
+            server_id: 'srv-1',
+            database_id: 'db-erp',
+            database_name: 'CoreERP',
+            title: 'Cierre Diario RO',
+            description: '',
+            sql_text: 'SELECT 1',
+            group_name: '',
+            tags: [],
+            is_favorite: true,
+            related_routine_id: '',
+            recommended_account: '',
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+        listCatalogBookmarks: vi.fn().mockResolvedValue([
+          {
+            id: 'bm-crit',
+            target_kind: 'object',
+            target_id: 'obj-orders',
+            server_id: 'srv-1',
+            database_id: 'db-erp',
+            label: 'dbo.Orders',
+            group_name: 'Core',
+            tags: ['marker:critical'],
+            is_favorite: true,
+            recommended_account: '',
+            notes: '',
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+      })
+    )
+
+    const appStore = useAppStore()
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    // User DB 'CoreERP' auto-selected ahead of system DB 'master'
+    expect((wrapper.find('[data-testid="catalog-db-select"]').element as HTMLSelectElement).value).toBe('db-erp')
+
+    // Add critical/important bookmarks in one click
+    await wrapper.find('[data-testid="catalog-add-important-btn"]').trigger('click')
+    expect(basket.objectIds).toContain('obj-orders')
+
+    // Switch to Queries tab and toggle saved query into basket
+    await wrapper.find('[data-testid="catalog-tab-queries"]').trigger('click')
+    await wrapper.find('[data-testid="catalog-sq-sq-10"]').trigger('click')
+    expect(basket.savedQueryIds).toEqual(['sq-10'])
+
+    // Bookmarks tab shows marker badge
+    await wrapper.find('[data-testid="catalog-tab-bookmarks"]').trigger('click')
+    expect(wrapper.find('[data-testid="catalog-bm-obj-orders"]').text()).toContain('Crítico')
+
+    // Knowledge strip shortcuts jump to Logbook / Queries
+    await wrapper.find('[data-testid="context-open-logbook-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('logbook')
+  })
 })

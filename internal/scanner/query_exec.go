@@ -27,13 +27,14 @@ const (
 
 // ReadOnlyQueryResult holds bounded read-only rows returned from a live database query.
 type ReadOnlyQueryResult struct {
-	Columns    []string `json:"columns"`
-	Rows       [][]any  `json:"rows"`
-	RowCount   int      `json:"row_count"`
-	Truncated  bool     `json:"truncated"`
-	MaxRows    int      `json:"max_rows"`
-	DurationMS int64    `json:"duration_ms"`
-	Database   string   `json:"database"`
+	Columns     []string `json:"columns"`
+	ColumnTypes []string `json:"column_types,omitempty"`
+	Rows        [][]any  `json:"rows"`
+	RowCount    int      `json:"row_count"`
+	Truncated   bool     `json:"truncated"`
+	MaxRows     int      `json:"max_rows"`
+	DurationMS  int64    `json:"duration_ms"`
+	Database    string   `json:"database"`
 }
 
 // ReadOnlyQueryExecutor is implemented by engine scanners that support ad-hoc read-only queries.

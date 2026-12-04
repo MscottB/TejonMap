@@ -77,6 +77,69 @@ export function formatResultsCSV(
   return options?.includeBom ? `\uFEFF${body}` : body
 }
 
+function escapeTSVField(raw: string, typedValue?: unknown): string {
+  const flat = raw.replaceAll('\r', ' ').replaceAll('\n', ' ').replaceAll('\t', ' ')
+  return typeof typedValue === 'number' || typeof typedValue === 'bigint'
+    ? flat
+    : sanitizeSpreadsheetFormula(flat)
+}
+
+export function formatResultsTSV(
+  allColumns: string[],
+  rows: unknown[][],
+  selectedColumns: string[],
+  options?: { includeBom?: boolean }
+): string {
+  const cols = resolveColumnIndices(allColumns, selectedColumns)
+  if (cols.length === 0) return ''
+  const lines: string[] = [cols.map((c) => escapeTSVField(c.name)).join('\t')]
+  for (const row of rows) {
+    lines.push(cols.map((c) => escapeTSVField(stringifyCell(row[c.idx]), row[c.idx])).join('\t'))
+  }
+  const body = lines.join('\r\n')
+  return options?.includeBom ? `\uFEFF${body}` : body
+}
+
+export function formatRowTSV(
+  allColumns: string[],
+  row: unknown[],
+  selectedColumns: string[]
+): string {
+  const cols = resolveColumnIndices(allColumns, selectedColumns)
+  if (cols.length === 0) return ''
+  return cols.map((c) => escapeTSVField(stringifyCell(row[c.idx]), row[c.idx])).join('\t')
+}
+
+export function formatRowJSON(
+  allColumns: string[],
+  row: unknown[],
+  selectedColumns: string[]
+): string {
+  const cols = resolveColumnIndices(allColumns, selectedColumns)
+  const obj: Record<string, unknown> = {}
+  for (const col of cols) {
+    obj[col.name] = row[col.idx] ?? null
+  }
+  return JSON.stringify(obj, (_, val) => (typeof val === 'bigint' ? val.toString() : val), 2)
+}
+
+export function buildSelectTableSQL(
+  engine: string | undefined,
+  schemaName: string,
+  tableName: string
+): string {
+  const s = schemaName.trim()
+  const t = tableName.trim()
+  if ((engine || '').trim().toLowerCase() === 'postgres') {
+    const q = (id: string) => `"${id.replaceAll('"', '""')}"`
+    const target = s ? `${q(s)}.${q(t)}` : q(t)
+    return `SELECT * FROM ${target} LIMIT 100;`
+  }
+  const q = (id: string) => `[${id.replaceAll(']', ']]')}]`
+  const target = s ? `${q(s)}.${q(t)}` : q(t)
+  return `SELECT TOP 100 * FROM ${target};`
+}
+
 export function formatResultsJSON(
   allColumns: string[],
   rows: unknown[][],

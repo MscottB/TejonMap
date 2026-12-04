@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { AlertTriangle, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import {
   formatResultsCSV,
   formatResultsJSON,
   formatResultsMarkdown,
+  formatResultsTSV,
+  formatRowJSON,
+  formatRowTSV,
   stringifyCell,
 } from '../utils/queryExport'
 import {
@@ -22,9 +25,10 @@ interface ExportQueryContext {
   ephemeralPassword: string
 }
 
-const ROW_PAGE_SIZE = 50
 const COL_WINDOW_SIZE = 12
 const MAX_DISPLAY_CELL_CHARS = 240
+const EXPORT_FORMATS = ['csv', 'tsv', 'json', 'md'] as const
+type ExportFmt = (typeof EXPORT_FORMATS)[number]
 
 const props = defineProps<{
   result: ReadOnlyQueryResult | null
@@ -40,9 +44,16 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const selectedColumns = ref<string[]>([])
+const colFilter = ref('')
 const rowFilter = ref('')
 const rowPage = ref(1)
+const rowPageSize = ref(50)
 const colPage = ref(1)
+const showAllCols = ref(false)
+const sortColIdx = ref<number | null>(null)
+const sortDir = ref<'asc' | 'desc' | null>(null)
+const inspectedCell = ref<{ rowIdx: number; colIdx: number; colName: string } | null>(null)
+
 const exportNotice = ref<string | null>(null)
 const exportError = ref<string | null>(null)
 const streamingExport = ref(false)
@@ -70,28 +81,49 @@ watch(
   () => props.result,
   (next) => {
     selectedColumns.value = next ? [...next.columns] : []
+    colFilter.value = ''
     rowFilter.value = ''
     rowPage.value = 1
     colPage.value = 1
+    showAllCols.value = false
+    sortColIdx.value = null
+    sortDir.value = null
+    inspectedCell.value = null
     exportNotice.value = null
     exportError.value = null
   },
   { immediate: true }
 )
 
-watch([rowFilter, selectedColumns], () => {
+watch([rowFilter, selectedColumns, rowPageSize, sortColIdx, sortDir], () => {
   rowPage.value = 1
+  inspectedCell.value = null
 })
 
 watch(selectedColumns, () => {
   colPage.value = 1
 })
 
-const visibleColumnIndices = computed<Array<{ idx: number; name: string }>>(() => {
+function columnTypeAt(idx: number): string {
+  return (props.result?.column_types?.[idx] ?? '').trim()
+}
+
+const filteredColumnCheckboxes = computed(() => {
+  const all = (props.result?.columns ?? []).map((name, idx) => ({
+    idx,
+    name,
+    type: columnTypeAt(idx),
+  }))
+  const q = colFilter.value.trim().toLowerCase()
+  if (!q) return all
+  return all.filter((c) => c.name.toLowerCase().includes(q) || c.type.toLowerCase().includes(q))
+})
+
+const visibleColumnIndices = computed<Array<{ idx: number; name: string; type: string }>>(() => {
   if (!props.result) return []
   const wanted = new Set(selectedColumns.value)
   return props.result.columns
-    .map((name, idx) => ({ idx, name }))
+    .map((name, idx) => ({ idx, name, type: columnTypeAt(idx) }))
     .filter((item) => wanted.has(item.name))
 })
 
@@ -104,34 +136,129 @@ const filteredRows = computed(() => {
   )
 })
 
-const totalRowPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / ROW_PAGE_SIZE)))
-const safeRowPage = computed(() => Math.min(Math.max(1, rowPage.value), totalRowPages.value))
-const paginatedRows = computed(() => {
-  const start = (safeRowPage.value - 1) * ROW_PAGE_SIZE
-  return filteredRows.value.slice(start, start + ROW_PAGE_SIZE)
+function compareCells(a: unknown, b: unknown): number {
+  const aEmpty = a === null || a === undefined || (typeof a === 'string' && a.trim() === '')
+  const bEmpty = b === null || b === undefined || (typeof b === 'string' && b.trim() === '')
+  if (aEmpty && bEmpty) return 0
+  if (aEmpty) return 1
+  if (bEmpty) return -1
+
+  const aStr = stringifyCell(a).trim()
+  const bStr = stringifyCell(b).trim()
+  const aNum = typeof a === 'number' ? a : Number(aStr)
+  const bNum = typeof b === 'number' ? b : Number(bStr)
+  if (aStr !== '' && bStr !== '' && Number.isFinite(aNum) && Number.isFinite(bNum)) {
+    return aNum - bNum
+  }
+  return aStr.localeCompare(bStr, undefined, { numeric: true, sensitivity: 'base' })
+}
+
+const sortedRows = computed(() => {
+  const rows = filteredRows.value
+  const cIdx = sortColIdx.value
+  const dir = sortDir.value
+  if (cIdx === null || !dir) return rows
+  const factor = dir === 'asc' ? 1 : -1
+  return [...rows].sort((ra, rb) => {
+    const a = ra[cIdx]
+    const b = rb[cIdx]
+    const aEmpty = a === null || a === undefined || (typeof a === 'string' && a.trim() === '')
+    const bEmpty = b === null || b === undefined || (typeof b === 'string' && b.trim() === '')
+    if (aEmpty && bEmpty) return 0
+    if (aEmpty) return 1
+    if (bEmpty) return -1
+    return compareCells(a, b) * factor
+  })
 })
+
+function toggleSort(colIdx: number): void {
+  if (sortColIdx.value !== colIdx) {
+    sortColIdx.value = colIdx
+    sortDir.value = 'asc'
+  } else if (sortDir.value === 'asc') {
+    sortDir.value = 'desc'
+  } else {
+    sortColIdx.value = null
+    sortDir.value = null
+  }
+}
+
+function sortAriaLabel(colIdx: number, colName: string): string {
+  if (sortColIdx.value !== colIdx) return t('queries.resultsSortAscAria', { column: colName })
+  if (sortDir.value === 'asc') return t('queries.resultsSortDescAria', { column: colName })
+  return t('queries.resultsSortClearAria', { column: colName })
+}
+
+const totalRowPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / rowPageSize.value)))
+const safeRowPage = computed(() => Math.min(Math.max(1, rowPage.value), totalRowPages.value))
+const rowStartOffset = computed(() => (safeRowPage.value - 1) * rowPageSize.value)
+const paginatedRows = computed(() =>
+  sortedRows.value.slice(rowStartOffset.value, rowStartOffset.value + rowPageSize.value)
+)
 const rowRange = computed(() => {
-  const total = filteredRows.value.length
+  const total = sortedRows.value.length
   if (total === 0) return { start: 0, end: 0, total: 0 }
-  const start = (safeRowPage.value - 1) * ROW_PAGE_SIZE + 1
-  const end = Math.min(start + ROW_PAGE_SIZE - 1, total)
+  const start = rowStartOffset.value + 1
+  const end = Math.min(start + rowPageSize.value - 1, total)
   return { start, end, total }
 })
 
 const totalColPages = computed(() => Math.max(1, Math.ceil(visibleColumnIndices.value.length / COL_WINDOW_SIZE)))
 const safeColPage = computed(() => Math.min(Math.max(1, colPage.value), totalColPages.value))
 const windowedColumns = computed(() => {
-  if (visibleColumnIndices.value.length <= COL_WINDOW_SIZE) return visibleColumnIndices.value
+  if (showAllCols.value || visibleColumnIndices.value.length <= COL_WINDOW_SIZE) {
+    return visibleColumnIndices.value
+  }
   const start = (safeColPage.value - 1) * COL_WINDOW_SIZE
   return visibleColumnIndices.value.slice(start, start + COL_WINDOW_SIZE)
 })
 const colRange = computed(() => {
   const total = visibleColumnIndices.value.length
   if (total === 0) return { start: 0, end: 0, total: 0 }
+  if (showAllCols.value) return { start: 1, end: total, total }
   const start = (safeColPage.value - 1) * COL_WINDOW_SIZE + 1
   const end = Math.min(start + COL_WINDOW_SIZE - 1, total)
   return { start, end, total }
 })
+
+const inspectedDetails = computed(() => {
+  const sel = inspectedCell.value
+  if (!sel || !props.result) return null
+  const row = sortedRows.value[sel.rowIdx]
+  if (!row) return null
+  const rawVal = row[sel.colIdx]
+  const isNull = rawVal === null || rawVal === undefined
+  let formattedText = isNull ? 'NULL' : stringifyCell(rawVal)
+  if (!isNull && typeof rawVal === 'string') {
+    const trimmed = rawVal.trim()
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        formattedText = JSON.stringify(JSON.parse(trimmed), null, 2)
+      } catch {
+        // Keep raw string
+      }
+    }
+  } else if (!isNull && typeof rawVal === 'object') {
+    try {
+      formattedText = JSON.stringify(rawVal, null, 2)
+    } catch {
+      // Keep stringifyCell fallback
+    }
+  }
+  return {
+    rowNumber: sel.rowIdx + 1,
+    colName: sel.colName,
+    colType: columnTypeAt(sel.colIdx),
+    isNull,
+    rawVal,
+    formattedText,
+    row,
+  }
+})
+
+function isNumericVal(val: unknown): boolean {
+  return typeof val === 'number' || typeof val === 'bigint'
+}
 
 function formatCellDisplay(val: unknown): string {
   if (val === null || val === undefined) return 'NULL'
@@ -149,45 +276,70 @@ function toggleColumn(colName: string): void {
 }
 
 function buildExportContent(
-  fmt: 'csv' | 'json' | 'md',
-  includeCsvBom = false
+  fmt: ExportFmt,
+  includeBom = false
 ): { content: string; ext: string; filterName: string } {
   if (!props.result) return { content: '', ext: 'txt', filterName: 'Files' }
   if (fmt === 'csv') {
     return {
-      content: formatResultsCSV(props.result.columns, filteredRows.value, selectedColumns.value, {
-        includeBom: includeCsvBom,
-      }),
+      content: formatResultsCSV(props.result.columns, sortedRows.value, selectedColumns.value, { includeBom }),
       ext: 'csv',
       filterName: 'CSV Files (*.csv)',
     }
   }
+  if (fmt === 'tsv') {
+    return {
+      content: formatResultsTSV(props.result.columns, sortedRows.value, selectedColumns.value, { includeBom }),
+      ext: 'tsv',
+      filterName: 'TSV Files (*.tsv)',
+    }
+  }
   if (fmt === 'json') {
     return {
-      content: formatResultsJSON(props.result.columns, filteredRows.value, selectedColumns.value),
+      content: formatResultsJSON(props.result.columns, sortedRows.value, selectedColumns.value),
       ext: 'json',
       filterName: 'JSON Files (*.json)',
     }
   }
   return {
-    content: formatResultsMarkdown(props.result.columns, filteredRows.value, selectedColumns.value),
+    content: formatResultsMarkdown(props.result.columns, sortedRows.value, selectedColumns.value),
     ext: 'md',
     filterName: 'Markdown Files (*.md)',
   }
 }
 
-async function copyExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
+async function copyTextSafe(text: string, noticeMsg: string): Promise<void> {
   exportError.value = null
-  const { content } = buildExportContent(fmt)
-  if (!content) return
+  if (!text) return
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(content)
+      await navigator.clipboard.writeText(text)
     }
-    exportNotice.value = t('queries.copiedNotice', { format: fmt.toUpperCase() })
+    exportNotice.value = noticeMsg
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : String(err)
   }
+}
+
+async function copyExport(fmt: ExportFmt): Promise<void> {
+  const { content } = buildExportContent(fmt)
+  await copyTextSafe(content, t('queries.copiedNotice', { format: fmt.toUpperCase() }))
+}
+
+async function copyInspectedCell(): Promise<void> {
+  const d = inspectedDetails.value
+  if (!d) return
+  await copyTextSafe(d.formattedText, t('queries.resultsCellCopied'))
+}
+
+async function copyInspectedRow(fmt: 'json' | 'tsv'): Promise<void> {
+  const d = inspectedDetails.value
+  if (!d || !props.result) return
+  const payload =
+    fmt === 'json'
+      ? formatRowJSON(props.result.columns, d.row, selectedColumns.value)
+      : formatRowTSV(props.result.columns, d.row, selectedColumns.value)
+  await copyTextSafe(payload, t('queries.resultsRowCopied', { format: fmt.toUpperCase() }))
 }
 
 async function cancelStreamingExport(): Promise<void> {
@@ -202,7 +354,7 @@ async function cancelStreamingExport(): Promise<void> {
   }
 }
 
-async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
+async function saveExport(fmt: ExportFmt): Promise<void> {
   exportError.value = null
   exportNotice.value = null
   const slug = (props.title || 'consulta-ro')
@@ -220,9 +372,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
     cleanupProgressSub()
     if (typeof client.eventsOn === 'function') {
       unsubProgress = client.eventsOn<QueryExportProgressEvent>('query_export:progress', (ev) => {
-        if (ev?.export_id === exportId) {
-          streamedRowCount.value = ev.row_count
-        }
+        if (ev?.export_id === exportId) streamedRowCount.value = ev.row_count
       })
     }
     try {
@@ -240,16 +390,8 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
         exportNotice.value = t('queries.exportCancelledNotice')
       } else if (res.file_path) {
         exportNotice.value = res.truncated
-          ? t('queries.exportedTruncatedNotice', {
-              rows: res.row_count,
-              path: res.file_path,
-              ms: res.duration_ms,
-            })
-          : t('queries.exportedFullNotice', {
-              rows: res.row_count,
-              path: res.file_path,
-              ms: res.duration_ms,
-            })
+          ? t('queries.exportedTruncatedNotice', { rows: res.row_count, path: res.file_path, ms: res.duration_ms })
+          : t('queries.exportedFullNotice', { rows: res.row_count, path: res.file_path, ms: res.duration_ms })
       }
     } catch (err) {
       exportError.value = err instanceof Error ? err.message : String(err)
@@ -265,9 +407,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
   if (!content) return
   try {
     const savedPath = await api.saveTextExportFile(filename, filterName, `*.${fmt}`, content)
-    if (savedPath) {
-      exportNotice.value = t('queries.savedFileNotice', { path: savedPath })
-    }
+    if (savedPath) exportNotice.value = t('queries.savedFileNotice', { path: savedPath })
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : String(err)
   }
@@ -303,7 +443,15 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
         <span class="font-semibold text-slate-700">
           {{ t('queries.resultsColumnsLabel', { selected: selectedColumns.length, total: result.columns.length }) }}
         </span>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-if="result.columns.length > 8"
+            v-model="colFilter"
+            type="text"
+            data-testid="results-col-filter"
+            :placeholder="t('queries.resultsColFilterPlaceholder')"
+            class="w-36 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          />
           <button
             type="button"
             data-testid="results-cols-all"
@@ -325,23 +473,24 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
 
       <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
         <label
-          v-for="col in result.columns"
-          :key="col"
+          v-for="col in filteredColumnCheckboxes"
+          :key="col.name"
           class="inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px]"
           :class="
-            selectedColumns.includes(col)
+            selectedColumns.includes(col.name)
               ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark'
               : 'border-slate-200 bg-white text-slate-500'
           "
         >
           <input
             type="checkbox"
-            :checked="selectedColumns.includes(col)"
-            :data-testid="`result-col-checkbox-${col}`"
+            :checked="selectedColumns.includes(col.name)"
+            :data-testid="`result-col-checkbox-${col.name}`"
             class="h-3 w-3 rounded border-slate-300 text-tejon-emerald"
-            @change="toggleColumn(col)"
+            @change="toggleColumn(col.name)"
           />
-          {{ col }}
+          <span>{{ col.name }}</span>
+          <span v-if="col.type" class="text-[10px] opacity-75">({{ col.type }})</span>
         </label>
       </div>
 
@@ -356,7 +505,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
 
         <div class="flex flex-wrap items-center gap-1.5">
           <button
-            v-for="fmt in (['csv', 'json', 'md'] as const)"
+            v-for="fmt in EXPORT_FORMATS"
             :key="`copy-${fmt}`"
             type="button"
             :data-testid="`results-copy-${fmt}`"
@@ -368,7 +517,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
             {{ t('queries.copyBtn') }} {{ fmt.toUpperCase() }}
           </button>
           <button
-            v-for="fmt in (['csv', 'json', 'md'] as const)"
+            v-for="fmt in EXPORT_FORMATS"
             :key="`save-${fmt}`"
             type="button"
             :data-testid="`results-save-${fmt}`"
@@ -405,42 +554,55 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
     <p v-if="exportError" role="alert" class="rounded bg-red-50 px-3 py-1.5 text-xs text-red-700">{{ exportError }}</p>
     <p v-if="exportNotice" role="status" class="rounded bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">{{ exportNotice }}</p>
 
-    <div v-if="filteredRows.length === 0" class="py-4 text-center text-xs text-slate-500">
+    <div v-if="sortedRows.length === 0" class="py-4 text-center text-xs text-slate-500">
       {{ t('queries.resultsEmpty') }}
     </div>
 
     <div v-else class="space-y-2">
-      <div
-        v-if="totalRowPages > 1 || visibleColumnIndices.length > COL_WINDOW_SIZE"
-        class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
-      >
-        <div v-if="totalRowPages > 1" data-testid="results-row-pagination" class="flex items-center gap-1.5">
-          <span>{{ t('queries.resultsPageStatus', rowRange) }}</span>
-          <button
-            type="button"
-            data-testid="results-rows-prev"
-            :aria-label="t('queries.resultsRowsPrevAria')"
-            :disabled="safeRowPage <= 1"
-            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
-            @click="rowPage = safeRowPage - 1"
-          >
-            {{ t('queries.prevPage') }}
-          </button>
-          <button
-            type="button"
-            data-testid="results-rows-next"
-            :aria-label="t('queries.resultsRowsNextAria')"
-            :disabled="safeRowPage >= totalRowPages"
-            class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
-            @click="rowPage = safeRowPage + 1"
-          >
-            {{ t('queries.nextPage') }}
-          </button>
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+        <div class="flex flex-wrap items-center gap-2">
+          <div v-if="totalRowPages > 1" data-testid="results-row-pagination" class="flex items-center gap-1.5">
+            <span>{{ t('queries.resultsPageStatus', rowRange) }}</span>
+            <button
+              type="button"
+              data-testid="results-rows-prev"
+              :aria-label="t('queries.resultsRowsPrevAria')"
+              :disabled="safeRowPage <= 1"
+              class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+              @click="rowPage = safeRowPage - 1"
+            >
+              {{ t('queries.prevPage') }}
+            </button>
+            <button
+              type="button"
+              data-testid="results-rows-next"
+              :aria-label="t('queries.resultsRowsNextAria')"
+              :disabled="safeRowPage >= totalRowPages"
+              class="rounded border border-slate-300 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+              @click="rowPage = safeRowPage + 1"
+            >
+              {{ t('queries.nextPage') }}
+            </button>
+          </div>
+          <label class="inline-flex items-center gap-1 text-slate-500">
+            <span>{{ t('queries.resultsRowsPerPage') }}:</span>
+            <select
+              v-model.number="rowPageSize"
+              data-testid="results-page-size-select"
+              class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+            >
+              <option :value="25">25</option>
+              <option :value="50">50</option>
+              <option :value="100">100</option>
+              <option :value="250">250</option>
+            </select>
+          </label>
         </div>
 
-        <div v-if="visibleColumnIndices.length > COL_WINDOW_SIZE" data-testid="results-col-pagination" class="flex items-center gap-1.5">
+        <div v-if="visibleColumnIndices.length > COL_WINDOW_SIZE" data-testid="results-col-pagination" class="flex flex-wrap items-center gap-1.5">
           <span>{{ t('queries.resultsColsWindow', colRange) }}</span>
           <button
+            v-if="!showAllCols"
             type="button"
             data-testid="results-cols-prev"
             :aria-label="t('queries.resultsColsPrevAria')"
@@ -451,6 +613,7 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
             {{ t('queries.prevPage') }}
           </button>
           <button
+            v-if="!showAllCols"
             type="button"
             data-testid="results-cols-next"
             :aria-label="t('queries.resultsColsNextAria')"
@@ -460,26 +623,132 @@ async function saveExport(fmt: 'csv' | 'json' | 'md'): Promise<void> {
           >
             {{ t('queries.nextPage') }}
           </button>
+          <button
+            type="button"
+            data-testid="results-cols-toggle-all"
+            class="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-tejon-navy hover:bg-slate-50"
+            @click="showAllCols = !showAllCols"
+          >
+            {{ showAllCols ? t('queries.resultsPaginateCols') : t('queries.resultsShowAllCols', { count: visibleColumnIndices.length }) }}
+          </button>
         </div>
       </div>
 
-      <div class="max-h-[46vh] overflow-auto rounded-lg border border-slate-200">
+      <p class="text-[11px] text-slate-500">{{ t('queries.resultsClickCellHint') }}</p>
+
+      <div class="max-h-[44vh] overflow-auto rounded-lg border border-slate-200">
         <table class="min-w-full border-collapse text-left text-xs">
-          <thead class="sticky top-0 bg-slate-100 text-[11px] font-semibold text-slate-700">
+          <thead class="sticky top-0 z-10 bg-slate-100 text-[11px] font-semibold text-slate-700 shadow-xs">
             <tr>
-              <th v-for="col in windowedColumns" :key="col.name" class="border-b border-slate-200 px-3 py-2 font-mono">
-                {{ col.name }}
+              <th class="w-10 border-b border-r border-slate-200 bg-slate-100 px-2 py-2 text-right font-mono text-[10px] text-slate-500">
+                #
+              </th>
+              <th v-for="col in windowedColumns" :key="col.name" class="border-b border-slate-200 px-2.5 py-1.5 font-mono">
+                <button
+                  type="button"
+                  :data-testid="`results-sort-${col.name}`"
+                  :aria-label="sortAriaLabel(col.idx, col.name)"
+                  class="inline-flex w-full items-center justify-between gap-1 rounded px-1 py-0.5 text-left hover:bg-slate-200/70"
+                  @click="toggleSort(col.idx)"
+                >
+                  <span class="min-w-0 flex-1 text-left">
+                    <span class="block truncate">{{ col.name }}</span>
+                    <span
+                      v-if="col.type"
+                      :data-testid="`results-col-type-${col.name}`"
+                      class="block truncate text-[10px] font-normal text-slate-500"
+                    >{{ col.type }}</span>
+                  </span>
+                  <ArrowUp v-if="sortColIdx === col.idx && sortDir === 'asc'" class="h-3 w-3 shrink-0 text-tejon-emerald-dark" />
+                  <ArrowDown v-else-if="sortColIdx === col.idx && sortDir === 'desc'" class="h-3 w-3 shrink-0 text-tejon-emerald-dark" />
+                  <ArrowUpDown v-else class="h-3 w-3 shrink-0 text-slate-400" />
+                </button>
               </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
-            <tr v-for="(row, rIdx) in paginatedRows" :key="rIdx" class="hover:bg-slate-50">
-              <td v-for="col in windowedColumns" :key="`${rIdx}-${col.name}`" class="max-w-xs truncate px-3 py-1.5 font-mono text-[11px] text-slate-700">
-                {{ formatCellDisplay(row[col.idx]) }}
+            <tr v-for="(row, rIdx) in paginatedRows" :key="rIdx" class="even:bg-slate-50/50 hover:bg-emerald-50/35">
+              <td class="border-r border-slate-100 px-2 py-1.5 text-right font-mono text-[10px] text-slate-400 select-none">
+                {{ rowStartOffset + rIdx + 1 }}
+              </td>
+              <td
+                v-for="col in windowedColumns"
+                :key="`${rIdx}-${col.name}`"
+                :data-testid="`result-cell-${rIdx}-${col.name}`"
+                class="max-w-xs cursor-pointer truncate px-3 py-1.5 font-mono text-[11px]"
+                :class="[
+                  isNumericVal(row[col.idx]) ? 'text-right text-slate-800' : 'text-slate-700',
+                  inspectedCell?.rowIdx === rowStartOffset + rIdx && inspectedCell?.colIdx === col.idx
+                    ? 'bg-emerald-100/70 ring-1 ring-inset ring-tejon-emerald'
+                    : '',
+                ]"
+                @click="inspectedCell = { rowIdx: rowStartOffset + rIdx, colIdx: col.idx, colName: col.name }"
+              >
+                <span
+                  v-if="row[col.idx] === null || row[col.idx] === undefined"
+                  class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] italic text-slate-500"
+                >NULL</span>
+                <span v-else>{{ formatCellDisplay(row[col.idx]) }}</span>
               </td>
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div
+        v-if="inspectedDetails"
+        data-testid="results-cell-inspector"
+        class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono font-bold text-tejon-navy">
+              {{ t('queries.resultsCellInspectorTitle', { row: inspectedDetails.rowNumber, column: inspectedDetails.colName }) }}
+            </span>
+            <span
+              v-if="inspectedDetails.colType"
+              data-testid="results-inspector-col-type"
+              class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200"
+              :title="t('queries.resultsTypeLabel')"
+            >{{ inspectedDetails.colType }}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="results-inspector-copy-cell"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              @click="copyInspectedCell"
+            >
+              <Copy class="h-3 w-3" />
+              {{ t('queries.resultsCopyCellBtn') }}
+            </button>
+            <button
+              type="button"
+              data-testid="results-inspector-copy-row-json"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              @click="copyInspectedRow('json')"
+            >
+              {{ t('queries.resultsCopyRowJsonBtn') }}
+            </button>
+            <button
+              type="button"
+              data-testid="results-inspector-copy-row-tsv"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              @click="copyInspectedRow('tsv')"
+            >
+              {{ t('queries.resultsCopyRowTsvBtn') }}
+            </button>
+            <button
+              type="button"
+              :aria-label="t('common.close')"
+              class="rounded p-1 text-slate-500 hover:bg-slate-200"
+              @click="inspectedCell = null"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        <pre class="max-h-36 overflow-auto rounded border border-slate-200 bg-white p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all text-slate-800">{{ inspectedDetails.formattedText }}</pre>
       </div>
     </div>
   </div>

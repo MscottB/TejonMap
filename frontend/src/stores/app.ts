@@ -1,15 +1,16 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
-import { api, getApi, type AppStatus } from '../types/api'
+import { api, getApi, type AppStatus, type WorkspaceInfo } from '../types/api'
 
 export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context'
 
 export interface LogbookTargetIntent {
-  kind: 'server' | 'database' | 'object' | 'column'
+  kind: 'server' | 'database' | 'object' | 'routine' | 'column'
   serverId: string
   databaseId?: string
   objectId?: string
+  routineId?: string
   columnName?: string
 }
 
@@ -47,6 +48,87 @@ export const useAppStore = defineStore('app', () => {
   const showHelpModal = ref(false)
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
+  const pendingQueriesServerId = ref<string | null>(null)
+  const workspaces = ref<WorkspaceInfo[]>([])
+  const switchingWorkspace = ref(false)
+
+  const activeWorkspaceId = computed<string>(() => {
+    if (status.value.active_workspace_id) return status.value.active_workspace_id
+    const active = workspaces.value.find((w) => w.is_active)
+    return active?.id || 'default'
+  })
+
+  const activeWorkspace = computed<WorkspaceInfo | null>(() => {
+    return workspaces.value.find((w) => w.id === activeWorkspaceId.value || w.is_active) ?? null
+  })
+
+  async function loadWorkspaces(): Promise<void> {
+    if (!status.value.vault_unlocked) {
+      workspaces.value = []
+      return
+    }
+    try {
+      const fn = getApi().listWorkspaces
+      if (typeof fn === 'function') {
+        workspaces.value = (await fn()) ?? []
+      }
+    } catch {
+      // Fail-soft if test mock omits listWorkspaces
+    }
+  }
+
+  async function switchWorkspace(workspaceID: string): Promise<WorkspaceInfo> {
+    switchingWorkspace.value = true
+    error.value = null
+    try {
+      const res = await api.switchWorkspace(workspaceID)
+      status.value = {
+        ...status.value,
+        active_workspace_id: res.id,
+        active_workspace_name: res.name,
+      }
+      await loadWorkspaces()
+      return res
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      switchingWorkspace.value = false
+    }
+  }
+
+  async function renameWorkspace(workspaceID: string, newName: string): Promise<WorkspaceInfo> {
+    switchingWorkspace.value = true
+    error.value = null
+    try {
+      const res = await api.renameWorkspace(workspaceID, newName)
+      if (res.id === activeWorkspaceId.value) {
+        status.value = { ...status.value, active_workspace_name: res.name }
+      }
+      await loadWorkspaces()
+      return res
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      switchingWorkspace.value = false
+    }
+  }
+
+  async function deleteWorkspace(workspaceID: string): Promise<void> {
+    switchingWorkspace.value = true
+    error.value = null
+    try {
+      await api.deleteWorkspace(workspaceID)
+      status.value = await api.getAppStatus()
+      await loadWorkspaces()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      switchingWorkspace.value = false
+    }
+  }
 
   async function loadStatus(): Promise<void> {
     loading.value = true
@@ -56,6 +138,9 @@ export const useAppStore = defineStore('app', () => {
       status.value = next
       if (next.locale) {
         setI18nLocale(next.locale)
+      }
+      if (next.vault_unlocked) {
+        await loadWorkspaces()
       }
       loaded.value = true
     } catch (err) {
@@ -100,6 +185,9 @@ export const useAppStore = defineStore('app', () => {
     try {
       await api.unlockVault(passphrase)
       status.value = await api.getAppStatus()
+      if (status.value.vault_unlocked) {
+        await loadWorkspaces()
+      }
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
       throw err
@@ -196,6 +284,17 @@ export const useAppStore = defineStore('app', () => {
     return target
   }
 
+  function openQueriesForServer(serverId: string): void {
+    pendingQueriesServerId.value = serverId
+    activeTab.value = 'queries'
+  }
+
+  function consumePendingQueriesServerId(): string | null {
+    const id = pendingQueriesServerId.value
+    pendingQueriesServerId.value = null
+    return id
+  }
+
   return {
     status,
     loaded,
@@ -209,6 +308,15 @@ export const useAppStore = defineStore('app', () => {
     showHelpModal,
     pendingQueryDraft,
     pendingLogbookTarget,
+    pendingQueriesServerId,
+    workspaces,
+    switchingWorkspace,
+    activeWorkspaceId,
+    activeWorkspace,
+    loadWorkspaces,
+    switchWorkspace,
+    renameWorkspace,
+    deleteWorkspace,
     loadStatus,
     setLocale,
     acceptDisclaimer,
@@ -222,5 +330,7 @@ export const useAppStore = defineStore('app', () => {
     consumePendingQueryDraft,
     openInLogbook,
     consumePendingLogbookTarget,
+    openQueriesForServer,
+    consumePendingQueriesServerId,
   }
 })

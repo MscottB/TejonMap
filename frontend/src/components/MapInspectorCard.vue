@@ -1,9 +1,24 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { GitBranch, Link2, Sparkles, Trash2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { BookOpen, ChevronRight, Database, FileCode2, GitBranch, Link2, Search, Sparkles, Trash2 } from 'lucide-vue-next'
+import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
+import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
 import { provenanceBadgeClass } from '../utils/graphLayout'
-import type { DBObjectRecord, GraphEdge, GraphNode } from '../types/api'
+import { buildSelectTableSQL } from '../utils/queryExport'
+import { api, type ColumnRecord, type DBObjectRecord, type GraphEdge, type GraphNode } from '../types/api'
+
+const SYSTEM_DB_NAMES = new Set([
+  'master',
+  'model',
+  'msdb',
+  'tempdb',
+  'postgres',
+  'template0',
+  'template1',
+])
 
 const props = defineProps<{
   level: 1 | 2 | 3
@@ -14,6 +29,7 @@ const props = defineProps<{
   level2TableNodes: GraphNode[]
   nodeLabelsById: Record<string, string>
   dbCatalogObjects?: DBObjectRecord[]
+  activeContext?: { id: string; name: string; serverLabel: string; serverId: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -29,7 +45,17 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
+const serversStore = useServersStore()
 const objectFilter = ref('')
+const dbFilter = ref('')
+
+watch(
+  () => props.selectedNode?.id,
+  () => {
+    dbFilter.value = ''
+  }
+)
 
 function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state: string }> {
   const raw = node.data?.databases
@@ -44,6 +70,35 @@ function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state
       }
     })
     .filter((d) => d.id && d.name)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+const serverDatabasesAll = computed(() =>
+  props.selectedNode?.type === 'server' ? nodeDatabases(props.selectedNode) : []
+)
+
+const filteredServerDatabases = computed(() => {
+  const q = dbFilter.value.trim().toLowerCase()
+  if (!q) return serverDatabasesAll.value
+  return serverDatabasesAll.value.filter((d) => {
+    if (d.name.toLowerCase().includes(q)) return true
+    const note = serverDbNote(d.name).toLowerCase()
+    return Boolean(note && note.includes(q))
+  })
+})
+
+const userDatabases = computed(() =>
+  filteredServerDatabases.value.filter((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
+)
+
+const systemDatabases = computed(() =>
+  filteredServerDatabases.value.filter((d) => SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
+)
+
+function serverDbNote(dbName: string): string {
+  const srvId = props.selectedNode?.id ?? ''
+  if (!srvId) return ''
+  return serversStore.databaseNotes[annotationKeyDatabase(srvId, dbName)] ?? ''
 }
 
 function nodeObjectId(node: GraphNode): string {
@@ -62,6 +117,52 @@ const isTableLikeSelected = computed(() => {
   const kind = (node.type || '').toLowerCase()
   return Boolean(node.data?.object_id) || kind === 'table' || kind === 'view' || kind === 'foreign_table' || kind === 'synonym'
 })
+
+function extractNodeColumns(node: GraphNode | null): ColumnRecord[] {
+  const raw = node?.data?.columns
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (c): c is ColumnRecord => Boolean(c) && typeof c === 'object' && typeof (c as ColumnRecord).name === 'string'
+  )
+}
+
+const fetchedTableColumns = ref<ColumnRecord[]>([])
+const loadingTableColumns = ref(false)
+let tableColsSeq = 0
+
+const selectedTableColumns = computed<ColumnRecord[]>(() => {
+  const embedded = extractNodeColumns(props.selectedNode)
+  return embedded.length > 0 ? embedded : fetchedTableColumns.value
+})
+
+watch(
+  () => [props.selectedNode?.id, props.level, isTableLikeSelected.value],
+  async () => {
+    const seq = ++tableColsSeq
+    fetchedTableColumns.value = []
+    loadingTableColumns.value = false
+    if (!isTableLikeSelected.value || !props.selectedNode) return
+    if (extractNodeColumns(props.selectedNode).length > 0) return
+    const objId = nodeObjectId(props.selectedNode)
+    if (!objId) return
+    loadingTableColumns.value = true
+    try {
+      const detail = await api.getObjectDetail(objId)
+      if (seq === tableColsSeq) {
+        fetchedTableColumns.value = detail.columns ?? []
+      }
+    } catch {
+      if (seq === tableColsSeq) {
+        fetchedTableColumns.value = []
+      }
+    } finally {
+      if (seq === tableColsSeq) {
+        loadingTableColumns.value = false
+      }
+    }
+  },
+  { immediate: true }
+)
 
 const selectedEdgeLinkId = computed<string>(() => {
   const edge = props.selectedEdge
@@ -121,6 +222,94 @@ const filteredLevel2Objects = computed(() => {
 function resolveNodeName(nodeId: string): string {
   return props.nodeLabelsById[nodeId] || nodeId
 }
+
+function getStrData(node: GraphNode | null, key: string): string {
+  const val = node?.data?.[key]
+  return typeof val === 'string' ? val : ''
+}
+
+const selectedNodeNote = computed(() => {
+  const node = props.selectedNode
+  if (!node) return ''
+  if (node.type === 'server') {
+    return serversStore.serverNotes[node.id] ?? ''
+  }
+  if (node.type === 'database') {
+    const srvId = getStrData(node, 'server_id') || props.activeContext?.serverId || ''
+    return srvId ? (serversStore.databaseNotes[annotationKeyDatabase(srvId, node.label)] ?? '') : ''
+  }
+  return ''
+})
+
+const canOpenSelectedInLogbook = computed(() => {
+  const node = props.selectedNode
+  if (!node) return false
+  if (node.type === 'server') return Boolean(node.id)
+  if (node.type === 'database') {
+    return Boolean(getStrData(node, 'server_id') || props.activeContext?.serverId)
+  }
+  if (isTableLikeSelected.value) {
+    return Boolean(getStrData(node, 'server_id') || props.activeContext?.serverId)
+  }
+  return false
+})
+
+function openSelectedInLogbook(): void {
+  const node = props.selectedNode
+  if (!node) return
+  if (node.type === 'server') {
+    appStore.openInLogbook({ kind: 'server', serverId: node.id })
+    return
+  }
+  if (node.type === 'database') {
+    const serverId = getStrData(node, 'server_id') || props.activeContext?.serverId || ''
+    if (!serverId) return
+    appStore.openInLogbook({ kind: 'database', serverId, databaseId: node.id })
+    return
+  }
+  if (isTableLikeSelected.value) {
+    const serverId = getStrData(node, 'server_id') || props.activeContext?.serverId || ''
+    const databaseId = getStrData(node, 'database_id') || props.activeContext?.id || ''
+    if (!serverId || !databaseId) return
+    appStore.openInLogbook({
+      kind: 'object',
+      serverId,
+      databaseId,
+      objectId: nodeObjectId(node),
+    })
+  }
+}
+
+const canQuerySelectedTable = computed(() => {
+  if (!isTableLikeSelected.value || !props.selectedNode) return false
+  return Boolean(getStrData(props.selectedNode, 'server_id') || props.activeContext?.serverId)
+})
+
+function splitQualifiedLabel(raw: string): { schema: string; name: string } {
+  const cleaned = raw.trim()
+  const idx = cleaned.indexOf('.')
+  if (idx > 0) {
+    return { schema: cleaned.slice(0, idx), name: cleaned.slice(idx + 1) }
+  }
+  return { schema: '', name: cleaned }
+}
+
+function querySelectedTable(): void {
+  const node = props.selectedNode
+  if (!node || !isTableLikeSelected.value) return
+  const serverId = getStrData(node, 'server_id') || props.activeContext?.serverId || ''
+  if (!serverId) return
+  const databaseId = getStrData(node, 'database_id') || props.activeContext?.id || ''
+  const databaseName = getStrData(node, 'database_name') || props.activeContext?.name || ''
+  const { schema, name } = splitQualifiedLabel(node.label)
+  appStore.openNewQueryDraft({
+    serverId,
+    databaseId,
+    databaseName,
+    title: t('explorer.queryDraftTitle', { name: node.label }),
+    sqlText: buildSelectTableSQL(node.engine, schema, name),
+  })
+}
 </script>
 
 <template>
@@ -138,7 +327,22 @@ function resolveNodeName(nodeId: string): string {
           {{ selectedNode.type }}
         </span>
         <h4 class="mt-1 text-sm font-bold text-tejon-navy">{{ selectedNode.label }}</h4>
+        <p v-if="selectedNodeNote" class="mt-1 flex items-center gap-1 text-[11px] text-slate-600">
+          <BookOpen class="h-3 w-3 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
+          <span class="line-clamp-2">{{ selectedNodeNote }}</span>
+        </p>
       </div>
+
+      <button
+        v-if="canOpenSelectedInLogbook"
+        type="button"
+        data-testid="map-open-logbook-btn"
+        class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50"
+        @click="openSelectedInLogbook"
+      >
+        <BookOpen class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('mapInspector.openLogbookBtn') }}
+      </button>
 
       <div v-if="selectedNode.type === 'unmapped'" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
         <p class="text-amber-900">
@@ -164,7 +368,7 @@ function resolveNodeName(nodeId: string): string {
         </button>
       </div>
 
-      <div v-if="selectedNode.type === 'server'" class="space-y-2">
+      <div v-if="selectedNode.type === 'server'" class="space-y-2.5">
         <button
           type="button"
           data-testid="map-add-server-basket-btn"
@@ -175,35 +379,110 @@ function resolveNodeName(nodeId: string): string {
           {{ t('common.addToContext') }}
         </button>
 
-        <p class="font-semibold text-slate-700">{{ t('mapInspector.dbsHint') }}</p>
-        <div v-if="nodeDatabases(selectedNode).length === 0" class="text-slate-500">
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <p class="font-semibold text-slate-700">{{ t('mapInspector.dbsHint') }}</p>
+          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+            {{ serverDatabasesAll.length }}
+          </span>
+        </div>
+
+        <div v-if="serverDatabasesAll.length > 4" class="relative">
+          <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <input
+            v-model="dbFilter"
+            type="text"
+            data-testid="inspector-db-filter"
+            :placeholder="t('mapInspector.filterDbsPlaceholder')"
+            :aria-label="t('mapInspector.filterDbsPlaceholder')"
+            class="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+          />
+        </div>
+
+        <div v-if="serverDatabasesAll.length === 0" class="text-slate-500">
           {{ t('mapInspector.noDbs') }}
         </div>
-        <div class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
-          <div
-            v-for="db in nodeDatabases(selectedNode)"
-            :key="db.id"
-            class="flex items-center gap-1.5"
-          >
-            <button
-              type="button"
-              :data-testid="`drill-db-${db.id}`"
-              class="flex flex-1 items-center justify-between rounded-lg border border-slate-200 px-2.5 py-1.5 text-left hover:border-tejon-emerald hover:bg-emerald-50/40"
-              @click="emit('drill-db', db.id, db.name)"
+        <div v-else-if="filteredServerDatabases.length === 0" class="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-center text-[11px] text-slate-500">
+          {{ t('mapInspector.noDbsFiltered') }}
+        </div>
+        <div v-else class="max-h-72 space-y-2 overflow-x-hidden overflow-y-auto pr-1">
+          <div class="space-y-1.5">
+            <div
+              v-for="db in userDatabases"
+              :key="db.id"
+              class="flex min-w-0 items-center gap-1.5"
             >
-              <span class="truncate font-medium text-tejon-navy">{{ db.name }}</span>
-              <span class="shrink-0 text-[10px] text-slate-500">{{ t('mapInspector.level2Arrow') }}</span>
-            </button>
-            <button
-              type="button"
-              :data-testid="`map-add-db-basket-${db.id}`"
-              :title="t('mapInspector.addDbBasketTitle')"
-              class="shrink-0 rounded-lg border border-tejon-emerald-dark bg-white px-2 py-1.5 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
-              @click="emit('add-database-basket', db.id, db.name)"
-            >
-              {{ t('common.addToContext') }}
-            </button>
+              <button
+                type="button"
+                :data-testid="`drill-db-${db.id}`"
+                :title="serverDbNote(db.name) || db.name"
+                class="group flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition hover:border-tejon-emerald hover:bg-emerald-50/50"
+                @click="emit('drill-db', db.id, db.name)"
+              >
+                <Database class="h-3.5 w-3.5 shrink-0 text-sky-600" aria-hidden="true" />
+                <div class="min-w-0 flex-1">
+                  <div class="truncate font-semibold text-tejon-navy">{{ db.name }}</div>
+                  <div v-if="serverDbNote(db.name)" class="truncate text-[10px] text-slate-500">
+                    {{ serverDbNote(db.name) }}
+                  </div>
+                </div>
+                <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                :data-testid="`map-add-db-basket-${db.id}`"
+                :title="t('mapInspector.addDbBasketTitle')"
+                :aria-label="t('mapInspector.addDbBasketAria', { name: db.name })"
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-tejon-emerald-dark bg-white text-tejon-emerald-dark hover:bg-emerald-50"
+                @click="emit('add-database-basket', db.id, db.name)"
+              >
+                <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
+
+          <details
+            v-if="systemDatabases.length > 0"
+            :open="Boolean(dbFilter.trim()) || userDatabases.length === 0"
+            class="rounded-lg border border-slate-200 bg-slate-50/80 p-2"
+          >
+            <summary class="cursor-pointer select-none text-[11px] font-semibold text-slate-600">
+              {{ t('mapInspector.systemDbsSummary', { count: systemDatabases.length }) }}
+            </summary>
+            <div class="mt-1.5 space-y-1.5">
+              <div
+                v-for="db in systemDatabases"
+                :key="db.id"
+                class="flex min-w-0 items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  :data-testid="`drill-db-${db.id}`"
+                  :title="serverDbNote(db.name) || db.name"
+                  class="group flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition hover:border-tejon-emerald hover:bg-emerald-50/50"
+                  @click="emit('drill-db', db.id, db.name)"
+                >
+                  <Database class="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate font-medium text-slate-700">{{ db.name }}</div>
+                    <div v-if="serverDbNote(db.name)" class="truncate text-[10px] text-slate-500">
+                      {{ serverDbNote(db.name) }}
+                    </div>
+                  </div>
+                  <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`map-add-db-basket-${db.id}`"
+                  :title="t('mapInspector.addDbBasketTitle')"
+                  :aria-label="t('mapInspector.addDbBasketAria', { name: db.name })"
+                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-tejon-emerald-dark bg-white text-tejon-emerald-dark hover:bg-emerald-50"
+                  @click="emit('add-database-basket', db.id, db.name)"
+                >
+                  <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -241,6 +520,21 @@ function resolveNodeName(nodeId: string): string {
           <Sparkles class="h-3.5 w-3.5" />
           {{ t('common.addToContext') }}
         </button>
+        <button
+          v-if="canQuerySelectedTable"
+          type="button"
+          data-testid="map-create-query-btn"
+          class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50"
+          @click="querySelectedTable"
+        >
+          <FileCode2 class="h-3.5 w-3.5 text-tejon-emerald-dark" aria-hidden="true" />
+          {{ t('mapInspector.queryTableBtn') }}
+        </button>
+        <CatalogColumnMetaList
+          :columns="selectedTableColumns"
+          :loading="loadingTableColumns"
+          test-id="map-inspector-columns"
+        />
       </div>
     </div>
 

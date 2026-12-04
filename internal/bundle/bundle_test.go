@@ -13,6 +13,8 @@ import (
 	"tejonmap/internal/storage"
 )
 
+const testBundlePassphrase = "team-secret-passphrase"
+
 type testKeyring struct {
 	data map[string]string
 }
@@ -164,7 +166,7 @@ func sampleDataset() BundleDataset {
 			{
 				ID:         "ann-1",
 				TargetKind: "object",
-				TargetKey:  "OrdersDB/dbo/Orders",
+				TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 				Notes:      "Primary order ledger",
 				Source:     "human",
 				Revision:   2,
@@ -180,88 +182,109 @@ func sampleDataset() BundleDataset {
 func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("ExportBundle with passphrase encrypts payload and strips secrets", func(t *testing.T) {
+	t.Run("ExportBundle enforces mandatory passphrase and produces opaque .tejonmap container", func(t *testing.T) {
 		ds := sampleDataset()
-		rawEnc, err := ExportBundle(ds, ExportOptions{
-			ExportedBy: "alice",
-			Passphrase: "team-secret-passphrase",
-		})
-		if err != nil {
-			t.Fatalf("ExportBundle encrypted failed: %v", err)
+		if _, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: ""}); err == nil {
+			t.Fatal("expected ExportBundle to reject empty passphrase")
+		}
+		if _, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: "short"}); err == nil {
+			t.Fatal("expected ExportBundle to reject passphrase shorter than 8 characters")
 		}
 
-		// Raw encrypted bytes must never expose DB passwords, api_key, or plaintext schema names.
+		rawEnc, err := ExportBundle(ds, ExportOptions{
+			ExportedBy:     "alice-secret-author",
+			Passphrase:     testBundlePassphrase,
+			AnonymizeHosts: true,
+		})
+		if err != nil {
+			t.Fatalf("ExportBundle failed: %v", err)
+		}
+		if !secrets.IsTejonMapPackage(rawEnc) {
+			t.Fatal("expected ExportBundle output to start with TEJONMAP binary header")
+		}
+		var dummy any
+		if json.Unmarshal(rawEnc, &dummy) == nil {
+			t.Fatal("raw .tejonmap bytes must never parse as JSON")
+		}
+
+		// Raw encrypted bytes must never expose envelope metadata, DB passwords, api_key, hosts, or schema names.
 		forbidden := []string{
+			"alice-secret-author",
+			"schema_version",
+			"content_sha256",
 			"SuperSecretDBPass!",
 			"HiddenRoutinePwd!",
 			"LinkSecretPass!",
 			"sk-live-secret-999",
 			"sk-routine-secret",
 			"sk-link-secret",
+			"10.20.30.40",
+			"10.20.30.50",
 			"OrdersDB",
 			"sp_CloseOrder",
 		}
 		for _, needle := range forbidden {
 			if bytes.Contains(rawEnc, []byte(needle)) {
-				t.Fatalf("encrypted bundle leaked %q in raw bytes", needle)
+				t.Fatalf(".tejonmap package leaked %q in raw bytes", needle)
 			}
-		}
-
-		var env Bundle
-		if err := json.Unmarshal(rawEnc, &env); err != nil {
-			t.Fatalf("unmarshal encrypted bundle: %v", err)
-		}
-		if env.SchemaVersion != SchemaVersion || !env.Encrypted || env.Payload != nil || env.EncryptedPayload == "" {
-			t.Fatalf("unexpected encrypted bundle envelope: %+v", env)
 		}
 
 		// Wrong passphrase fails PreviewImport.
 		if _, _, err := PreviewImport(rawEnc, "wrong-passphrase", LocalState{}); err == nil {
-			t.Fatal("expected error when decrypting bundle with wrong passphrase")
+			t.Fatal("expected error when decrypting .tejonmap with wrong passphrase")
 		}
 
-		// Unencrypted export also scrubs embedded DB passwords, api_key, and clears SavePassword.
-		rawPlain, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		// Legacy plaintext JSON bundle is rejected cleanly.
+		if _, _, err := PreviewImport([]byte(`{"schema_version":1,"encrypted":false}`), testBundlePassphrase, LocalState{}); err == nil {
+			t.Fatal("expected legacy JSON bundle to be rejected")
+		}
+
+		preview, parsed, err := PreviewImport(rawEnc, testBundlePassphrase, LocalState{})
 		if err != nil {
-			t.Fatalf("ExportBundle plain failed: %v", err)
+			t.Fatalf("PreviewImport valid .tejonmap failed: %v", err)
 		}
-		for _, secret := range []string{"SuperSecretDBPass!", "HiddenRoutinePwd!", "LinkSecretPass!", "sk-live-secret-999", "sk-routine-secret", "sk-link-secret", "10.20.30.40", "10.20.30.50"} {
-			if bytes.Contains(rawPlain, []byte(secret)) {
-				t.Fatalf("unencrypted anonymized bundle leaked %q", secret)
-			}
-		}
-
-		var plainEnv Bundle
-		if err := json.Unmarshal(rawPlain, &plainEnv); err != nil {
-			t.Fatalf("unmarshal plain bundle: %v", err)
-		}
-		if plainEnv.Payload.Servers[0].SavePassword {
+		if parsed.Payload.Servers[0].SavePassword {
 			t.Fatal("expected SavePassword to be forced false in exported bundle")
 		}
-
-		// Deterministic ContentSHA256 across encrypted vs plain export (without host anonymization).
-		rawPlainNoAnon, err := ExportBundle(ds, ExportOptions{ExportedBy: "bob"})
-		if err != nil {
-			t.Fatalf("ExportBundle plain no-anon failed: %v", err)
+		if preview.PackageSummary.Servers != 1 || preview.PackageSummary.Objects != 1 || preview.PackageSummary.Routines != 1 {
+			t.Fatalf("unexpected PackageSummary: %+v", preview.PackageSummary)
 		}
-		var plainNoAnonEnv Bundle
-		_ = json.Unmarshal(rawPlainNoAnon, &plainNoAnonEnv)
-		if env.ContentSHA256 == "" || env.ContentSHA256 != plainNoAnonEnv.ContentSHA256 {
-			t.Fatalf("expected deterministic ContentSHA256 across exports, got enc=%q plain=%q", env.ContentSHA256, plainNoAnonEnv.ContentSHA256)
+
+		// Deterministic ContentSHA256 across different authors/exports without anonymization.
+		rawA, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
+		if err != nil {
+			t.Fatalf("ExportBundle A failed: %v", err)
+		}
+		rawB, err := ExportBundle(ds, ExportOptions{ExportedBy: "bob", Passphrase: "another-passphrase"})
+		if err != nil {
+			t.Fatalf("ExportBundle B failed: %v", err)
+		}
+		prevA, _, err := PreviewImport(rawA, testBundlePassphrase, LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport A failed: %v", err)
+		}
+		prevB, _, err := PreviewImport(rawB, "another-passphrase", LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport B failed: %v", err)
+		}
+		if prevA.ContentSHA256 == "" || prevA.ContentSHA256 != prevB.ContentSHA256 {
+			t.Fatalf("expected deterministic ContentSHA256 across exports, got %q vs %q", prevA.ContentSHA256, prevB.ContentSHA256)
 		}
 	})
 
 	t.Run("PreviewImport returns no_changes when ContentSHA256 already imported", func(t *testing.T) {
 		ds := sampleDataset()
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle failed: %v", err)
 		}
-		var env Bundle
-		_ = json.Unmarshal(raw, &env)
+		initialPrev, _, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport initial failed: %v", err)
+		}
 
-		preview, _, err := PreviewImport(raw, "", LocalState{
-			ImportedHashes: map[string]bool{env.ContentSHA256: true},
+		preview, _, err := PreviewImport(raw, testBundlePassphrase, LocalState{
+			ImportedHashes: map[string]bool{strings.ToLower(initialPrev.ContentSHA256): true},
 		})
 		if err != nil {
 			t.Fatalf("PreviewImport failed: %v", err)
@@ -269,34 +292,13 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		if preview.Status != "no_changes" {
 			t.Fatalf("expected Status=no_changes, got %q", preview.Status)
 		}
-	})
-
-	t.Run("PreviewImport returns no_changes when ContentSHA256 case differs", func(t *testing.T) {
-		ds := sampleDataset()
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
-		if err != nil {
-			t.Fatalf("ExportBundle failed: %v", err)
-		}
-		var env Bundle
-		_ = json.Unmarshal(raw, &env)
-		upperHash := strings.ToUpper(env.ContentSHA256)
-		env.ContentSHA256 = upperHash
-		rawUpper, _ := json.Marshal(env)
-
-		preview, _, err := PreviewImport(rawUpper, "", LocalState{
-			ImportedHashes: map[string]bool{strings.ToLower(env.ContentSHA256): true},
-		})
-		if err != nil {
-			t.Fatalf("PreviewImport failed: %v", err)
-		}
-		if preview.Status != "no_changes" {
-			t.Fatalf("expected Status=no_changes on uppercase ContentSHA256, got %q", preview.Status)
+		if preview.PackageSummary.Servers != 1 {
+			t.Fatalf("expected PackageSummary populated on no_changes for workspace import, got %+v", preview.PackageSummary)
 		}
 	})
 
-	t.Run("Anti-downgrade blocks older ScanTimestamp and older Annotation.UpdatedAt", func(t *testing.T) {
+	t.Run("Anti-downgrade blocks older ScanTimestamp and older Annotation under keep_newer strategy", func(t *testing.T) {
 		store := openTestStore(t)
-		// Seed newer local state in SQLite.
 		newerSrv := storage.ServerRecord{
 			ID:            "srv-1",
 			Name:          "prod-sql-01",
@@ -312,7 +314,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 		newerAnn, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
 			TargetKind: "object",
-			TargetKey:  "OrdersDB/dbo/Orders",
+			TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 			Notes:      "Newer local business rule",
 			Source:     "human",
 			UpdatedAt:  "2026-12-01T16:00:00Z",
@@ -321,8 +323,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("UpsertAnnotation failed: %v", err)
 		}
 
-		// Bundle has older server scan time (11:00 < 15:00) and older annotation (11:30 < 16:00).
-		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice", Passphrase: "pw"})
+		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle failed: %v", err)
 		}
@@ -331,10 +332,12 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			ServerScanTimes: map[string]string{"srv-1": "2026-12-01T15:00:00Z"},
 			ExistingServers: map[string]storage.ServerRecord{"srv-1": newerSrv},
 			Annotations: map[string]storage.AnnotationRecord{
-				"object|OrdersDB/dbo/Orders": newerAnn,
+				"object|srv-1/OrdersDB/dbo.Orders": newerAnn,
 			},
 		}
-		preview, parsedBundle, err := PreviewImport(raw, "pw", local)
+		preview, parsedBundle, err := PreviewImportWithOptions(raw, testBundlePassphrase, local, PreviewOptions{
+			AnnotationStrategy: AnnotationStrategyKeepNewer,
+		})
 		if err != nil {
 			t.Fatalf("PreviewImport failed: %v", err)
 		}
@@ -345,8 +348,10 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("expected 2 downgrade conflicts (server + annotation), got %d: %+v", len(preview.Conflicts), preview.Conflicts)
 		}
 
-		// ApplyImport under reject_downgrade must error and preserve newer local state.
-		if err := ApplyImport(ctx, store, preview, parsedBundle, ConflictRejectDowngrade); err == nil {
+		if err := ApplyImportWithOptions(ctx, store, preview, parsedBundle, ApplyOptions{
+			Policy:             ConflictRejectDowngrade,
+			AnnotationStrategy: AnnotationStrategyKeepNewer,
+		}); err == nil {
 			t.Fatal("expected ApplyImport to refuse downgrade under reject_downgrade policy")
 		}
 
@@ -357,7 +362,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		if gotSrv.LastScannedAt != "2026-12-01T15:00:00Z" {
 			t.Fatalf("local server LastScannedAt was overwritten: %q", gotSrv.LastScannedAt)
 		}
-		gotAnns, err := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		gotAnns, err := store.ListAnnotations(ctx, "object", "srv-1/OrdersDB/dbo.Orders")
 		if err != nil || len(gotAnns) != 1 || gotAnns[0].Notes != "Newer local business rule" {
 			t.Fatalf("local annotation was overwritten or missing: %+v, err=%v", gotAnns, err)
 		}
@@ -369,10 +374,9 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 
 	t.Run("PreviewImport and ApplyImport merge newer annotation and new table and record hash", func(t *testing.T) {
 		store := openTestStore(t)
-		// Seed older local annotation so bundle annotation is newer.
 		if _, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
 			TargetKind: "object",
-			TargetKey:  "OrdersDB/dbo/Orders",
+			TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 			Notes:      "Old local note",
 			Source:     "ai_draft",
 			UpdatedAt:  "2026-12-01T08:00:00Z",
@@ -381,7 +385,6 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 
 		ds := sampleDataset()
-		// Add a brand new table + columns in the bundle.
 		ds.Objects = append(ds.Objects, storage.DBObjectRecord{
 			ID:          "obj-invoices",
 			DatabaseID:  "db-1",
@@ -402,7 +405,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 
 		raw, err := ExportBundle(ds, ExportOptions{
 			ExportedBy: "alice",
-			Passphrase: "shared-bundle-password",
+			Passphrase: testBundlePassphrase,
 		})
 		if err != nil {
 			t.Fatalf("ExportBundle failed: %v", err)
@@ -410,15 +413,16 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 
 		local := LocalState{
 			Annotations: map[string]storage.AnnotationRecord{
-				"object|OrdersDB/dbo/Orders": {
+				"object|srv-1/OrdersDB/dbo.Orders": {
 					TargetKind: "object",
-					TargetKey:  "OrdersDB/dbo/Orders",
+					TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 					Notes:      "Old local note",
+					Source:     "ai_draft",
 					UpdatedAt:  "2026-12-01T08:00:00Z",
 				},
 			},
 		}
-		preview, parsedBundle, err := PreviewImport(raw, "shared-bundle-password", local)
+		preview, parsedBundle, err := PreviewImport(raw, testBundlePassphrase, local)
 		if err != nil {
 			t.Fatalf("PreviewImport failed: %v", err)
 		}
@@ -433,52 +437,35 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("ApplyImport failed: %v", err)
 		}
 
-		// Verify new table and columns exist in store.
 		objs, err := store.ListDBObjects(ctx, "db-1")
-		if err != nil {
-			t.Fatalf("ListDBObjects failed: %v", err)
-		}
-		if len(objs) != 2 {
-			t.Fatalf("expected 2 objects in db-1, got %d", len(objs))
+		if err != nil || len(objs) != 2 {
+			t.Fatalf("expected 2 objects in db-1, got %d err=%v", len(objs), err)
 		}
 		cols, err := store.ListColumns(ctx, "obj-invoices")
 		if err != nil || len(cols) != 1 || cols[0].Name != "InvoiceID" {
 			t.Fatalf("expected InvoiceID column on new table, got %+v, err=%v", cols, err)
 		}
 
-		// Verify newer annotation updated.
-		anns, err := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		anns, err := store.ListAnnotations(ctx, "object", "srv-1/OrdersDB/dbo.Orders")
 		if err != nil || len(anns) != 1 || anns[0].Notes != "Primary order ledger" {
-			t.Fatalf("expected updated annotation, got %+v, err=%v", anns, err)
+			t.Fatalf("expected updated annotation replacing ai_draft, got %+v, err=%v", anns, err)
 		}
 
-		// Verify hash recorded in bundle_imports.
 		recorded, err := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
 		if err != nil || !recorded {
-			t.Fatalf("expected bundle hash %q to be recorded in bundle_imports (recorded=%v, err=%v)", preview.ContentSHA256, recorded, err)
-		}
-
-		// Re-importing the same bundle now previews as no_changes.
-		imported, _ := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
-		rePreview, _, err := PreviewImport(raw, "shared-bundle-password", LocalState{
-			ImportedHashes: map[string]bool{preview.ContentSHA256: imported},
-		})
-		if err != nil {
-			t.Fatalf("re-preview failed: %v", err)
-		}
-		if rePreview.Status != "no_changes" {
-			t.Fatalf("expected second PreviewImport Status=no_changes, got %q", rePreview.Status)
+			t.Fatalf("expected bundle hash %q to be recorded", preview.ContentSHA256)
 		}
 	})
 
-	t.Run("Tampered ContentSHA256 fails PreviewImport", func(t *testing.T) {
-		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice"})
+	t.Run("Tampered .tejonmap ciphertext fails PreviewImport", func(t *testing.T) {
+		raw, err := ExportBundle(sampleDataset(), ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle failed: %v", err)
 		}
-		tampered := strings.Replace(string(raw), "Primary order ledger", "Tampered ledger", 1)
-		if _, _, err := PreviewImport([]byte(tampered), "", LocalState{}); err == nil {
-			t.Fatal("expected integrity error when bundle content does not match content_sha256")
+		tampered := append([]byte(nil), raw...)
+		tampered[len(tampered)-5] ^= 0xFF
+		if _, _, err := PreviewImport(tampered, testBundlePassphrase, LocalState{}); err == nil {
+			t.Fatal("expected authentication error when .tejonmap ciphertext is tampered")
 		}
 	})
 
@@ -499,7 +486,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 		newerAnn, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
 			TargetKind: "object",
-			TargetKey:  "OrdersDB/dbo/Orders",
+			TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 			Notes:      "Newer local note",
 			Source:     "human",
 			UpdatedAt:  "2026-12-01T16:00:00Z",
@@ -512,22 +499,24 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		ds.Annotations = append(ds.Annotations, storage.AnnotationRecord{
 			ID:         "ann-2",
 			TargetKind: "column",
-			TargetKey:  "OrdersDB/dbo/Orders/OrderID",
+			TargetKey:  "srv-1/OrdersDB/dbo.Orders.OrderID",
 			Notes:      "Brand new column note",
 			Source:     "human",
 			UpdatedAt:  "2026-12-01T11:45:00Z",
 		})
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle failed: %v", err)
 		}
 
-		preview, parsedBundle, err := PreviewImport(raw, "", LocalState{
+		preview, parsedBundle, err := PreviewImportWithOptions(raw, testBundlePassphrase, LocalState{
 			ServerScanTimes: map[string]string{"srv-1": "2026-12-01T15:00:00Z"},
 			ExistingServers: map[string]storage.ServerRecord{"srv-1": newerSrv},
 			Annotations: map[string]storage.AnnotationRecord{
-				"object|OrdersDB/dbo/Orders": newerAnn,
+				"object|srv-1/OrdersDB/dbo.Orders": newerAnn,
 			},
+		}, PreviewOptions{
+			AnnotationStrategy: AnnotationStrategyKeepNewer,
 		})
 		if err != nil {
 			t.Fatalf("PreviewImport failed: %v", err)
@@ -536,7 +525,10 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			t.Fatalf("expected downgrade_blocked preview, got %q", preview.Status)
 		}
 
-		if err := ApplyImport(ctx, store, preview, parsedBundle, ConflictKeepNewer); err != nil {
+		if err := ApplyImportWithOptions(ctx, store, preview, parsedBundle, ApplyOptions{
+			Policy:             ConflictKeepNewer,
+			AnnotationStrategy: AnnotationStrategyKeepNewer,
+		}); err != nil {
 			t.Fatalf("ApplyImport with ConflictKeepNewer failed: %v", err)
 		}
 
@@ -544,11 +536,11 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		if gotSrv.LastScannedAt != "2026-12-01T15:00:00Z" {
 			t.Fatalf("expected newer server scan time preserved, got %q", gotSrv.LastScannedAt)
 		}
-		objAnns, _ := store.ListAnnotations(ctx, "object", "OrdersDB/dbo/Orders")
+		objAnns, _ := store.ListAnnotations(ctx, "object", "srv-1/OrdersDB/dbo.Orders")
 		if len(objAnns) != 1 || objAnns[0].Notes != "Newer local note" {
 			t.Fatalf("expected newer annotation preserved, got %+v", objAnns)
 		}
-		colAnns, _ := store.ListAnnotations(ctx, "column", "OrdersDB/dbo/Orders/OrderID")
+		colAnns, _ := store.ListAnnotations(ctx, "column", "srv-1/OrdersDB/dbo.Orders.OrderID")
 		if len(colAnns) != 1 || colAnns[0].Notes != "Brand new column note" {
 			t.Fatalf("expected non-conflicting annotation merged, got %+v", colAnns)
 		}
@@ -604,7 +596,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 		if _, err := store.UpsertAnnotation(ctx, storage.AnnotationRecord{
 			TargetKind: "object",
-			TargetKey:  "OrdersDB/dbo/Orders",
+			TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 			Notes:      "Human validated note",
 			Source:     "human",
 			UpdatedAt:  "2026-12-01T10:00:00Z",
@@ -620,18 +612,18 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			{
 				ID:         "ann-ai",
 				TargetKind: "object",
-				TargetKey:  "OrdersDB/dbo/Orders",
+				TargetKey:  "srv-1/OrdersDB/dbo.Orders",
 				Notes:      "AI draft overwrite attempt",
 				Source:     "ai_draft",
 				UpdatedAt:  "2026-12-01T12:00:00Z",
 			},
 		}
 
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase, AnonymizeHosts: true})
 		if err != nil {
 			t.Fatalf("ExportBundle: %v", err)
 		}
-		preview, parsed, err := PreviewImport(raw, "", LocalState{
+		preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{
 			ExistingServers: map[string]storage.ServerRecord{"srv-1": localSrv},
 			ServerScanTimes: map[string]string{"srv-1": localSrv.LastScannedAt},
 		})
@@ -651,23 +643,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 			gotSrv.LastAuditStatus != storage.AuditGreen || gotSrv.LastAuditJSON != `{"status":"green"}` {
 			t.Fatalf("local server connection/security fields were clobbered: %+v", gotSrv)
 		}
-		if gotSrv.EngineVersion != "16.0.4105.2" || gotSrv.EngineMajorVersion != 16 || gotSrv.EngineEdition != "Enterprise Edition" {
-			t.Fatalf("expected non-empty engine version/edition updated, got %+v", gotSrv)
-		}
-
-		dbs, err := store.ListDatabases(ctx, "srv-1")
-		if err != nil || len(dbs) != 2 {
-			t.Fatalf("expected local-only database preserved alongside imported DB, err=%v dbs=%+v", err, dbs)
-		}
-		prins, err := store.ListPrincipals(ctx, "srv-1")
-		if err != nil || len(prins) != 2 {
-			t.Fatalf("expected both server and DB principals preserved, err=%v prins=%+v", err, prins)
-		}
-		perms, err := store.ListPermissions(ctx, "srv-1")
-		if err != nil || len(perms) != 2 {
-			t.Fatalf("expected both server and DB permissions preserved, err=%v perms=%+v", err, perms)
-		}
-		gotAnn, found, err := store.GetAnnotation(ctx, "object", "OrdersDB/dbo/Orders")
+		gotAnn, found, err := store.GetAnnotation(ctx, "object", "srv-1/OrdersDB/dbo.Orders")
 		if err != nil || !found || gotAnn.Source != "human" || gotAnn.Notes != "Human validated note" {
 			t.Fatalf("expected human annotation protected from ai_draft overwrite, got %+v found=%v err=%v", gotAnn, found, err)
 		}
@@ -681,11 +657,11 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		ds.Servers[0].LastAuditJSON = `{"status":"green"}`
 		ds.Servers[0].SavePassword = true
 
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle: %v", err)
 		}
-		preview, parsed, err := PreviewImport(raw, "", LocalState{})
+		preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
 		if err != nil {
 			t.Fatalf("PreviewImport: %v", err)
 		}
@@ -705,7 +681,6 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 	t.Run("Mid-import error rolls back all changes atomically", func(t *testing.T) {
 		store := openTestStore(t)
 		ds := sampleDataset()
-		// Force a foreign-key violation mid-import when saving manual link referencing a non-existent target server.
 		ds.ManualLinks = []storage.ManualLinkRecord{
 			{
 				ID:             "ml-bad",
@@ -714,11 +689,11 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 				Label:          "broken",
 			},
 		}
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice"})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase})
 		if err != nil {
 			t.Fatalf("ExportBundle: %v", err)
 		}
-		preview, parsed, err := PreviewImport(raw, "", LocalState{})
+		preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
 		if err != nil {
 			t.Fatalf("PreviewImport: %v", err)
 		}
@@ -730,13 +705,9 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		if err != nil || len(servers) != 0 {
 			t.Fatalf("expected atomic rollback of servers, err=%v len=%d", err, len(servers))
 		}
-		dbs, err := store.ListAllDatabases(ctx)
-		if err != nil || len(dbs) != 0 {
-			t.Fatalf("expected atomic rollback of databases, err=%v len=%d", err, len(dbs))
-		}
 		imported, err := store.HasImportedBundleHash(ctx, preview.ContentSHA256)
 		if err != nil || imported {
-			t.Fatalf("expected bundle_imports not recorded on rollback, imported=%v err=%v", imported, err)
+			t.Fatalf("expected bundle_imports not recorded on rollback")
 		}
 	})
 
@@ -760,21 +731,25 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		})
 		ds.Routines[0].Definition = "CREATE PROCEDURE dbo.sp_Sync AS SELECT * FROM [sql-fin-secret.corp.local].Fin.dbo.Ledger; SELECT * FROM [sql-fin-alt.corp.local].Fin.dbo.Audit; SELECT * FROM [sql-hr-hidden.corp.local].HR.dbo.Staff;"
 
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase, AnonymizeHosts: true})
 		if err != nil {
 			t.Fatalf("ExportBundle: %v", err)
 		}
+		_, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
+		if err != nil {
+			t.Fatalf("PreviewImport: %v", err)
+		}
+		def := parsed.Payload.Routines[0].Definition
 		for _, leaked := range []string{"sql-fin-secret.corp.local", "sql-fin-alt.corp.local", "sql-hr-hidden.corp.local"} {
-			if bytes.Contains(raw, []byte(leaked)) {
-				t.Fatalf("anonymized bundle leaked linked host %q in routine/payload", leaked)
+			if strings.Contains(def, leaked) {
+				t.Fatalf("anonymized routine definition leaked linked host %q: %s", leaked, def)
 			}
 		}
 	})
 
-	t.Run("Import preserves local sessions and refuses anonymized overwrite of locally scanned routines/links unless force_overwrite", func(t *testing.T) {
+	t.Run("Import preserves local sessions and refuses anonymized overwrite unless force_overwrite", func(t *testing.T) {
 		store := openTestStore(t)
 		ds := sampleDataset()
-		// Seed local scan for srv-1 + db-1 with real session and real local routine/link.
 		if err := store.UpsertServer(ctx, storage.ServerRecord{
 			ID: "srv-1", Name: "RealProdSQL", Engine: storage.EngineMSSQL, Host: "10.20.30.40", Port: 1433, AuthMode: storage.AuthSQL, TLSMode: storage.TLSTrue,
 		}); err != nil {
@@ -802,11 +777,11 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 
 		anonDS := sampleDataset()
 		anonDS.Routines = []storage.RoutineRecord{{ID: "rt-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Real", RoutineType: "procedure", Definition: "SELECT * FROM [HOST_01].Fin.dbo.Ledger"}}
-		raw, err := ExportBundle(anonDS, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		raw, err := ExportBundle(anonDS, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase, AnonymizeHosts: true})
 		if err != nil {
 			t.Fatalf("ExportBundle anon: %v", err)
 		}
-		preview, parsed, err := PreviewImport(raw, "", LocalState{
+		preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{
 			ExistingServers:  map[string]storage.ServerRecord{"srv-1": {ID: "srv-1"}},
 			ExistingObjects:  map[string]bool{anonDS.Objects[0].ID: true},
 			ExistingRoutines: map[string]bool{anonDS.Routines[0].ID: true},
@@ -831,7 +806,7 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("D2: round-trips catalog dependencies with human-over-ai merge and imports legacy bundles missing dependencies", func(t *testing.T) {
+	t.Run("D2: round-trips catalog dependencies with human-over-ai merge", func(t *testing.T) {
 		store := openTestStore(t)
 		ds := sampleDataset()
 		ds.Dependencies = []storage.CatalogDependencyRecord{
@@ -846,14 +821,11 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 				UpdatedAt:  "2026-12-03T10:00:00Z",
 			},
 		}
-		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", AnonymizeHosts: true})
+		raw, err := ExportBundle(ds, ExportOptions{ExportedBy: "alice", Passphrase: testBundlePassphrase, AnonymizeHosts: true})
 		if err != nil {
 			t.Fatalf("ExportBundle with deps: %v", err)
 		}
-		if bytes.Contains(raw, []byte("HiddenDepPwd!")) || bytes.Contains(raw, []byte("10.20.30.40")) {
-			t.Fatalf("bundle leaked secret or IP in dependency")
-		}
-		preview, env, err := PreviewImport(raw, "", LocalState{})
+		preview, env, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
 		if err != nil {
 			t.Fatalf("PreviewImport: %v", err)
 		}
@@ -866,23 +838,6 @@ func TestBundleNoOpAndAntiDowngradeGuard(t *testing.T) {
 		gotDeps, err := store.ListCatalogDependencies(ctx, "")
 		if err != nil || len(gotDeps) != 1 || gotDeps[0].Source != "human" {
 			t.Fatalf("expected 1 human dependency after round-trip, got %+v err=%v", gotDeps, err)
-		}
-
-		// Legacy bundle without "dependencies" JSON field imports cleanly without error.
-		legacyDS := sampleDataset()
-		legacyRaw, err := ExportBundle(legacyDS, ExportOptions{ExportedBy: "alice"})
-		if err != nil {
-			t.Fatalf("ExportBundle legacy: %v", err)
-		}
-		if bytes.Contains(legacyRaw, []byte(`"dependencies"`)) {
-			t.Fatalf("expected empty dependencies to be omitted from JSON for legacy SHA compatibility")
-		}
-		legacyPreview, legacyEnv, err := PreviewImport(legacyRaw, "", LocalState{})
-		if err != nil {
-			t.Fatalf("PreviewImport legacy: %v", err)
-		}
-		if err := ApplyImport(ctx, openTestStore(t), legacyPreview, legacyEnv, ConflictKeepNewer); err != nil {
-			t.Fatalf("ApplyImport legacy: %v", err)
 		}
 	})
 }

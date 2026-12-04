@@ -208,6 +208,14 @@ function openRunnerModal(rec: SavedQueryRecord, autoRun: boolean): void {
   showRunnerModal.value = true
 }
 
+function applyPendingServerFilterIfPresent(): void {
+  const srvId = appStore.consumePendingQueriesServerId()
+  if (!srvId) return
+  if (servers.value.some((s) => s.id === srvId)) {
+    selectedServerFilter.value = srvId
+  }
+}
+
 function applyPendingDraftIfPresent(): void {
   const draft = appStore.consumePendingQueryDraft()
   if (!draft) return
@@ -238,6 +246,7 @@ async function fetchInitial(): Promise<void> {
     if (selectedServerFilter.value && !servers.value.some((s) => s.id === selectedServerFilter.value)) {
       selectedServerFilter.value = ''
     }
+    applyPendingServerFilterIfPresent()
     applyPendingDraftIfPresent()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -257,6 +266,7 @@ onActivated(() => {
     loadedCatalogVersion = serversStore.catalogVersion
     void fetchInitial()
   } else {
+    applyPendingServerFilterIfPresent()
     applyPendingDraftIfPresent()
   }
 })
@@ -279,6 +289,13 @@ watch(
   () => appStore.pendingQueryDraft,
   (draft) => {
     if (draft) applyPendingDraftIfPresent()
+  }
+)
+
+watch(
+  () => appStore.pendingQueriesServerId,
+  (srvId) => {
+    if (srvId) applyPendingServerFilterIfPresent()
   }
 )
 

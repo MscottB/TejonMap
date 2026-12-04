@@ -19,11 +19,11 @@ Al igual que el tejón excava y construye extensas redes de túneles subterráne
 - **Caché local offline cifrada en reposo:** Persistencia en `%APPDATA%\TejonMap\tejonmap.db` (SQLite puro Go con `modernc.org/sqlite` en modo WAL) con cifrado **AES-256-GCM**, sello mediante **Windows DPAPI**, **Windows Credential Manager** y bloqueo opcional con frase maestra **Argon2id** (que elimina el respaldo automático en Windows al activarse).
 - **Multi-idioma extensible (i18n):** Interfaz de escritorio y mensajes de escaneo disponibles en **Español (`es`)** e **Inglés (`en`)**, con arquitectura basada en registro de diccionarios para sumar nuevos idiomas fácilmente.
 - **Cero telemetría:** Sin salidas automáticas a internet ni envío de datos de negocio (el proveedor IA opcional exige HTTPS para hosts remotos, admite `http://` solo en loopback para Ollama/LM Studio, deshabilita redirecciones HTTP y vincula cada API key a la URL normalizada del proveedor).
-- **Mapa interactivo, Explorador y Constructor de Contexto IA:** Visualización en 3 niveles con `@vue-flow/core`, análisis de reglas condicionales en SPs/triggers, anotaciones por servidor/base protegidas frente a sobrescritura por borradores IA, paquetes versionados `.tejonbundle.json` atómicos y exportación sanitizada.
+- **Mapa interactivo, Explorador y Constructor de Contexto IA:** Visualización en 3 niveles con `@vue-flow/core`, análisis de reglas condicionales en SPs/triggers, anotaciones por servidor/base protegidas frente a sobrescritura por borradores IA, paquetes binarios cifrados `.tejonmap` (Argon2id + AES-256-GCM + gzip con cabecera AAD y frase obligatoria >= 8 caracteres), fusión inteligente con emparejamiento de servidores y espacios de trabajo aislados en `%APPDATA%\TejonMap\workspaces\*.db`.
 
-## Bitácora y preguntas a la IA
+## Bitácora, colaboración y preguntas a la IA
 
-La vista **Bitácora** centraliza el conocimiento operativo en una jerarquía de cuatro niveles (`Servidor -> Base -> Tabla/Vista/SP -> Columna`) y cinco tipos de entidad (`server`, `database`, `object`, `column` y `routine` en `annotations`, protegiendo las notas humanas frente a `ai_draft`) junto con dependencias declaradas (`catalog_dependencies`) entre objetos del catálogo o destinos externos. Todo se almacena cifrado en la base SQLite local y viaja en los paquetes `.tejonbundle.json` mediante fusión atómica y conservación de borradores humanos.
+La vista **Bitácora** centraliza el conocimiento operativo en una jerarquía de cuatro niveles (`Servidor -> Base -> Tabla/Vista/SP -> Columna`) y cinco tipos de entidad (`server`, `database`, `object`, `column` y `routine` en `annotations`, protegiendo las notas humanas frente a `ai_draft`), junto con marcadores de importancia (`catalog_bookmarks`), consultas solo lectura guardadas (`saved_queries`) y dependencias declaradas (`catalog_dependencies`). Todo se almacena cifrado en SQLite y se comparte en paquetes binarios cifrados `.tejonmap`: al importar, el usuario puede **fusionar en el espacio actual** (emparejando servidores repetidos y combinando notas humanas por autor/fecha sin pisarlas) o **abrirlo como un espacio/bitácora aparte** aislado con su propia base SQLite y claves separadas en el llavero del sistema.
 
 El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ejecuta cuando el usuario lo solicita explícitamente: arma contexto con la selección actual o el buscador local, permite activar o desactivar el enmascaramiento de nombres de servidor/host (`redact_hosts`) antes de enviarlo al proveedor configurado por HTTPS (o loopback HTTP local), muestra la respuesta siempre como texto plano sin ejecutar código ni HTML y ofrece abrir bloques `SELECT` sugeridos en el corredor ad-hoc de solo lectura (nunca los ejecuta de forma automática ni los guarda en SQLite).
 
@@ -108,7 +108,9 @@ docker rm -f tejonmap-test-mssql
 
 ## Licencia
 
-Este proyecto se distribuye bajo la licencia **FSL-1.1-MIT** (*Functional Source License, Version 1.1, MIT Future License*). Consulta el archivo [LICENSE](LICENSE) para ver los términos completos.
+Copyright © 2026 **Pergamio**. Todos los derechos reservados.
+
+Este software es propietario y confidencial. Su uso, copia, modificación o distribución requiere una licencia comercial escrita emitida por **Pergamio**. Consulta el archivo [LICENSE](LICENSE) para ver los términos completos.
 
 ## Exención de Responsabilidad y Uso Bajo Propio Riesgo (*AS-IS*)
 
@@ -118,6 +120,6 @@ El usuario es el único responsable de:
 
 1. Contar con autorización explícita y cumplir las políticas internas de seguridad, cambio y acceso antes de conectar TejonMap a cualquier servidor o base de datos.
 2. Operar preferentemente con credenciales dedicadas de **solo lectura** validadas mediante la Auditoría Previa.
-3. Revisar cualquier salida exportada (incluidos resúmenes de contexto para IA o paquetes `.tejonbundle.json`) conforme a las políticas de confidencialidad de su organización.
+3. Revisar cualquier salida exportada (incluidos resúmenes de contexto para IA o paquetes `.tejonmap`) conforme a las políticas de confidencialidad de su organización.
 
 En ningún caso los autores o colaboradores serán responsables por daños directos, indirectos, incidentales, especiales o consecuentes derivados del uso o imposibilidad de uso de este software.

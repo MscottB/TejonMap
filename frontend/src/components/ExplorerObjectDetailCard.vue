@@ -1,0 +1,162 @@
+<script setup lang="ts">
+import { BookOpen, Database, FileCode2, Link2, Sparkles } from 'lucide-vue-next'
+import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
+import { useI18n } from '../i18n'
+import { formatDependencyTargetLabel } from '../utils/logbook'
+import type {
+  CatalogBookmarkRecord,
+  CatalogDependencyRecord,
+  ObjectDetail,
+  ServerView,
+} from '../types/api'
+
+defineProps<{
+  detail: ObjectDetail
+  qualifiedObjectName: string
+  bookmark: CatalogBookmarkRecord | null
+  dependencies?: CatalogDependencyRecord[]
+  servers?: ServerView[]
+}>()
+
+const emit = defineEmits<{
+  (e: 'open-logbook'): void
+  (e: 'add-to-basket'): void
+  (e: 'create-query'): void
+  (e: 'bookmark-saved', rec: CatalogBookmarkRecord): void
+  (e: 'bookmark-deleted', targetKind: string, targetId: string): void
+}>()
+
+const { t } = useI18n()
+</script>
+
+<template>
+  <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2 text-xs text-slate-500">
+          <Database class="h-3.5 w-3.5" />
+          <span>{{ detail.server.name }} / {{ detail.database.name }}</span>
+          <span>· {{ t('explorer.rowsEstimate', { count: detail.object.row_estimate }) }}</span>
+        </div>
+        <h3 class="mt-1 text-lg font-bold text-tejon-navy">{{ qualifiedObjectName }}</h3>
+        <p v-if="detail.object.description" class="mt-1 text-sm text-slate-700">
+          {{ detail.object.description }}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="explorer-create-query-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
+          @click="emit('create-query')"
+        >
+          <FileCode2 class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+          {{ t('explorer.queryTableBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="explorer-open-logbook-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
+          @click="emit('open-logbook')"
+        >
+          <BookOpen class="h-3.5 w-3.5" />
+          {{ t('explorer.openInLogbookBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="explorer-add-basket-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
+          @click="emit('add-to-basket')"
+        >
+          <Sparkles class="h-3.5 w-3.5" />
+          {{ t('explorer.addToBasket') }}
+        </button>
+      </div>
+    </div>
+
+    <CatalogBookmarkControl
+      class="mt-3"
+      target-kind="object"
+      :target-id="detail.object.id"
+      :server-id="detail.server.id"
+      :database-id="detail.database.id"
+      :label="qualifiedObjectName"
+      :bookmark="bookmark"
+      @saved="(rec) => emit('bookmark-saved', rec)"
+      @deleted="(kind, id) => emit('bookmark-deleted', kind, id)"
+    />
+
+    <div
+      v-if="dependencies && dependencies.length > 0"
+      data-testid="explorer-declared-deps"
+      class="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 font-semibold text-tejon-navy">
+          <Link2 class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+          {{ t('explorer.declaredDepsTitle', { count: dependencies.length }) }}
+        </span>
+        <button
+          type="button"
+          class="text-[11px] font-semibold text-tejon-emerald-dark hover:underline"
+          @click="emit('open-logbook')"
+        >
+          {{ t('explorer.openInLogbookBtn') }} →
+        </button>
+      </div>
+      <ul class="mt-1.5 space-y-1">
+        <li
+          v-for="dep in dependencies"
+          :key="dep.id"
+          class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700"
+        >
+          <span class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+            {{ dep.target_kind }}
+          </span>
+          <span class="font-mono font-medium text-tejon-navy">
+            {{ formatDependencyTargetLabel(dep, servers ?? []) }}
+          </span>
+          <span v-if="dep.notes" class="text-slate-600">— {{ dep.notes }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="mt-4 overflow-x-auto">
+      <table class="w-full border-collapse text-left text-xs">
+        <thead>
+          <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+            <th class="py-2 pr-3">{{ t('explorer.colHeader') }}</th>
+            <th class="py-2 pr-3">{{ t('explorer.typeHeader') }}</th>
+            <th class="py-2 pr-3">{{ t('explorer.rulesHeader') }}</th>
+            <th class="py-2">{{ t('explorer.nativeDescHeader') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="col in detail.columns"
+            :key="col.id"
+            class="border-b border-slate-100 align-top"
+          >
+            <td class="py-2 pr-3 font-mono font-semibold text-tejon-navy">
+              <span v-if="col.is_pk" class="mr-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">PK</span>
+              {{ col.name }}
+            </td>
+            <td class="py-2 pr-3 font-mono text-slate-600">
+              {{ col.data_type }}
+              <span class="text-[10px] text-slate-400">{{ col.is_nullable ? 'NULL' : 'NOT NULL' }}</span>
+            </td>
+            <td class="py-2 pr-3 text-slate-700">
+              <span v-if="col.check_or_enum_values" class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-800">
+                {{ col.check_or_enum_values }}
+              </span>
+              <span v-if="col.default_expr" class="ml-1 text-[11px] text-slate-500">
+                DEFAULT {{ col.default_expr }}
+              </span>
+            </td>
+            <td class="py-2 text-slate-700">{{ col.description || '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>

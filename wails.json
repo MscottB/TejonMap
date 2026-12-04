@@ -8,10 +8,10 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "info": {
-    "companyName": "TejonMap Contributors",
+    "companyName": "Pergamio",
     "productName": "TejonMap",
-    "productVersion": "1.7.0",
-    "copyright": "Copyright (c) TejonMap Contributors",
+    "productVersion": "2.1.1",
+    "copyright": "Copyright (c) 2026 Pergamio. All rights reserved.",
     "comments": "Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL"
   }
 }

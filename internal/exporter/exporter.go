@@ -571,6 +571,7 @@ func renderMarkdown(re *resolvedExport) string {
 			for _, ann := range re.anns.forRoutine(rt, db, srv) {
 				b.WriteString(fmt.Sprintf("Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
+			b.WriteString(re.deps.formatMarkdownLines(re.deps.forRoutine(rt, db, srv), "", re))
 			b.WriteString("```sql\n")
 			defText := strings.TrimSpace(re.scrubText(rt.Definition))
 			if rt.IsEncrypted && defText == "" {

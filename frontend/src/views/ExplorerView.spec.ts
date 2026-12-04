@@ -798,4 +798,263 @@ describe('Task 11: ExplorerView', () => {
       'Borrador columna sin guardar'
     )
   })
+
+  it('shows quick offline catalog by default with system DB separation and direct navigation', async () => {
+    const dbUser = makeObjectDetail().database
+    const dbMaster = {
+      ...dbUser,
+      id: 'db-master',
+      name: 'master',
+    }
+    const listServerDatabases = vi.fn().mockResolvedValue([dbMaster, dbUser])
+    const listDatabaseCatalog = vi.fn().mockImplementation(async (dbId: string) => ({
+      database: dbId === 'db-master' ? dbMaster : dbUser,
+      objects:
+        dbId === 'db-master'
+          ? []
+          : [
+              makeObjectDetail().object,
+              {
+                ...makeObjectDetail().object,
+                id: 'obj-child-part',
+                name: 'Orders_2025',
+                parent_object_id: 'obj-orders',
+              },
+            ],
+      routines:
+        dbId === 'db-master'
+          ? []
+          : [
+              {
+                id: 'rt-close-order',
+                database_id: 'db-1',
+                schema_name: 'dbo',
+                name: 'sp_CloseOrder',
+                routine_type: 'procedure',
+                signature: 'dbo.sp_CloseOrder(@Id bigint)',
+                description: 'Cierra pedidos conciliados',
+                definition: 'SELECT 1',
+                is_encrypted: false,
+                content_hash: 'rh-1',
+                last_seen_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+    }))
+
+    setApiOverride(createMockApi({ listServerDatabases, listDatabaseCatalog }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    const quickCard = wrapper.find('[data-testid="explorer-quick-catalog"]')
+    expect(quickCard.exists()).toBe(true)
+    expect(quickCard.find('[data-testid="quick-catalog-db-db-1"]').exists()).toBe(true)
+    // System DB is collapsed by default
+    expect(quickCard.find('[data-testid="quick-catalog-db-db-master"]').exists()).toBe(false)
+    await quickCard.find('[data-testid="quick-catalog-system-dbs-toggle"]').trigger('click')
+    expect(quickCard.find('[data-testid="quick-catalog-db-db-master"]').exists()).toBe(true)
+
+    // Primary table and routine show immediately without typing a search query; child object excluded
+    expect(quickCard.find('[data-testid="quick-catalog-obj-obj-orders"]').exists()).toBe(true)
+    expect(quickCard.find('[data-testid="quick-catalog-obj-obj-child-part"]').exists()).toBe(false)
+    expect(quickCard.find('[data-testid="quick-catalog-rt-rt-close-order"]').exists()).toBe(true)
+
+    // Clicking table opens object detail directly and back button restores quick catalog
+    await quickCard.find('[data-testid="quick-catalog-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Tabla maestra de pedidos comerciales')
+    expect(wrapper.find('[data-testid="explorer-quick-catalog"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="explorer-back-to-catalog-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="explorer-quick-catalog"]').exists()).toBe(true)
+
+    // Clicking SP from quick catalog opens routine viewer directly
+    await wrapper.find('[data-testid="quick-catalog-rt-rt-close-order"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sp-ext-ref-highlight"]').exists()).toBe(true)
+  })
+
+  it('hides system principals by default, localizes types, and shows permission results in wide right panel', async () => {
+    const listPrincipals = vi.fn().mockImplementation(async (_srvId: string, query: string) => {
+      const all = [
+        {
+          id: 'p-sys',
+          server_id: 'srv-1',
+          database_id: '',
+          name: '##MS_DatabaseConnector##',
+          principal_type: 'SERVER_ROLE',
+          is_superuser_or_sysadmin: false,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+        {
+          id: 'p-alice',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          name: 'alice',
+          principal_type: 'SQL_LOGIN',
+          is_superuser_or_sysadmin: false,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+      ]
+      const q = (query || '').trim().toLowerCase()
+      return q ? all.filter((p) => p.name.toLowerCase().includes(q)) : all
+    })
+
+    setApiOverride(createMockApi({ listPrincipals }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="principal-option-p-sys"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="principal-option-p-alice"]').exists()).toBe(true)
+    const toggle = wrapper.find('[data-testid="lens-hide-system-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    expect(wrapper.text()).toContain('Ocultar cuentas de sistema (1)')
+
+    await toggle.setValue(false)
+    await flushPromises()
+    const sysBtn = wrapper.find('[data-testid="principal-option-p-sys"]')
+    expect(sysBtn.exists()).toBe(true)
+    expect(sysBtn.text()).toContain('Rol servidor')
+
+    await wrapper.find('[data-testid="principal-option-p-alice"]').trigger('click')
+    await flushPromises()
+
+    const resultsCard = wrapper.find('[data-testid="permission-results-card"]')
+    expect(resultsCard.exists()).toBe(true)
+    expect(resultsCard.text()).toContain('Permisos efectivos de alice')
+    expect(resultsCard.text()).toContain('GRANT UPDATE')
+    expect(resultsCard.text()).toContain('db_writer')
+
+    await wrapper.find('[data-testid="close-permission-results-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="permission-results-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="explorer-quick-catalog"]').exists()).toBe(true)
+  })
+
+  it('renders colored marker badges instead of raw #marker:* tags in bookmarks panel', async () => {
+    const listCatalogBookmarks = vi.fn().mockResolvedValue([
+      {
+        id: 'bm-1',
+        target_kind: 'object',
+        target_id: 'obj-orders',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'dbo.Orders',
+        group_name: 'Ventas',
+        tags: ['marker:critical', 'facturacion'],
+        is_favorite: true,
+        recommended_account: 'tejon_ro',
+        notes: 'Tabla principal',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    setApiOverride(createMockApi({ listCatalogBookmarks }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    const panel = wrapper.find('[data-testid="explorer-bookmarks-panel"]')
+    expect(panel.find('[data-testid="bookmark-marker-badge"]').text()).toBe('Crítico')
+    expect(panel.text()).toContain('#facturacion')
+    expect(panel.text()).not.toContain('#marker:critical')
+  })
+
+  it('creates dialect SELECT drafts from object detail, opens SP in Logbook, shows declared deps, and filters marked items in quick catalog', async () => {
+    const dbUser = makeObjectDetail().database
+    setApiOverride(
+      createMockApi({
+        listDatabaseCatalog: vi.fn().mockResolvedValue({
+          database: dbUser,
+          objects: [
+            makeObjectDetail().object,
+            {
+              ...makeObjectDetail().object,
+              id: 'obj-other',
+              name: 'OtherLogs',
+            },
+          ],
+          routines: [
+            {
+              id: 'rt-close-order',
+              database_id: 'db-1',
+              schema_name: 'dbo',
+              name: 'sp_CloseOrder',
+              routine_type: 'procedure',
+              signature: 'dbo.sp_CloseOrder(@Id bigint)',
+              description: '',
+              definition: 'SELECT 1',
+              is_encrypted: false,
+              content_hash: 'rh-1',
+              last_seen_at: '2026-12-01T00:00:00Z',
+            },
+          ],
+        }),
+        listCatalogBookmarks: vi.fn().mockResolvedValue([
+          {
+            id: 'bm-obj',
+            target_kind: 'object',
+            target_id: 'obj-orders',
+            server_id: 'srv-1',
+            database_id: 'db-1',
+            label: 'dbo.Orders',
+            group_name: '',
+            tags: ['marker:important'],
+            is_favorite: true,
+            recommended_account: '',
+            notes: '',
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+        listCatalogDependencies: vi.fn().mockResolvedValue([
+          {
+            id: 'dep-1',
+            source_kind: 'object',
+            source_key: 'srv-1/CoreERP/dbo.Orders',
+            target_kind: 'external',
+            target_key: 'ERP Legacy API',
+            notes: 'Sincronización nocturna',
+            created_at: '',
+            updated_at: '',
+          },
+        ]),
+      })
+    )
+
+    const appStore = useAppStore()
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    // Toggle "Solo marcados (1)" in quick catalog filters to bookmarked Orders only
+    await wrapper.find('[data-testid="quick-catalog-marked-only"]').trigger('click')
+    expect(wrapper.find('[data-testid="quick-catalog-obj-obj-orders"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="quick-catalog-obj-obj-other"]').exists()).toBe(false)
+
+    // Open Orders -> declared Logbook dependency & dialect SELECT draft
+    await wrapper.find('[data-testid="quick-catalog-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="explorer-declared-deps"]').text()).toContain('ERP Legacy API')
+
+    await wrapper.find('[data-testid="explorer-create-query-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('queries')
+    expect(appStore.pendingQueryDraft?.sqlText).toBe('SELECT TOP 100 * FROM [dbo].[Orders];')
+
+    // Return to Explorer, open SP and jump to Bitácora
+    appStore.setActiveTab('explorer')
+    await wrapper.find('[data-testid="open-routine-rt-close-order"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="routine-open-logbook-btn"]').trigger('click')
+    expect(appStore.activeTab).toBe('logbook')
+    expect(appStore.pendingLogbookTarget).toEqual(
+      expect.objectContaining({
+        kind: 'routine',
+        routineId: 'rt-close-order',
+      })
+    )
+  })
 })

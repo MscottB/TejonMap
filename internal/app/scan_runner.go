@@ -30,7 +30,8 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 	ctx := s.baseContext()
-	srv, err := s.store.GetServer(ctx, id)
+	targetStore := s.activeStore()
+	srv, err := targetStore.GetServer(ctx, id)
 	if err != nil {
 		return "", err
 	}
@@ -42,7 +43,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	if _, err := s.TestAndAuditServer(id, ephemeralPassword); err != nil {
 		return "", err
 	}
-	srv, err = s.store.GetServer(ctx, id)
+	srv, err = targetStore.GetServer(ctx, id)
 	if err != nil {
 		return "", err
 	}
@@ -70,7 +71,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 	s.activeScans[id] = &activeScan{cancel: cancel, done: done}
 	s.mu.Unlock()
 
-	if err := s.store.CreateScanRun(context.Background(), storage.ScanRun{
+	if err := targetStore.CreateScanRun(context.Background(), storage.ScanRun{
 		ID:        scanRunID,
 		ServerID:  id,
 		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
@@ -82,7 +83,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 
-	go s.runScan(scanCtx, cancel, done, scanRunID, srv, cfg, eng)
+	go s.runScan(scanCtx, cancel, done, targetStore, scanRunID, srv, cfg, eng)
 	return scanRunID, nil
 }
 
@@ -116,6 +117,7 @@ func (s *Service) runScan(
 	scanCtx context.Context,
 	cancel context.CancelFunc,
 	done chan struct{},
+	targetStore *storage.Store,
 	scanRunID string,
 	srv storage.ServerRecord,
 	cfg scanner.ServerConfig,
@@ -161,7 +163,7 @@ func (s *Service) runScan(
 			if ts == "" {
 				ts = time.Now().UTC().Format(time.RFC3339Nano)
 			}
-			if err := s.store.UpdateServerLastScannedAt(context.Background(), srv.ID, ts); err != nil {
+			if err := targetStore.UpdateServerLastScannedAt(context.Background(), srv.ID, ts); err != nil {
 				log.Printf("scan[%s] server=%s: update last_scanned_at failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 			}
 		}
@@ -171,7 +173,7 @@ func (s *Service) runScan(
 		if status == "failed" && cleanErr != "" {
 			log.Printf("scan[%s] server=%s failed: %s", scanRunID, srv.ID, cleanErr)
 		}
-		if err := s.store.FinishScanRun(context.Background(), storage.ScanRun{
+		if err := targetStore.FinishScanRun(context.Background(), storage.ScanRun{
 			ID:           scanRunID,
 			ServerID:     srv.ID,
 			FinishedAt:   time.Now().UTC().Format(time.RFC3339Nano),
@@ -238,10 +240,10 @@ func (s *Service) runScan(
 
 	for _, w := range meta.Warnings {
 		countsPartial := !(meta.JobStepsFailed && strings.Contains(strings.ToLower(w), "msdb sql agent job steps skipped"))
-		recordWarning("", w, countsPartial)
+		recordWarning("", localizeScannerWarning(loc, w), countsPartial)
 	}
 
-	existingDBs, err := s.store.ListDatabases(scanCtx, srv.ID)
+	existingDBs, err := targetStore.ListDatabases(scanCtx, srv.ID)
 	if err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
 			finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -288,7 +290,7 @@ func (s *Service) runScan(
 		sessions[i].ServerID = srv.ID
 	}
 
-	if err := s.store.ReplaceServerMeta(scanCtx, srv.ID, storage.ServerMetaSnapshot{
+	if err := targetStore.ReplaceServerMeta(scanCtx, srv.ID, storage.ServerMetaSnapshot{
 		Databases:             dbRecords,
 		Principals:            meta.Principals,
 		Memberships:           meta.Memberships,
@@ -390,10 +392,10 @@ func (s *Service) runScan(
 			continue
 		}
 		for _, w := range snap.Warnings {
-			addWarning(db.Name, w)
+			addWarning(db.Name, localizeScannerWarning(loc, w))
 		}
 
-		if err := s.store.ReplaceDatabaseSnapshot(scanCtx, db.ID, storage.DatabaseSnapshot{
+		if err := targetStore.ReplaceDatabaseSnapshot(scanCtx, db.ID, storage.DatabaseSnapshot{
 			ServerID:       srv.ID,
 			Objects:        snap.Objects,
 			Columns:        snap.Columns,

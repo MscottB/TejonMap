@@ -748,8 +748,8 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 		t.Fatalf("unexpected AI provider arguments: key=%q model=%q", gotAPIKey, gotModel)
 	}
 
-	// Export team bundle, preview on second instance (ready_to_merge), import, then preview again (no_changes).
-	bundlePath := filepath.Join(h1.dir, "team.tejonbundle.json")
+	// Export .tejonmap package, preview on second instance (ready_to_merge), import, then preview again (no_changes).
+	bundlePath := filepath.Join(h1.dir, "team.tejonmap")
 	exportedPath, err := h1.svc.exportTeamBundleToPath(ExportBundleRequest{
 		ExportedBy:     "alice",
 		Passphrase:     "team-pass",
@@ -759,7 +759,7 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 		t.Fatalf("exportTeamBundleToPath: err=%v path=%q", err, exportedPath)
 	}
 
-	preview, err := h2.svc.previewTeamBundleFromPath(bundlePath, "team-pass")
+	preview, err := h2.svc.previewTeamBundleFromPath(bundlePath, PreviewBundleRequest{Passphrase: "team-pass"})
 	if err != nil {
 		t.Fatalf("previewTeamBundleFromPath: %v", err)
 	}
@@ -768,19 +768,29 @@ func TestBundleAndAnnotationsServiceFlow(t *testing.T) {
 	}
 
 	// Reject mismatched preview SHA-256 before writing anything.
-	if _, err := h2.svc.importTeamBundleFromPath(bundlePath, "team-pass", "reject_downgrade", "deadbeef"); err == nil {
+	if _, err := h2.svc.importTeamBundleFromPath(bundlePath, ImportTeamBundleRequest{
+		Passphrase:     "team-pass",
+		ImportMode:     "merge",
+		Policy:         "reject_downgrade",
+		ExpectedSHA256: "deadbeef",
+	}); err == nil {
 		t.Fatal("expected importTeamBundleFromPath to reject mismatched expectedSHA256")
 	}
 
-	imported, err := h2.svc.importTeamBundleFromPath(bundlePath, "team-pass", "reject_downgrade", preview.ContentSHA256)
+	importedRes, err := h2.svc.importTeamBundleFromPath(bundlePath, ImportTeamBundleRequest{
+		Passphrase:     "team-pass",
+		ImportMode:     "merge",
+		Policy:         "reject_downgrade",
+		ExpectedSHA256: preview.ContentSHA256,
+	})
 	if err != nil {
 		t.Fatalf("importTeamBundleFromPath: %v", err)
 	}
-	if imported.Status != "ready_to_merge" {
-		t.Fatalf("expected ready_to_merge from importTeamBundleFromPath, got %q", imported.Status)
+	if importedRes.Preview.Status != "ready_to_merge" {
+		t.Fatalf("expected ready_to_merge from importTeamBundleFromPath, got %q", importedRes.Preview.Status)
 	}
 
-	preview2, err := h2.svc.previewTeamBundleFromPath(bundlePath, "team-pass")
+	preview2, err := h2.svc.previewTeamBundleFromPath(bundlePath, PreviewBundleRequest{Passphrase: "team-pass"})
 	if err != nil {
 		t.Fatalf("PreviewTeamBundle 2: %v", err)
 	}
@@ -1781,20 +1791,32 @@ func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
 		t.Fatalf("SaveAIContextFile desktop dialog: err=%v path=%q", err, savedCtx)
 	}
 
-	safeBundlePath := filepath.Join(h1.dir, "native-team.tejonbundle.json")
+	safeBundlePath := filepath.Join(h1.dir, "native-team.tejonmap")
 	h1.svc.setSaveDialog(func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error) {
 		return safeBundlePath, nil
 	})
-	exportedBundle, err := h1.svc.ExportTeamBundle(ExportBundleRequest{ExportedBy: "alice", AnonymizeHosts: true})
+	if _, err := h1.svc.ExportTeamBundle(ExportBundleRequest{ExportedBy: "alice", AnonymizeHosts: true}); err == nil {
+		t.Fatal("expected ExportTeamBundle without passphrase to fail")
+	}
+	exportedBundle, err := h1.svc.ExportTeamBundle(ExportBundleRequest{
+		ExportedBy:     "alice",
+		Passphrase:     "team-native-pass",
+		AnonymizeHosts: true,
+	})
 	if err != nil || exportedBundle != safeBundlePath {
 		t.Fatalf("ExportTeamBundle desktop dialog: err=%v path=%q", err, exportedBundle)
 	}
 
 	// Preview/Import without native SelectBundleFile must be rejected in desktop mode.
-	if _, err := h2.svc.PreviewTeamBundle(""); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+	if _, err := h2.svc.PreviewTeamBundle(PreviewBundleRequest{Passphrase: "team-native-pass"}); err == nil || !strings.Contains(err.Error(), "selector nativo") {
 		t.Fatalf("expected native selector error on PreviewTeamBundle, got %v", err)
 	}
-	if _, err := h2.svc.ImportTeamBundle("", "reject_downgrade", "deadbeef"); err == nil || !strings.Contains(err.Error(), "selector nativo") {
+	if _, err := h2.svc.ImportTeamBundle(ImportTeamBundleRequest{
+		Passphrase:     "team-native-pass",
+		ImportMode:     "merge",
+		Policy:         "reject_downgrade",
+		ExpectedSHA256: "deadbeef",
+	}); err == nil || !strings.Contains(err.Error(), "selector nativo") {
 		t.Fatalf("expected native selector error on ImportTeamBundle, got %v", err)
 	}
 
@@ -1806,17 +1828,22 @@ func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
 	if err != nil || chosen != filepath.Base(safeBundlePath) {
 		t.Fatalf("SelectBundleFile: err=%v chosen=%q (want %q)", err, chosen, filepath.Base(safeBundlePath))
 	}
-	preview, err := h2.svc.PreviewTeamBundle("")
+	preview, err := h2.svc.PreviewTeamBundle(PreviewBundleRequest{Passphrase: "team-native-pass"})
 	if err != nil || preview.Status != "ready_to_merge" {
 		t.Fatalf("PreviewTeamBundle after SelectBundleFile: err=%v preview=%+v", err, preview)
 	}
-	imported, err := h2.svc.ImportTeamBundle("", "reject_downgrade", preview.ContentSHA256)
-	if err != nil || imported.Status != "ready_to_merge" {
+	imported, err := h2.svc.ImportTeamBundle(ImportTeamBundleRequest{
+		Passphrase:     "team-native-pass",
+		ImportMode:     "merge",
+		Policy:         "reject_downgrade",
+		ExpectedSHA256: preview.ContentSHA256,
+	})
+	if err != nil || imported.Preview.Status != "ready_to_merge" {
 		t.Fatalf("ImportTeamBundle after SelectBundleFile: err=%v imported=%+v", err, imported)
 	}
 
 	// Oversized bundle file rejected by readBundleFileBounded without exhausting memory.
-	hugePath := filepath.Join(h2.dir, "oversized.tejonbundle.json")
+	hugePath := filepath.Join(h2.dir, "oversized.tejonmap")
 	f, fErr := os.Create(hugePath)
 	if fErr != nil {
 		t.Fatalf("Create hugePath: %v", fErr)
@@ -1826,7 +1853,7 @@ func TestDesktopModeEnforcesNativeDialogsAndImportAllowlist(t *testing.T) {
 		t.Fatalf("Truncate hugePath: %v", truncErr)
 	}
 	_ = f.Close()
-	if _, err := h2.svc.previewTeamBundleFromPath(hugePath, ""); err == nil || !strings.Contains(err.Error(), "limit") {
+	if _, err := h2.svc.previewTeamBundleFromPath(hugePath, PreviewBundleRequest{Passphrase: "team-native-pass"}); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("expected oversized bundle error from previewTeamBundleFromPath, got %v", err)
 	}
 }
@@ -2327,12 +2354,13 @@ func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
 		t.Fatalf("expected RO shield error on streaming export, got %v", err)
 	}
 
-	// 2. Full 600-row streaming exports across CSV, JSON, and Markdown with column filtering.
+	// 2. Full 600-row streaming exports across CSV, TSV, JSON, and Markdown with column filtering.
 	for _, tc := range []struct {
 		fmt      string
 		filename string
 	}{
 		{"csv", "full.csv"},
+		{"tsv", "full.tsv"},
 		{"json", "full.json"},
 		{"md", "full.md"},
 	} {
@@ -2362,6 +2390,9 @@ func TestExportReadOnlyQueryToFileStreamingAndCancel(t *testing.T) {
 		content := string(rawBytes)
 		if !strings.Contains(content, "60000") || strings.Contains(content, "patente") || strings.Contains(content, "PAT600") {
 			t.Fatalf("export(%s) did not preserve full 600 rows & column filter properly:\n%.300s", tc.fmt, content)
+		}
+		if tc.fmt == "tsv" && (!strings.HasPrefix(content, "\uFEFFticket_id\tmonto") || !strings.Contains(content, "1\t100")) {
+			t.Fatalf("expected UTF-8 BOM and tab-delimited TSV content, got:\n%.200s", content)
 		}
 	}
 
@@ -3289,12 +3320,12 @@ func TestPartDDependenciesDeleteAnnotationAndAskAIAboutCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveServer: %v", err)
 	}
-	if err := h.svc.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
 		Databases: []storage.DatabaseRecord{{ID: "db-fin", ServerID: srv.ID, Name: "FinanceDB", State: "ONLINE", Accessible: true}},
 	}); err != nil {
 		t.Fatalf("ReplaceServerMeta: %v", err)
 	}
-	if err := h.svc.store.ReplaceDatabaseSnapshot(ctx, "db-fin", storage.DatabaseSnapshot{
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-fin", storage.DatabaseSnapshot{
 		ServerID: srv.ID,
 		Objects:  []storage.DBObjectRecord{{ID: "obj-led", DatabaseID: "db-fin", SchemaName: "public", Name: "Ledger", ObjectType: "table", Description: "Libro contable"}},
 		Columns:  []storage.ColumnRecord{{ID: "col-amt", ObjectID: "obj-led", OrdinalPos: 1, Name: "amount", DataType: "numeric"}},
@@ -3401,5 +3432,71 @@ func TestPartDDependenciesDeleteAnnotationAndAskAIAboutCatalog(t *testing.T) {
 
 	if err := h.svc.DeleteCatalogDependency(dep.ID); err != nil {
 		t.Fatalf("DeleteCatalogDependency: %v", err)
+	}
+
+	// Routine source & target dependency works cleanly.
+	rtKey := storage.AnnotationKeyRoutine(srv.ID, "FinanceDB", "public", "sp_post_ledger")
+	rtDep, err := h.svc.UpsertCatalogDependency(UpsertCatalogDependencyRequest{
+		SourceKind: "routine",
+		SourceKey:  rtKey,
+		TargetKind: "routine",
+		TargetKey:  storage.AnnotationKeyRoutine(srv.ID, "FinanceDB", "public", "sp_audit_ledger"),
+		Notes:      "Invoca validación contable posterior",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCatalogDependency routine: %v", err)
+	}
+	if err := h.svc.DeleteCatalogDependency(rtDep.ID); err != nil {
+		t.Fatalf("DeleteCatalogDependency routine: %v", err)
+	}
+}
+
+func TestScanRunnerLocalizesMSDBJobWarningAndCompletesNonPartial(t *testing.T) {
+	h := newTestHarness(t)
+	if err := h.svc.AcceptDisclaimer(); err != nil {
+		t.Fatalf("AcceptDisclaimer: %v", err)
+	}
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		meta: scanner.ServerMeta{
+			Databases:      []scanner.DatabaseInfo{{Name: "CoreERP", State: "ONLINE", Accessible: true}},
+			JobStepsFailed: true,
+			Warnings: []string{
+				"msdb SQL Agent job steps skipped: mssql: The SELECT permission was denied on the object 'sysjobs', database 'msdb', schema 'dbo'. (229)",
+			},
+		},
+	}
+	h.reg.Register(fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:     "MSSQL-TEST",
+		Engine:   storage.EngineMSSQL,
+		Host:     "127.0.0.1",
+		Port:     1433,
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+		Password: "pw",
+		TLSMode:  storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	doneCh := make(chan ScanDoneEvent, 1)
+	h.svc.setEventEmitter(func(_ context.Context, name string, data ...any) {
+		if name == "scan:done" && len(data) > 0 {
+			if ev, ok := data[0].(ScanDoneEvent); ok {
+				doneCh <- ev
+			}
+		}
+	})
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	ev := <-doneCh
+	if ev.Status != "completed" {
+		t.Fatalf("expected scan status completed even when msdb job steps skipped, got %q (%v)", ev.Status, ev.Warnings)
+	}
+	joined := strings.Join(ev.Warnings, "\n")
+	if !strings.Contains(joined, "Opcional: se omitieron los jobs programados") {
+		t.Fatalf("expected localized Spanish msdb warning, got %v", ev.Warnings)
 	}
 }

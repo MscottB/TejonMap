@@ -3,9 +3,18 @@ import { Bookmark, Star, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { getApi, type CatalogBookmarkRecord } from '../types/api'
+import {
+  applyMarkerTag,
+  extractMarkerType,
+  MARKER_TYPES,
+  markerDotClass,
+  markerPillClass,
+  stripMarkerTags,
+  type MarkerType,
+} from '../utils/markers'
 
 const props = defineProps<{
-  targetKind: 'object' | 'routine' | string
+  targetKind: 'server' | 'database' | 'object' | 'routine' | 'column' | string
   targetId: string
   serverId?: string
   databaseId?: string
@@ -22,6 +31,7 @@ const { t } = useI18n()
 
 const expanded = ref(false)
 const isFavorite = ref(false)
+const markerTier = ref<MarkerType | ''>('')
 const groupName = ref('')
 const tagsText = ref('')
 const recommendedAccount = ref('')
@@ -32,8 +42,9 @@ const error = ref<string | null>(null)
 
 function syncFromProp(b: CatalogBookmarkRecord | null | undefined): void {
   isFavorite.value = Boolean(b?.is_favorite)
+  markerTier.value = extractMarkerType(b?.tags)
   groupName.value = b?.group_name ?? ''
-  tagsText.value = (b?.tags ?? []).join(', ')
+  tagsText.value = stripMarkerTags(b?.tags).join(', ')
   recommendedAccount.value = b?.recommended_account ?? ''
   notes.value = b?.notes ?? ''
   notice.value = null
@@ -50,6 +61,7 @@ watch(
 )
 
 const hasBookmark = computed(() => Boolean(props.bookmark?.id))
+const visibleTags = computed(() => stripMarkerTags(props.bookmark?.tags))
 
 function parseTags(raw: string): string[] {
   return raw
@@ -58,14 +70,20 @@ function parseTags(raw: string): string[] {
     .filter(Boolean)
 }
 
-async function saveRecord(overrideFav?: boolean): Promise<void> {
+async function saveRecord(overrideFav?: boolean, overrideMarker?: MarkerType | ''): Promise<void> {
   const client = getApi()
   if (typeof client.upsertCatalogBookmark !== 'function') return
   saving.value = true
   error.value = null
   notice.value = null
   try {
-    const nextFav = overrideFav !== undefined ? overrideFav : isFavorite.value
+    const nextMarker = overrideMarker !== undefined ? overrideMarker : markerTier.value
+    const nextFav =
+      overrideFav !== undefined
+        ? overrideFav
+        : nextMarker === 'critical' || nextMarker === 'important'
+          ? true
+          : isFavorite.value
     const saved = await client.upsertCatalogBookmark({
       id: props.bookmark?.id ?? '',
       target_kind: props.targetKind,
@@ -74,7 +92,7 @@ async function saveRecord(overrideFav?: boolean): Promise<void> {
       database_id: props.databaseId ?? props.bookmark?.database_id ?? '',
       label: props.label,
       group_name: groupName.value.trim(),
-      tags: parseTags(tagsText.value),
+      tags: applyMarkerTag(parseTags(tagsText.value), nextMarker),
       is_favorite: nextFav,
       recommended_account: recommendedAccount.value.trim(),
       notes: notes.value.trim(),
@@ -82,6 +100,7 @@ async function saveRecord(overrideFav?: boolean): Promise<void> {
       updated_at: '',
     })
     isFavorite.value = saved.is_favorite
+    markerTier.value = extractMarkerType(saved.tags)
     notice.value = t('bookmarks.savedNotice')
     emit('saved', saved)
   } catch (err) {
@@ -89,6 +108,11 @@ async function saveRecord(overrideFav?: boolean): Promise<void> {
   } finally {
     saving.value = false
   }
+}
+
+function toggleMarker(tier: MarkerType): void {
+  const next: MarkerType | '' = markerTier.value === tier ? '' : tier
+  void saveRecord(undefined, next)
 }
 
 async function removeBookmark(): Promise<void> {
@@ -145,7 +169,7 @@ const idPrefix = `bm-${Math.random().toString(36).slice(2, 8)}`
           {{ bookmark.group_name }}
         </span>
         <span
-          v-for="tag in bookmark?.tags ?? []"
+          v-for="tag in visibleTags"
           :key="tag"
           class="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] text-slate-700"
         >
@@ -157,6 +181,24 @@ const idPrefix = `bm-${Math.random().toString(36).slice(2, 8)}`
       </div>
 
       <span v-if="notice" class="font-semibold text-tejon-emerald-dark">{{ notice }}</span>
+    </div>
+
+    <div class="mt-2 flex flex-wrap items-center gap-1.5">
+      <span class="text-[11px] font-semibold text-slate-600">{{ t('bookmarks.markerTierLabel') }}:</span>
+      <button
+        v-for="tier in MARKER_TYPES"
+        :key="tier"
+        type="button"
+        :data-testid="`marker-tier-${tier}`"
+        :aria-pressed="markerTier === tier"
+        :disabled="saving"
+        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors disabled:opacity-50"
+        :class="markerPillClass(tier, markerTier === tier)"
+        @click="toggleMarker(tier)"
+      >
+        <span class="h-1.5 w-1.5 rounded-full" :class="markerDotClass(tier)" aria-hidden="true" />
+        {{ t(`bookmarks.marker_${tier}`) }}
+      </button>
     </div>
 
     <p v-if="error" class="mt-2 rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">

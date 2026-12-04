@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"tejonmap/internal/scanner"
@@ -1263,12 +1264,14 @@ func containsSubstring(items []string, needle string) bool {
 }
 
 type mockAdHocRows struct {
-	cols []string
-	data [][]any
-	idx  int
+	cols     []string
+	colTypes []string
+	data     [][]any
+	idx      int
 }
 
 func (r *mockAdHocRows) Columns() []string     { return r.cols }
+func (r *mockAdHocRows) ColumnTypes() []string { return r.colTypes }
 func (r *mockAdHocRows) Next() bool            { r.idx++; return r.idx <= len(r.data) }
 func (r *mockAdHocRows) Values() ([]any, error) { return r.data[r.idx-1], nil }
 func (r *mockAdHocRows) Err() error            { return nil }
@@ -1315,7 +1318,8 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 				t.Fatalf("unexpected db/sql passed to opener: %q / %q", dbName, sqlText)
 			}
 			return &mockAdHocRows{
-				cols: []string{"id", "code"},
+				cols:     []string{"id", "code"},
+				colTypes: []string{"integer", "character varying(20)"},
 				data: [][]any{
 					{1, "T-1"},
 					{2, []byte("T-2")},
@@ -1332,6 +1336,9 @@ func TestExecuteReadOnlyQueryFirewallAndRowCap(t *testing.T) {
 	}
 	if !closed || !ctxCancelledBeforeCleanup || res.RowCount != 2 || !res.Truncated || res.MaxRows != 2 || res.Database != "erp" {
 		t.Fatalf("unexpected bounded result: closed=%v ctxCancelledBeforeCleanup=%v res=%+v", closed, ctxCancelledBeforeCleanup, res)
+	}
+	if !reflect.DeepEqual(res.ColumnTypes, []string{"integer", "character varying(20)"}) {
+		t.Fatalf("expected ColumnTypes preserved, got %v", res.ColumnTypes)
 	}
 	if res.Rows[1][1] != "T-2" {
 		t.Fatalf("expected byte slice normalized to 'T-2', got %#v", res.Rows[1][1])
@@ -1546,5 +1553,38 @@ func TestPGROScriptSanitizationCaseSensitiveMapsAndAuditedAt(t *testing.T) {
 	}
 	if !snap.ConstraintsFailed {
 		t.Fatalf("expected ConstraintsFailed=true when CHECK query failed, got %+v", snap)
+	}
+}
+
+func TestFormatPGFieldType(t *testing.T) {
+	tm := pgtype.NewMap()
+	cases := []struct {
+		name string
+		fd   pgconn.FieldDescription
+		want string
+	}{
+		{name: "zero oid", fd: pgconn.FieldDescription{DataTypeOID: 0}, want: ""},
+		{name: "int2", fd: pgconn.FieldDescription{DataTypeOID: pgtype.Int2OID, TypeModifier: -1}, want: "smallint"},
+		{name: "int4", fd: pgconn.FieldDescription{DataTypeOID: pgtype.Int4OID, TypeModifier: -1}, want: "integer"},
+		{name: "int8", fd: pgconn.FieldDescription{DataTypeOID: pgtype.Int8OID, TypeModifier: -1}, want: "bigint"},
+		{name: "float4", fd: pgconn.FieldDescription{DataTypeOID: pgtype.Float4OID, TypeModifier: -1}, want: "real"},
+		{name: "float8", fd: pgconn.FieldDescription{DataTypeOID: pgtype.Float8OID, TypeModifier: -1}, want: "double precision"},
+		{name: "bool", fd: pgconn.FieldDescription{DataTypeOID: pgtype.BoolOID, TypeModifier: -1}, want: "boolean"},
+		{name: "varchar(50)", fd: pgconn.FieldDescription{DataTypeOID: pgtype.VarcharOID, TypeModifier: 54}, want: "varchar(50)"},
+		{name: "bpchar(3)", fd: pgconn.FieldDescription{DataTypeOID: pgtype.BPCharOID, TypeModifier: 7}, want: "char(3)"},
+		{name: "numeric(12,2)", fd: pgconn.FieldDescription{DataTypeOID: pgtype.NumericOID, TypeModifier: ((12 << 16) | 2) + 4}, want: "numeric(12,2)"},
+		{name: "timestamptz(3)", fd: pgconn.FieldDescription{DataTypeOID: pgtype.TimestamptzOID, TypeModifier: 3}, want: "timestamptz(3)"},
+		{name: "_text", fd: pgconn.FieldDescription{DataTypeOID: pgtype.TextArrayOID, TypeModifier: -1}, want: "text[]"},
+		{name: "jsonb", fd: pgconn.FieldDescription{DataTypeOID: pgtype.JSONBOID, TypeModifier: -1}, want: "jsonb"},
+		{name: "uuid", fd: pgconn.FieldDescription{DataTypeOID: pgtype.UUIDOID, TypeModifier: -1}, want: "uuid"},
+		{name: "unknown oid", fd: pgconn.FieldDescription{DataTypeOID: 999999, TypeModifier: -1}, want: "oid:999999"},
+	}
+	for _, tc := range cases {
+		if got := formatPGFieldType(tc.fd, tm); got != tc.want {
+			t.Errorf("%s: formatPGFieldType(%+v) = %q, want %q", tc.name, tc.fd, got, tc.want)
+		}
+	}
+	if got := formatPGFieldType(pgconn.FieldDescription{DataTypeOID: pgtype.Int4OID, TypeModifier: -1}, nil); got != "integer" {
+		t.Fatalf("nil TypeMap should fall back to default map, got %q", got)
 	}
 }

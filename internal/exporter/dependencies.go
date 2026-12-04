@@ -89,6 +89,10 @@ func (l *dependencyLookup) forColumn(col storage.ColumnRecord, obj storage.DBObj
 	return l.match("column", storage.AnnotationKeyColumn(srv.ID, db.Name, obj.SchemaName, obj.Name, col.Name), col.ID)
 }
 
+func (l *dependencyLookup) forRoutine(rt storage.RoutineRecord, db storage.DatabaseRecord, srv storage.ServerRecord) []storage.CatalogDependencyRecord {
+	return l.match("routine", storage.AnnotationKeyRoutine(srv.ID, db.Name, rt.SchemaName, rt.Name), rt.ID)
+}
+
 // formatDependencyTarget resolves a canonical target key into a human-readable
 // label ("server / db / schema.table.col") and runs host anonymization/secret redaction.
 func (l *dependencyLookup) formatDependencyTarget(dep storage.CatalogDependencyRecord, re *resolvedExport) string {

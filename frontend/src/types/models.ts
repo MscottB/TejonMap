@@ -3,6 +3,8 @@ export type AuthMode = 'sql' | 'windows_sspi' | 'windows_ntlm' | 'pg_password'
 export type TLSMode = 'disable' | 'true' | 'strict' | 'legacy_tls10'
 export type AuditStatus = '' | 'green' | 'amber' | 'red'
 export type ConflictPolicy = 'reject_downgrade' | 'keep_newer' | 'force_overwrite'
+export type AnnotationStrategy = 'combine' | 'keep_newer' | 'overwrite'
+export type BundleImportMode = 'merge' | 'separate_workspace'
 export type ExportFormat = 'markdown' | 'mermaid' | 'json'
 
 export interface AppStatus {
@@ -14,6 +16,22 @@ export interface AppStatus {
   git_commit?: string
   build_date?: string
   locale?: string
+  active_workspace_id?: string
+  active_workspace_name?: string
+}
+
+export interface WorkspaceInfo {
+  id: string
+  name: string
+  is_default: boolean
+  is_active: boolean
+  source_author?: string
+  source_exported_at?: string
+  imported_at?: string
+  source_file_name?: string
+  content_sha256?: string
+  server_count: number
+  annotation_count: number
 }
 
 export interface ServerView {
@@ -152,6 +170,34 @@ export interface DiffSummary {
   presets_added: number
   dependencies_added?: number
   dependencies_updated?: number
+  bookmarks_added?: number
+  bookmarks_updated?: number
+  saved_queries_added?: number
+  saved_queries_updated?: number
+}
+
+export interface PackageSummary {
+  servers: number
+  databases: number
+  objects: number
+  routines: number
+  annotations: number
+  dependencies: number
+  manual_links: number
+  presets: number
+  bookmarks: number
+  saved_queries: number
+}
+
+export interface ServerMatchCandidate {
+  bundle_server_id: string
+  bundle_server_name: string
+  bundle_engine: string
+  bundle_host: string
+  bundle_database_names?: string[]
+  suggested_local_server_id?: string
+  suggested_local_name?: string
+  match_reason: 'exact_id' | 'endpoint' | 'databases' | 'name' | 'new' | string
 }
 
 export interface ImportConflict {
@@ -169,8 +215,33 @@ export interface ImportPreview {
   exported_by: string
   content_sha256: string
   diff_summary: DiffSummary
+  package_summary?: PackageSummary
+  server_matches?: ServerMatchCandidate[]
+  annotation_collisions?: number
   conflicts?: ImportConflict[]
   blocked_reason?: string
+}
+
+export interface PreviewBundleRequest {
+  passphrase: string
+  server_mapping?: Record<string, string>
+  annotation_strategy?: AnnotationStrategy
+}
+
+export interface ImportTeamBundleRequest {
+  passphrase: string
+  expected_sha256: string
+  import_mode: BundleImportMode
+  workspace_name?: string
+  policy?: ConflictPolicy
+  annotation_strategy?: AnnotationStrategy
+  server_mapping?: Record<string, string>
+}
+
+export interface ImportBundleResult {
+  preview: ImportPreview
+  workspace?: WorkspaceInfo
+  switched_workspace: boolean
 }
 
 export interface GraphFilter {
@@ -451,6 +522,7 @@ export interface ExecuteReadOnlyQueryRequest {
 
 export interface ReadOnlyQueryResult {
   columns: string[]
+  column_types?: string[]
   rows: unknown[][]
   row_count: number
   truncated: boolean
@@ -466,7 +538,7 @@ export interface ExportReadOnlyQueryRequest {
   sql_text: string
   ephemeral_password: string
   selected_columns: string[]
-  format: 'csv' | 'json' | 'md' | string
+  format: 'csv' | 'tsv' | 'json' | 'md' | string
   default_filename: string
 }
 

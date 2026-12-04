@@ -43,7 +43,10 @@ type activeScan struct {
 // graph builder, catalog explorer, AI context exporter, and bundle sync to Wails.
 type Service struct {
 	ctx                context.Context
-	store              *storage.Store
+	storeMu            sync.RWMutex
+	rootStore          *storage.Store
+	activeWSID         string
+	activeWSStore      *storage.Store
 	vault              *secrets.Vault
 	registry           *scanner.Registry
 	emitter            EventEmitter
@@ -74,8 +77,9 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 			log.Printf("app: mark interrupted scan runs on init: %s", scanner.SanitizeSecrets(err.Error()))
 		}
 	}
-	return &Service{
-		store:              store,
+	svc := &Service{
+		rootStore:          store,
+		activeWSID:         DefaultWorkspaceID,
 		vault:              vault,
 		registry:           registry,
 		scanThrottleDelay:  defaultScanThrottleDelay,
@@ -84,6 +88,8 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		activeQueryExports: make(map[string]context.CancelFunc),
 		exportSem:          make(chan struct{}, 1),
 	}
+	svc.initActiveWorkspace()
+	return svc
 }
 
 // Startup records the Wails runtime context and marks any stale running scans as interrupted.
@@ -91,13 +97,18 @@ func (s *Service) Startup(ctx context.Context) {
 	s.mu.Lock()
 	s.ctx = ctx
 	s.mu.Unlock()
-	if s.store != nil {
-		markCtx := ctx
-		if markCtx == nil {
-			markCtx = context.Background()
-		}
-		if err := s.store.MarkInterruptedScanRuns(markCtx); err != nil {
+	markCtx := ctx
+	if markCtx == nil {
+		markCtx = context.Background()
+	}
+	if s.rootStore != nil {
+		if err := s.rootStore.MarkInterruptedScanRuns(markCtx); err != nil {
 			log.Printf("app: mark interrupted scan runs on startup: %s", scanner.SanitizeSecrets(err.Error()))
+		}
+	}
+	if active := s.activeStore(); active != nil && active != s.rootStore {
+		if err := active.MarkInterruptedScanRuns(markCtx); err != nil {
+			log.Printf("app: mark interrupted workspace scan runs on startup: %s", scanner.SanitizeSecrets(err.Error()))
 		}
 	}
 }
@@ -124,6 +135,16 @@ func (s *Service) Shutdown(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
+
+	defer func() {
+		s.storeMu.Lock()
+		wsStore := s.activeWSStore
+		s.activeWSStore = nil
+		s.storeMu.Unlock()
+		if wsStore != nil && wsStore != s.rootStore {
+			_ = wsStore.Close()
+		}
+	}()
 
 	for _, cancel := range cancels {
 		cancel()
@@ -215,21 +236,24 @@ func (s *Service) requireUnlocked() error {
 	return nil
 }
 
-// GetAppStatus reports disclaimer acceptance, vault lock state, build version, and UI locale.
+// GetAppStatus reports disclaimer acceptance, vault lock state, build version, UI locale, and active workspace.
 func (s *Service) GetAppStatus() (AppStatus, error) {
 	bi := buildinfo.Current()
+	wsID, wsName := s.activeWorkspaceMetaLocked(s.baseContext())
 	st := AppStatus{
-		PassphraseEnabled: s.vault != nil && s.vault.IsPassphraseEnabled(),
-		VaultUnlocked:     s.vault != nil && s.vault.IsUnlocked(),
-		AppVersion:        buildinfo.FormatDisplay(bi),
-		GitCommit:         bi.Commit,
-		BuildDate:         bi.BuildDate,
-		Locale:            s.currentLocale(),
+		PassphraseEnabled:   s.vault != nil && s.vault.IsPassphraseEnabled(),
+		VaultUnlocked:       s.vault != nil && s.vault.IsUnlocked(),
+		AppVersion:          buildinfo.FormatDisplay(bi),
+		GitCommit:           bi.Commit,
+		BuildDate:           bi.BuildDate,
+		Locale:              s.currentLocale(),
+		ActiveWorkspaceID:   wsID,
+		ActiveWorkspaceName: wsName,
 	}
-	if s.store == nil {
+	if s.rootStore == nil {
 		return st, nil
 	}
-	raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingDisclaimerAccepted)
+	raw, ok, err := s.rootStore.GetAppSetting(s.baseContext(), settingDisclaimerAccepted)
 	if err != nil {
 		return AppStatus{}, err
 	}
@@ -249,8 +273,8 @@ func (s *Service) SetLocale(locale string) (string, error) {
 	s.mu.Lock()
 	s.locale = norm
 	s.mu.Unlock()
-	if s.store != nil {
-		if err := s.store.SetAppSetting(s.baseContext(), settingUILocale, norm); err != nil {
+	if s.rootStore != nil {
+		if err := s.rootStore.SetAppSetting(s.baseContext(), settingUILocale, norm); err != nil {
 			return norm, err
 		}
 	}
@@ -264,8 +288,8 @@ func (s *Service) currentLocale() string {
 	if cached != "" {
 		return cached
 	}
-	if s.store != nil {
-		raw, ok, err := s.store.GetAppSetting(s.baseContext(), settingUILocale)
+	if s.rootStore != nil {
+		raw, ok, err := s.rootStore.GetAppSetting(s.baseContext(), settingUILocale)
 		if err == nil && ok && strings.TrimSpace(raw) != "" {
 			norm := NormalizeLocale(raw)
 			s.mu.Lock()
@@ -288,7 +312,7 @@ func (s *Service) AcceptDisclaimer() error {
 	if err != nil {
 		return err
 	}
-	return s.store.SetAppSetting(s.baseContext(), settingDisclaimerAccepted, string(payload))
+	return s.rootStore.SetAppSetting(s.baseContext(), settingDisclaimerAccepted, string(payload))
 }
 
 // UnlockVault unlocks the local DEK using the configured Argon2id passphrase.
@@ -367,11 +391,12 @@ func (s *Service) ListServers() ([]ServerView, error) {
 		return nil, err
 	}
 	ctx := s.baseContext()
-	servers, err := s.store.ListServers(ctx)
+	st := s.activeStore()
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	dbs, err := s.store.ListAllDatabases(ctx)
+	dbs, err := st.ListAllDatabases(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -414,11 +439,12 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	}
 
 	id := strings.TrimSpace(req.ID)
+	st := s.activeStore()
 	var existing storage.ServerRecord
 	isUpdate := false
 	if id == "" {
 		id = uuid.NewString()
-	} else if prev, err := s.store.GetServer(ctx, id); err == nil {
+	} else if prev, err := st.GetServer(ctx, id); err == nil {
 		existing = prev
 		isUpdate = true
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -471,24 +497,25 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		rec.ROOverrideAllowed = false
 	}
 
+	pwKey := s.serverPasswordKey(rec.ID)
 	if req.SavePassword {
 		if req.Password != "" {
-			if err := s.vault.SaveServerPassword(rec.ID, req.Password); err != nil {
+			if err := s.vault.SaveServerPassword(pwKey, req.Password); err != nil {
 				return ServerView{}, fmt.Errorf("save server password: %w", err)
 			}
 		} else if isUpdate && existing.SavePassword && !sameConnectionTarget(existing, req) && authModeUsesPassword(req.AuthMode) {
 			return ServerView{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
 		}
 	} else {
-		if err := s.vault.DeleteServerPassword(rec.ID); err != nil {
+		if err := s.vault.DeleteServerPassword(pwKey); err != nil {
 			return ServerView{}, fmt.Errorf("clear server password: %w", err)
 		}
 	}
 
-	if err := s.store.UpsertServer(ctx, rec); err != nil {
+	if err := st.UpsertServer(ctx, rec); err != nil {
 		return ServerView{}, err
 	}
-	dbs, err := s.store.ListDatabases(ctx, rec.ID)
+	dbs, err := st.ListDatabases(ctx, rec.ID)
 	if err != nil {
 		return ServerView{}, err
 	}
@@ -520,10 +547,10 @@ func (s *Service) DeleteServer(id string) error {
 			}
 		}
 	}
-	if err := s.store.DeleteServer(s.baseContext(), id); err != nil {
+	if err := s.activeStore().DeleteServer(s.baseContext(), id); err != nil {
 		return err
 	}
-	if err := s.vault.DeleteServerPassword(id); err != nil {
+	if err := s.vault.DeleteServerPassword(s.serverPasswordKey(id)); err != nil {
 		return fmt.Errorf("delete server password: %w", err)
 	}
 	return nil
@@ -535,7 +562,8 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 		return scanner.AuditReport{}, err
 	}
 	ctx := s.baseContext()
-	srv, err := s.store.GetServer(ctx, id)
+	st := s.activeStore()
+	srv, err := st.GetServer(ctx, id)
 	if err != nil {
 		return scanner.AuditReport{}, err
 	}
@@ -564,7 +592,7 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	srv.LastAuditStatus = report.Status
 	srv.LastAuditJSON = scanner.SanitizeSecrets(string(reportBytes))
 
-	if err := s.store.UpsertServer(ctx, srv); err != nil {
+	if err := st.UpsertServer(ctx, srv); err != nil {
 		return scanner.AuditReport{}, err
 	}
 	return report, nil
@@ -597,7 +625,7 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 	pw := req.Password
 	id := strings.TrimSpace(req.ID)
 	if id != "" && pw == "" && req.SavePassword && s.vault != nil {
-		existing, srvErr := s.store.GetServer(s.baseContext(), id)
+		existing, srvErr := s.activeStore().GetServer(s.baseContext(), id)
 		if srvErr != nil {
 			return scanner.AuditReport{}, fmt.Errorf("load server: %w", srvErr)
 		}
@@ -606,7 +634,7 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 				return scanner.AuditReport{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
 			}
 		} else {
-			savedPW, err := s.vault.GetServerPassword(id)
+			savedPW, err := s.vault.GetServerPassword(s.serverPasswordKey(id))
 			if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				return scanner.AuditReport{}, fmt.Errorf("read saved server password: %w", err)
 			}
@@ -644,7 +672,7 @@ func (s *Service) GetReadOnlyScript(id string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
-	srv, err := s.store.GetServer(s.baseContext(), id)
+	srv, err := s.activeStore().GetServer(s.baseContext(), id)
 	if err != nil {
 		return "", err
 	}
@@ -669,7 +697,7 @@ func (s *Service) GetReadOnlyScript(id string) (string, error) {
 func (s *Service) toServerView(srv storage.ServerRecord, dbCount int) ServerView {
 	hasSaved := false
 	if srv.SavePassword && s.vault != nil {
-		if pw, err := s.vault.GetServerPassword(srv.ID); err == nil && pw != "" {
+		if pw, err := s.vault.GetServerPassword(s.serverPasswordKey(srv.ID)); err == nil && pw != "" {
 			hasSaved = true
 		}
 	}
@@ -710,7 +738,7 @@ func (s *Service) resolveServerPassword(srv storage.ServerRecord, ephemeral stri
 	if !srv.SavePassword {
 		return "", nil
 	}
-	pw, err := s.vault.GetServerPassword(srv.ID)
+	pw, err := s.vault.GetServerPassword(s.serverPasswordKey(srv.ID))
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", nil
 	}

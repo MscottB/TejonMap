@@ -39,7 +39,7 @@
   "features.f2Title": "Offline Explorer & Dual Permission Lens",
   "features.f2Desc": "Search offline across decrypted SP/trigger definitions, check who accesses any table or what a principal can reach, and document conditional business rules.",
   "features.f3Title": "Versioned team bundle sync",
-  "features.f3Desc": "Share catalog metadata and human annotations across your team via encryptable .tejonbundle.json files with zero credentials and SHA-256 anti-downgrade checks.",
+  "features.f3Desc": "Share catalog metadata, Logbook notes, bookmarks, and read-only queries in mandatory encrypted .tejonmap binary packages (Argon2id + AES-256-GCM), with smart merge or isolated workspaces.",
   "features.f4Title": "AI Context Builder + optional BYOK",
   "features.f4Desc": "Export DDL, Mermaid, or JSON with anonymized hostnames for any LLM, or optionally connect OpenAI, Gemini, or local Ollama.",
   "quickstart.title": "Local build & testing",
@@ -53,7 +53,7 @@
   "faq.q3": "How do I add a new language?",
   "faq.a3": "Both the desktop app (frontend/src/i18n/) and this site (site/i18n/) use declarative dictionaries with automatic fallback to Spanish. Adding a language only requires adding a translation file and registering it in the catalog.",
   "faq.q4": "Under what license is TejonMap released?",
-  "faq.a4": "FSL-1.1-MIT (Functional Source License 1.1 with future MIT conversion). Provided \"AS-IS\" without warranty; always ensure you have authorization before inspecting servers.",
-  "footer.license": "FSL-1.1-MIT License · Provided \"AS-IS\" without warranty.",
+  "faq.a4": "Proprietary commercial license by Pergamio (© 2026 Pergamio, all rights reserved). Provided \"AS-IS\" without warranty; always ensure you have authorization before inspecting servers.",
+  "footer.license": "© 2026 Pergamio · Proprietary commercial license · Provided \"AS-IS\" without warranty.",
   "footer.metaPrefix": "Site build:"
 }
