@@ -30,6 +30,7 @@ const (
 	settingUILocale           = "ui_locale"
 	defaultScanThrottleDelay  = 50 * time.Millisecond
 	defaultAuditTimeout       = 30 * time.Second
+	activeWorkShutdownTimeout = 5 * time.Second
 )
 
 type disclaimerSetting struct {
@@ -122,28 +123,74 @@ func (s *Service) Startup(ctx context.Context) {
 	}
 }
 
-// Shutdown cancels any in-flight scans and waits up to 5s for them to stop before returning.
-func (s *Service) Shutdown(ctx context.Context) {
+type activeScanSnapshot struct {
+	serverID string
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+func (s *Service) snapshotAndCancelActiveWork() []activeScanSnapshot {
 	s.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(s.activeScans))
-	dones := make([]chan struct{}, 0, len(s.activeScans))
-	for _, active := range s.activeScans {
+	snaps := make([]activeScanSnapshot, 0, len(s.activeScans))
+	for serverID, active := range s.activeScans {
 		if active == nil {
 			continue
 		}
-		if active.cancel != nil {
-			cancels = append(cancels, active.cancel)
-		}
-		if active.done != nil {
-			dones = append(dones, active.done)
-		}
-	}
-	for _, expCancel := range s.activeQueryExports {
-		if expCancel != nil {
-			cancels = append(cancels, expCancel)
-		}
+		snaps = append(snaps, activeScanSnapshot{
+			serverID: serverID,
+			cancel:   active.cancel,
+			done:     active.done,
+		})
 	}
 	s.mu.Unlock()
+
+	for _, snap := range snaps {
+		if snap.cancel != nil {
+			snap.cancel()
+		}
+	}
+	_ = s.CancelQueryExport("")
+	_ = s.CancelReadOnlyQuery("")
+	return snaps
+}
+
+func waitActiveScans(ctx context.Context, snaps []activeScanSnapshot, timeout time.Duration) []string {
+	if len(snaps) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for i, snap := range snaps {
+		if snap.done == nil {
+			continue
+		}
+		select {
+		case <-snap.done:
+		case <-ctx.Done():
+			return collectScanServerIDs(snaps[i:])
+		case <-timer.C:
+			return collectScanServerIDs(snaps[i:])
+		}
+	}
+	return nil
+}
+
+func collectScanServerIDs(snaps []activeScanSnapshot) []string {
+	ids := make([]string, 0, len(snaps))
+	for _, snap := range snaps {
+		if snap.serverID != "" {
+			ids = append(ids, snap.serverID)
+		}
+	}
+	return ids
+}
+
+// Shutdown cancels any in-flight scans and waits up to 5s for them to stop before returning.
+func (s *Service) Shutdown(ctx context.Context) {
+	snaps := s.snapshotAndCancelActiveWork()
 
 	defer func() {
 		s.storeMu.Lock()
@@ -155,26 +202,7 @@ func (s *Service) Shutdown(ctx context.Context) {
 		}
 	}()
 
-	for _, cancel := range cancels {
-		cancel()
-	}
-	if len(dones) == 0 {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for _, done := range dones {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			return
-		}
-	}
+	_ = waitActiveScans(ctx, snaps, activeWorkShutdownTimeout)
 }
 
 func (s *Service) setEventEmitter(fn EventEmitter) {
@@ -460,7 +488,8 @@ func (s *Service) SetMasterPassphrase(pass string) error {
 	return s.vault.SetMasterPassphrase(pass)
 }
 
-// LockVault cancels in-flight scans/exports/queries and clears the in-memory DEK.
+// LockVault cancels in-flight scans/exports/queries, waits briefly for scan cleanup/audit
+// persistence to finish while the vault is still unlocked, and clears the in-memory DEK.
 func (s *Service) LockVault() error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
@@ -468,9 +497,10 @@ func (s *Service) LockVault() error {
 	if !s.vault.IsPassphraseEnabled() {
 		return errors.New("master passphrase is not enabled")
 	}
-	_ = s.CancelScan("")
-	_ = s.CancelQueryExport("")
-	_ = s.CancelReadOnlyQuery("")
+	snaps := s.snapshotAndCancelActiveWork()
+	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
+		s.consumeSingleScanOverridesOnLockTimeout(timedOutIDs)
+	}
 	s.vault.Lock()
 	return nil
 }

@@ -88,12 +88,16 @@ func hasAnyROOverrideState(srv storage.ServerRecord) bool {
 }
 
 // isROOverrideExpired fails closed whenever an override flag is set without a valid mode,
-// valid RFC3339 expiration timestamp, or when now is at or past the expiration instant.
+// non-empty approved audit fingerprints, valid RFC3339 expiration timestamp, or when now is
+// at or past the expiration instant.
 func isROOverrideExpired(srv storage.ServerRecord, now time.Time) bool {
 	if !srv.ROOverrideAllowed {
 		return false
 	}
 	if !isValidAmberDurationMode(strings.TrimSpace(srv.ROOverrideMode)) {
+		return true
+	}
+	if !hasValidROOverrideAuditCodes(srv.ROOverrideAuditCodes) {
 		return true
 	}
 	expiresRaw := strings.TrimSpace(srv.ROOverrideExpiresAt)
@@ -153,6 +157,15 @@ func parseROOverrideAuditCodes(raw string) []string {
 		return []string{}
 	}
 	return parsed
+}
+
+func hasValidROOverrideAuditCodes(raw string) bool {
+	for _, fp := range parseROOverrideAuditCodes(raw) {
+		if strings.TrimSpace(fp) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // detectAmberEscalation compares currentReport's AMBER fingerprints against the originally approved

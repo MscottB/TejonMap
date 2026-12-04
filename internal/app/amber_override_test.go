@@ -318,6 +318,28 @@ func TestLegacyPermanentOverrideFailsClosed(t *testing.T) {
 	}
 	assertServerOverrideClearedInDB(t, h.store, srv.ID)
 	assertAuditEventExists(t, h.svc, srv.ID, "amber_override_expired", "warning")
+
+	// Also fail closed when ro_override_mode/expires_at look valid but ro_override_audit_codes is empty or malformed.
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("re-audit: %v", err)
+	}
+	if _, err := rawDB.Exec(
+		`UPDATE servers SET ro_override_allowed = 1, ro_override_mode = '24h', ro_override_expires_at = '2099-01-01T00:00:00Z', ro_override_audit_codes = 'not-json' WHERE id = ?`,
+		srv.ID,
+	); err != nil {
+		t.Fatalf("seed malformed audit_codes row: %v", err)
+	}
+	servers2, err := h.svc.ListServers()
+	if err != nil || len(servers2) != 1 {
+		t.Fatalf("ListServers malformed audit_codes: len=%d err=%v", len(servers2), err)
+	}
+	if servers2[0].ROOverrideAllowed || !servers2[0].ROOverrideExpired {
+		t.Fatalf("expected malformed ROOverrideAuditCodes to fail closed as ROOverrideAllowed=false, ROOverrideExpired=true, got %+v", servers2[0])
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err == nil {
+		t.Fatalf("expected StartScan to reject malformed ROOverrideAuditCodes")
+	}
+	assertServerOverrideClearedInDB(t, h.store, srv.ID)
 }
 
 func TestGrantAmberOverrideValidationMatrix(t *testing.T) {
@@ -705,6 +727,63 @@ func TestSingleScanOverrideConsumedAfterScan(t *testing.T) {
 		assertAuditEventExists(t, h.svc, srv.ID, "amber_override_consumed_single_scan", "info")
 		if _, err := h.svc.StartScan(srv.ID, ""); err == nil {
 			t.Fatalf("expected second StartScan blocked after cancelled single_scan")
+		}
+	})
+
+	t.Run("consumed_when_cancelled_by_lock_vault", func(t *testing.T) {
+		startedCh := make(chan string, 2)
+		fake := &fakeScanner{
+			engine:        storage.EngineMSSQL,
+			serverAudit:   newAmberAuditReport(),
+			startedDBScan: startedCh,
+			scanDelay:     500 * time.Millisecond,
+			meta: scanner.ServerMeta{
+				Databases: []scanner.DatabaseInfo{{Name: "SlowDB", State: "ONLINE", Accessible: true}},
+			},
+			dbSnaps: map[string]scanner.DatabaseSnapshot{"SlowDB": {}},
+		}
+		h := newTestHarness(t, fake)
+		const vaultPass = "lock-vault-single-scan-pass"
+		if err := h.svc.SetMasterPassphrase(vaultPass); err != nil {
+			t.Fatalf("SetMasterPassphrase: %v", err)
+		}
+
+		srv := saveAndAuditAmberServer(t, h, "SQL-SINGLE-LOCK")
+		grantSingle(t, h.svc, srv)
+
+		if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+			t.Fatalf("StartScan: %v", err)
+		}
+		<-startedCh
+
+		if err := h.svc.LockVault(); err != nil {
+			t.Fatalf("LockVault: %v", err)
+		}
+		done := h.waitForScanDone(t, 5*time.Second)
+		if done.Status != "cancelled" {
+			t.Fatalf("expected cancelled scan on LockVault, got %q (%s)", done.Status, done.ErrorMessage)
+		}
+
+		if err := h.svc.UnlockVault(vaultPass); err != nil {
+			t.Fatalf("UnlockVault: %v", err)
+		}
+		views, err := h.svc.ListServers()
+		if err != nil || len(views) != 1 {
+			t.Fatalf("ListServers after UnlockVault: len=%d err=%v", len(views), err)
+		}
+		if views[0].ROOverrideAllowed || views[0].ROOverrideExpired || views[0].ROOverrideMode != "" {
+			t.Fatalf("expected single_scan override cleared after LockVault cancellation, got %+v", views[0])
+		}
+		assertServerOverrideClearedInDB(t, h.store, srv.ID)
+		assertAuditEventExists(t, h.svc, srv.ID, "scan_cancelled", "info")
+		assertAuditEventExists(t, h.svc, srv.ID, "amber_override_consumed_single_scan", "info")
+
+		ver, err := h.svc.VerifySecurityAuditLog()
+		if err != nil || !ver.Valid {
+			t.Fatalf("expected valid security audit chain after LockVault cancellation, got %+v err=%v", ver, err)
+		}
+		if _, err := h.svc.StartScan(srv.ID, ""); err == nil || err.Error() != msg(h.svc.currentLocale(), "scan.blocked_amber") {
+			t.Fatalf("expected second StartScan blocked after LockVault cancellation, got %v", err)
 		}
 	})
 }

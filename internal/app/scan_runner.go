@@ -639,6 +639,16 @@ func (s *Service) recordScanOutcomeAuditEvent(
 	}
 }
 
+func (s *Service) consumeSingleScanOverridesOnLockTimeout(serverIDs []string) {
+	st := s.activeStore()
+	if st == nil {
+		return
+	}
+	for _, serverID := range serverIDs {
+		s.consumeSingleScanAmberOverride(st, "", storage.ServerRecord{ID: serverID}, "cancelled")
+	}
+}
+
 func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, scanRunID string, srv storage.ServerRecord, status string) {
 	ctx := context.Background()
 	latestSrv, err := targetStore.GetServer(ctx, srv.ID)
@@ -656,6 +666,21 @@ func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, sca
 		log.Printf("scan[%s] server=%s: consume single_scan override upsert failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 		return
 	}
+	details := map[string]any{
+		"scan_status":          status,
+		"previous_ticket_id":   prevTicket,
+		"previous_accepted_at": prevAccepted,
+		"previous_expires_at":  prevExpires,
+	}
+	if scanRunID != "" {
+		details["scan_run_id"] = scanRunID
+	} else {
+		details["reason"] = "vault_lock_timeout"
+	}
+	summary := fmt.Sprintf("Consumed single_scan AMBER override after %s scan %s for %s", status, scanRunID, latestSrv.Name)
+	if scanRunID == "" {
+		summary = fmt.Sprintf("Consumed single_scan AMBER override during vault lock timeout for %s", latestSrv.Name)
+	}
 	if err := s.recordAuditEvent(
 		ctx,
 		"amber_override_consumed_single_scan",
@@ -663,14 +688,8 @@ func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, sca
 		latestSrv.ID,
 		latestSrv.Name,
 		latestSrv.DefaultDB,
-		fmt.Sprintf("Consumed single_scan AMBER override after %s scan %s for %s", status, scanRunID, latestSrv.Name),
-		map[string]any{
-			"scan_run_id":          scanRunID,
-			"scan_status":          status,
-			"previous_ticket_id":   prevTicket,
-			"previous_accepted_at": prevAccepted,
-			"previous_expires_at":  prevExpires,
-		},
+		summary,
+		details,
 	); err != nil {
 		log.Printf("scan[%s] server=%s: record amber_override_consumed_single_scan failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 	}
