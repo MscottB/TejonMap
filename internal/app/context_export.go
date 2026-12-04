@@ -89,6 +89,9 @@ func (s *Service) PreviewAIContext(req exporter.ExportRequest) (exporter.ExportR
 	if err := s.requireUnlocked(); err != nil {
 		return exporter.ExportResult{}, err
 	}
+	if s.currentPolicy().EnforceHostRedaction {
+		req.RedactHosts = true
+	}
 	ds, err := s.buildExportDatasetForRequest(s.baseContext(), req)
 	if err != nil {
 		return exporter.ExportResult{}, err

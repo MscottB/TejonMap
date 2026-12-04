@@ -12,6 +12,8 @@ import (
 
 	"tejonmap/internal/ai"
 	"tejonmap/internal/exporter"
+	"tejonmap/internal/policy"
+	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
 
@@ -69,6 +71,11 @@ func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
 	}
 	cfg = s.normalizeAIConfig(cfg)
 	if cfg.Enabled {
+		if strings.TrimSpace(cfg.BaseURL) != "" {
+			if err := s.enforceRemoteAIPolicy("SaveAIConfig", cfg); err != nil {
+				return err
+			}
+		}
 		cleanURL, err := ai.ValidateBaseURL(cfg.BaseURL)
 		if err != nil {
 			return err
@@ -109,6 +116,9 @@ func (s *Service) TestAIConnection(cfg ai.ProviderConfig, apiKey string) (ai.Con
 		return ai.ConnectionTestResult{}, err
 	}
 	cfg = s.normalizeAIConfig(cfg)
+	if err := s.enforceRemoteAIPolicy("TestAIConnection", cfg); err != nil {
+		return ai.ConnectionTestResult{}, err
+	}
 	resolvedKey, err := s.resolveAIKey(cfg, apiKey)
 	if err != nil {
 		return ai.ConnectionTestResult{}, err
@@ -131,6 +141,9 @@ func (s *Service) ListAIModels(cfg ai.ProviderConfig, apiKey string) ([]string, 
 		return nil, err
 	}
 	cfg = s.normalizeAIConfig(cfg)
+	if err := s.enforceRemoteAIPolicy("ListAIModels", cfg); err != nil {
+		return nil, err
+	}
 	resolvedKey, err := s.resolveAIKey(cfg, apiKey)
 	if err != nil {
 		return nil, err
@@ -156,6 +169,12 @@ func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage
 	}
 	if !cfg.Enabled {
 		return nil, errors.New(msg(s.currentLocale(), "ai.disabled_error"))
+	}
+	if err := s.enforceRemoteAIPolicy("InferDescriptionsWithAI", cfg); err != nil {
+		return nil, err
+	}
+	if s.currentPolicy().EnforceHostRedaction {
+		req.RedactHosts = true
 	}
 	cfg.ResponseLanguage = s.resolveResponseLanguage(cfg.ResponseLanguage)
 
@@ -460,4 +479,43 @@ func (s *Service) localizeConnectionResult(res *ai.ConnectionTestResult) {
 	if rawDetail != "" && code != "invalid_url" && code != "missing_api_key" {
 		res.Message = fmt.Sprintf("%s (%s)", res.Message, rawDetail)
 	}
+}
+
+func (s *Service) enforceRemoteAIPolicy(operation string, cfg ai.ProviderConfig) error {
+	if !s.currentPolicy().DisableRemoteAI {
+		return nil
+	}
+	if policy.IsLoopbackURL(cfg.BaseURL) {
+		return nil
+	}
+	s.recordPolicyBlockedAction(
+		s.baseContext(),
+		operation,
+		"",
+		"",
+		"",
+		"disable_remote_ai",
+		"remote AI endpoint blocked by enterprise policy",
+		map[string]any{
+			"operation":   operation,
+			"provider_id": cfg.ProviderID,
+			"base_url":    sanitizeURLForAudit(cfg.BaseURL),
+		},
+	)
+	return errors.New(msg(s.currentLocale(), "policy.remote_ai_disabled"))
+}
+
+func sanitizeURLForAudit(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return scanner.SanitizeSecrets(trimmed)
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return scanner.SanitizeSecrets(u.String())
 }

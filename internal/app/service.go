@@ -16,12 +16,15 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"tejonmap/internal/buildinfo"
+	"tejonmap/internal/policy"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
 )
 
 const (
+	// CurrentEULAVersion identifies the active Pergamio commercial EULA revision.
+	CurrentEULAVersion        = "2026-12-pergamio-v1"
 	settingDisclaimerAccepted = "disclaimer_accepted"
 	settingAIConfig           = "ai_provider_config"
 	settingUILocale           = "ui_locale"
@@ -30,8 +33,10 @@ const (
 )
 
 type disclaimerSetting struct {
-	Accepted   bool   `json:"accepted"`
-	AcceptedAt string `json:"accepted_at"`
+	Accepted     bool   `json:"accepted"`
+	AcceptedAt   string `json:"accepted_at"`
+	EULAVersion  string `json:"eula_version,omitempty"`
+	PendingAudit bool   `json:"pending_audit,omitempty"`
 }
 
 type activeScan struct {
@@ -49,6 +54,7 @@ type Service struct {
 	activeWSStore      *storage.Store
 	vault              *secrets.Vault
 	registry           *scanner.Registry
+	policyProvider     policy.Provider
 	emitter            EventEmitter
 	saveDialog         SaveFileDialogFunc
 	openDialog         OpenFileDialogFunc
@@ -82,6 +88,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		activeWSID:         DefaultWorkspaceID,
 		vault:              vault,
 		registry:           registry,
+		policyProvider:     policy.NewSystemProvider(),
 		scanThrottleDelay:  defaultScanThrottleDelay,
 		activeScans:        make(map[string]*activeScan),
 		activeQueries:      make(map[string]context.CancelFunc),
@@ -204,6 +211,45 @@ func (s *Service) setAIListModelsFunc(fn AIListModelsFunc) {
 	s.mu.Unlock()
 }
 
+func (s *Service) setPolicyProvider(p policy.Provider) {
+	s.mu.Lock()
+	s.policyProvider = p
+	s.mu.Unlock()
+}
+
+func (s *Service) currentPolicy() policy.EnterprisePolicy {
+	s.mu.Lock()
+	provider := s.policyProvider
+	s.mu.Unlock()
+	if provider == nil {
+		return policy.EnterprisePolicy{Source: policy.SourceNone}
+	}
+	return provider.Current()
+}
+
+func (s *Service) enforceStrictTLSPolicy(
+	ctx context.Context,
+	operation string,
+	serverID string,
+	serverName string,
+	dbName string,
+	tlsMode storage.TLSMode,
+	trustCert bool,
+) error {
+	if !s.currentPolicy().RequireTLSStrict {
+		return nil
+	}
+	if err := policy.ValidateStrictTLS(tlsMode, trustCert); err != nil {
+		s.recordPolicyBlockedAction(ctx, operation, serverID, serverName, dbName, "require_tls_strict", err.Error(), map[string]any{
+			"operation":         operation,
+			"tls_mode":          string(tlsMode),
+			"trust_server_cert": trustCert,
+		})
+		return errors.New(msg(s.currentLocale(), "policy.tls_strict_required"))
+	}
+	return nil
+}
+
 func (s *Service) emitEvent(name string, data ...any) {
 	s.mu.Lock()
 	emitter := s.emitter
@@ -241,6 +287,7 @@ func (s *Service) GetAppStatus() (AppStatus, error) {
 	bi := buildinfo.Current()
 	wsID, wsName := s.activeWorkspaceMetaLocked(s.baseContext())
 	st := AppStatus{
+		EULAVersion:         CurrentEULAVersion,
 		PassphraseEnabled:   s.vault != nil && s.vault.IsPassphraseEnabled(),
 		VaultUnlocked:       s.vault != nil && s.vault.IsUnlocked(),
 		AppVersion:          buildinfo.FormatDisplay(bi),
@@ -249,6 +296,7 @@ func (s *Service) GetAppStatus() (AppStatus, error) {
 		Locale:              s.currentLocale(),
 		ActiveWorkspaceID:   wsID,
 		ActiveWorkspaceName: wsName,
+		EnterprisePolicy:    s.currentPolicy(),
 	}
 	if s.rootStore == nil {
 		return st, nil
@@ -260,8 +308,10 @@ func (s *Service) GetAppStatus() (AppStatus, error) {
 	if ok && strings.TrimSpace(raw) != "" {
 		var ds disclaimerSetting
 		if err := json.Unmarshal([]byte(raw), &ds); err == nil {
-			st.DisclaimerAccepted = ds.Accepted
-			st.DisclaimerAcceptedAt = ds.AcceptedAt
+			if ds.Accepted && ds.EULAVersion == CurrentEULAVersion {
+				st.DisclaimerAccepted = true
+				st.DisclaimerAcceptedAt = ds.AcceptedAt
+			}
 		}
 	}
 	return st, nil
@@ -303,24 +353,91 @@ func (s *Service) currentLocale() string {
 	return defaultLocale
 }
 
-// AcceptDisclaimer persists the user's AS-IS disclaimer acceptance timestamp.
+// AcceptDisclaimer persists the user's EULA acceptance timestamp and version,
+// recording a security audit event immediately or deferring it via pending_audit while locked.
 func (s *Service) AcceptDisclaimer() error {
-	payload, err := json.Marshal(disclaimerSetting{
-		Accepted:   true,
-		AcceptedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		return err
+	if s.rootStore == nil {
+		return errors.New("root store is not initialized")
 	}
-	return s.rootStore.SetAppSetting(s.baseContext(), settingDisclaimerAccepted, string(payload))
+	ctx := s.baseContext()
+	ds := disclaimerSetting{
+		Accepted:    true,
+		AcceptedAt:  time.Now().UTC().Format(time.RFC3339),
+		EULAVersion: CurrentEULAVersion,
+	}
+	if s.vault != nil && s.vault.IsUnlocked() {
+		if err := s.recordDisclaimerAuditEvent(ctx, ds, false); err != nil {
+			if !errors.Is(err, secrets.ErrVaultLocked) {
+				return err
+			}
+			ds.PendingAudit = true
+		}
+	} else {
+		ds.PendingAudit = true
+	}
+	return s.saveDisclaimerSetting(ctx, ds)
 }
 
-// UnlockVault unlocks the local DEK using the configured Argon2id passphrase.
+// UnlockVault unlocks the local DEK using the configured Argon2id passphrase
+// and flushes any pending EULA acceptance audit record.
 func (s *Service) UnlockVault(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
 	}
-	return s.vault.Unlock(pass)
+	if err := s.vault.Unlock(pass); err != nil {
+		return err
+	}
+	return s.flushPendingDisclaimerAudit(s.baseContext())
+}
+
+func (s *Service) saveDisclaimerSetting(ctx context.Context, ds disclaimerSetting) error {
+	payload, err := json.Marshal(ds)
+	if err != nil {
+		return err
+	}
+	return s.rootStore.SetAppSetting(ctx, settingDisclaimerAccepted, string(payload))
+}
+
+func (s *Service) recordDisclaimerAuditEvent(ctx context.Context, ds disclaimerSetting, deferred bool) error {
+	return s.recordAuditEvent(
+		ctx,
+		"disclaimer_accepted",
+		"info",
+		"",
+		"",
+		"",
+		fmt.Sprintf("Accepted commercial EULA %s", ds.EULAVersion),
+		map[string]any{
+			"eula_version":          ds.EULAVersion,
+			"accepted_at":           ds.AcceptedAt,
+			"deferred_while_locked": deferred,
+		},
+	)
+}
+
+func (s *Service) flushPendingDisclaimerAudit(ctx context.Context) error {
+	if s.rootStore == nil {
+		return nil
+	}
+	raw, ok, err := s.rootStore.GetAppSetting(ctx, settingDisclaimerAccepted)
+	if err != nil {
+		return err
+	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var ds disclaimerSetting
+	if err := json.Unmarshal([]byte(raw), &ds); err != nil {
+		return nil
+	}
+	if !ds.Accepted || ds.EULAVersion != CurrentEULAVersion || !ds.PendingAudit {
+		return nil
+	}
+	if err := s.recordDisclaimerAuditEvent(ctx, ds, true); err != nil {
+		return err
+	}
+	ds.PendingAudit = false
+	return s.saveDisclaimerSetting(ctx, ds)
 }
 
 // SetMasterPassphrase protects the local DEK with a user-chosen Argon2id passphrase.
@@ -439,6 +556,9 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 	}
 
 	id := strings.TrimSpace(req.ID)
+	if err := s.enforceStrictTLSPolicy(ctx, "SaveServer", id, name, strings.TrimSpace(req.DefaultDB), tlsMode, req.TrustServerCert); err != nil {
+		return ServerView{}, err
+	}
 	st := s.activeStore()
 	var existing storage.ServerRecord
 	isUpdate := false
@@ -621,9 +741,12 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 	if tlsMode == "" {
 		tlsMode = storage.TLSTrue
 	}
+	id := strings.TrimSpace(req.ID)
+	if err := s.enforceStrictTLSPolicy(s.baseContext(), "TestConnectionDraft", id, strings.TrimSpace(req.Name), strings.TrimSpace(req.DefaultDB), tlsMode, req.TrustServerCert); err != nil {
+		return scanner.AuditReport{}, err
+	}
 
 	pw := req.Password
-	id := strings.TrimSpace(req.ID)
 	if id != "" && pw == "" && req.SavePassword && s.vault != nil {
 		existing, srvErr := s.activeStore().GetServer(s.baseContext(), id)
 		if srvErr != nil {

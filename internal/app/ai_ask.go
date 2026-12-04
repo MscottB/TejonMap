@@ -62,6 +62,9 @@ func (s *Service) AskAIAboutCatalog(req AskAIRequest) (AskAIResult, error) {
 	if !cfg.Enabled {
 		return AskAIResult{}, errors.New(msg(s.currentLocale(), "ai.disabled_error"))
 	}
+	if err := s.enforceRemoteAIPolicy("AskAIAboutCatalog", cfg); err != nil {
+		return AskAIResult{}, err
+	}
 	cfg.ResponseLanguage = s.resolveResponseLanguage(cfg.ResponseLanguage)
 
 	apiKey, err := s.resolveAIKey(cfg, "")
@@ -75,7 +78,7 @@ func (s *Service) AskAIAboutCatalog(req AskAIRequest) (AskAIResult, error) {
 
 	exportReq := exporter.ExportRequest{
 		Format:      exporter.FormatMarkdown,
-		RedactHosts: req.RedactHosts,
+		RedactHosts: req.RedactHosts || s.currentPolicy().EnforceHostRedaction,
 	}
 	hasExplicit := req.Selection != nil && (len(req.Selection.ServerIDs) > 0 ||
 		len(req.Selection.DatabaseIDs) > 0 ||

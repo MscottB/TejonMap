@@ -6,6 +6,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"tejonmap/internal/ai"
 	"tejonmap/internal/bundle"
+	"tejonmap/internal/policy"
 	"tejonmap/internal/storage"
 )
 
@@ -32,16 +33,18 @@ type AIListModelsFunc func(ctx context.Context, cfg ai.ProviderConfig, apiKey st
 
 // AppStatus summarizes onboarding disclaimer acceptance, vault lock state, build info, locale, and active workspace.
 type AppStatus struct {
-	DisclaimerAccepted   bool   `json:"disclaimer_accepted"`
-	DisclaimerAcceptedAt string `json:"disclaimer_accepted_at"`
-	PassphraseEnabled    bool   `json:"passphrase_enabled"`
-	VaultUnlocked        bool   `json:"vault_unlocked"`
-	AppVersion           string `json:"app_version"`
-	GitCommit            string `json:"git_commit"`
-	BuildDate            string `json:"build_date"`
-	Locale               string `json:"locale"`
-	ActiveWorkspaceID    string `json:"active_workspace_id"`
-	ActiveWorkspaceName  string `json:"active_workspace_name"`
+	DisclaimerAccepted   bool                    `json:"disclaimer_accepted"`
+	DisclaimerAcceptedAt string                  `json:"disclaimer_accepted_at"`
+	EULAVersion          string                  `json:"eula_version"`
+	PassphraseEnabled    bool                    `json:"passphrase_enabled"`
+	VaultUnlocked        bool                    `json:"vault_unlocked"`
+	AppVersion           string                  `json:"app_version"`
+	GitCommit            string                  `json:"git_commit"`
+	BuildDate            string                  `json:"build_date"`
+	Locale               string                  `json:"locale"`
+	ActiveWorkspaceID    string                  `json:"active_workspace_id"`
+	ActiveWorkspaceName  string                  `json:"active_workspace_name"`
+	EnterprisePolicy     policy.EnterprisePolicy `json:"enterprise_policy"`
 }
 
 // ServerView is the Wails-safe projection of a database server (never contains passwords).

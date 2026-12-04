@@ -98,6 +98,10 @@ var backendMessages = map[string]map[string]string{
 		"dep.self_not_allowed":            "Una entidad no puede depender de sí misma.",
 		"ai.question_empty":               "Escribe una pregunta antes de consultar a la IA.",
 		"ai.question_too_long":            "La pregunta supera el límite máximo permitido (%d caracteres).",
+		"dialog.export_audit_title":       "Exportar registro de auditoría de seguridad",
+		"audit.invalid_export_format":     "Formato de exportación de auditoría no soportado: %q (usa csv o json).",
+		"policy.tls_strict_required":      "Bloqueado por política TI: se requiere TLS verificado (\"true\" o \"strict\") sin omitir la validación del certificado.",
+		"policy.remote_ai_disabled":       "Bloqueado por política TI: los proveedores de IA remotos están deshabilitados (solo se permiten endpoints locales en localhost, 127.0.0.1 o ::1).",
 	},
 	"en": {
 		"scan.unexpected_error":        "unexpected error during scan: %v",
@@ -166,6 +170,10 @@ var backendMessages = map[string]map[string]string{
 		"dep.self_not_allowed":            "An entity cannot depend on itself.",
 		"ai.question_empty":               "Enter a question before asking the AI provider.",
 		"ai.question_too_long":            "Question exceeds the maximum allowed length (%d characters).",
+		"dialog.export_audit_title":       "Export security audit log",
+		"audit.invalid_export_format":     "Unsupported security audit export format %q (expected csv or json).",
+		"policy.tls_strict_required":      "Blocked by IT enterprise policy: verified TLS (\"true\" or \"strict\") without trusting unverified certificates is required.",
+		"policy.remote_ai_disabled":       "Blocked by IT enterprise policy: remote AI providers are disabled (only local loopback endpoints on localhost, 127.0.0.1, or ::1 are permitted).",
 	},
 }
 

@@ -59,10 +59,11 @@ func (s *Service) exportTeamBundleToPath(req ExportBundleRequest, targetPath str
 	if err != nil {
 		return "", err
 	}
+	anonymizeHosts := req.AnonymizeHosts || s.currentPolicy().EnforceHostRedaction
 	raw, err := bundle.ExportBundle(ds, bundle.ExportOptions{
 		ExportedBy:     req.ExportedBy,
 		Passphrase:     req.Passphrase,
-		AnonymizeHosts: req.AnonymizeHosts,
+		AnonymizeHosts: anonymizeHosts,
 	})
 	if err != nil {
 		return "", err
