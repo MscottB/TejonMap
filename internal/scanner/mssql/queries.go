@@ -1,6 +1,6 @@
 package mssql
 
-const sessionGuardrailsPrefix = "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; "
+const sessionGuardrailsPrefix = "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; "
 
 const (
 	queryServerVersion = sessionGuardrailsPrefix + `SELECT

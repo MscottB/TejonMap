@@ -431,7 +431,7 @@ func TestScanDatabaseEncryptedModulesAndLimits(t *testing.T) {
 		return db, nil
 	})
 
-	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; `
 
 	mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}).
@@ -894,7 +894,7 @@ func TestScanServerMetaDistinctSessionIDsAcrossScans(t *testing.T) {
 }
 
 func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
-	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; `
 
 	expectDBScan := func(mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
@@ -1006,7 +1006,7 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 		}
 	}
 
-	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; `
+	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; `
 
 	// 1. ScanServerMeta handles empty/defaulted nullable values cleanly.
 	metaDB, metaMock, err := sqlmock.New()

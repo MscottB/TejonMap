@@ -18,6 +18,7 @@ var ErrWriteQueryBlocked = errors.New("read-only firewall blocked non-read query
 var allowlistedPragmas = map[string]struct{}{
 	"SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED": {},
 	"SET LOCK_TIMEOUT 2000":                            {},
+	"SET DEADLOCK_PRIORITY LOW":                        {},
 	"SET TRANSACTION READ ONLY":                        {},
 }
 

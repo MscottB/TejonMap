@@ -67,6 +67,7 @@ func TestValidateReadOnlyQueryBlocksDestructiveSQL(t *testing.T) {
 		{"cr_line_comment_delete", "SELECT 1 -- ok\rDELETE FROM t"},
 		{"non_allowlisted_pragma", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1"},
 		{"only_pragma_no_select", "SET TRANSACTION READ ONLY"},
+		{"mssql_deadlock_high", "SET DEADLOCK_PRIORITY HIGH; SELECT 1"},
 	}
 
 	for _, tc := range blocked {
@@ -87,6 +88,7 @@ func TestValidateReadOnlyQueryBlocksDestructiveSQL(t *testing.T) {
 		{"with_cte", "WITH cte AS (SELECT id, deleted_at, update_count FROM dbo.orders) SELECT * FROM cte"},
 		{"show_pg", "SHOW server_version"},
 		{"allowlisted_mssql_pragmas", "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SELECT name FROM sys.databases"},
+		{"allowlisted_mssql_pragmas_deadlock_low", "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SELECT name FROM sys.databases"},
 		{"allowlisted_pg_pragma", "SET TRANSACTION READ ONLY; SELECT current_database()"},
 		{"string_literal_with_keywords", "SELECT 'DELETE FROM t; DROP TABLE x;' AS msg, $$UPDATE t SET a=1$$ AS pg_msg"},
 		{"comments_and_select", "-- header comment\n/* multi\nline */ SELECT 1 AS ok"},
