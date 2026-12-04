@@ -1,0 +1,9 @@
+{
+  "organization_name": "Pergamio Example Corp",
+  "block_amber_override": true,
+  "disable_adhoc_queries": true,
+  "require_ticket_for_amber": true,
+  "require_tls_strict": true,
+  "disable_remote_ai": true,
+  "enforce_host_redaction": true
+}

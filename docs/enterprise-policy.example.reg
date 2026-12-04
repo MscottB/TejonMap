@@ -1,0 +1,37 @@
+Windows Registry Editor Version 5.00
+
+; TejonMap Machine-Level Enterprise Policy Template (Read-Only GPO / IT Governance)
+;
+; Precedence:
+;   1. Machine JSON file: %PROGRAMDATA%\Pergamio\TejonMap\policy.json
+;   2. Windows Registry:  HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Pergamio\TejonMap
+;      (Any value defined here overrides the corresponding field in policy.json.)
+;
+; Notes for IT Administrators:
+;   - TejonMap opens this key strictly read-only (KEY_QUERY_VALUE) and never writes to HKLM or %PROGRAMDATA%.
+;   - Boolean policy values must be REG_DWORD (0 = disabled / allowed, non-zero = enforced).
+;   - OrganizationName must be REG_SZ.
+;   - If %PROGRAMDATA%\Pergamio\TejonMap\policy.json exists but is malformed JSON, TejonMap activates
+;     fail-safe mode (block_amber_override=true, disable_adhoc_queries=true) before applying Registry overrides.
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Pergamio\TejonMap]
+; Display name shown in TejonMap's IT Policy indicator and About dialog (JSON: "organization_name").
+"OrganizationName"="Pergamio Example Corp"
+
+; Block temporary AMBER overrides; require strict read-only database accounts (JSON: "block_amber_override").
+"BlockAmberOverride"=dword:00000001
+
+; Disable all ad-hoc read-only query execution and streaming exports while keeping saved queries readable (JSON: "disable_adhoc_queries").
+"DisableAdHocQueries"=dword:00000001
+
+; Require an IT ticket/change reference when granting temporary AMBER overrides (JSON: "require_ticket_for_amber").
+"RequireTicketForAmber"=dword:00000001
+
+; Enforce verified TLS ("true" or "strict") with TrustServerCertificate=false; reject "disable" and "legacy_tls10" (JSON: "require_tls_strict").
+"RequireTLSStrict"=dword:00000001
+
+; Prohibit remote AI endpoints; only loopback hosts (localhost, 127.0.0.1, ::1) are allowed (JSON: "disable_remote_ai").
+"DisableRemoteAI"=dword:00000001
+
+; Lock host/server anonymization on for AI context exports and team bundles (JSON: "enforce_host_redaction").
+"EnforceHostRedaction"=dword:00000001
