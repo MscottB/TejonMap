@@ -16,7 +16,7 @@
 
 - Cero dependencias nuevas en `go.mod` ni en `frontend/package.json` (`golang.org/x/sys` ya es dependencia directa).
 - Operación 100% offline y cero telemetría; nunca persistir contraseñas de BD, API keys de IA ni filas de datos en `security_audit_log`, SQLite ni exportaciones.
-- El árbol de trabajo actual contiene cambios sin commitear de `2.1.x`: **NO ejecutar `git commit`, `git tag` ni `git push`** durante la ejecución de las tareas salvo instrucción explícita del usuario.
+- Commits allowed only on branch feat/bloque0-hardening-governance (one or more conventional commits per task); never git push, git tag, or merge into other branches.
 - Paridad del 100% de claves y placeholders entre `frontend/src/i18n/locales/es.ts` y `en.ts` (`i18n.spec.ts`), y paridad de bindings Wails (`node frontend/scripts/check-wails-bindings.mjs --from-go`).
 - Bump SemVer **MINOR** obligatorio (`2.1.1` → `2.2.0`) sincronizado en los 6 archivos validados por `TestDefaultBaseVersionMatchesRootVERSIONFile` (`VERSION`, `internal/buildinfo/buildinfo.go`, `wails.json`, `frontend/package.json`, `frontend/package-lock.json` líneas 3 y 9, `site/version.json`).
 - `security_audit_log` reside exclusivamente en `s.rootStore` (`%APPDATA%\TejonMap\tejonmap.db`) registrando `workspace_id` en cada fila.
