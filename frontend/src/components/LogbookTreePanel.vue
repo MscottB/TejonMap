@@ -21,6 +21,7 @@ import {
   buildServerNode,
   hasHumanOrDraftNote,
   type LogbookNodeSelection,
+  type LogbookTreeExternalFilters,
 } from '../utils/logbook'
 import {
   extractMarkerType,
@@ -45,6 +46,8 @@ const props = defineProps<{
   loadingObjs: Record<string, boolean>
   selectedKey: string
   loading: boolean
+  externalFilters?: LogbookTreeExternalFilters
+  hideLocalFilters?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -60,6 +63,15 @@ const searchText = ref('')
 const withoutDescOnly = ref(false)
 const withDepsOnly = ref(false)
 const markerFilter = ref<'all' | 'any' | MarkerType>('all')
+
+const effectiveFilters = computed<LogbookTreeExternalFilters>(() =>
+  props.externalFilters ?? {
+    searchText: searchText.value,
+    withoutDescOnly: withoutDescOnly.value,
+    withDepsOnly: withDepsOnly.value,
+    markerFilter: markerFilter.value,
+  }
+)
 
 const depCountByKey = computed(() => {
   const counts = new Map<string, number>()
@@ -104,21 +116,22 @@ function matchesEntityFilters(
   label: string,
   markerIdOrKey: string
 ): boolean {
-  const needle = searchText.value.trim().toLowerCase()
+  const filters = effectiveFilters.value
+  const needle = filters.searchText.trim().toLowerCase()
   if (needle && !label.toLowerCase().includes(needle) && !key.toLowerCase().includes(needle)) {
     return false
   }
-  if (withoutDescOnly.value && hasNote(kind, key)) {
+  if (filters.withoutDescOnly && hasNote(kind, key)) {
     return false
   }
-  if (withDepsOnly.value && depCount(kind, key) === 0) {
+  if (filters.withDepsOnly && depCount(kind, key) === 0) {
     return false
   }
-  if (markerFilter.value !== 'all') {
+  if (filters.markerFilter !== 'all') {
     const m = nodeMarker(kind, markerIdOrKey)
-    if (markerFilter.value === 'any') {
+    if (filters.markerFilter === 'any') {
       if (!m) return false
-    } else if (m !== markerFilter.value) {
+    } else if (m !== filters.markerFilter) {
       return false
     }
   }
@@ -185,50 +198,52 @@ function routineShortBadge(routineType: string): string {
   <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
     <h3 class="text-sm font-bold text-tejon-navy">{{ t('logbook.treeTitle') }}</h3>
 
-    <input
-      v-model="searchText"
-      type="text"
-      data-testid="logbook-tree-search"
-      :placeholder="t('logbook.treeSearchPlaceholder')"
-      :aria-label="t('logbook.treeSearchPlaceholder')"
-      class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
-    />
+    <template v-if="!hideLocalFilters">
+      <input
+        v-model="searchText"
+        type="text"
+        data-testid="logbook-tree-search"
+        :placeholder="t('logbook.treeSearchPlaceholder')"
+        :aria-label="t('logbook.treeSearchPlaceholder')"
+        class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+      />
 
-    <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
-      <label class="inline-flex cursor-pointer items-center gap-1.5">
-        <input
-          v-model="withoutDescOnly"
-          type="checkbox"
-          data-testid="logbook-filter-no-desc"
-          class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
-        />
-        <span>{{ t('logbook.filterWithoutDesc') }}</span>
-      </label>
-      <label class="inline-flex cursor-pointer items-center gap-1.5">
-        <input
-          v-model="withDepsOnly"
-          type="checkbox"
-          data-testid="logbook-filter-with-deps"
-          class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
-        />
-        <span>{{ t('logbook.filterWithDeps') }}</span>
-      </label>
-      <label class="inline-flex items-center gap-1.5">
-        <span class="font-medium text-slate-600">{{ t('logbook.filterMarkerLabel') }}:</span>
-        <select
-          v-model="markerFilter"
-          data-testid="logbook-filter-marker"
-          :aria-label="t('logbook.filterMarkerLabel')"
-          class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
-        >
-          <option value="all">{{ t('logbook.filterMarkerAll') }}</option>
-          <option value="any">{{ t('logbook.filterMarkerAny') }}</option>
-          <option v-for="tier in MARKER_TYPES" :key="tier" :value="tier">
-            {{ t(`bookmarks.marker_${tier}`) }}
-          </option>
-        </select>
-      </label>
-    </div>
+      <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
+        <label class="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            v-model="withoutDescOnly"
+            type="checkbox"
+            data-testid="logbook-filter-no-desc"
+            class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+          />
+          <span>{{ t('logbook.filterWithoutDesc') }}</span>
+        </label>
+        <label class="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            v-model="withDepsOnly"
+            type="checkbox"
+            data-testid="logbook-filter-with-deps"
+            class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+          />
+          <span>{{ t('logbook.filterWithDeps') }}</span>
+        </label>
+        <label class="inline-flex items-center gap-1.5">
+          <span class="font-medium text-slate-600">{{ t('logbook.filterMarkerLabel') }}:</span>
+          <select
+            v-model="markerFilter"
+            data-testid="logbook-filter-marker"
+            :aria-label="t('logbook.filterMarkerLabel')"
+            class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+          >
+            <option value="all">{{ t('logbook.filterMarkerAll') }}</option>
+            <option value="any">{{ t('logbook.filterMarkerAny') }}</option>
+            <option v-for="tier in MARKER_TYPES" :key="tier" :value="tier">
+              {{ t(`bookmarks.marker_${tier}`) }}
+            </option>
+          </select>
+        </label>
+      </div>
+    </template>
 
     <p v-if="loading && servers.length === 0" class="py-4 text-center text-slate-500">
       {{ t('logbook.loadingTree') }}

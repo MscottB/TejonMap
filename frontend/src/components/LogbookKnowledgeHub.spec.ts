@@ -1,0 +1,984 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import LogbookDatabaseOverview from './LogbookDatabaseOverview.vue'
+import LogbookInspectorPanel from './LogbookInspectorPanel.vue'
+import LogbookSearchBar from './LogbookSearchBar.vue'
+import LogbookSearchResults from './LogbookSearchResults.vue'
+import LogbookTreePanel from './LogbookTreePanel.vue'
+import { resetI18nForTests, setLocale } from '../i18n'
+import { useAppStore } from '../stores/app'
+import {
+  resetApiOverride,
+  setApiOverride,
+  type CatalogDependencyRecord,
+  type DatabaseRecord,
+  type LogbookOverview,
+  type LogbookSearchHit,
+  type LogbookSearchResult,
+  type SavedQueryRecord,
+  type ServerView,
+  type TejonApi,
+} from '../types/api'
+import { createFallbackMockApi } from '../types/mockApi'
+import { buildSelectionFromSearchHit, buildServerNode } from '../utils/logbook'
+
+function makeServer(id = 'srv-1', name = 'Prod SQL 01'): ServerView {
+  return {
+    id,
+    name,
+    engine: 'mssql',
+    engine_version: 'SQL Server 2019',
+    engine_major_version: 15,
+    engine_edition: 'Standard',
+    host: '10.0.0.10',
+    port: 1433,
+    instance_name: '',
+    default_db: 'CoreERP',
+    auth_mode: 'sql',
+    username: 'tejon_ro',
+    tls_mode: 'true',
+    trust_server_cert: false,
+    save_password: true,
+    has_saved_password: true,
+    ro_override_allowed: false,
+    last_audit_status: 'green',
+    last_audit_json: '',
+    last_scanned_at: '2026-12-01T00:00:00Z',
+    database_count: 1,
+    scanning: false,
+  }
+}
+
+function makeDatabase(id = 'db-1', serverId = 'srv-1', name = 'CoreERP'): DatabaseRecord {
+  return {
+    id,
+    server_id: serverId,
+    name,
+    state: 'ONLINE',
+    accessible: true,
+    owner: 'sa',
+    collation: 'SQL_Latin1_General_CP1_CI_AS',
+    size_mb: 500,
+    metadata_json: '{}',
+    last_seen_at: '2026-12-01T00:00:00Z',
+  }
+}
+
+function makeSavedQuery(): SavedQueryRecord {
+  return {
+    id: 'sq-1',
+    server_id: 'srv-1',
+    database_id: 'db-1',
+    database_name: 'CoreERP',
+    title: 'Ventas diarias',
+    description: 'Consulta resumen de facturas emitidas',
+    sql_text: 'SELECT TOP 50 * FROM dbo.Orders ORDER BY CreatedAt DESC;',
+    group_name: 'Facturación',
+    tags: ['diario', 'ventas'],
+    is_favorite: true,
+    related_routine_id: '',
+    recommended_account: 'tejon_ro',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  }
+}
+
+describe('Logbook Knowledge Hub components & helpers', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetI18nForTests()
+    setLocale('es')
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      getAIConfig: vi.fn(async () => ({
+        enabled: true,
+        provider_id: 'ollama',
+        base_url: 'http://localhost:11434/v1',
+        model: 'llama3.1',
+        has_api_key: false,
+      })),
+    } as TejonApi)
+  })
+
+  afterEach(() => {
+    resetApiOverride()
+    resetI18nForTests()
+    vi.restoreAllMocks()
+  })
+
+  describe('buildSelectionFromSearchHit', () => {
+    it('maps catalog hits to LogbookNodeSelection and returns null for saved_query', () => {
+      const sqHit: LogbookSearchHit = {
+        kind: 'saved_query',
+        canonical_key: 'saved_query|sq-1',
+        title: 'Ventas diarias',
+        breadcrumb: 'Prod SQL 01 / CoreERP / Ventas diarias',
+        server_id: 'srv-1',
+        server_name: 'Prod SQL 01',
+        database_id: 'db-1',
+        database_name: 'CoreERP',
+        object_id: '',
+        schema_name: '',
+        object_name: '',
+        column_name: '',
+        routine_id: '',
+        routine_type: '',
+        saved_query_id: 'sq-1',
+        data_type: '',
+        doc_status: 'documented',
+        has_human_note: false,
+        has_ai_draft: false,
+        human_note_preview: '',
+        native_description: '',
+        marker: '',
+        outgoing_dep_count: 0,
+        incoming_dep_count: 0,
+        updated_at: '',
+        matched_fields: [],
+        snippet_field: '',
+        snippet_segments: [],
+        score: 1,
+      }
+      expect(buildSelectionFromSearchHit(sqHit)).toBeNull()
+
+      const srvSel = buildSelectionFromSearchHit({
+        ...sqHit,
+        kind: 'server',
+        canonical_key: 'srv-1',
+        title: 'Prod SQL 01',
+        breadcrumb: 'Prod SQL 01',
+        database_id: '',
+        database_name: '',
+        saved_query_id: '',
+      })
+      expect(srvSel).toMatchObject({ kind: 'server', canonicalKey: 'srv-1', serverId: 'srv-1' })
+
+      const dbSel = buildSelectionFromSearchHit({
+        ...sqHit,
+        kind: 'database',
+        canonical_key: 'srv-1/CoreERP',
+        title: 'CoreERP',
+        breadcrumb: 'Prod SQL 01 / CoreERP',
+        saved_query_id: '',
+      })
+      expect(dbSel).toMatchObject({ kind: 'database', canonicalKey: 'srv-1/CoreERP', databaseId: 'db-1' })
+
+      const objSel = buildSelectionFromSearchHit(
+        {
+          ...sqHit,
+          kind: 'object',
+          canonical_key: 'srv-1/CoreERP/dbo.Orders',
+          title: 'dbo.Orders',
+          breadcrumb: 'Prod SQL 01 / CoreERP / dbo.Orders',
+          object_id: 'obj-1',
+          schema_name: 'dbo',
+          object_name: 'Orders',
+          saved_query_id: '',
+        },
+        [
+          {
+            id: 'fk-1',
+            database_id: 'db-1',
+            constraint_name: 'FK_Orders_Customers',
+            src_object_id: 'obj-1',
+            src_column: 'CustomerId',
+            dst_object_id: 'obj-cust',
+            dst_column: 'Id',
+          },
+        ]
+      )
+      expect(objSel).toMatchObject({ kind: 'object', objectId: 'obj-1' })
+      expect(objSel?.foreignKeys).toHaveLength(1)
+
+      const colHit: LogbookSearchHit = {
+        ...sqHit,
+        kind: 'column',
+        canonical_key: 'srv-1/CoreERP/dbo.Orders.Total',
+        title: 'dbo.Orders.Total',
+        breadcrumb: 'Prod SQL 01 / CoreERP / dbo.Orders.Total',
+        object_id: 'obj-1',
+        schema_name: 'dbo',
+        object_name: 'Orders',
+        column_name: 'Total',
+        saved_query_id: '',
+        data_type: 'decimal(12,2)',
+      }
+      expect(buildSelectionFromSearchHit(colHit)).toEqual({
+        kind: 'column',
+        canonicalKey: 'srv-1/CoreERP/dbo.Orders.Total',
+        label: 'Prod SQL 01 / CoreERP / dbo.Orders.Total',
+        serverId: 'srv-1',
+        serverName: 'Prod SQL 01',
+        databaseId: 'db-1',
+        databaseName: 'CoreERP',
+        objectId: 'obj-1',
+        schemaName: 'dbo',
+        objectName: 'Orders',
+        columnName: 'Total',
+      })
+
+      const rtHit: LogbookSearchHit = {
+        ...sqHit,
+        kind: 'routine',
+        canonical_key: 'srv-1/CoreERP/dbo.usp_CloseShift',
+        title: 'dbo.usp_CloseShift',
+        breadcrumb: 'Prod SQL 01 / CoreERP / dbo.usp_CloseShift',
+        schema_name: 'dbo',
+        object_name: 'usp_CloseShift',
+        routine_id: 'rt-1',
+        routine_type: 'procedure',
+        saved_query_id: '',
+      }
+      const rtSel = buildSelectionFromSearchHit(rtHit, undefined, {
+        id: 'rt-1',
+        database_id: 'db-1',
+        schema_name: 'dbo',
+        name: 'usp_CloseShift',
+        routine_type: 'procedure',
+        signature: '(@ShiftId INT)',
+        description: '',
+        definition: 'CREATE PROCEDURE dbo.usp_CloseShift AS SELECT 1;',
+        is_encrypted: false,
+        content_hash: 'h',
+        last_seen_at: '',
+      })
+      expect(rtSel).toMatchObject({
+        kind: 'routine',
+        routineId: 'rt-1',
+        routineSignature: '(@ShiftId INT)',
+        routineDefinition: 'CREATE PROCEDURE dbo.usp_CloseShift AS SELECT 1;',
+      })
+    })
+  })
+
+  describe('LogbookTreePanel unified filter mode', () => {
+    it('omits local filter controls when hideLocalFilters=true and filters via externalFilters', async () => {
+      const srv1 = makeServer('srv-1', 'Alpha Server')
+      const srv2 = makeServer('srv-2', 'Beta Server')
+      const wrapper = mount(LogbookTreePanel, {
+        props: {
+          servers: [srv1, srv2],
+          databasesByServer: {},
+          catalogByDb: {},
+          columnsByObj: {},
+          annotations: [
+            {
+              id: 'ann-1',
+              target_kind: 'server',
+              target_key: 'srv-1',
+              notes: 'Documentado',
+              source: 'human',
+              revision: 1,
+              updated_at: '',
+            },
+          ],
+          dependencies: [],
+          bookmarks: [],
+          expandedServers: {},
+          expandedDbs: {},
+          expandedObjs: {},
+          loadingDbs: {},
+          loadingObjs: {},
+          selectedKey: '',
+          loading: false,
+          hideLocalFilters: true,
+          externalFilters: {
+            searchText: 'Beta',
+            withoutDescOnly: true,
+            withDepsOnly: false,
+            markerFilter: 'all',
+          },
+        },
+      })
+
+      expect(wrapper.find('[data-testid="logbook-tree-search"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="logbook-filter-no-desc"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="logbook-filter-with-deps"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="logbook-filter-marker"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="logbook-node-server-srv-1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="logbook-node-server-srv-2"]').exists()).toBe(true)
+    })
+
+    it('preserves standalone filter controls when hideLocalFilters is false or omitted', async () => {
+      const srv1 = makeServer('srv-1', 'Alpha Server')
+      const srv2 = makeServer('srv-2', 'Beta Server')
+      const wrapper = mount(LogbookTreePanel, {
+        props: {
+          servers: [srv1, srv2],
+          databasesByServer: {},
+          catalogByDb: {},
+          columnsByObj: {},
+          annotations: [],
+          dependencies: [],
+          bookmarks: [],
+          expandedServers: {},
+          expandedDbs: {},
+          expandedObjs: {},
+          loadingDbs: {},
+          loadingObjs: {},
+          selectedKey: '',
+          loading: false,
+        },
+      })
+
+      await wrapper.get('[data-testid="logbook-tree-search"]').setValue('Alpha')
+      expect(wrapper.find('[data-testid="logbook-node-server-srv-1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="logbook-node-server-srv-2"]').exists()).toBe(false)
+    })
+  })
+
+  describe('LogbookSearchResults', () => {
+    it('renders safe <mark> segments without XSS HTML injection, relaxed banner, facets, open-in-tree, and pagination', async () => {
+      const xssHit: LogbookSearchHit = {
+        kind: 'object',
+        canonical_key: 'srv-1/CoreERP/dbo.Orders',
+        title: 'dbo.Orders',
+        breadcrumb: 'Prod SQL 01 / CoreERP / dbo.Orders',
+        server_id: 'srv-1',
+        server_name: 'Prod SQL 01',
+        database_id: 'db-1',
+        database_name: 'CoreERP',
+        object_id: 'obj-1',
+        schema_name: 'dbo',
+        object_name: 'Orders',
+        column_name: '',
+        routine_id: '',
+        routine_type: '',
+        saved_query_id: '',
+        data_type: '',
+        doc_status: 'documented',
+        has_human_note: true,
+        has_ai_draft: false,
+        human_note_preview: 'Factura <img src=x onerror=alert(1)> principal',
+        native_description: '',
+        marker: 'critical',
+        outgoing_dep_count: 2,
+        incoming_dep_count: 1,
+        updated_at: '2026-12-03T00:00:00Z',
+        matched_fields: ['human_note'],
+        snippet_field: 'human_note',
+        snippet_segments: [
+          { text: 'Tabla de ', match: false },
+          { text: 'Factura', match: true },
+          { text: ' <img src=x onerror=alert(1)>', match: false },
+        ],
+        score: 9.5,
+      }
+
+      const result: LogbookSearchResult = {
+        query: 'factura extra',
+        total: 65,
+        has_more: true,
+        relaxed_match: true,
+        took_ms: 14,
+        items: [xssHit],
+        facets: {
+          by_kind: { object: 40, column: 25 },
+          by_marker: { critical: 1 },
+          documented_count: 50,
+          undocumented_count: 15,
+          schemas: ['dbo'],
+        },
+      }
+
+      const wrapper = mount(LogbookSearchResults, {
+        props: {
+          result,
+          loading: false,
+          activeKind: '',
+          selectedKey: '',
+          limit: 50,
+          offset: 0,
+        },
+      })
+
+      expect(wrapper.get('[data-testid="logbook-results-count"]').text()).toContain('65')
+      expect(wrapper.get('[data-testid="logbook-results-count"]').text()).toContain('14')
+      expect(wrapper.find('[data-testid="logbook-results-relaxed-banner"]').exists()).toBe(true)
+
+      const snippetEl = wrapper.get('[data-testid="search-hit-snippet"]')
+      expect(snippetEl.find('img').exists()).toBe(false)
+      expect(snippetEl.text()).toContain('<img src=x onerror=alert(1)>')
+      const marks = snippetEl.findAll('mark')
+      expect(marks).toHaveLength(1)
+      expect(marks[0]?.text()).toBe('Factura')
+
+      await wrapper.get('[data-testid="search-facet-column"]').trigger('click')
+      expect(wrapper.emitted('select-kind-facet')?.[0]).toEqual(['column'])
+
+      await wrapper.get('[data-testid="search-hit-open-tree-btn-0"]').trigger('click')
+      expect(wrapper.emitted('open-in-tree')?.[0]?.[0]).toMatchObject({ canonical_key: 'srv-1/CoreERP/dbo.Orders' })
+      expect(wrapper.emitted('select-hit')).toBeUndefined()
+
+      await wrapper.get('[data-testid="search-hit-card-0"]').trigger('click')
+      expect(wrapper.emitted('select-hit')?.[0]?.[0]).toMatchObject({ canonical_key: 'srv-1/CoreERP/dbo.Orders' })
+
+      expect(wrapper.text()).toContain('1–1 de 65')
+      await wrapper.get('[data-testid="search-next-page-btn"]').trigger('click')
+      expect(wrapper.emitted('page-change')?.[0]).toEqual([50])
+    })
+
+    it('hides open-in-tree on saved_query hits and renders empty state when total=0', () => {
+      const sqResult: LogbookSearchResult = {
+        query: 'ventas',
+        total: 1,
+        has_more: false,
+        relaxed_match: false,
+        took_ms: 3,
+        items: [
+          {
+            kind: 'saved_query',
+            canonical_key: 'saved_query|sq-1',
+            title: 'Ventas diarias',
+            breadcrumb: 'Prod SQL 01 / CoreERP / Ventas diarias',
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            database_id: 'db-1',
+            database_name: 'CoreERP',
+            object_id: '',
+            schema_name: '',
+            object_name: '',
+            column_name: '',
+            routine_id: '',
+            routine_type: '',
+            saved_query_id: 'sq-1',
+            data_type: '',
+            doc_status: 'documented',
+            has_human_note: false,
+            has_ai_draft: false,
+            human_note_preview: '',
+            native_description: 'Consulta resumen',
+            marker: '',
+            outgoing_dep_count: 0,
+            incoming_dep_count: 0,
+            updated_at: '',
+            matched_fields: ['name'],
+            snippet_field: 'name',
+            snippet_segments: [{ text: 'Ventas diarias', match: true }],
+            score: 5,
+          },
+        ],
+        facets: { by_kind: { saved_query: 1 }, by_marker: {}, documented_count: 1, undocumented_count: 0, schemas: [] },
+      }
+      const wrapper = mount(LogbookSearchResults, { props: { result: sqResult } })
+      expect(wrapper.find('[data-testid="search-hit-open-tree-btn-0"]').exists()).toBe(false)
+
+      const emptyWrapper = mount(LogbookSearchResults, {
+        props: {
+          result: {
+            query: 'nada',
+            total: 0,
+            has_more: false,
+            relaxed_match: false,
+            took_ms: 1,
+            items: [],
+            facets: { by_kind: {}, by_marker: {}, documented_count: 0, undocumented_count: 0, schemas: [] },
+          },
+        },
+      })
+      expect(emptyWrapper.find('[data-testid="logbook-results-empty"]').exists()).toBe(true)
+    })
+  })
+
+  describe('LogbookDatabaseOverview', () => {
+    it('renders coverage bars, SelfDocumented=false badge with clickable AnnotatedColumns, and View Undocumented button', async () => {
+      const overview: LogbookOverview = {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-1',
+            database_name: 'CoreERP',
+            canonical_key: 'srv-1/CoreERP',
+            human_note: 'BD central de ventas',
+            has_ai_draft: false,
+            marker: 'critical',
+            object_count: 10,
+            routine_count: 5,
+            documented_objects: 3,
+            documented_columns: 2,
+            documented_routines: 1,
+            saved_query_count: 1,
+            outgoing_dep_count: 1,
+            incoming_dep_count: 1,
+            updated_at: '2026-12-03T00:00:00Z',
+          },
+        ],
+        active_database: {
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          server_engine: 'mssql',
+          database_id: 'db-1',
+          database_name: 'CoreERP',
+          canonical_key: 'srv-1/CoreERP',
+          human_note: 'BD central de ventas',
+          ai_drafts: [],
+          marker: 'critical',
+          total_objects: 10,
+          total_routines: 5,
+          documented_object_count: 3,
+          documented_column_count: 2,
+          documented_routine_count: 1,
+          undocumented_object_count: 7,
+          undocumented_routine_count: 4,
+          documented_objects: [
+            {
+              object_id: 'obj-orders',
+              canonical_key: 'srv-1/CoreERP/dbo.Orders',
+              schema_name: 'dbo',
+              object_name: 'Orders',
+              object_type: 'table',
+              title: 'dbo.Orders',
+              self_documented: false,
+              human_note: '',
+              ai_drafts: [],
+              has_ai_draft: false,
+              native_description: '',
+              marker: '',
+              updated_at: '',
+              outgoing_deps: [],
+              incoming_deps: [],
+              annotated_columns: [
+                {
+                  column_id: 'col-status',
+                  canonical_key: 'srv-1/CoreERP/dbo.Orders.Status',
+                  column_name: 'Status',
+                  data_type: 'varchar(20)',
+                  is_pk: false,
+                  is_nullable: false,
+                  default_expr: '',
+                  check_or_enum_values: '',
+                  human_note: 'Estado fiscal del pedido',
+                  ai_drafts: [],
+                  has_ai_draft: false,
+                  native_description: '',
+                  marker: 'important',
+                  updated_at: '',
+                  outgoing_deps: [],
+                  incoming_deps: [],
+                },
+              ],
+            },
+          ],
+          documented_routines: [],
+          database_dependencies: [
+            {
+              id: 'dep-ext',
+              source_kind: 'database',
+              source_key: 'srv-1/CoreERP',
+              source_label: 'Prod SQL 01 / CoreERP',
+              target_kind: 'external',
+              target_key: 'SII_DTE',
+              target_label: 'SII_DTE',
+              is_external: true,
+              notes: 'Facturación electrónica',
+              updated_at: '',
+            },
+          ],
+          incoming_dependencies: [
+            {
+              id: 'dep-in',
+              source_kind: 'database',
+              source_key: 'srv-1/Reporting',
+              source_label: 'Prod SQL 01 / Reporting',
+              target_kind: 'database',
+              target_key: 'srv-1/CoreERP',
+              target_label: 'Prod SQL 01 / CoreERP',
+              is_external: false,
+              notes: 'Lee ventas consolidadas',
+              updated_at: '',
+            },
+          ],
+          saved_queries: [makeSavedQuery()],
+        },
+      }
+
+      const wrapper = mount(LogbookDatabaseOverview, {
+        props: {
+          overview,
+          serverId: 'srv-1',
+          loading: false,
+        },
+      })
+
+      expect(wrapper.get('[data-testid="overview-db-card-db-1"]').text()).toContain('4 de 15')
+      expect(wrapper.find('[data-testid="overview-columns-only-badge-obj-orders"]').exists()).toBe(true)
+
+      await wrapper.get('[data-testid="overview-col-btn-obj-orders-Status"]').trigger('click')
+      expect(wrapper.emitted('select-column')?.[0]?.[0]).toMatchObject({ column_name: 'Status' })
+
+      const undocBtn = wrapper.get('[data-testid="overview-view-undocumented-btn"]')
+      expect(undocBtn.text()).toContain('11')
+      await undocBtn.trigger('click')
+      expect(wrapper.emitted('view-undocumented')?.[0]?.[0]).toEqual({
+        databaseId: 'db-1',
+        kinds: ['object', 'routine'],
+        docStatus: 'undocumented',
+      })
+
+      await wrapper.get('[data-testid="overview-select-object-obj-orders"]').trigger('click')
+      expect(wrapper.emitted('select-object')?.[0]?.[0]).toMatchObject({ object_id: 'obj-orders' })
+
+      await wrapper.get('[data-testid="overview-saved-query-sq-1"]').trigger('click')
+      expect(wrapper.emitted('select-saved-query')?.[0]?.[0]).toMatchObject({ id: 'sq-1' })
+
+      await wrapper.get('[data-testid="overview-db-card-db-1"]').trigger('click')
+      expect(wrapper.emitted('select-database')?.[0]).toEqual(['db-1'])
+    })
+
+    it('shows guided empty state CTAs when DocumentedObjects and DocumentedRoutines are empty', async () => {
+      const emptyOverview: LogbookOverview = {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-1',
+            database_name: 'CoreERP',
+            canonical_key: 'srv-1/CoreERP',
+            human_note: '',
+            has_ai_draft: false,
+            marker: '',
+            object_count: 5,
+            routine_count: 0,
+            documented_objects: 0,
+            documented_columns: 0,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 0,
+            updated_at: '',
+          },
+        ],
+        active_database: {
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          server_engine: 'mssql',
+          database_id: 'db-1',
+          database_name: 'CoreERP',
+          canonical_key: 'srv-1/CoreERP',
+          human_note: '',
+          ai_drafts: [],
+          marker: '',
+          total_objects: 5,
+          total_routines: 0,
+          documented_object_count: 0,
+          documented_column_count: 0,
+          documented_routine_count: 0,
+          undocumented_object_count: 5,
+          undocumented_routine_count: 0,
+          documented_objects: [],
+          documented_routines: [],
+          database_dependencies: [],
+          incoming_dependencies: [],
+          saved_queries: [],
+        },
+      }
+
+      const wrapper = mount(LogbookDatabaseOverview, {
+        props: { overview: emptyOverview },
+      })
+
+      expect(wrapper.find('[data-testid="overview-empty-knowledge"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="overview-empty-document-db-btn"]').trigger('click')
+      expect(wrapper.emitted('select-database-node')).toHaveLength(1)
+
+      await wrapper.get('[data-testid="overview-empty-explore-tree-btn"]').trigger('click')
+      expect(wrapper.emitted('explore-in-tree')?.[0]).toEqual(['db-1'])
+    })
+  })
+
+  describe('LogbookInspectorPanel', () => {
+    it('keeps LogbookAskAIPanel mounted via v-show across tab switches and navigates incoming deps', async () => {
+      const srv = makeServer()
+      const db = makeDatabase()
+      const selected = buildServerNode(srv)
+      const incomingDep: CatalogDependencyRecord = {
+        id: 'dep-in-1',
+        source_kind: 'database',
+        source_key: 'srv-1/CoreERP',
+        target_kind: 'server',
+        target_key: 'SRV-1',
+        notes: 'Depende del host primario',
+        source: 'human',
+        updated_at: '',
+      }
+
+      const wrapper = mount(LogbookInspectorPanel, {
+        attachTo: document.body,
+        props: {
+          selected,
+          selectedSavedQuery: null,
+          servers: [srv],
+          databasesByServer: { 'srv-1': [db] },
+          annotations: [],
+          dependencies: [incomingDep],
+          bookmarks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+      try {
+        await flushPromises()
+
+        // Switch to Ask AI tab, type a question, switch back to Edit, then return to Ask AI
+        await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
+        const askPanel = wrapper.get('[data-testid="logbook-ask-ai-panel"]')
+        expect(askPanel.isVisible()).toBe(true)
+        const askInput = wrapper.get<HTMLTextAreaElement>('[data-testid="ask-ai-input"]')
+        await askInput.setValue('Pregunta persistida en memoria DOM')
+
+        await wrapper.get('[data-testid="inspector-tab-edit"]').trigger('click')
+        expect(wrapper.find('[data-testid="logbook-ask-ai-panel"]').exists()).toBe(true)
+        expect(askPanel.isVisible()).toBe(false)
+
+        await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
+        expect(askPanel.isVisible()).toBe(true)
+        expect(askInput.element.value).toBe('Pregunta persistida en memoria DOM')
+
+        await wrapper.get('[data-testid="inspector-tab-edit"]').trigger('click')
+        const incomingSection = wrapper.get('[data-testid="logbook-incoming-deps-panel"]')
+        expect(incomingSection.text()).toContain('Prod SQL 01 / CoreERP')
+        await wrapper.get('[data-testid="incoming-dep-goto-dep-in-1"]').trigger('click')
+        expect(wrapper.emitted('go-to-source')?.[0]?.[0]).toMatchObject({ id: 'dep-in-1' })
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('renders read-only saved_query card with Open in RO Queries enabled even under disable_adhoc_queries=true', async () => {
+      const appStore = useAppStore()
+      const openSavedSpy = vi.spyOn(appStore, 'openSavedQueryById')
+      appStore.status = {
+        ...appStore.status,
+        enterprise_policy: {
+          active: true,
+          source: 'registry',
+          organization_name: 'Acme',
+          block_amber_override: false,
+          disable_adhoc_queries: true,
+          require_ticket_for_amber: false,
+          require_tls_strict: false,
+          disable_remote_ai: false,
+          enforce_host_redaction: false,
+        },
+      }
+
+      const wrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: null,
+          selectedSavedQuery: makeSavedQuery(),
+          servers: [makeServer()],
+          databasesByServer: {},
+          annotations: [],
+          dependencies: [],
+          bookmarks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="inspector-saved-query-card"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="saved-query-policy-readonly-hint"]').exists()).toBe(true)
+      const openBtn = wrapper.get<HTMLButtonElement>('[data-testid="inspector-open-saved-query-btn"]')
+      expect(openBtn.element.disabled).toBe(false)
+      await openBtn.trigger('click')
+      expect(openSavedSpy).toHaveBeenCalledWith('sq-1')
+    })
+
+    it('preserves existing editor testids, drafts, columns, FKs, and contextual view buttons', async () => {
+      const srv = makeServer()
+      const db = makeDatabase()
+      const wrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: {
+            kind: 'object',
+            canonicalKey: 'srv-1/CoreERP/dbo.Orders',
+            label: 'Prod SQL 01 / CoreERP / dbo.Orders',
+            serverId: 'srv-1',
+            serverName: 'Prod SQL 01',
+            databaseId: 'db-1',
+            databaseName: 'CoreERP',
+            objectId: 'obj-orders',
+            schemaName: 'dbo',
+            objectName: 'Orders',
+            columnName: '',
+            foreignKeys: [
+              {
+                id: 'fk-1',
+                database_id: 'db-1',
+                constraint_name: 'FK_Orders_Cust',
+                src_object_id: 'obj-orders',
+                src_column: 'CustomerId',
+                dst_object_id: 'obj-cust',
+                dst_column: 'Id',
+              },
+            ],
+          },
+          selectedSavedQuery: null,
+          servers: [srv],
+          databasesByServer: { 'srv-1': [db] },
+          annotations: [
+            {
+              id: 'draft-1',
+              target_kind: 'object',
+              target_key: 'srv-1/CoreERP/dbo.Orders',
+              notes: 'Borrador IA tabla pedidos',
+              source: 'ai_draft',
+              revision: 1,
+              updated_at: '',
+            },
+          ],
+          dependencies: [],
+          bookmarks: [],
+          selectedObjectColumns: [
+            {
+              id: 'col-1',
+              object_id: 'obj-orders',
+              ordinal_pos: 1,
+              name: 'OrderId',
+              data_type: 'int',
+              is_nullable: false,
+              is_pk: true,
+              default_expr: '',
+              description: '',
+              check_or_enum_values: '',
+            },
+          ],
+          descDraft: 'Tabla de pedidos',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+
+      expect(wrapper.find('[data-testid="logbook-object-columns"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="logbook-dep-form"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('FK_Orders_Cust')
+
+      await wrapper.get('[data-testid="logbook-desc-input"]').setValue('Nueva nota')
+      expect(wrapper.emitted('update:descDraft')?.[0]).toEqual(['Nueva nota'])
+
+      await wrapper.get('[data-testid="logbook-save-desc-btn"]').trigger('click')
+      expect(wrapper.emitted('save-desc')).toHaveLength(1)
+
+      await wrapper.get('[data-testid="accept-draft-btn-draft-1"]').trigger('click')
+      expect(wrapper.emitted('accept-draft')?.[0]?.[0]).toMatchObject({ id: 'draft-1' })
+
+      await wrapper.get('[data-testid="discard-draft-btn-draft-1"]').trigger('click')
+      expect(wrapper.emitted('discard-draft')?.[0]?.[0]).toMatchObject({ id: 'draft-1' })
+
+      await wrapper.get('[data-testid="inspector-view-in-db-btn"]').trigger('click')
+      expect(wrapper.emitted('view-in-db')).toHaveLength(1)
+
+      await wrapper.get('[data-testid="inspector-view-in-tree-btn"]').trigger('click')
+      expect(wrapper.emitted('view-in-tree')).toHaveLength(1)
+    })
+  })
+
+  describe('LogbookSearchBar', () => {
+    it('expands More filters, toggles Only documented, clears chips in 1 click, and resets databaseId on server change', async () => {
+      const srv1 = makeServer('srv-1', 'Prod SQL 01')
+      const srv2 = makeServer('srv-2', 'BI Warehouse')
+      const databases: LogbookOverview['databases'] = [
+        {
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          server_engine: 'mssql',
+          database_id: 'db-1',
+          database_name: 'CoreERP',
+          canonical_key: 'srv-1/CoreERP',
+          human_note: '',
+          has_ai_draft: false,
+          marker: '',
+          object_count: 1,
+          routine_count: 0,
+          documented_objects: 0,
+          documented_columns: 0,
+          documented_routines: 0,
+          saved_query_count: 0,
+          outgoing_dep_count: 0,
+          incoming_dep_count: 0,
+          updated_at: '',
+        },
+        {
+          server_id: 'srv-2',
+          server_name: 'BI Warehouse',
+          server_engine: 'postgres',
+          database_id: 'db-2',
+          database_name: 'Analytics',
+          canonical_key: 'srv-2/Analytics',
+          human_note: '',
+          has_ai_draft: false,
+          marker: '',
+          object_count: 1,
+          routine_count: 0,
+          documented_objects: 0,
+          documented_columns: 0,
+          documented_routines: 0,
+          saved_query_count: 0,
+          outgoing_dep_count: 0,
+          incoming_dep_count: 0,
+          updated_at: '',
+        },
+      ]
+
+      const wrapper = mount(LogbookSearchBar, {
+        props: {
+          query: '',
+          serverId: 'srv-1',
+          databaseId: 'db-1',
+          kind: '',
+          marker: 'critical',
+          onlyDocumented: false,
+          docStatus: 'all',
+          hasDependencies: false,
+          schemaName: '',
+          dataType: '',
+          matchIn: [],
+          sortBy: 'relevance',
+          servers: [srv1, srv2],
+          databases,
+          availableSchemas: ['dbo', 'sales'],
+        },
+      })
+
+      // Database dropdown filtered to srv-1
+      const dbOptions = wrapper.get('[data-testid="logbook-filter-database"]').findAll('option')
+      expect(dbOptions.map((o) => o.element.value)).toEqual(['', 'db-1'])
+
+      // Toggle Only documented
+      await wrapper.get('[data-testid="logbook-only-documented-btn"]').trigger('click')
+      expect(wrapper.emitted('update:onlyDocumented')?.[0]).toEqual([true])
+
+      // Expand More filters and select matchIn='notes'
+      expect(wrapper.find('[data-testid="logbook-more-filters-panel"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="logbook-more-filters-btn"]').trigger('click')
+      expect(wrapper.find('[data-testid="logbook-more-filters-panel"]').exists()).toBe(true)
+
+      await wrapper.get('[data-testid="logbook-filter-match-in"]').setValue('notes')
+      expect(wrapper.emitted('update:matchIn')?.[0]).toEqual([['human_note', 'ai_draft', 'native_desc']])
+
+      // Changing serverId clears databaseId
+      await wrapper.get('[data-testid="logbook-filter-server"]').setValue('srv-2')
+      expect(wrapper.emitted('update:serverId')?.[0]).toEqual(['srv-2'])
+      expect(wrapper.emitted('update:databaseId')?.[0]).toEqual([''])
+
+      // Removing marker chip in 1 click resets marker to 'all'
+      await wrapper.get('[data-testid="remove-filter-chip-marker"]').trigger('click')
+      expect(wrapper.emitted('update:marker')?.[0]).toEqual(['all'])
+
+      // Clear filters button emits reset-filters
+      await wrapper.get('[data-testid="logbook-clear-filters-btn"]').trigger('click')
+      expect(wrapper.emitted('reset-filters')).toHaveLength(1)
+
+      // focusInput exposed for keyboard shortcuts
+      expect(typeof (wrapper.vm as { focusInput?: unknown }).focusInput).toBe('function')
+    })
+  })
+})

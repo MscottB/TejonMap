@@ -1,0 +1,587 @@
+<script setup lang="ts">
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Database,
+  FileCode2,
+  FolderTree,
+  GitFork,
+  KeyRound,
+  Save,
+  Sparkles,
+  Star,
+  Trash2,
+} from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
+import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
+import type {
+  AnnotationRecord,
+  CatalogBookmarkRecord,
+  CatalogDependencyRecord,
+  ColumnRecord,
+  DatabaseRecord,
+  SavedQueryRecord,
+  ServerView,
+} from '../types/api'
+import {
+  formatDependencySourceLabel,
+  type LogbookNodeSelection,
+} from '../utils/logbook'
+import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
+import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
+import LogbookAskAIPanel from './LogbookAskAIPanel.vue'
+import LogbookDependenciesPanel from './LogbookDependenciesPanel.vue'
+import PolicyBanner from './PolicyBanner.vue'
+
+const VALID_ENTITY_KINDS = new Set(['server', 'database', 'object', 'routine', 'column', 'saved_query'])
+
+const props = withDefaults(
+  defineProps<{
+    selected: LogbookNodeSelection | null
+    selectedSavedQuery?: SavedQueryRecord | null
+    servers: ServerView[]
+    databasesByServer: Record<string, DatabaseRecord[]>
+    annotations: AnnotationRecord[]
+    dependencies: CatalogDependencyRecord[]
+    bookmarks: CatalogBookmarkRecord[]
+    selectedColumnRecord?: ColumnRecord | null
+    selectedObjectColumns?: ColumnRecord[]
+    loadingObjectColumns?: boolean
+    descDraft: string
+    savingDesc: boolean
+    savingDep: boolean
+    activeTab?: 'edit' | 'ask'
+  }>(),
+  {
+    selectedSavedQuery: null,
+    selectedColumnRecord: null,
+    selectedObjectColumns: () => [],
+    loadingObjectColumns: false,
+    activeTab: undefined,
+  }
+)
+
+const emit = defineEmits<{
+  (e: 'update:descDraft', val: string): void
+  (e: 'update:activeTab', tab: 'edit' | 'ask'): void
+  (e: 'save-desc'): void
+  (e: 'accept-draft', draft: AnnotationRecord): void
+  (e: 'discard-draft', draft: AnnotationRecord): void
+  (e: 'add-dep', payload: { target_kind: string; target_key: string; notes: string }): void
+  (e: 'request-delete-dep', dep: CatalogDependencyRecord): void
+  (e: 'select-column', col: ColumnRecord): void
+  (e: 'bookmark-saved', rec: CatalogBookmarkRecord): void
+  (e: 'bookmark-deleted', targetKind: string, targetId: string): void
+  (e: 'view-in-db', node: LogbookNodeSelection): void
+  (e: 'view-in-tree', node: LogbookNodeSelection): void
+  (e: 'go-to-source', dep: CatalogDependencyRecord): void
+}>()
+
+const appStore = useAppStore()
+const enterprisePolicy = useEnterprisePolicy()
+const { t } = useI18n()
+
+const adHocDisabled = computed(() => enterprisePolicy.value.disable_adhoc_queries)
+
+const localTab = ref<'edit' | 'ask'>('edit')
+watch(
+  () => props.activeTab,
+  (next) => {
+    if (next) localTab.value = next
+  },
+  { immediate: true }
+)
+
+function switchTab(tab: 'edit' | 'ask'): void {
+  localTab.value = tab
+  emit('update:activeTab', tab)
+}
+
+const nodeDrafts = computed(() => {
+  const cur = props.selected
+  if (!cur) return []
+  return props.annotations.filter(
+    (a) =>
+      a.source === 'ai_draft' &&
+      a.target_kind.toLowerCase() === cur.kind.toLowerCase() &&
+      a.target_key.toLowerCase() === cur.canonicalKey.toLowerCase()
+  )
+})
+
+const selectedBookmarkTarget = computed(() => {
+  const cur = props.selected
+  if (!cur) return null
+  if (cur.kind === 'object' && cur.objectId) {
+    return { targetKind: 'object', targetId: cur.objectId }
+  }
+  if (cur.kind === 'routine' && cur.routineId) {
+    return { targetKind: 'routine', targetId: cur.routineId }
+  }
+  if (cur.kind === 'database' && cur.databaseId) {
+    return { targetKind: 'database', targetId: cur.databaseId }
+  }
+  if (cur.kind === 'server' && cur.serverId) {
+    return { targetKind: 'server', targetId: cur.serverId }
+  }
+  return { targetKind: cur.kind, targetId: cur.canonicalKey }
+})
+
+const selectedBookmark = computed(() => {
+  const target = selectedBookmarkTarget.value
+  if (!target) return null
+  return (
+    props.bookmarks.find(
+      (b) =>
+        b.target_kind.toLowerCase() === target.targetKind.toLowerCase() &&
+        b.target_id.toLowerCase() === target.targetId.toLowerCase()
+    ) ?? null
+  )
+})
+
+const incomingDependencies = computed<CatalogDependencyRecord[]>(() => {
+  const cur = props.selected
+  if (!cur) return []
+  const normKind = cur.kind.trim().toLowerCase()
+  const candidateKeys = new Set<string>([cur.canonicalKey.trim().toLowerCase()])
+  if (normKind === 'server' && cur.serverId) candidateKeys.add(cur.serverId.trim().toLowerCase())
+  if (normKind === 'database' && cur.databaseId) candidateKeys.add(cur.databaseId.trim().toLowerCase())
+  if (normKind === 'object' && cur.objectId) candidateKeys.add(cur.objectId.trim().toLowerCase())
+  if (normKind === 'routine' && cur.routineId) candidateKeys.add(cur.routineId.trim().toLowerCase())
+  if (normKind === 'column' && props.selectedColumnRecord?.id) {
+    candidateKeys.add(props.selectedColumnRecord.id.trim().toLowerCase())
+  }
+  return props.dependencies.filter(
+    (d) =>
+      d.target_kind.trim().toLowerCase() === normKind &&
+      candidateKeys.has(d.target_key.trim().toLowerCase())
+  )
+})
+
+const savedQueryServerName = computed(() => {
+  const sq = props.selectedSavedQuery
+  if (!sq) return ''
+  return props.servers.find((s) => s.id === sq.server_id)?.name || sq.server_id
+})
+
+const askContextLabel = computed(() => {
+  if (props.selected) return props.selected.label
+  return t('logbook.askContextCatalog')
+})
+
+function kindLabel(kind: string): string {
+  const norm = kind.trim().toLowerCase()
+  if (VALID_ENTITY_KINDS.has(norm)) {
+    return t(`logbook.nodeKind_${norm as 'server' | 'database' | 'object' | 'routine' | 'column' | 'saved_query'}`)
+  }
+  return kind
+}
+
+function openSavedQueryInQueries(): void {
+  const sq = props.selectedSavedQuery
+  if (!sq) return
+  appStore.openSavedQueryById(sq.id)
+}
+</script>
+
+<template>
+  <aside class="space-y-3 lg:sticky lg:top-4">
+    <div
+      role="tablist"
+      class="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+    >
+      <button
+        type="button"
+        role="tab"
+        data-testid="inspector-tab-edit"
+        :aria-selected="localTab === 'edit'"
+        class="flex-1 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="
+          localTab === 'edit'
+            ? 'bg-tejon-navy text-white shadow-sm'
+            : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'
+        "
+        @click="switchTab('edit')"
+      >
+        {{ t('logbook.inspectorTabEdit') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-testid="inspector-tab-ask"
+        :aria-selected="localTab === 'ask'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="
+          localTab === 'ask'
+            ? 'bg-tejon-emerald-dark text-white shadow-sm'
+            : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'
+        "
+        @click="switchTab('ask')"
+      >
+        <Sparkles class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('logbook.inspectorTabAskAi') }}
+      </button>
+    </div>
+
+    <div v-show="localTab === 'edit'" data-testid="inspector-panel-edit" role="tabpanel" class="space-y-4">
+      <div
+        v-if="selectedSavedQuery && !selected"
+        data-testid="inspector-saved-query-card"
+        class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-bold uppercase text-tejon-emerald-dark">
+                {{ t('logbook.nodeKind_saved_query') }}
+              </span>
+              <span class="text-[11px] font-semibold text-slate-500">
+                {{ t('logbook.savedQueryCardTitle') }}
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Star
+                v-if="selectedSavedQuery.is_favorite"
+                class="h-3.5 w-3.5 fill-amber-400 text-amber-500"
+                aria-hidden="true"
+              />
+              <h3 class="text-sm font-bold text-tejon-navy">{{ selectedSavedQuery.title }}</h3>
+            </div>
+            <p class="text-[11px] text-slate-500">
+              {{ [savedQueryServerName, selectedSavedQuery.database_name].filter(Boolean).join(' / ') }}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="inspector-open-saved-query-btn"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
+            @click="openSavedQueryInQueries"
+          >
+            <ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t('logbook.savedQueryOpenBtn') }}
+          </button>
+        </div>
+
+        <PolicyBanner
+          v-if="adHocDisabled"
+          test-id="saved-query-policy-readonly-hint"
+          :message="t('logbook.savedQueryPolicyReadOnlyHint')"
+        />
+
+        <p v-if="selectedSavedQuery.description" class="whitespace-pre-wrap leading-relaxed text-slate-700">
+          {{ selectedSavedQuery.description }}
+        </p>
+
+        <div class="flex flex-wrap gap-2 text-[11px]">
+          <span v-if="selectedSavedQuery.group_name" class="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-800">
+            {{ t('logbook.savedQueryGroupLabel') }}: {{ selectedSavedQuery.group_name }}
+          </span>
+          <span
+            v-if="selectedSavedQuery.recommended_account"
+            class="rounded bg-emerald-50 px-2 py-0.5 font-mono text-emerald-800"
+          >
+            {{ t('logbook.savedQueryAccountLabel') }}: {{ selectedSavedQuery.recommended_account }}
+          </span>
+          <div v-if="selectedSavedQuery.tags?.length" class="flex flex-wrap items-center gap-1">
+            <span class="font-semibold text-slate-500">{{ t('logbook.savedQueryTagsLabel') }}:</span>
+            <span
+              v-for="tag in selectedSavedQuery.tags"
+              :key="tag"
+              class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700"
+            >
+              #{{ tag }}
+            </span>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-[11px] font-bold text-tejon-navy">{{ t('logbook.savedQuerySqlTitle') }}</p>
+          <pre class="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-slate-100"><code>{{ selectedSavedQuery.sql_text }}</code></pre>
+        </div>
+      </div>
+
+      <div
+        v-else-if="!selected"
+        class="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500"
+      >
+        {{ t('logbook.selectNodePrompt') }}
+      </div>
+
+      <template v-else>
+        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+          <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-700">
+                  {{ kindLabel(selected.kind) }}
+                </span>
+                <h3 class="truncate text-sm font-bold text-tejon-navy">{{ selected.label }}</h3>
+              </div>
+              <p class="mt-0.5 break-all font-mono text-[11px] text-slate-500">
+                {{ t('logbook.canonicalKeyLabel') }} {{ selected.canonicalKey }}
+              </p>
+            </div>
+
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button
+                v-if="selected.databaseId"
+                type="button"
+                data-testid="inspector-view-in-db-btn"
+                class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                @click="emit('view-in-db', selected)"
+              >
+                <Database class="h-3 w-3 text-sky-600" aria-hidden="true" />
+                {{ t('logbook.viewInDbBtn') }}
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-view-in-tree-btn"
+                class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                @click="emit('view-in-tree', selected)"
+              >
+                <FolderTree class="h-3 w-3 text-tejon-emerald-dark" aria-hidden="true" />
+                {{ t('logbook.viewInTreeBtn') }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="selected.kind === 'column' && selectedColumnRecord"
+            data-testid="logbook-column-meta"
+            class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-[11px]"
+          >
+            <p class="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+              {{ t('logbook.columnMetaTitle') }}
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-slate-500">{{ t('logbook.typeLabel') }}:</span>
+              <span class="rounded bg-white px-2 py-0.5 font-mono font-semibold text-tejon-navy ring-1 ring-slate-200">
+                {{ selectedColumnRecord.data_type || t('common.none') }}
+              </span>
+              <span
+                v-if="selectedColumnRecord.is_pk"
+                class="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800"
+              >PK</span>
+              <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                {{ selectedColumnRecord.is_nullable ? 'NULL' : 'NOT NULL' }}
+              </span>
+            </div>
+            <p v-if="selectedColumnRecord.default_expr" class="font-mono text-slate-600">
+              <span class="font-sans font-semibold text-slate-500">{{ t('logbook.defaultLabel') }}:</span>
+              {{ selectedColumnRecord.default_expr }}
+            </p>
+            <p v-if="selectedColumnRecord.check_or_enum_values" class="font-mono text-indigo-800">
+              <span class="font-sans font-semibold text-slate-500">{{ t('logbook.rulesLabel') }}:</span>
+              {{ selectedColumnRecord.check_or_enum_values }}
+            </p>
+            <p v-if="selectedColumnRecord.description" class="text-slate-700">
+              <span class="font-semibold text-slate-500">{{ t('logbook.nativeDescLabel') }}:</span>
+              {{ selectedColumnRecord.description }}
+            </p>
+          </div>
+
+          <CatalogColumnMetaList
+            v-if="selected.kind === 'object'"
+            :columns="selectedObjectColumns"
+            :loading="loadingObjectColumns"
+            :title="t('logbook.tableColumnsTitle', { count: selectedObjectColumns.length })"
+            selectable
+            test-id="logbook-object-columns"
+            max-height-class="max-h-48"
+            @select="emit('select-column', $event)"
+          />
+
+          <div class="space-y-2">
+            <label for="logbook-desc-textarea" class="block font-bold text-tejon-navy">
+              {{ t('logbook.descTitle') }}
+            </label>
+            <p class="text-[11px] text-slate-500">{{ t('logbook.descHint') }}</p>
+            <textarea
+              id="logbook-desc-textarea"
+              :value="descDraft"
+              rows="3"
+              data-testid="logbook-desc-input"
+              :placeholder="t('logbook.descPlaceholder')"
+              class="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              @input="emit('update:descDraft', ($event.target as HTMLTextAreaElement).value)"
+            />
+            <button
+              type="button"
+              data-testid="logbook-save-desc-btn"
+              :disabled="savingDesc"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+              @click="emit('save-desc')"
+            >
+              <Save class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ savingDesc ? t('logbook.savingDescBtn') : t('logbook.saveDescBtn') }}
+            </button>
+          </div>
+
+          <div v-if="selectedBookmarkTarget" class="border-t border-slate-100 pt-3">
+            <CatalogBookmarkControl
+              :target-kind="selectedBookmarkTarget.targetKind"
+              :target-id="selectedBookmarkTarget.targetId"
+              :server-id="selected.serverId"
+              :database-id="selected.databaseId"
+              :label="selected.label"
+              :bookmark="selectedBookmark"
+              @saved="emit('bookmark-saved', $event)"
+              @deleted="(k, id) => emit('bookmark-deleted', k, id)"
+            />
+          </div>
+
+          <div v-if="nodeDrafts.length > 0" class="space-y-2 border-t border-slate-100 pt-3">
+            <p class="font-bold text-amber-950">{{ t('logbook.draftsTitle') }}</p>
+            <div
+              v-for="draft in nodeDrafts"
+              :key="draft.id"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5"
+            >
+              <p class="text-amber-950">{{ draft.notes }}</p>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  :data-testid="`accept-draft-btn-${draft.id}`"
+                  class="inline-flex items-center gap-1 rounded bg-tejon-emerald-dark px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#07663E]"
+                  @click="emit('accept-draft', draft)"
+                >
+                  <CheckCircle2 class="h-3 w-3" aria-hidden="true" />
+                  {{ t('logbook.acceptDraftBtn') }}
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`discard-draft-btn-${draft.id}`"
+                  class="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                  @click="emit('discard-draft', draft)"
+                >
+                  <Trash2 class="h-3 w-3" aria-hidden="true" />
+                  {{ t('logbook.discardDraftBtn') }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <LogbookDependenciesPanel
+          :selected="selected"
+          :servers="servers"
+          :databases-by-server="databasesByServer"
+          :dependencies="dependencies"
+          :saving="savingDep"
+          @add="emit('add-dep', $event)"
+          @request-delete="emit('request-delete-dep', $event)"
+        />
+
+        <div
+          data-testid="logbook-incoming-deps-panel"
+          class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+        >
+          <div class="flex items-center gap-2">
+            <GitFork class="h-4 w-4 text-purple-600" aria-hidden="true" />
+            <h4 class="text-sm font-bold text-tejon-navy">{{ t('logbook.incomingDepsTitle') }}</h4>
+          </div>
+
+          <p
+            v-if="incomingDependencies.length === 0"
+            class="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-slate-500"
+          >
+            {{ t('logbook.incomingDepsEmpty') }}
+          </p>
+
+          <div v-else class="space-y-2">
+            <div
+              v-for="dep in incomingDependencies"
+              :key="dep.id"
+              :data-testid="`incoming-dep-item-${dep.id}`"
+              class="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
+            >
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-purple-900">
+                    {{ kindLabel(dep.source_kind) }}
+                  </span>
+                  <span class="font-semibold text-tejon-navy">
+                    {{ formatDependencySourceLabel(dep, servers) }}
+                  </span>
+                </div>
+                <p v-if="dep.notes" class="text-slate-700">{{ dep.notes }}</p>
+              </div>
+
+              <span
+                v-if="dep.source_kind.toLowerCase() === 'external'"
+                class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+              >
+                {{ t('logbook.incomingDepExternalBadge') }}
+              </span>
+              <button
+                v-else
+                type="button"
+                :data-testid="`incoming-dep-goto-${dep.id}`"
+                class="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-100"
+                @click="emit('go-to-source', dep)"
+              >
+                <ArrowUpRight class="h-3 w-3" aria-hidden="true" />
+                {{ t('logbook.incomingDepGoToSourceBtn') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="selected.kind === 'routine'"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <FileCode2 class="h-4 w-4 text-indigo-600" aria-hidden="true" />
+              <h4 class="font-bold text-tejon-navy">{{ t('logbook.routineDefinitionTitle') }}</h4>
+            </div>
+            <span
+              v-if="selected.routineType"
+              class="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-indigo-800"
+            >
+              {{ selected.routineType }}
+            </span>
+          </div>
+          <p v-if="selected.routineSignature" class="rounded bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700">
+            {{ selected.routineSignature }}
+          </p>
+          <p v-if="selected.routineIsEncrypted && !selected.routineDefinition" class="text-amber-800">
+            {{ t('logbook.routineEncryptedNotice') }}
+          </p>
+          <pre
+            v-else-if="selected.routineDefinition"
+            class="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-slate-100"
+          ><code>{{ selected.routineDefinition }}</code></pre>
+        </div>
+
+        <div
+          v-if="selected.kind === 'object'"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+        >
+          <div class="flex items-center gap-2">
+            <KeyRound class="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <h4 class="font-bold text-tejon-navy">{{ t('logbook.detectedFksTitle') }}</h4>
+          </div>
+          <p v-if="!selected.foreignKeys?.length" class="text-slate-500">
+            {{ t('logbook.detectedFksEmpty') }}
+          </p>
+          <ul v-else class="space-y-1 font-mono text-[11px] text-slate-700">
+            <li v-for="fk in selected.foreignKeys" :key="fk.id">
+              {{ fk.constraint_name }}: {{ fk.src_column }} → {{ fk.dst_object_id }} ({{ fk.dst_column }})
+            </li>
+          </ul>
+        </div>
+      </template>
+    </div>
+
+    <div v-show="localTab === 'ask'" data-testid="inspector-panel-ask" role="tabpanel" class="space-y-2.5">
+      <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-700">
+        {{ t('logbook.askContextBadge', { scope: askContextLabel }) }}
+      </div>
+      <LogbookAskAIPanel :selected="selected" />
+    </div>
+  </aside>
+</template>
