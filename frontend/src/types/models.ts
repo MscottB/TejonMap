@@ -753,4 +753,223 @@ export interface AskAIResult {
   truncated: boolean
 }
 
+export type LogbookEntityKind =
+  | 'server'
+  | 'database'
+  | 'object'
+  | 'column'
+  | 'routine'
+  | 'saved_query'
+
+export type LogbookDocStatus =
+  | ''
+  | 'all'
+  | 'documented'
+  | 'human_only'
+  | 'ai_draft'
+  | 'undocumented'
+
+export type LogbookSortBy = '' | 'relevance' | 'updated_desc' | 'name_asc'
+
+export type LogbookMatchField =
+  | 'name'
+  | 'human_note'
+  | 'ai_draft'
+  | 'native_desc'
+  | 'dependency'
+  | 'marker'
+  | 'column_meta'
+  | 'definition'
+
+export interface LogbookSearchRequest {
+  query?: string
+  server_id?: string
+  database_id?: string
+  kinds?: Array<LogbookEntityKind | string>
+  doc_status?: LogbookDocStatus | string
+  marker?: string
+  has_dependencies?: boolean
+  schema_name?: string
+  data_type?: string
+  match_in?: Array<LogbookMatchField | string>
+  sort_by?: LogbookSortBy | string
+  limit?: number
+  offset?: number
+}
+
+export interface LogbookHighlightSegment {
+  text: string
+  match: boolean
+}
+
+export interface LogbookSearchHit {
+  kind: LogbookEntityKind | string
+  canonical_key: string
+  title: string
+  breadcrumb: string
+  server_id: string
+  server_name: string
+  database_id: string
+  database_name: string
+  object_id: string
+  schema_name: string
+  object_name: string
+  column_name: string
+  routine_id: string
+  routine_type: string
+  saved_query_id: string
+  data_type: string
+  doc_status: 'documented' | 'undocumented' | string
+  has_human_note: boolean
+  has_ai_draft: boolean
+  human_note_preview: string
+  native_description: string
+  marker: string
+  outgoing_dep_count: number
+  incoming_dep_count: number
+  updated_at: string
+  matched_fields: Array<LogbookMatchField | string>
+  snippet_field: LogbookMatchField | string
+  snippet_segments: LogbookHighlightSegment[]
+  score: number
+}
+
+export interface LogbookSearchFacets {
+  by_kind: Record<string, number>
+  by_marker: Record<string, number>
+  documented_count: number
+  undocumented_count: number
+  schemas: string[]
+}
+
+export interface LogbookSearchResult {
+  query: string
+  total: number
+  has_more: boolean
+  relaxed_match: boolean
+  took_ms: number
+  items: LogbookSearchHit[]
+  facets: LogbookSearchFacets
+}
+
+export interface LogbookDependencySummary {
+  id: string
+  source_kind: string
+  source_key: string
+  source_label: string
+  target_kind: string
+  target_key: string
+  target_label: string
+  is_external: boolean
+  notes: string
+  updated_at: string
+}
+
+export interface LogbookDatabaseSummary {
+  server_id: string
+  server_name: string
+  server_engine: string
+  database_id: string
+  database_name: string
+  canonical_key: string
+  human_note: string
+  has_ai_draft: boolean
+  marker: string
+  object_count: number
+  routine_count: number
+  documented_objects: number
+  documented_columns: number
+  documented_routines: number
+  saved_query_count: number
+  outgoing_dep_count: number
+  incoming_dep_count: number
+  updated_at: string
+}
+
+export interface LogbookDocumentedColumnItem {
+  column_id: string
+  canonical_key: string
+  column_name: string
+  data_type: string
+  is_pk: boolean
+  is_nullable: boolean
+  default_expr: string
+  check_or_enum_values: string
+  human_note: string
+  ai_drafts: AnnotationRecord[]
+  has_ai_draft: boolean
+  native_description: string
+  marker: string
+  updated_at: string
+  outgoing_deps: LogbookDependencySummary[]
+  incoming_deps: LogbookDependencySummary[]
+}
+
+export interface LogbookDocumentedObjectItem {
+  object_id: string
+  canonical_key: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  title: string
+  self_documented: boolean
+  human_note: string
+  ai_drafts: AnnotationRecord[]
+  has_ai_draft: boolean
+  native_description: string
+  marker: string
+  updated_at: string
+  outgoing_deps: LogbookDependencySummary[]
+  incoming_deps: LogbookDependencySummary[]
+  annotated_columns: LogbookDocumentedColumnItem[]
+}
+
+export interface LogbookDocumentedRoutineItem {
+  routine_id: string
+  canonical_key: string
+  schema_name: string
+  routine_name: string
+  title: string
+  routine_type: string
+  signature: string
+  is_encrypted: boolean
+  human_note: string
+  ai_drafts: AnnotationRecord[]
+  has_ai_draft: boolean
+  native_description: string
+  marker: string
+  updated_at: string
+  outgoing_deps: LogbookDependencySummary[]
+  incoming_deps: LogbookDependencySummary[]
+}
+
+export interface LogbookDatabaseDetail {
+  server_id: string
+  server_name: string
+  server_engine: string
+  database_id: string
+  database_name: string
+  canonical_key: string
+  human_note: string
+  ai_drafts: AnnotationRecord[]
+  marker: string
+  total_objects: number
+  total_routines: number
+  documented_object_count: number
+  documented_column_count: number
+  documented_routine_count: number
+  undocumented_object_count: number
+  undocumented_routine_count: number
+  documented_objects: LogbookDocumentedObjectItem[]
+  documented_routines: LogbookDocumentedRoutineItem[]
+  database_dependencies: LogbookDependencySummary[]
+  incoming_dependencies: LogbookDependencySummary[]
+  saved_queries: SavedQueryRecord[]
+}
+
+export interface LogbookOverview {
+  databases: LogbookDatabaseSummary[]
+  active_database: LogbookDatabaseDetail | null
+}
+
 export type UnsubscribeFn = () => void

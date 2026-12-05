@@ -1,17 +1,23 @@
 import type {
   AIConfigView,
   AIProviderConfig,
+  AnnotationRecord,
   AppStatus,
   AuditReport,
+  CatalogBookmarkRecord,
+  CatalogDependencyRecord,
+  DatabaseRecord,
   ExportBundleRequest,
   GrantAmberOverrideRequest,
   SaveServerRequest,
+  SavedQueryRecord,
   SecurityAuditFilter,
   SecurityAuditRecord,
   ServerView,
   TejonApi,
   UnsubscribeFn,
 } from './api'
+import { buildMockLogbookOverview, searchMockLogbook } from './mockLogbook'
 
 export function createFallbackMockApi(): TejonApi {
   let appStatus: AppStatus = {
@@ -38,6 +44,11 @@ export function createFallbackMockApi(): TejonApi {
     },
   }
   let servers: ServerView[] = []
+  let databases: DatabaseRecord[] = []
+  let annotations: AnnotationRecord[] = []
+  let dependencies: CatalogDependencyRecord[] = []
+  let bookmarks: CatalogBookmarkRecord[] = []
+  let savedQueries: SavedQueryRecord[] = []
   let auditEntries: SecurityAuditRecord[] = []
   let nextAuditSeq = 1
   let aiConfig: AIConfigView = {
@@ -48,6 +59,7 @@ export function createFallbackMockApi(): TejonApi {
     has_api_key: false,
   }
   const listeners = new Map<string, Set<(data: unknown) => void>>()
+  const snapshotLogbookState = () => ({ servers, databases, annotations, dependencies, bookmarks, savedQueries })
 
   return {
     async getAppStatus() {
@@ -126,6 +138,7 @@ export function createFallbackMockApi(): TejonApi {
     },
     async deleteServer(id: string) {
       servers = servers.filter((s) => s.id !== id)
+      databases = databases.filter((d) => d.server_id !== id)
     },
     async testConnectionDraft(req: SaveServerRequest) {
       return {
@@ -467,8 +480,8 @@ export function createFallbackMockApi(): TejonApi {
     async listPrincipals() {
       return []
     },
-    async listServerDatabases() {
-      return []
+    async listServerDatabases(serverID: string) {
+      return databases.filter((d) => d.server_id === serverID).map((d) => ({ ...d }))
     },
     async listDatabaseCatalog(databaseID) {
       return {
@@ -495,8 +508,8 @@ export function createFallbackMockApi(): TejonApi {
       return { server_id: serverID, db_name: dbName, object_name: objectName, entries: [] }
     },
     async upsertAnnotation(req) {
-      return {
-        id: `ann-${Date.now()}`,
+      const saved: AnnotationRecord = {
+        id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         target_kind: req.target_kind,
         target_key: req.target_key,
         notes: req.notes,
@@ -504,17 +517,53 @@ export function createFallbackMockApi(): TejonApi {
         revision: 1,
         updated_at: new Date().toISOString(),
       }
+      if (saved.source === 'ai_draft') {
+        annotations = [saved, ...annotations]
+      } else {
+        annotations = [
+          saved,
+          ...annotations.filter(
+            (a) =>
+              !(
+                a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+                a.target_key.toLowerCase() === saved.target_key.toLowerCase() &&
+                a.source !== 'ai_draft'
+              )
+          ),
+        ]
+      }
+      return { ...saved }
     },
-    async listAnnotations() {
-      return []
+    async listAnnotations(targetKind: string, targetKeyPrefix: string) {
+      const k = targetKind.trim().toLowerCase()
+      const p = targetKeyPrefix.trim().toLowerCase()
+      return annotations
+        .filter((a) => (!k || a.target_kind.toLowerCase() === k) && (!p || a.target_key.toLowerCase().startsWith(p)))
+        .map((a) => ({ ...a }))
     },
-    async deleteAnnotation() {},
-    async importAnnotationDraftsJSON() {
-      return []
+    async deleteAnnotation(id: string) {
+      annotations = annotations.filter((a) => a.id !== id)
+    },
+    async importAnnotationDraftsJSON(rawJSON: string) {
+      const parsed = JSON.parse(rawJSON) as unknown
+      if (!Array.isArray(parsed)) return []
+      const added: AnnotationRecord[] = parsed
+        .filter((item): item is Partial<AnnotationRecord> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => ({
+          id: item.id || `draft-${Date.now()}-${idx}`,
+          target_kind: String(item.target_kind ?? ''),
+          target_key: String(item.target_key ?? ''),
+          notes: String(item.notes ?? ''),
+          source: 'ai_draft',
+          revision: Number(item.revision ?? 1),
+          updated_at: item.updated_at || new Date().toISOString(),
+        }))
+      annotations = [...added, ...annotations]
+      return added.map((a) => ({ ...a }))
     },
     async upsertCatalogDependency(req) {
-      return {
-        id: `dep-${Date.now()}`,
+      const saved: CatalogDependencyRecord = {
+        id: `dep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         source_kind: req.source_kind,
         source_key: req.source_key,
         target_kind: req.target_kind,
@@ -523,11 +572,31 @@ export function createFallbackMockApi(): TejonApi {
         source: 'human',
         updated_at: new Date().toISOString(),
       }
+      dependencies = [
+        saved,
+        ...dependencies.filter(
+          (d) =>
+            !(
+              d.source_kind.toLowerCase() === saved.source_kind.toLowerCase() &&
+              d.source_key.toLowerCase() === saved.source_key.toLowerCase() &&
+              d.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+              d.target_key.toLowerCase() === saved.target_key.toLowerCase()
+            )
+        ),
+      ]
+      return { ...saved }
     },
-    async listCatalogDependencies() {
-      return []
+    async listCatalogDependencies(keyPrefix: string) {
+      const p = keyPrefix.trim().toLowerCase()
+      return dependencies
+        .filter(
+          (d) => !p || d.source_key.toLowerCase().startsWith(p) || d.target_key.toLowerCase().startsWith(p)
+        )
+        .map((d) => ({ ...d }))
     },
-    async deleteCatalogDependency() {},
+    async deleteCatalogDependency(id: string) {
+      dependencies = dependencies.filter((d) => d.id !== id)
+    },
     async askAIAboutCatalog(req) {
       return {
         answer: `Respuesta simulada para: ${req.question}`,
@@ -586,13 +655,37 @@ export function createFallbackMockApi(): TejonApi {
     async inferDescriptionsWithAI() {
       return []
     },
-    async listSavedQueries() {
-      return []
+    async listSavedQueries(serverID, databaseID, groupName, tag, onlyFavorites, search) {
+      const needle = search.trim().toLowerCase()
+      return savedQueries
+        .filter(
+          (q) =>
+            (!serverID || q.server_id === serverID) &&
+            (!databaseID || q.database_id === databaseID) &&
+            (!groupName || q.group_name === groupName) &&
+            (!tag || (q.tags ?? []).some((tg) => tg.toLowerCase() === tag.toLowerCase())) &&
+            (!onlyFavorites || q.is_favorite) &&
+            (!needle ||
+              [q.title, q.description, q.sql_text, q.database_name].some((v) =>
+                v.toLowerCase().includes(needle)
+              ))
+        )
+        .map((q) => ({ ...q, tags: [...(q.tags ?? [])] }))
     },
     async saveSavedQuery(rec) {
-      return { ...rec, id: rec.id || `sq-${Date.now()}` }
+      const saved: SavedQueryRecord = {
+        ...rec,
+        id: rec.id || `sq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        updated_at: rec.updated_at || new Date().toISOString(),
+      }
+      savedQueries = savedQueries.some((q) => q.id === saved.id)
+        ? savedQueries.map((q) => (q.id === saved.id ? saved : q))
+        : [saved, ...savedQueries]
+      return { ...saved, tags: [...(saved.tags ?? [])] }
     },
-    async deleteSavedQuery() {},
+    async deleteSavedQuery(id: string) {
+      savedQueries = savedQueries.filter((q) => q.id !== id)
+    },
     async executeReadOnlyQuery(req) {
       return {
         columns: ['id', 'resultado'],
@@ -627,13 +720,46 @@ export function createFallbackMockApi(): TejonApi {
       }
     },
     async cancelQueryExport() {},
-    async listCatalogBookmarks() {
-      return []
+    async listCatalogBookmarks(targetKind, groupName, tag, onlyFavorites, search) {
+      const needle = search.trim().toLowerCase()
+      return bookmarks
+        .filter(
+          (b) =>
+            (!targetKind || b.target_kind.toLowerCase() === targetKind.toLowerCase()) &&
+            (!groupName || b.group_name === groupName) &&
+            (!tag || (b.tags ?? []).some((tg) => tg.toLowerCase() === tag.toLowerCase())) &&
+            (!onlyFavorites || b.is_favorite) &&
+            (!needle || [b.label, b.notes, b.group_name].some((v) => v.toLowerCase().includes(needle)))
+        )
+        .map((b) => ({ ...b, tags: [...(b.tags ?? [])] }))
     },
     async upsertCatalogBookmark(rec) {
-      return { ...rec, id: rec.id || `bm-${Date.now()}` }
+      const saved: CatalogBookmarkRecord = {
+        ...rec,
+        id: rec.id || `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        updated_at: rec.updated_at || new Date().toISOString(),
+      }
+      bookmarks = [
+        saved,
+        ...bookmarks.filter(
+          (b) =>
+            !(
+              b.target_kind.toLowerCase() === saved.target_kind.toLowerCase() &&
+              b.target_id.toLowerCase() === saved.target_id.toLowerCase()
+            )
+        ),
+      ]
+      return { ...saved, tags: [...(saved.tags ?? [])] }
     },
-    async deleteCatalogBookmark() {},
+    async deleteCatalogBookmark(targetKind: string, targetID: string) {
+      bookmarks = bookmarks.filter(
+        (b) =>
+          !(
+            b.target_kind.toLowerCase() === targetKind.toLowerCase() &&
+            b.target_id.toLowerCase() === targetID.toLowerCase()
+          )
+      )
+    },
     async suggestSmartContext(req) {
       return {
         query: req.query,
@@ -648,6 +774,12 @@ export function createFallbackMockApi(): TejonApi {
         token_budget: req.token_budget || 6000,
         omitted_count: 0,
       }
+    },
+    async searchLogbook(req) {
+      return searchMockLogbook(snapshotLogbookState(), req)
+    },
+    async getLogbookOverview(serverID, databaseID) {
+      return buildMockLogbookOverview(snapshotLogbookState(), serverID, databaseID)
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)

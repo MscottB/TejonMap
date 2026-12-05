@@ -733,4 +733,99 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     await flushPromises()
     expect(exportReadOnlyQueryToFile).not.toHaveBeenCalled()
   })
+
+  it('opens existing saved query in read-only QueryRunnerModal when pendingSavedQueryId deep-link triggers under disable_adhoc_queries', async () => {
+    const executeReadOnlyQuery = vi.fn().mockResolvedValue(execResultFixture)
+    const saveSavedQuery = vi.fn()
+    setApiOverride(makeMockApi({ executeReadOnlyQuery, saveSavedQuery }))
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'file',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: true,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: false,
+      },
+    }
+
+    appStore.openSavedQueryById('sq-1')
+    expect(appStore.activeTab).toBe('queries')
+
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    expect(appStore.pendingSavedQueryId).toBeNull()
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(false)
+    const runner = wrapper.find('[data-testid="query-runner-modal"]')
+    expect(runner.exists()).toBe(true)
+    expect(runner.text()).toContain(savedQueryFixture.title)
+    expect(wrapper.find('[data-testid="runner-policy-block-banner"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="runner-sql-textarea"]').element as HTMLTextAreaElement).readOnly).toBe(true)
+    expect((wrapper.find('[data-testid="query-execute-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+    expect(saveSavedQuery).not.toHaveBeenCalled()
+
+    // Closing and triggering openSavedQueryById again on a mounted view also opens read-only runner without duplicating
+    await wrapper.find('[data-testid="query-runner-modal"] button[aria-label="Cerrar"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(false)
+
+    appStore.openSavedQueryById('sq-1')
+    await flushPromises()
+    expect(appStore.pendingSavedQueryId).toBeNull()
+    expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(false)
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+    expect(saveSavedQuery).not.toHaveBeenCalled()
+  })
+
+  it('preserves pendingSavedQueryId triggered while initial QueriesView fetch is still in flight', async () => {
+    let resolveQueries!: (val: SavedQueryRecord[]) => void
+    const listSavedQueries = vi.fn().mockImplementation(
+      () =>
+        new Promise<SavedQueryRecord[]>((resolve) => {
+          resolveQueries = resolve
+        })
+    )
+    const executeReadOnlyQuery = vi.fn()
+    setApiOverride(makeMockApi({ listSavedQueries, executeReadOnlyQuery }))
+
+    const appStore = useAppStore()
+    appStore.status = {
+      ...appStore.status,
+      enterprise_policy: {
+        active: true,
+        source: 'file',
+        organization_name: 'Acme Corp',
+        block_amber_override: false,
+        disable_adhoc_queries: true,
+        require_ticket_for_amber: false,
+        require_tls_strict: false,
+        disable_remote_ai: false,
+        enforce_host_redaction: false,
+      },
+    }
+
+    const wrapper = mount(QueriesView)
+    // Trigger deep-link before listSavedQueries resolves
+    appStore.openSavedQueryById('sq-1')
+    await flushPromises()
+    expect(appStore.pendingSavedQueryId).toBe('sq-1')
+
+    resolveQueries([savedQueryFixture])
+    await flushPromises()
+
+    expect(appStore.pendingSavedQueryId).toBeNull()
+    expect(wrapper.find('[data-testid="query-runner-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="query-runner-modal"]').text()).toContain(savedQueryFixture.title)
+    expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(false)
+    expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+  })
 })

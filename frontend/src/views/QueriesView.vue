@@ -32,6 +32,7 @@ const { t } = useI18n()
 const adHocDisabled = computed(() => appStore.enterprisePolicy.disable_adhoc_queries)
 
 const isViewActive = ref(true)
+const initialLoaded = ref(false)
 let loadedCatalogVersion = 0
 
 const servers = ref<ServerView[]>([])
@@ -232,6 +233,18 @@ function applyPendingDraftIfPresent(): void {
   })
 }
 
+function applyPendingSavedQueryIfPresent(): void {
+  if (!initialLoaded.value) return
+  const savedQueryId = appStore.consumePendingSavedQueryId()
+  if (!savedQueryId) return
+  const found = queries.value.find((q) => q.id === savedQueryId)
+  if (!found) return
+  showFormModal.value = false
+  showImportModal.value = false
+  deleteTarget.value = null
+  openRunnerModal(found, false)
+}
+
 async function fetchInitial(): Promise<void> {
   loading.value = true
   error.value = null
@@ -248,8 +261,11 @@ async function fetchInitial(): Promise<void> {
     if (selectedServerFilter.value && !servers.value.some((s) => s.id === selectedServerFilter.value)) {
       selectedServerFilter.value = ''
     }
+    initialLoaded.value = true
+    loading.value = false
     applyPendingServerFilterIfPresent()
     applyPendingDraftIfPresent()
+    applyPendingSavedQueryIfPresent()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -270,6 +286,9 @@ onActivated(() => {
   } else {
     applyPendingServerFilterIfPresent()
     applyPendingDraftIfPresent()
+    if (!loading.value) {
+      applyPendingSavedQueryIfPresent()
+    }
   }
 })
 
@@ -298,6 +317,15 @@ watch(
   () => appStore.pendingQueriesServerId,
   (srvId) => {
     if (srvId) applyPendingServerFilterIfPresent()
+  }
+)
+
+watch(
+  () => appStore.pendingSavedQueryId,
+  (savedQueryId) => {
+    if (savedQueryId && isViewActive.value && initialLoaded.value && !loading.value) {
+      applyPendingSavedQueryIfPresent()
+    }
   }
 )
 

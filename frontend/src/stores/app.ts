@@ -64,6 +64,7 @@ export const useAppStore = defineStore('app', () => {
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
+  const pendingSavedQueryId = ref<string | null>(null)
   const workspaces = ref<WorkspaceInfo[]>([])
   const switchingWorkspace = ref(false)
 
@@ -315,6 +316,19 @@ export const useAppStore = defineStore('app', () => {
     return id
   }
 
+  function openSavedQueryById(savedQueryId: string): void {
+    const cleanId = savedQueryId.trim()
+    if (!cleanId) return
+    pendingSavedQueryId.value = cleanId
+    activeTab.value = 'queries'
+  }
+
+  function consumePendingSavedQueryId(): string | null {
+    const id = pendingSavedQueryId.value
+    pendingSavedQueryId.value = null
+    return id
+  }
+
   return {
     status,
     loaded,
@@ -329,6 +343,7 @@ export const useAppStore = defineStore('app', () => {
     pendingQueryDraft,
     pendingLogbookTarget,
     pendingQueriesServerId,
+    pendingSavedQueryId,
     workspaces,
     switchingWorkspace,
     activeWorkspaceId,
@@ -353,5 +368,7 @@ export const useAppStore = defineStore('app', () => {
     consumePendingLogbookTarget,
     openQueriesForServer,
     consumePendingQueriesServerId,
+    openSavedQueryById,
+    consumePendingSavedQueryId,
   }
 })

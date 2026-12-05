@@ -26,6 +26,9 @@ import type {
   ImportBundleResult,
   ImportPreview,
   ImportTeamBundleRequest,
+  LogbookOverview,
+  LogbookSearchRequest,
+  LogbookSearchResult,
   ManualLinkRecord,
   ObjectDetail,
   PreviewBundleRequest,
@@ -152,6 +155,8 @@ export interface TejonApi {
   upsertCatalogBookmark?(rec: CatalogBookmarkRecord): Promise<CatalogBookmarkRecord>
   deleteCatalogBookmark?(targetKind: string, targetID: string): Promise<void>
   suggestSmartContext?(req: SmartContextRequest): Promise<SmartContextResult>
+  searchLogbook?(req: LogbookSearchRequest): Promise<LogbookSearchResult>
+  getLogbookOverview?(serverID: string, databaseID: string): Promise<LogbookOverview>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -252,6 +257,8 @@ interface WailsServiceProxy {
   ListCatalogDependencies(keyPrefix: string): Promise<CatalogDependencyRecord[]>
   DeleteCatalogDependency(id: string): Promise<void>
   AskAIAboutCatalog(req: AskAIRequest): Promise<AskAIResult>
+  SearchLogbook(req: LogbookSearchRequest): Promise<LogbookSearchResult>
+  GetLogbookOverview(serverID: string, databaseID: string): Promise<LogbookOverview>
 }
 
 interface WailsWindow extends Window {
@@ -365,6 +372,8 @@ function wailsApi(): TejonApi | null {
     upsertCatalogBookmark: (rec) => svc.UpsertCatalogBookmark(rec),
     deleteCatalogBookmark: (targetKind, targetID) => svc.DeleteCatalogBookmark(targetKind, targetID),
     suggestSmartContext: (req) => svc.SuggestSmartContext(req),
+    searchLogbook: (req) => svc.SearchLogbook(req),
+    getLogbookOverview: (serverID, databaseID) => svc.GetLogbookOverview(serverID, databaseID),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -479,5 +488,7 @@ export const api: Required<TejonApi> = {
   upsertCatalogBookmark: (rec) => requireMethod('upsertCatalogBookmark')(rec),
   deleteCatalogBookmark: (targetKind, targetID) => requireMethod('deleteCatalogBookmark')(targetKind, targetID),
   suggestSmartContext: (req) => requireMethod('suggestSmartContext')(req),
+  searchLogbook: (req) => requireMethod('searchLogbook')(req),
+  getLogbookOverview: (serverID, databaseID) => requireMethod('getLogbookOverview')(serverID, databaseID),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }
