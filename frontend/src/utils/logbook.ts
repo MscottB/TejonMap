@@ -8,9 +8,11 @@ import type {
   DBObjectRecord,
   ForeignKeyRecord,
   LogbookDatabaseDetail,
+  LogbookDatabaseSummary,
   LogbookDocumentedColumnItem,
   LogbookDocumentedObjectItem,
   LogbookDocumentedRoutineItem,
+  LogbookOverview,
   LogbookSearchHit,
   LogbookSearchRequest,
   RoutineRecord,
@@ -588,16 +590,62 @@ export function hasActiveSemanticFilters(f: LogbookHubFilterState): boolean {
   )
 }
 
-export function applyOnlyDocumentedToggle(f: LogbookHubFilterState, next: boolean): boolean {
-  let shouldSuppressAll = false
+export function applyOnlyDocumentedToggle(f: LogbookHubFilterState, next: boolean): void {
   f.onlyDocumented = next
   if (next) {
-    if (f.docStatus === 'undocumented') shouldSuppressAll = true
     if (f.docStatus === 'all' || f.docStatus === 'undocumented') f.docStatus = 'documented'
   } else if (f.docStatus === 'documented') {
     f.docStatus = 'all'
   }
-  return shouldSuppressAll
+}
+
+export function resetFiltersForUndocumented(
+  f: LogbookHubFilterState,
+  payload: { databaseId: string; kinds: string[]; docStatus: string },
+  ov: LogbookOverview | null
+): void {
+  const dbRef =
+    ov?.active_database?.database_id === payload.databaseId
+      ? ov.active_database
+      : ov?.databases.find((d) => d.database_id === payload.databaseId)
+  Object.assign(f, createDefaultLogbookFilters(), {
+    serverId: f.serverId ? (dbRef?.server_id ?? '') : '',
+    databaseId: payload.databaseId,
+    kinds: [...payload.kinds],
+    docStatus: payload.docStatus || 'undocumented',
+    onlyDocumented: false,
+  })
+}
+
+export function syncScopeFiltersForDb(f: LogbookHubFilterState, databaseId: string, serverId?: string): void {
+  if (f.serverId && serverId && f.serverId !== serverId) f.serverId = ''
+  if (f.databaseId && f.databaseId !== databaseId) f.databaseId = databaseId
+}
+
+export function pruneStaleScopeFilters(
+  f: LogbookHubFilterState,
+  activeDbId: string,
+  servers: ServerView[],
+  ovDbs: LogbookDatabaseSummary[] | null
+): { activeDbId: string; cleared: boolean } {
+  let cleared = false
+  let nextActiveDbId = activeDbId
+  if (f.serverId && !servers.some((s) => s.id === f.serverId)) {
+    f.serverId = ''
+    f.databaseId = ''
+    cleared = true
+  }
+  if (ovDbs) {
+    if (f.databaseId && !ovDbs.some((d) => d.database_id === f.databaseId)) {
+      f.databaseId = ''
+      cleared = true
+    }
+    if (nextActiveDbId && !ovDbs.some((d) => d.database_id === nextActiveDbId)) {
+      nextActiveDbId = ''
+      cleared = true
+    }
+  }
+  return { activeDbId: nextActiveDbId, cleared }
 }
 
 export function resolveSelectedColumnMeta(

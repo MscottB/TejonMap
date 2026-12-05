@@ -27,6 +27,7 @@ const KIND_OPTIONS: readonly LogbookEntityKind[] = [
 ]
 
 const DOC_STATUS_OPTIONS = ['all', 'documented', 'human_only', 'ai_draft', 'undocumented'] as const
+const MULTI_KIND_SENTINEL = '__multi__'
 
 const MATCH_IN_TO_FIELDS: Record<MatchInOption, string[]> = {
   all: [],
@@ -41,6 +42,7 @@ const props = withDefaults(
     serverId: string
     databaseId: string
     kind: string
+    kinds?: string[]
     marker: string
     onlyDocumented: boolean
     docStatus: string
@@ -54,6 +56,7 @@ const props = withDefaults(
     availableSchemas?: string[]
   }>(),
   {
+    kinds: () => [],
     availableSchemas: () => [],
   }
 )
@@ -63,6 +66,7 @@ const emit = defineEmits<{
   (e: 'update:serverId', val: string): void
   (e: 'update:databaseId', val: string): void
   (e: 'update:kind', val: string): void
+  (e: 'update:kinds', val: string[]): void
   (e: 'update:marker', val: string): void
   (e: 'update:onlyDocumented', val: boolean): void
   (e: 'update:docStatus', val: string): void
@@ -100,6 +104,23 @@ function toMatchInOption(val: string[] | string | undefined): MatchInOption {
 }
 
 const matchInOption = computed<MatchInOption>(() => toMatchInOption(props.matchIn))
+
+function kindLabel(kind: string): string {
+  const validKind = KIND_OPTIONS.includes(kind as LogbookEntityKind)
+  return validKind ? t(`logbook.kindFilter_${kind as LogbookEntityKind}`) : kind
+}
+
+const effectiveKinds = computed<string[]>(() => {
+  const list = (props.kinds ?? []).map((k) => k.trim()).filter(Boolean)
+  if (list.length > 0) return Array.from(new Set(list))
+  return props.kind ? [props.kind] : []
+})
+
+const isMultiKind = computed(() => effectiveKinds.value.length > 1)
+const selectedKindValue = computed(() =>
+  isMultiKind.value ? MULTI_KIND_SENTINEL : (effectiveKinds.value[0] ?? '')
+)
+const multiKindLabel = computed(() => effectiveKinds.value.map(kindLabel).join(', '))
 
 const filteredDatabases = computed<LogbookDatabaseSummary[]>(() => {
   const list = props.serverId
@@ -157,13 +178,15 @@ const activeChips = computed<ActiveFilterChip[]>(() => {
       clear: () => emit('update:databaseId', ''),
     })
   }
-  if (props.kind) {
-    const validKind = KIND_OPTIONS.includes(props.kind as LogbookEntityKind)
-    const labelValue = validKind ? t(`logbook.kindFilter_${props.kind as LogbookEntityKind}`) : props.kind
+  if (effectiveKinds.value.length > 0) {
+    const labelValue = effectiveKinds.value.map(kindLabel).join(', ')
     chips.push({
       key: 'kind',
       label: t('logbook.activeFilterKind', { value: labelValue }),
-      clear: () => emit('update:kind', ''),
+      clear: () => {
+        emit('update:kinds', [])
+        emit('update:kind', '')
+      },
     })
   }
   if (props.marker && props.marker !== 'all') {
@@ -189,12 +212,7 @@ const activeChips = computed<ActiveFilterChip[]>(() => {
     chips.push({
       key: 'docStatus',
       label: t('logbook.activeFilterDocStatus', { value: statusLabel }),
-      clear: () => {
-        emit('update:docStatus', 'all')
-        if (props.docStatus === 'documented' && props.onlyDocumented) {
-          emit('update:onlyDocumented', false)
-        }
-      },
+      clear: () => emit('update:docStatus', 'all'),
     })
   } else if (props.onlyDocumented) {
     chips.push({
@@ -248,19 +266,18 @@ function onServerChange(nextServerId: string): void {
   emit('update:databaseId', '')
 }
 
+function onKindChange(val: string): void {
+  if (val === MULTI_KIND_SENTINEL) return
+  emit('update:kind', val)
+  emit('update:kinds', val ? [val] : [])
+}
+
 function toggleOnlyDocumented(): void {
-  const next = !props.onlyDocumented
-  emit('update:onlyDocumented', next)
-  if (next && props.docStatus === 'undocumented') {
-    emit('update:docStatus', 'all')
-  }
+  emit('update:onlyDocumented', !props.onlyDocumented)
 }
 
 function onDocStatusChange(nextStatus: string): void {
   emit('update:docStatus', nextStatus)
-  if (nextStatus === 'undocumented' && props.onlyDocumented) {
-    emit('update:onlyDocumented', false)
-  }
 }
 
 function onMatchInChange(opt: string): void {
@@ -342,13 +359,16 @@ function clearSearchQuery(): void {
         </select>
 
         <select
-          :value="kind"
+          :value="selectedKindValue"
           data-testid="logbook-filter-kind"
           :aria-label="t('logbook.kindFilterLabel')"
           class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
-          @change="emit('update:kind', ($event.target as HTMLSelectElement).value)"
+          @change="onKindChange(($event.target as HTMLSelectElement).value)"
         >
           <option value="">{{ t('logbook.kindFilterAll') }}</option>
+          <option v-if="isMultiKind" :value="MULTI_KIND_SENTINEL">
+            {{ multiKindLabel }}
+          </option>
           <option v-for="k in KIND_OPTIONS" :key="k" :value="k">
             {{ t(`logbook.kindFilter_${k}`) }}
           </option>

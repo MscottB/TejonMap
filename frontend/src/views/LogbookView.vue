@@ -22,8 +22,8 @@ import {
   buildObjectNode, buildObjectNodeFromOverview, buildRoutineNode, buildRoutineNodeFromOverview,
   buildSelectionFromSearchHit, buildServerNode, clearIncompatibleTreeFilters, collectSchemasFromCatalogMap,
   createDefaultLogbookFilters, findBestAnnotationNote, formatDependencyTargetLabel, hasActiveSemanticFilters,
-  isEditableKeyboardTarget, resolveSelectedColumnMeta, type LogbookHubFilterState, type LogbookNodeSelection,
-  type LogbookTreeExternalFilters,
+  isEditableKeyboardTarget, pruneStaleScopeFilters, resetFiltersForUndocumented, resolveSelectedColumnMeta,
+  syncScopeFiltersForDb, type LogbookHubFilterState, type LogbookNodeSelection, type LogbookTreeExternalFilters,
 } from '../utils/logbook'
 import type { MarkerType } from '../utils/markers'
 
@@ -35,13 +35,13 @@ const serversStore = useServersStore()
 const { t } = useI18n()
 
 const isViewActive = ref(true)
-let loadedCatalogVersion = 0
+let loadedCatalogVersion = -1
+let inFlightCatalogVersion: number | null = null
 let loadSeq = 0
 let overviewSeq = 0
 let searchSeq = 0
 let detailSeq = 0
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
-let suppressNextAllFromToggle = false
 let keydownAttached = false
 
 const searchBarRef = ref<InstanceType<typeof LogbookSearchBar> | null>(null)
@@ -249,28 +249,19 @@ function handleUpdateDatabaseId(nextDbId: string): void {
   }
 }
 
-function handleUpdateOnlyDocumented(next: boolean): void {
-  applyImmediateFilter(() => {
-    if (applyOnlyDocumentedToggle(filters, next)) {
-      suppressNextAllFromToggle = true
-      queueMicrotask(() => { suppressNextAllFromToggle = false })
-    }
-  })
+function handleUpdateKinds(nextKinds: string[]): void {
+  const clean = nextKinds.filter(Boolean)
+  if (filters.kinds.length === clean.length && filters.kinds.every((k, i) => k === clean[i])) return
+  applyImmediateFilter(() => { filters.kinds = clean })
 }
-
+function handleUpdateOnlyDocumented(next: boolean): void { applyImmediateFilter(() => { applyOnlyDocumentedToggle(filters, next) }) }
 function handleUpdateDocStatus(nextStatus: string): void {
   const normalized = nextStatus || 'all'
-  if (normalized === 'all' && suppressNextAllFromToggle) { suppressNextAllFromToggle = false; return }
-  suppressNextAllFromToggle = false
-  applyImmediateFilter(() => {
-    filters.docStatus = normalized
-    filters.onlyDocumented = normalized === 'documented'
-  })
+  applyImmediateFilter(() => { filters.docStatus = normalized; filters.onlyDocumented = normalized === 'documented' })
 }
 
 function resetAllFilters(): void {
   clearSearchDebounce()
-  suppressNextAllFromToggle = false
   Object.assign(filters, createDefaultLogbookFilters())
   if (activeMode.value === 'search') void runSearch(0)
   else if (activeMode.value === 'overview') void loadOverview({ syncSelection: false })
@@ -333,12 +324,8 @@ async function selectObjectColumnFromList(col: ColumnRecord): Promise<void> {
 
 async function handleOverviewViewUndocumented(payload: { databaseId: string; kinds: string[]; docStatus: string }): Promise<void> {
   clearSearchDebounce()
-  suppressNextAllFromToggle = false
-  filters.databaseId = payload.databaseId
+  resetFiltersForUndocumented(filters, payload, overview.value)
   activeOverviewDbId.value = payload.databaseId
-  filters.kinds = [...payload.kinds]
-  filters.docStatus = payload.docStatus || 'undocumented'
-  filters.onlyDocumented = false
   activeMode.value = 'search'
   await runSearch(0)
 }
@@ -397,10 +384,21 @@ async function handleOverviewExploreInTree(databaseId: string): Promise<void> {
   activeMode.value = 'tree'
 }
 
+function handleSelectOverviewDatabase(dbId: string): void {
+  syncScopeFiltersForDb(filters, dbId, overview.value?.databases.find((d) => d.database_id === dbId)?.server_id)
+  const cur = overview.value?.active_database
+  if (dbId === activeOverviewDbId.value && cur?.database_id === dbId) {
+    const same = selectedNode.value?.kind === 'database' && selectedNode.value.canonicalKey.toLowerCase() === cur.canonical_key.toLowerCase()
+    if (!same && !isDescDirty()) selectOverviewDbNode(cur)
+    return
+  }
+  activeOverviewDbId.value = dbId; void loadOverview({ syncSelection: true })
+}
+
 async function handleInspectorViewInDb(node: LogbookNodeSelection): Promise<void> {
   if (!node.databaseId) return
   clearSearchDebounce()
-  if (filters.serverId && filters.serverId !== node.serverId) filters.serverId = ''
+  syncScopeFiltersForDb(filters, node.databaseId, node.serverId)
   activeOverviewDbId.value = node.databaseId
   activeMode.value = 'overview'
   await loadOverview({ syncSelection: false })
@@ -448,8 +446,9 @@ async function navigateToCanonicalTarget(kind: string, key: string): Promise<voi
 }
 
 async function applyPendingTargetIfPresent(): Promise<void> {
-  const intent = appStore.consumePendingLogbookTarget()
-  if (intent) await selectCatalogTarget({ ...intent, preserveObjectFks: true })
+  for (let intent = appStore.consumePendingLogbookTarget(); intent; intent = appStore.consumePendingLogbookTarget()) {
+    await selectCatalogTarget({ ...intent, preserveObjectFks: true })
+  }
 }
 
 async function refreshAfterMutation(): Promise<void> {
@@ -459,32 +458,30 @@ async function refreshAfterMutation(): Promise<void> {
 }
 
 async function loadAll(preserveUnsaved = false): Promise<void> {
-  const seq = ++loadSeq
-  loading.value = true
-  overviewLoading.value = true
-  error.value = null
+  const seq = ++loadSeq, ovSeq = ++overviewSeq, targetVer = serversStore.catalogVersion
+  inFlightCatalogVersion = targetVer; loading.value = true; overviewLoading.value = true; error.value = null
   try {
     const client = getApi()
-    const [srvList, annList, depList, bmList, ov] = await Promise.all([
-      api.listServers(),
-      api.listAnnotations('', ''),
-      api.listCatalogDependencies(''),
+    const fetchOv = () => typeof client.getLogbookOverview === 'function'
+      ? client.getLogbookOverview(filters.serverId, activeOverviewDbId.value || filters.databaseId)
+      : Promise.resolve({ databases: [], active_database: null } as LogbookOverview)
+    const [srvList, annList, depList, bmList, initialOv] = await Promise.all([
+      api.listServers(), api.listAnnotations('', ''), api.listCatalogDependencies(''),
       typeof client.listCatalogBookmarks === 'function' ? client.listCatalogBookmarks('', '', '', false, '') : Promise.resolve([]),
-      typeof client.getLogbookOverview === 'function'
-        ? client.getLogbookOverview(filters.serverId, activeOverviewDbId.value || filters.databaseId)
-        : Promise.resolve({ databases: [], active_database: null } as LogbookOverview),
+      fetchOv(),
     ])
     if (seq !== loadSeq) return
-    servers.value = srvList ?? []
-    annotations.value = annList ?? []
-    dependencies.value = depList ?? []
-    bookmarks.value = bmList ?? []
-    overview.value = ov
-    activeOverviewDbId.value = ov.active_database?.database_id ?? ''
-    if (ov.active_database?.server_id && !databasesByServer[ov.active_database.server_id]) {
-      expandedServers[ov.active_database.server_id] = true
-      await ensureServerDatabasesLoaded(ov.active_database.server_id)
+    servers.value = srvList ?? []; annotations.value = annList ?? []; dependencies.value = depList ?? []; bookmarks.value = bmList ?? []
+    let ov = initialOv
+    const pruned = pruneStaleScopeFilters(filters, activeOverviewDbId.value, servers.value, ovSeq === overviewSeq ? ov.databases : null)
+    activeOverviewDbId.value = pruned.activeDbId
+    if (ovSeq === overviewSeq && pruned.cleared && ov.databases.length > 0 && !ov.active_database) {
+      ov = await fetchOv()
+      if (seq !== loadSeq) return
     }
+    if (ovSeq === overviewSeq) { overview.value = ov; activeOverviewDbId.value = ov.active_database?.database_id ?? '' }
+    const activeOv = ovSeq === overviewSeq ? ov.active_database : null
+    if (activeOv?.server_id && !databasesByServer[activeOv.server_id]) expandedServers[activeOv.server_id] = true
     for (const srv of servers.value) if (expandedServers[srv.id] || databasesByServer[srv.id]) await ensureServerDatabasesLoaded(srv.id)
     for (const dbId of Object.keys(expandedDbs)) if (expandedDbs[dbId]) await ensureDatabaseCatalogLoaded(dbId)
     for (const objId of Object.keys(expandedObjs)) if (expandedObjs[objId]) await ensureObjectDetailLoaded(objId)
@@ -492,19 +489,21 @@ async function loadAll(preserveUnsaved = false): Promise<void> {
 
     if (selectedNode.value) selectNode(selectedNode.value, preserveUnsaved)
     else if (!selectedSavedQuery.value) {
-      if (ov.active_database) selectOverviewDbNode(ov.active_database)
+      if (activeOv) selectOverviewDbNode(activeOv)
       else if (servers.value[0]) {
         expandedServers[servers.value[0].id] = true
-        await ensureServerDatabasesLoaded(servers.value[0].id)
+        if (!databasesByServer[servers.value[0].id]) await ensureServerDatabasesLoaded(servers.value[0].id)
         selectNode(buildServerNode(servers.value[0]), false)
       }
     }
+    loadedCatalogVersion = targetVer
     await applyPendingTargetIfPresent()
     if (activeMode.value === 'search') await runSearch(filters.offset)
   } catch (err) {
     if (seq === loadSeq) setErr(err)
   } finally {
-    if (seq === loadSeq) { loading.value = false; overviewLoading.value = false }
+    if (seq === loadSeq) { loading.value = false; inFlightCatalogVersion = null }
+    if (ovSeq === overviewSeq) overviewLoading.value = false
   }
 }
 
@@ -526,16 +525,19 @@ function setKeydownListening(enabled: boolean): void {
   keydownAttached = enabled
 }
 
-onMounted(() => { setKeydownListening(true); loadedCatalogVersion = serversStore.catalogVersion; void loadAll(false) })
-onActivated(() => {
-  isViewActive.value = true; setKeydownListening(true)
-  if (serversStore.catalogVersion !== loadedCatalogVersion) { loadedCatalogVersion = serversStore.catalogVersion; void loadAll(true) }
-  else void applyPendingTargetIfPresent()
-})
+function reloadIfCatalogStale(ver = serversStore.catalogVersion): boolean {
+  if (ver === loadedCatalogVersion) return false
+  if (!loading.value || inFlightCatalogVersion !== ver) void loadAll(true)
+  return true
+}
+onMounted(() => { setKeydownListening(true); void loadAll(false) })
+onActivated(() => { isViewActive.value = true; setKeydownListening(true); if (!reloadIfCatalogStale() && !loading.value) void applyPendingTargetIfPresent() })
 onDeactivated(() => { isViewActive.value = false; clearSearchDebounce(); setKeydownListening(false) })
 onUnmounted(() => { clearSearchDebounce(); setKeydownListening(false) })
-watch(() => serversStore.catalogVersion, (ver) => { if (isViewActive.value && ver !== loadedCatalogVersion) { loadedCatalogVersion = ver; void loadAll(true) } })
-watch(() => appStore.pendingLogbookTarget, (target) => { if (target) void applyPendingTargetIfPresent() })
+watch(() => serversStore.catalogVersion, (ver) => { if (isViewActive.value) reloadIfCatalogStale(ver) })
+watch(() => appStore.pendingLogbookTarget, (target) => {
+  if (target && isViewActive.value && !loading.value && serversStore.catalogVersion === loadedCatalogVersion) void applyPendingTargetIfPresent()
+})
 
 async function runMutation(busyFlag: Ref<boolean>, action: () => Promise<string>): Promise<void> {
   busyFlag.value = true; error.value = null
@@ -621,6 +623,7 @@ async function confirmDeleteDependency(): Promise<void> {
       :server-id="filters.serverId"
       :database-id="filters.databaseId"
       :kind="filterKindSingle"
+      :kinds="filters.kinds"
       :marker="filters.marker"
       :only-documented="filters.onlyDocumented"
       :doc-status="filters.docStatus"
@@ -635,7 +638,8 @@ async function confirmDeleteDependency(): Promise<void> {
       @update:query="filters.query = $event; if (activeMode !== 'tree') scheduleDebouncedSearch()"
       @update:server-id="handleUpdateServerId"
       @update:database-id="handleUpdateDatabaseId"
-      @update:kind="applyImmediateFilter(() => { filters.kinds = $event ? [$event] : [] })"
+      @update:kind="handleUpdateKinds($event ? [$event] : [])"
+      @update:kinds="handleUpdateKinds"
       @update:marker="applyImmediateFilter(() => { filters.marker = $event || 'all' })"
       @update:only-documented="handleUpdateOnlyDocumented"
       @update:doc-status="handleUpdateDocStatus"
@@ -670,7 +674,7 @@ async function confirmDeleteDependency(): Promise<void> {
           :server-id="filters.serverId"
           :loading="overviewLoading"
           :selected-key="selectedCompoundKey"
-          @select-database="activeOverviewDbId = $event; void loadOverview({ syncSelection: true, forceSelect: true })"
+          @select-database="handleSelectOverviewDatabase"
           @select-database-node="selectOverviewDbNode"
           @explore-in-tree="handleOverviewExploreInTree"
           @view-undocumented="handleOverviewViewUndocumented"

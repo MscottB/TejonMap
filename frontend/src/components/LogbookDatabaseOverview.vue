@@ -59,7 +59,12 @@ const filteredDatabases = computed<LogbookDatabaseSummary[]>(() => {
   return dbs.filter((db) => db.server_id === props.serverId)
 })
 
-const activeDb = computed<LogbookDatabaseDetail | null>(() => props.overview?.active_database ?? null)
+const activeDb = computed<LogbookDatabaseDetail | null>(() => {
+  const db = props.overview?.active_database ?? null
+  if (!db) return null
+  if (props.serverId && db.server_id !== props.serverId) return null
+  return db
+})
 
 const undocumentedCount = computed(() => {
   const db = activeDb.value
@@ -224,7 +229,7 @@ function routineBadge(routineType: string): string {
                 {{ markerLabel(activeDb.marker) }}
               </span>
             </div>
-            <p class="font-mono text-[11px] text-slate-500">{{ activeDb.canonical_key }}</p>
+            <p class="break-all font-mono text-[11px] text-slate-500">{{ activeDb.canonical_key }}</p>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
@@ -467,7 +472,14 @@ function routineBadge(routineType: string): string {
                     </button>
                   </template>
                   <template v-for="dep in obj.incoming_deps" :key="`in-${dep.id}`">
+                    <span
+                      v-if="dep.source_kind.toLowerCase() === 'external'"
+                      class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600"
+                    >
+                      ← {{ dep.source_label || dep.source_key }}
+                    </span>
                     <button
+                      v-else
                       type="button"
                       class="rounded bg-purple-50 px-1.5 py-0.5 font-medium text-purple-800 hover:bg-purple-100"
                       @click="emit('navigate-key', { kind: dep.source_kind, key: dep.source_key })"

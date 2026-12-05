@@ -689,6 +689,144 @@ describe('Logbook Knowledge Hub components & helpers', () => {
       await wrapper.get('[data-testid="overview-empty-explore-tree-btn"]').trigger('click')
       expect(wrapper.emitted('explore-in-tree')?.[0]).toEqual(['db-1'])
     })
+
+    it('guards stale active_database server mismatch, adds break-all on canonical_key, and renders external object incoming_deps as non-clickable', async () => {
+      const overview: LogbookOverview = {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-1',
+            database_name: 'CoreERP',
+            canonical_key: 'srv-1/CoreERP',
+            human_note: '',
+            has_ai_draft: false,
+            marker: '',
+            object_count: 1,
+            routine_count: 0,
+            documented_objects: 1,
+            documented_columns: 0,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 1,
+            updated_at: '',
+          },
+          {
+            server_id: 'srv-2',
+            server_name: 'BI Warehouse',
+            server_engine: 'postgres',
+            database_id: 'db-2',
+            database_name: 'Analytics',
+            canonical_key: 'srv-2/Analytics',
+            human_note: '',
+            has_ai_draft: false,
+            marker: '',
+            object_count: 1,
+            routine_count: 0,
+            documented_objects: 1,
+            documented_columns: 0,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 1,
+            updated_at: '',
+          },
+        ],
+        active_database: {
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          server_engine: 'mssql',
+          database_id: 'db-1',
+          database_name: 'CoreERP',
+          canonical_key: 'srv-1/CoreERP/very_long_canonical_key_example',
+          human_note: '',
+          ai_drafts: [],
+          marker: '',
+          total_objects: 1,
+          total_routines: 0,
+          documented_object_count: 1,
+          documented_column_count: 0,
+          documented_routine_count: 0,
+          undocumented_object_count: 0,
+          undocumented_routine_count: 0,
+          documented_objects: [
+            {
+              object_id: 'obj-orders',
+              canonical_key: 'srv-1/CoreERP/dbo.Orders',
+              schema_name: 'dbo',
+              object_name: 'Orders',
+              object_type: 'table',
+              title: 'dbo.Orders',
+              self_documented: true,
+              human_note: 'Pedidos',
+              ai_drafts: [],
+              has_ai_draft: false,
+              native_description: '',
+              marker: '',
+              updated_at: '',
+              outgoing_deps: [],
+              incoming_deps: [
+                {
+                  id: 'dep-ext-in',
+                  source_kind: 'external',
+                  source_key: 'BillingCron',
+                  source_label: 'BillingCron',
+                  target_kind: 'object',
+                  target_key: 'srv-1/CoreERP/dbo.Orders',
+                  target_label: 'dbo.Orders',
+                  is_external: false,
+                  notes: '',
+                  updated_at: '',
+                },
+                {
+                  id: 'dep-cat-in',
+                  source_kind: 'routine',
+                  source_key: 'srv-1/CoreERP/dbo.usp_Sync',
+                  source_label: 'dbo.usp_Sync',
+                  target_kind: 'object',
+                  target_key: 'srv-1/CoreERP/dbo.Orders',
+                  target_label: 'dbo.Orders',
+                  is_external: false,
+                  notes: '',
+                  updated_at: '',
+                },
+              ],
+              annotated_columns: [],
+            },
+          ],
+          documented_routines: [],
+          database_dependencies: [],
+          incoming_dependencies: [],
+          saved_queries: [],
+        },
+      }
+
+      // Mismatched serverId hides stale active_database sheet
+      const mismatched = mount(LogbookDatabaseOverview, {
+        props: { overview, serverId: 'srv-2' },
+      })
+      expect(mismatched.find('[data-testid="overview-active-database-sheet"]').exists()).toBe(false)
+
+      // Matching serverId shows canonical_key with break-all and non-clickable external incoming_dep
+      const matched = mount(LogbookDatabaseOverview, {
+        props: { overview, serverId: 'srv-1' },
+      })
+      const sheet = matched.get('[data-testid="overview-active-database-sheet"]')
+      expect(sheet.find('p.break-all').text()).toBe('srv-1/CoreERP/very_long_canonical_key_example')
+
+      const objCard = matched.get('[data-testid="overview-object-card-obj-orders"]')
+      const depButtons = objCard.findAll('button').filter((b) => b.text().includes('←'))
+      expect(depButtons).toHaveLength(1)
+      expect(depButtons[0]?.text()).toContain('dbo.usp_Sync')
+      const extSpan = objCard.findAll('span').find((s) => s.text().includes('← BillingCron'))
+      expect(extSpan).toBeDefined()
+      await depButtons[0]?.trigger('click')
+      expect(matched.emitted('navigate-key')?.[0]).toEqual([
+        { kind: 'routine', key: 'srv-1/CoreERP/dbo.usp_Sync' },
+      ])
+    })
   })
 
   describe('LogbookInspectorPanel', () => {
@@ -979,6 +1117,53 @@ describe('Logbook Knowledge Hub components & helpers', () => {
 
       // focusInput exposed for keyboard shortcuts
       expect(typeof (wrapper.vm as { focusInput?: unknown }).focusInput).toBe('function')
+    })
+
+    it('renders removable multi-kind chip, syncs synthetic kind select, and emits single primary updates for docStatus/onlyDocumented', async () => {
+      const wrapper = mount(LogbookSearchBar, {
+        props: {
+          query: '',
+          serverId: '',
+          databaseId: 'db-1',
+          kind: '',
+          kinds: ['object', 'routine'],
+          marker: 'all',
+          onlyDocumented: false,
+          docStatus: 'undocumented',
+          hasDependencies: false,
+          schemaName: '',
+          dataType: '',
+          matchIn: [],
+          sortBy: 'relevance',
+          servers: [makeServer()],
+          databases: [],
+        },
+      })
+
+      const kindChip = wrapper.get('[data-testid="active-filter-chip-kind"]')
+      expect(kindChip.text()).toContain('Tablas y vistas, SPs y rutinas')
+
+      const kindSelect = wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-kind"]')
+      expect(kindSelect.element.selectedOptions[0]?.textContent?.trim()).toContain('Tablas y vistas, SPs y rutinas')
+
+      await wrapper.get('[data-testid="remove-filter-chip-kind"]').trigger('click')
+      expect(wrapper.emitted('update:kinds')?.[0]).toEqual([[]])
+      expect(wrapper.emitted('update:kind')?.[0]).toEqual([''])
+
+      await kindSelect.setValue('column')
+      expect(wrapper.emitted('update:kind')?.[1]).toEqual(['column'])
+      expect(wrapper.emitted('update:kinds')?.[1]).toEqual([['column']])
+
+      // Toggling onlyDocumented while docStatus='undocumented' emits only primary update:onlyDocumented
+      await wrapper.get('[data-testid="logbook-only-documented-btn"]').trigger('click')
+      expect(wrapper.emitted('update:onlyDocumented')).toEqual([[true]])
+      expect(wrapper.emitted('update:docStatus')).toBeUndefined()
+
+      // Clearing docStatus chip when docStatus='documented' & onlyDocumented=true emits only update:docStatus
+      await wrapper.setProps({ docStatus: 'documented', onlyDocumented: true })
+      await wrapper.get('[data-testid="remove-filter-chip-docStatus"]').trigger('click')
+      expect(wrapper.emitted('update:docStatus')).toEqual([['all']])
+      expect(wrapper.emitted('update:onlyDocumented')).toEqual([[true]])
     })
   })
 })

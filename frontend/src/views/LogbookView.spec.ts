@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
 import LogbookView from './LogbookView.vue'
 import { resetI18nForTests, setLocale } from '../i18n'
 import { useAppStore } from '../stores/app'
@@ -1311,5 +1312,366 @@ describe('LogbookView', () => {
     expect(appStore.pendingLogbookTarget).toBeNull()
     expect(wrapper.find('[data-testid="logbook-column-meta"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders.OrderId')
+  })
+
+  it('resets stale filters on View N undocumented, shows removable multi-kind chip, and avoids double searchLogbook calls', async () => {
+    const srv1 = makeServer('srv-1', 'Prod SQL 01')
+    const srv2 = makeServer('srv-2', 'BI Warehouse')
+    const db1 = makeDatabase('db-1', 'srv-1', 'CoreERP')
+    const db2 = makeDatabase('db-2', 'srv-2', 'Analytics')
+    const base = createFallbackMockApi()
+
+    const searchLogbook = vi.fn(async (req: LogbookSearchRequest) =>
+      makeSearchResult([makeObjectHit({ doc_status: 'undocumented', has_human_note: false })], req.query ?? '')
+    )
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [srv1, srv2]),
+      listServerDatabases: vi.fn(async (srvId: string) => (srvId === 'srv-2' ? [db2] : [db1])),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => ({
+        databases: [...makeOverview(srv1, db1).databases, ...makeOverview(srv2, db2).databases],
+        active_database: makeOverview(srv1, db1).active_database,
+      })),
+      searchLogbook,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Seed active text query + stale filters across multiple fields
+    await wrapper.get('[data-testid="logbook-global-search-input"]').setValue('obsoleto')
+    await wrapper.get('[data-testid="logbook-global-search-input"]').trigger('keydown.enter')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-filter-marker"]').setValue('critical')
+    await wrapper.get('[data-testid="logbook-more-filters-btn"]').trigger('click')
+    await wrapper.get('[data-testid="logbook-filter-data-type"]').setValue('varchar')
+    await wrapper.get('[data-testid="logbook-filter-has-deps"]').setValue(true)
+    await wrapper.get('[data-testid="logbook-filter-match-in"]').setValue('definition')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="logbook-mode-overview"]').trigger('click')
+    await flushPromises()
+    searchLogbook.mockClear()
+
+    // Click "Ver N sin documentar" -> must reset residual filters and show multi-kind chip
+    await wrapper.get('[data-testid="overview-view-undocumented-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(searchLogbook).toHaveBeenCalledTimes(1)
+    expect(searchLogbook).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: '',
+        database_id: 'db-1',
+        kinds: ['object', 'routine'],
+        doc_status: 'undocumented',
+        marker: 'all',
+        has_dependencies: false,
+        schema_name: '',
+        data_type: '',
+        match_in: [],
+      })
+    )
+    expect(wrapper.get<HTMLInputElement>('[data-testid="logbook-global-search-input"]').element.value).toBe('')
+    expect(wrapper.get('[data-testid="active-filter-chip-kind"]').text()).toContain('Tablas y vistas, SPs y rutinas')
+
+    // Dismissing multi-kind chip clears kinds with 1 searchLogbook call
+    searchLogbook.mockClear()
+    await wrapper.get('[data-testid="remove-filter-chip-kind"]').trigger('click')
+    await flushPromises()
+    expect(searchLogbook).toHaveBeenCalledTimes(1)
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
+    expect(wrapper.find('[data-testid="active-filter-chip-kind"]').exists()).toBe(false)
+
+    // Toggling Only documented while docStatus='undocumented' and clearing docStatus chip each trigger 1 search call
+    await wrapper.get('[data-testid="logbook-filter-doc-status"]').setValue('undocumented')
+    await flushPromises()
+    searchLogbook.mockClear()
+    await wrapper.get('[data-testid="logbook-only-documented-btn"]').trigger('click')
+    await flushPromises()
+    expect(searchLogbook).toHaveBeenCalledTimes(1)
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ doc_status: 'documented' }))
+
+    searchLogbook.mockClear()
+    await wrapper.get('[data-testid="remove-filter-chip-docStatus"]').trigger('click')
+    await flushPromises()
+    expect(searchLogbook).toHaveBeenCalledTimes(1)
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ doc_status: 'all' }))
+  })
+
+  it('waits for KeepAlive reactivation reload after catalogVersion bump before resolving pendingLogbookTarget', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    let currentCat = makeCatalog(db)
+    let columnsByObject: Record<string, Array<{
+      id: string; object_id: string; ordinal_pos: number; name: string; data_type: string;
+      is_nullable: boolean; is_pk: boolean; default_expr: string; description: string; check_or_enum_values: string
+    }>> = { 'obj-orders': [] }
+
+    const base = createFallbackMockApi()
+    const listServers = vi.fn(async () => [server])
+    const listServerDatabases = vi.fn(async () => [db])
+    setApiOverride({
+      ...base,
+      listServers,
+      listServerDatabases,
+      listDatabaseCatalog: vi.fn(async () => currentCat),
+      getObjectDetail: vi.fn(async (objId: string) => ({
+        object: currentCat.objects.find((o) => o.id === objId) ?? currentCat.objects[0]!,
+        database: db,
+        server,
+        columns: columnsByObject[objId] ?? [],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+    } as TejonApi)
+
+    const active = ref(true)
+    const Host = defineComponent({
+      setup() {
+        return () => h(KeepAlive, null, active.value ? [h(LogbookView)] : [])
+      },
+    })
+
+    const wrapper = mount(Host)
+    await flushPromises()
+    expect(listServers).toHaveBeenCalledTimes(1)
+    expect(listServerDatabases).toHaveBeenCalledTimes(1)
+
+    // Deactivate LogbookView via KeepAlive
+    active.value = false
+    await flushPromises()
+
+    // Simulate a scan adding dbo.Invoices while LogbookView is inactive
+    currentCat = {
+      database: db,
+      objects: [
+        ...currentCat.objects,
+        {
+          id: 'obj-invoices',
+          database_id: db.id,
+          schema_name: 'dbo',
+          name: 'Invoices',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 42,
+          description: '',
+          is_encrypted: false,
+          metadata_json: '{}',
+          content_hash: 'h2',
+          last_seen_at: '2026-12-04T00:00:00Z',
+        },
+      ],
+      routines: [],
+    }
+    columnsByObject = {
+      ...columnsByObject,
+      'obj-invoices': [
+        {
+          id: 'col-inv-total',
+          object_id: 'obj-invoices',
+          ordinal_pos: 1,
+          name: 'InvoiceTotal',
+          data_type: 'decimal(12,2)',
+          is_nullable: false,
+          is_pk: false,
+          default_expr: '',
+          description: 'Total factura',
+          check_or_enum_values: '',
+        },
+      ],
+    }
+
+    const serversStore = useServersStore()
+    const appStore = useAppStore()
+    serversStore.bumpCatalogVersion()
+    appStore.openInLogbook({
+      kind: 'column',
+      serverId: 'srv-1',
+      databaseId: 'db-1',
+      objectId: 'obj-invoices',
+      columnName: 'InvoiceTotal',
+    })
+    await flushPromises()
+
+    // Target must stay pending until KeepAlive reactivates and finishes fresh catalog reload
+    expect(appStore.pendingLogbookTarget).not.toBeNull()
+
+    active.value = true
+    await flushPromises()
+
+    expect(appStore.pendingLogbookTarget).toBeNull()
+    expect(wrapper.find('[data-testid="logbook-column-meta"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Invoices.InvoiceTotal')
+    wrapper.unmount()
+  })
+
+  it('syncs filters.databaseId on DB card click and View in DB, preserves unsaved descDraft on active card click, and clears deleted server/DB filters', async () => {
+    const srv1 = makeServer('srv-1', 'Prod SQL 01')
+    const srv2 = makeServer('srv-2', 'BI Warehouse')
+    const db1 = makeDatabase('db-1', 'srv-1', 'CoreERP')
+    const db2 = makeDatabase('db-2', 'srv-2', 'Analytics')
+    const base = createFallbackMockApi()
+
+    let currentServers = [srv1, srv2]
+    let currentDbsBySrv: Record<string, DatabaseRecord[]> = { 'srv-1': [db1], 'srv-2': [db2] }
+
+    const getLogbookOverview = vi.fn(async (serverId: string, databaseId: string): Promise<LogbookOverview> => {
+      const ov1 = makeOverview(srv1, db1)
+      const ov2 = makeOverview(srv2, db2)
+      const allDbs = [
+        ...(currentDbsBySrv['srv-1'] ? ov1.databases : []),
+        ...(currentDbsBySrv['srv-2'] ? ov2.databases : []),
+      ]
+      const chosen =
+        (databaseId && allDbs.find((d) => d.database_id === databaseId)) ||
+        (serverId && allDbs.find((d) => d.server_id === serverId)) ||
+        allDbs[0]
+      const detail = chosen
+        ? chosen.database_id === 'db-2'
+          ? ov2.active_database
+          : ov1.active_database
+        : null
+      return { databases: allDbs, active_database: detail }
+    })
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [...currentServers]),
+      listServerDatabases: vi.fn(async (srvId: string) => currentDbsBySrv[srvId] ?? []),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview,
+      searchLogbook: vi.fn(async () =>
+        makeSearchResult([
+          makeObjectHit({
+            canonical_key: 'srv-2/Analytics/dbo.Sales',
+            title: 'dbo.Sales',
+            breadcrumb: 'BI Warehouse / Analytics / dbo.Sales',
+            server_id: 'srv-2',
+            server_name: 'BI Warehouse',
+            database_id: 'db-2',
+            database_name: 'Analytics',
+            object_id: 'obj-sales',
+            object_name: 'Sales',
+          }),
+        ])
+      ),
+    } as TejonApi)
+
+    const serversStore = useServersStore()
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Filter to db-1 in search bar, then click db-2 card -> filters.databaseId stays synced
+    await wrapper.get('[data-testid="logbook-filter-database"]').setValue('db-1')
+    await flushPromises()
+    await wrapper.get('[data-testid="overview-db-card-db-2"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-database"]').element.value).toBe('db-2')
+    expect(wrapper.get('[data-testid="active-filter-chip-database"]').text()).toContain('Analytics')
+
+    // Type unsaved draft on active DB card (db-2) and re-click db-2 card -> draft preserved without reload
+    const descInput = wrapper.get<HTMLTextAreaElement>('[data-testid="logbook-desc-input"]')
+    await descInput.setValue('Borrador activo sin guardar')
+    const callsBeforeActiveClick = getLogbookOverview.mock.calls.length
+    await wrapper.get('[data-testid="overview-db-card-db-2"]').trigger('click')
+    await flushPromises()
+    expect(descInput.element.value).toBe('Borrador activo sin guardar')
+    expect(getLogbookOverview.mock.calls.length).toBe(callsBeforeActiveClick)
+
+    // Clicking another DB card (db-1) while dirty also preserves descDraft
+    await wrapper.get('[data-testid="overview-db-card-db-1"]').trigger('click')
+    await flushPromises()
+    expect(descInput.element.value).toBe('Borrador activo sin guardar')
+
+    // Save/reset draft cleanly, filter to srv-1 + db-1, select srv-2/db-2 hit in Search, click "Ver en BD"
+    await descInput.setValue('')
+    await wrapper.get('[data-testid="logbook-filter-server"]').setValue('srv-1')
+    await wrapper.get('[data-testid="logbook-filter-database"]').setValue('db-1')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-mode-search"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="search-hit-card-0"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="inspector-view-in-db-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="logbook-mode-overview"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-server"]').element.value).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-database"]').element.value).toBe('db-2')
+
+    // Deleting filtered server srv-2 and bumping catalogVersion clears stale serverId/databaseId
+    await wrapper.get('[data-testid="logbook-filter-server"]').setValue('srv-2')
+    await wrapper.get('[data-testid="logbook-filter-database"]').setValue('db-2')
+    await flushPromises()
+
+    currentServers = [srv1]
+    currentDbsBySrv = { 'srv-1': [db1] }
+    serversStore.bumpCatalogVersion()
+    await flushPromises()
+
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-server"]').element.value).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-filter-database"]').element.value).toBe('')
+  })
+
+  it('ignores stale loadAll overview response when superseded by a newer loadOverview request', async () => {
+    const srv1 = makeServer('srv-1', 'Prod SQL 01')
+    const srv2 = makeServer('srv-2', 'BI Warehouse')
+    const db1 = makeDatabase('db-1', 'srv-1', 'CoreERP')
+    const db2 = makeDatabase('db-2', 'srv-2', 'Analytics')
+    const ov1 = makeOverview(srv1, db1)
+    const ov2 = makeOverview(srv2, db2)
+    const combinedDbs = [...ov1.databases, ...ov2.databases]
+    const base = createFallbackMockApi()
+
+    let resolveSlowLoadAllOv!: (val: LogbookOverview) => void
+    let callIndex = 0
+    const getLogbookOverview = vi.fn((_serverId: string, databaseId: string): Promise<LogbookOverview> => {
+      callIndex += 1
+      if (callIndex === 2) {
+        return new Promise<LogbookOverview>((resolve) => {
+          resolveSlowLoadAllOv = resolve
+        })
+      }
+      const detail = databaseId === 'db-2' ? ov2.active_database : ov1.active_database
+      return Promise.resolve({ databases: combinedDbs, active_database: detail })
+    })
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [srv1, srv2]),
+      listServerDatabases: vi.fn(async (srvId: string) => (srvId === 'srv-2' ? [db2] : [db1])),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview,
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+    } as TejonApi)
+
+    const serversStore = useServersStore()
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="overview-active-database-sheet"]').text()).toContain('CoreERP')
+
+    // Trigger catalogVersion reload (call #2 slow loadAll overview)
+    serversStore.bumpCatalogVersion()
+    await Promise.resolve()
+
+    // While slow loadAll overview is still in flight, click db-2 card -> call #3 resolves immediately
+    await wrapper.get('[data-testid="overview-db-card-db-2"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="overview-active-database-sheet"]').text()).toContain('Analytics')
+
+    // Now resolve stale call #2 with db-1 -> must NOT overwrite db-2!
+    resolveSlowLoadAllOv({ databases: combinedDbs, active_database: ov1.active_database })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="overview-active-database-sheet"]').text()).toContain('Analytics')
   })
 })
