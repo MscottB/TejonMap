@@ -100,7 +100,12 @@ func (s *Service) SaveSavedQuery(rec storage.SavedQueryRecord) (storage.SavedQue
 			rec.DatabaseName = db.Name
 		}
 	}
-	return st.SaveSavedQuery(ctx, rec)
+	saved, err := st.SaveSavedQuery(ctx, rec)
+	if err != nil {
+		return storage.SavedQueryRecord{}, err
+	}
+	s.invalidateLogbookCache()
+	return saved, nil
 }
 
 // DeleteSavedQuery removes a saved query from local SQLite storage.
@@ -108,7 +113,11 @@ func (s *Service) DeleteSavedQuery(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.activeStore().DeleteSavedQuery(s.baseContext(), strings.TrimSpace(id))
+	if err := s.activeStore().DeleteSavedQuery(s.baseContext(), strings.TrimSpace(id)); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
 }
 
 // ExecuteReadOnlyQuery runs a bounded (max 500 rows) read-only SQL query against a registered server.
@@ -349,7 +358,12 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 		item.CreatedAt = ""
 		prepared = append(prepared, item)
 	}
-	return st.SaveSavedQueriesTx(ctx, prepared)
+	saved, err := st.SaveSavedQueriesTx(ctx, prepared)
+	if err != nil {
+		return nil, err
+	}
+	s.invalidateLogbookCache()
+	return saved, nil
 }
 
 // SaveTextExportFile prompts for a save destination (or writes targetPath in headless tests) for CSV/JSON/MD exports.

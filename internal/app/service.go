@@ -16,6 +16,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"tejonmap/internal/buildinfo"
+	"tejonmap/internal/logbook"
 	"tejonmap/internal/policy"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
@@ -70,9 +71,13 @@ type Service struct {
 	activeScans        map[string]*activeScan
 	activeQueries      map[string]context.CancelFunc
 	activeQueryExports map[string]context.CancelFunc
-	adHocCacheMu       sync.Mutex
-	adHocCache         map[adHocAuditCacheKey]adHocAuditCacheEntry
-	exportSem          chan struct{}
+	adHocCacheMu         sync.Mutex
+	adHocCache           map[adHocAuditCacheKey]adHocAuditCacheEntry
+	logbookMu            sync.Mutex
+	logbookEpoch         uint64
+	logbookCache         *cachedLogbookIndex
+	logbookDatasetLoader func(context.Context) (logbook.Dataset, error)
+	exportSem            chan struct{}
 	maxExportRows      int64
 	maxExportBytes     int64
 	maxAIRequestTokens int
@@ -193,9 +198,11 @@ func collectScanServerIDs(snaps []activeScanSnapshot) []string {
 
 // Shutdown cancels any in-flight scans and waits up to 5s for them to stop before returning.
 func (s *Service) Shutdown(ctx context.Context) {
+	s.clearLogbookCache()
 	snaps := s.snapshotAndCancelActiveWork()
 
 	defer func() {
+		s.clearLogbookCache()
 		s.storeMu.Lock()
 		wsStore := s.activeWSStore
 		s.activeWSStore = nil
@@ -500,12 +507,14 @@ func (s *Service) LockVault() error {
 	if !s.vault.IsPassphraseEnabled() {
 		return errors.New("master passphrase is not enabled")
 	}
+	s.clearLogbookCache()
 	snaps := s.snapshotAndCancelActiveWork()
 	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
 		s.consumeSingleScanOverridesOnLockTimeout(timedOutIDs)
 	}
 	s.invalidateAdHocAuditCache("")
 	s.vault.Lock()
+	s.clearLogbookCache()
 	return nil
 }
 
@@ -695,6 +704,7 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		return ServerView{}, err
 	}
 	s.invalidateAdHocAuditCache(rec.ID)
+	s.invalidateLogbookCache()
 	if clearedOverrideDetails != nil {
 		if err := s.recordAuditEvent(
 			ctx,
@@ -743,6 +753,7 @@ func (s *Service) DeleteServer(id string) error {
 	if trimmedID := strings.TrimSpace(id); trimmedID != "" {
 		s.invalidateAdHocAuditCache(trimmedID)
 	}
+	s.invalidateLogbookCache()
 	if err := s.vault.DeleteServerPassword(s.serverPasswordKey(id)); err != nil {
 		return fmt.Errorf("delete server password: %w", err)
 	}

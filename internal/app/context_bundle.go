@@ -206,6 +206,7 @@ func (s *Service) importTeamBundleFromPath(filePath string, req ImportTeamBundle
 			return ImportBundleResult{Preview: preview}, err
 		}
 		s.refreshActiveWorkspaceCounts(ctx)
+		s.invalidateLogbookCache()
 		return ImportBundleResult{Preview: preview}, nil
 	default:
 		return ImportBundleResult{}, fmt.Errorf("unsupported import_mode %q", req.ImportMode)

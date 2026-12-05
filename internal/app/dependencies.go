@@ -56,7 +56,7 @@ func (s *Service) UpsertCatalogDependency(req UpsertCatalogDependencyRequest) (s
 		return storage.CatalogDependencyRecord{}, errors.New(msg(s.currentLocale(), "dep.self_not_allowed"))
 	}
 
-	return s.activeStore().UpsertCatalogDependency(s.baseContext(), storage.CatalogDependencyRecord{
+	rec, err := s.activeStore().UpsertCatalogDependency(s.baseContext(), storage.CatalogDependencyRecord{
 		SourceKind: srcKind,
 		SourceKey:  srcKey,
 		TargetKind: dstKind,
@@ -64,6 +64,11 @@ func (s *Service) UpsertCatalogDependency(req UpsertCatalogDependencyRequest) (s
 		Notes:      strings.TrimSpace(req.Notes),
 		Source:     "human",
 	})
+	if err != nil {
+		return storage.CatalogDependencyRecord{}, err
+	}
+	s.invalidateLogbookCache()
+	return rec, nil
 }
 
 // ListCatalogDependencies returns decrypted catalog dependencies optionally filtered by canonical key prefix.
@@ -82,5 +87,9 @@ func (s *Service) DeleteCatalogDependency(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("dependency id must not be empty")
 	}
-	return s.activeStore().DeleteCatalogDependency(s.baseContext(), id)
+	if err := s.activeStore().DeleteCatalogDependency(s.baseContext(), id); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
 }

@@ -535,12 +535,17 @@ func (s *Service) UpsertAnnotation(req UpsertAnnotationRequest) (storage.Annotat
 	if err := s.requireUnlocked(); err != nil {
 		return storage.AnnotationRecord{}, err
 	}
-	return s.activeStore().UpsertAnnotation(s.baseContext(), storage.AnnotationRecord{
+	rec, err := s.activeStore().UpsertAnnotation(s.baseContext(), storage.AnnotationRecord{
 		TargetKind: strings.TrimSpace(req.TargetKind),
 		TargetKey:  strings.TrimSpace(req.TargetKey),
 		Notes:      req.Notes,
 		Source:     strings.TrimSpace(req.Source),
 	})
+	if err != nil {
+		return storage.AnnotationRecord{}, err
+	}
+	s.invalidateLogbookCache()
+	return rec, nil
 }
 
 // ListAnnotations returns decrypted annotations matching the optional filters.
@@ -559,7 +564,11 @@ func (s *Service) DeleteAnnotation(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("annotation id must not be empty")
 	}
-	return s.activeStore().DeleteAnnotation(s.baseContext(), id)
+	if err := s.activeStore().DeleteAnnotation(s.baseContext(), id); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
 }
 
 // ImportAnnotationDraftsJSON parses pasted LLM JSON output and saves drafts with source="ai_draft".
@@ -585,7 +594,12 @@ func (s *Service) saveAnnotationDrafts(drafts []ai.AnnotationDraft) ([]storage.A
 			Source:     "ai_draft",
 		})
 	}
-	return s.activeStore().UpsertAIDraftAnnotationsTx(ctx, records)
+	saved, err := s.activeStore().UpsertAIDraftAnnotationsTx(ctx, records)
+	if err != nil {
+		return nil, err
+	}
+	s.invalidateLogbookCache()
+	return saved, nil
 }
 
 func (s *Service) matchingObjectAnnotations(

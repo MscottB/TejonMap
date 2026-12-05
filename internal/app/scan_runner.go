@@ -251,6 +251,7 @@ func (s *Service) runScan(
 		scannedAt          string
 		finished           bool
 		anyDBPartialFailed bool
+		catalogMutated     bool
 	)
 
 	recordWarning := func(dbName, msg string, countsPartial bool) {
@@ -283,6 +284,9 @@ func (s *Service) runScan(
 			if err := targetStore.UpdateServerLastScannedAt(context.Background(), srv.ID, ts); err != nil {
 				log.Printf("scan[%s] server=%s: update last_scanned_at failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 			}
+		}
+		if status == "completed" || status == "partial" || catalogMutated {
+			s.invalidateLogbookCache()
 		}
 		statsBytes, _ := json.Marshal(stats)
 		warnBytes, _ := json.Marshal(warnings)
@@ -432,6 +436,7 @@ func (s *Service) runScan(
 		finishRun("failed", err.Error())
 		return
 	}
+	catalogMutated = true
 
 	stats.DatabasesTotal = len(accessibleDBs)
 	total := len(accessibleDBs)
@@ -539,6 +544,7 @@ func (s *Service) runScan(
 			addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			continue
 		}
+		catalogMutated = true
 
 		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed || snap.ConstraintsFailed {
 			anyDBPartialFailed = true
