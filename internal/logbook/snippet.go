@@ -109,7 +109,7 @@ func buildFTSPlan(raw string) ftsQueryPlan {
 			unquotedFiltered = append(unquotedFiltered, tok)
 		}
 		for _, r := range seg {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) || (allowUnderscoreJoin && r == '_') {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) || (allowUnderscoreJoin && r == '_') {
 				cur.WriteRune(r)
 			} else {
 				flush()
@@ -532,7 +532,7 @@ func sliceWindowSegments(origRunes []rune, spans []runeSpan, maxRunes int) []Hig
 		for winStart < first.start && unicode.Is(unicode.Mn, origRunes[winStart]) {
 			winStart++
 		}
-		for winEnd > first.end && winEnd < total && unicode.Is(unicode.Mn, origRunes[winEnd]) {
+		for winEnd > winStart+1 && winEnd < total && unicode.Is(unicode.Mn, origRunes[winEnd]) {
 			winEnd--
 		}
 	}

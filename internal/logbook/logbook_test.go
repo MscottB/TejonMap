@@ -789,6 +789,39 @@ func TestSearchMultiColumnMatchInNFDAndEmptyDataset(t *testing.T) {
 		t.Fatalf("expected %s via native_desc in multi-column MatchIn, got %v", clientesKey, hitKeys(multiRes.Items))
 	}
 
+	// Multi-column MatchIn with quoted phrases restricts cleanly to requested fields.
+	phraseNativeRes, err := idx.Search(context.Background(), SearchRequest{
+		Query:   `"clientes corporativos"`,
+		MatchIn: []string{"human_note", "native_desc"},
+	})
+	if err != nil {
+		t.Fatalf("multi-column MatchIn quoted phrase (native_desc) failed: %v", err)
+	}
+	if _, ok := findHit(phraseNativeRes.Items, "object", clientesKey); !ok {
+		t.Fatalf("expected %s for quoted phrase in native_desc, got %v", clientesKey, hitKeys(phraseNativeRes.Items))
+	}
+	phraseHumanRes, err := idx.Search(context.Background(), SearchRequest{
+		Query:   `"orden de compra"`,
+		MatchIn: []string{"human_note", "native_desc"},
+	})
+	if err != nil {
+		t.Fatalf("multi-column MatchIn quoted phrase (human_note) failed: %v", err)
+	}
+	facturasKey := storage.AnnotationKeyObject("srv-1", "VentasDB", "dbo", "Facturas")
+	if _, ok := findHit(phraseHumanRes.Items, "object", facturasKey); !ok {
+		t.Fatalf("expected %s for quoted phrase in human_note, got %v", facturasKey, hitKeys(phraseHumanRes.Items))
+	}
+	phraseSQLMiss, err := idx.Search(context.Background(), SearchRequest{
+		Query:   `"facturación automatica"`,
+		MatchIn: []string{"human_note", "native_desc"},
+	})
+	if err != nil {
+		t.Fatalf("multi-column MatchIn quoted phrase SQL exclusion failed: %v", err)
+	}
+	if phraseSQLMiss.Total != 0 {
+		t.Fatalf("expected SQL-only quoted phrase to be excluded by MatchIn=[human_note, native_desc], got %v", hitKeys(phraseSQLMiss.Items))
+	}
+
 	// Unknown MatchIn field returns clean 0 hits without error.
 	badMatchIn, err := idx.Search(context.Background(), SearchRequest{
 		Query:   "facturacion",
@@ -799,6 +832,44 @@ func TestSearchMultiColumnMatchInNFDAndEmptyDataset(t *testing.T) {
 	}
 	if badMatchIn.Total != 0 || len(badMatchIn.Items) != 0 {
 		t.Fatalf("expected 0 hits for invalid MatchIn, got %+v", badMatchIn)
+	}
+
+	// Unquoted NFD queries must keep combining marks attached to the token and fold NFD stopwords.
+	nfdUnquoted, err := idx.Search(context.Background(), SearchRequest{
+		Query: "co\u0301mo facturacio\u0301n",
+	})
+	if err != nil {
+		t.Fatalf("unquoted NFD query failed: %v", err)
+	}
+	if nfdUnquoted.RelaxedMatch {
+		t.Fatalf("expected RelaxedMatch == false for unquoted NFD query, got true")
+	}
+	factHit, ok := findHit(nfdUnquoted.Items, "object", facturasKey)
+	if !ok {
+		t.Fatalf("expected %s for unquoted NFD query, got %v", facturasKey, hitKeys(nfdUnquoted.Items))
+	}
+	matchedFact := ""
+	for _, seg := range factHit.SnippetSegments {
+		if seg.Match {
+			matchedFact = seg.Text
+			break
+		}
+	}
+	if matchedFact != "facturación" {
+		t.Fatalf("expected NFC highlight %q for unquoted NFD query, got %q (%+v)", "facturación", matchedFact, factHit.SnippetSegments)
+	}
+
+	nfdCamionQuery, err := idx.Search(context.Background(), SearchRequest{
+		Query: "camio\u0301n",
+	})
+	if err != nil {
+		t.Fatalf("unquoted NFD camion query failed: %v", err)
+	}
+	if nfdCamionQuery.RelaxedMatch {
+		t.Fatalf("expected RelaxedMatch == false for unquoted NFD camion query")
+	}
+	if _, ok := findHit(nfdCamionQuery.Items, "object", facturasKey); !ok {
+		t.Fatalf("expected NFC %s for unquoted NFD query camio\\u0301n, got %v", facturasKey, hitKeys(nfdCamionQuery.Items))
 	}
 
 	// NFD decomposed text highlights base rune + combining mark together without slicing mid-grapheme.
@@ -821,6 +892,20 @@ func TestSearchMultiColumnMatchInNFDAndEmptyDataset(t *testing.T) {
 	}
 	if matchedNFD != "camio\u0301n" {
 		t.Fatalf("expected NFD matched segment %q, got %q (%+v)", "camio\u0301n", matchedNFD, db1Hit.SnippetSegments)
+	}
+
+	// Long match span (>174 runes) clipped right before a combining mark must not orphan the base rune.
+	longRunes := []rune(strings.Repeat("a", 176) + "o\u0301xyz")
+	longSegs := sliceWindowSegments(longRunes, []runeSpan{{start: 0, end: len(longRunes)}}, maxSnippetRunes)
+	var longCombined strings.Builder
+	for _, seg := range longSegs {
+		longCombined.WriteString(seg.Text)
+	}
+	if !strings.HasSuffix(longCombined.String(), "...") {
+		t.Fatalf("expected trailing ellipsis on clipped long span, got %q", longCombined.String())
+	}
+	if body := strings.TrimSuffix(longCombined.String(), "..."); body != strings.Repeat("a", 176) {
+		t.Fatalf("expected clipped body without orphaned base rune before Mn, got len=%d (%q)", utf8.RuneCountInString(body), body)
 	}
 
 	// SortBy updated_desc puts most recently updated entity first.
