@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/tejonmap-logo.png" alt="TejonMap" width="460" />
+  <img src="docs/assets/tejonmap-logo.png" alt="TejonMap" width="720" />
 </p>
 
 # TejonMap
