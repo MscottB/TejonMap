@@ -1,11 +1,20 @@
 import type {
   AnnotationRecord,
+  CatalogBookmarkRecord,
   CatalogDependencyRecord,
+  ColumnRecord,
+  DatabaseCatalogView,
   DatabaseRecord,
   DBObjectRecord,
   ForeignKeyRecord,
+  LogbookDatabaseDetail,
+  LogbookDocumentedColumnItem,
+  LogbookDocumentedObjectItem,
+  LogbookDocumentedRoutineItem,
   LogbookSearchHit,
+  LogbookSearchRequest,
   RoutineRecord,
+  SavedQueryRecord,
   ServerView,
 } from '../types/api'
 import {
@@ -17,7 +26,7 @@ import {
   parseAnnotationKey,
   qualifiedObjectName,
 } from './annotations'
-import type { MarkerType } from './markers'
+import { extractMarkerType, type MarkerType } from './markers'
 
 export interface LogbookTreeExternalFilters {
   searchText: string
@@ -329,4 +338,292 @@ export function hasHumanOrDraftNote(
       a.target_key.toLowerCase() === normKey &&
       a.notes.trim().length > 0
   )
+}
+
+export function buildDatabaseNodeFromDetail(
+  dbDetail: LogbookDatabaseDetail,
+  srv?: ServerView,
+  dbRec?: DatabaseRecord
+): LogbookNodeSelection {
+  if (srv && dbRec) return buildDatabaseNode(srv, dbRec)
+  return {
+    kind: 'database',
+    canonicalKey: dbDetail.canonical_key || `${dbDetail.server_id}/${dbDetail.database_name}`,
+    label: `${dbDetail.server_name || dbDetail.server_id} / ${dbDetail.database_name}`,
+    serverId: dbDetail.server_id,
+    serverName: dbDetail.server_name || dbDetail.server_id,
+    databaseId: dbDetail.database_id,
+    databaseName: dbDetail.database_name,
+    objectId: '',
+    schemaName: '',
+    objectName: '',
+    columnName: '',
+  }
+}
+
+export function buildObjectNodeFromOverview(
+  obj: LogbookDocumentedObjectItem,
+  db: LogbookDatabaseDetail
+): LogbookNodeSelection {
+  return {
+    kind: 'object',
+    canonicalKey: obj.canonical_key,
+    label: `${db.server_name} / ${db.database_name} / ${obj.title}`,
+    serverId: db.server_id,
+    serverName: db.server_name,
+    databaseId: db.database_id,
+    databaseName: db.database_name,
+    objectId: obj.object_id,
+    schemaName: obj.schema_name,
+    objectName: obj.object_name,
+    columnName: '',
+  }
+}
+
+export function buildColumnNodeFromOverview(
+  col: LogbookDocumentedColumnItem,
+  obj: LogbookDocumentedObjectItem,
+  db: LogbookDatabaseDetail
+): LogbookNodeSelection {
+  return {
+    kind: 'column',
+    canonicalKey: col.canonical_key,
+    label: `${db.server_name} / ${db.database_name} / ${obj.title}.${col.column_name}`,
+    serverId: db.server_id,
+    serverName: db.server_name,
+    databaseId: db.database_id,
+    databaseName: db.database_name,
+    objectId: obj.object_id,
+    schemaName: obj.schema_name,
+    objectName: obj.object_name,
+    columnName: col.column_name,
+  }
+}
+
+export function buildRoutineNodeFromOverview(
+  rt: LogbookDocumentedRoutineItem,
+  db: LogbookDatabaseDetail
+): LogbookNodeSelection {
+  return {
+    kind: 'routine',
+    canonicalKey: rt.canonical_key,
+    label: `${db.server_name} / ${db.database_name} / ${rt.title}`,
+    serverId: db.server_id,
+    serverName: db.server_name,
+    databaseId: db.database_id,
+    databaseName: db.database_name,
+    objectId: '',
+    schemaName: rt.schema_name,
+    objectName: rt.routine_name,
+    columnName: '',
+    routineId: rt.routine_id,
+    routineType: rt.routine_type,
+    routineSignature: rt.signature,
+    routineIsEncrypted: rt.is_encrypted,
+  }
+}
+
+export function buildFallbackSavedQueryFromHit(hit: LogbookSearchHit): SavedQueryRecord {
+  return {
+    id: hit.saved_query_id || hit.canonical_key.replace(/^saved_query\|/i, ''),
+    server_id: hit.server_id,
+    database_id: hit.database_id,
+    database_name: hit.database_name,
+    title: hit.title,
+    description: hit.native_description || '',
+    sql_text: '',
+    group_name: '',
+    tags: [],
+    is_favorite: false,
+    related_routine_id: '',
+    recommended_account: '',
+    created_at: hit.updated_at || '',
+    updated_at: hit.updated_at || '',
+  }
+}
+
+export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null
+  if (!el) return false
+  const tag = el.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (el.isContentEditable) return true
+  return Boolean(el.closest('[contenteditable="true"], [contenteditable=""]'))
+}
+
+export interface LogbookHubFilterState {
+  query: string
+  serverId: string
+  databaseId: string
+  kinds: string[]
+  marker: string
+  onlyDocumented: boolean
+  docStatus: string
+  hasDependencies: boolean
+  schemaName: string
+  dataType: string
+  matchIn: string[]
+  sortBy: string
+  offset: number
+}
+
+export function buildLogbookSearchRequest(
+  f: LogbookHubFilterState,
+  limit = 50,
+  offset = f.offset
+): LogbookSearchRequest {
+  const docStatus = f.docStatus && f.docStatus !== 'all' ? f.docStatus : f.onlyDocumented ? 'documented' : 'all'
+  return {
+    query: f.query.trim(),
+    server_id: f.serverId,
+    database_id: f.databaseId,
+    kinds: [...f.kinds],
+    doc_status: docStatus,
+    marker: f.marker || 'all',
+    has_dependencies: f.hasDependencies,
+    schema_name: f.schemaName.trim(),
+    data_type: f.dataType.trim(),
+    match_in: [...f.matchIn],
+    sort_by: f.sortBy || 'relevance',
+    limit,
+    offset,
+  }
+}
+
+export function collectSchemasFromCatalogMap(catalogByDb: Record<string, DatabaseCatalogView>): string[] {
+  const set = new Set<string>()
+  for (const cat of Object.values(catalogByDb)) {
+    for (const obj of cat.objects ?? []) if (obj.schema_name) set.add(obj.schema_name)
+    for (const rt of cat.routines ?? []) if (rt.schema_name) set.add(rt.schema_name)
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+}
+
+export function findBestAnnotationNote(
+  annotations: AnnotationRecord[],
+  kind: string,
+  canonicalKey: string
+): string {
+  const normKind = kind.toLowerCase()
+  const normKey = canonicalKey.toLowerCase()
+  const matches = annotations.filter(
+    (a) => a.target_kind.toLowerCase() === normKind && a.target_key.toLowerCase() === normKey
+  )
+  return (matches.find((a) => a.source !== 'ai_draft') ?? matches[0])?.notes ?? ''
+}
+
+export function clearIncompatibleTreeFilters(
+  f: LogbookHubFilterState,
+  node: LogbookNodeSelection,
+  annotations: AnnotationRecord[],
+  dependencies: CatalogDependencyRecord[],
+  bookmarks: CatalogBookmarkRecord[]
+): void {
+  if (f.serverId && node.serverId && f.serverId !== node.serverId) {
+    f.serverId = ''
+    f.databaseId = ''
+  }
+  if (f.databaseId && node.databaseId && f.databaseId !== node.databaseId) f.databaseId = ''
+  const needle = f.query.trim().toLowerCase()
+  if (needle && !node.label.toLowerCase().includes(needle) && !node.canonicalKey.toLowerCase().includes(needle)) {
+    f.query = ''
+  }
+  if (f.docStatus === 'undocumented' && hasHumanOrDraftNote(annotations, node.kind, node.canonicalKey)) {
+    f.docStatus = 'all'
+    f.onlyDocumented = false
+  }
+  if (
+    f.hasDependencies &&
+    !dependencies.some(
+      (d) => d.source_kind.toLowerCase() === node.kind && d.source_key.toLowerCase() === node.canonicalKey.toLowerCase()
+    )
+  ) {
+    f.hasDependencies = false
+  }
+  if (f.marker && f.marker !== 'all') {
+    const markerIds: Record<LogbookNodeSelection['kind'], string> = {
+      object: node.objectId,
+      routine: node.routineId || '',
+      database: node.databaseId,
+      server: node.serverId,
+      column: node.canonicalKey,
+    }
+    const targetId = markerIds[node.kind].toLowerCase()
+    const bm = bookmarks.find((b) => b.target_kind.toLowerCase() === node.kind && b.target_id.toLowerCase() === targetId)
+    const tier = bm ? extractMarkerType(bm.tags) : ''
+    if ((f.marker === 'any' && !tier) || (f.marker !== 'any' && tier !== f.marker)) f.marker = 'all'
+  }
+}
+
+export function createDefaultLogbookFilters(): LogbookHubFilterState {
+  return {
+    query: '',
+    serverId: '',
+    databaseId: '',
+    kinds: [],
+    marker: 'all',
+    onlyDocumented: false,
+    docStatus: 'all',
+    hasDependencies: false,
+    schemaName: '',
+    dataType: '',
+    matchIn: [],
+    sortBy: 'relevance',
+    offset: 0,
+  }
+}
+
+export function hasActiveSemanticFilters(f: LogbookHubFilterState): boolean {
+  return Boolean(
+    f.query.trim() ||
+      f.kinds.length > 0 ||
+      (f.marker && f.marker !== 'all') ||
+      f.onlyDocumented ||
+      (f.docStatus && f.docStatus !== 'all') ||
+      f.hasDependencies ||
+      f.schemaName.trim() ||
+      f.dataType.trim() ||
+      f.matchIn.length > 0 ||
+      (f.sortBy && f.sortBy !== 'relevance')
+  )
+}
+
+export function applyOnlyDocumentedToggle(f: LogbookHubFilterState, next: boolean): boolean {
+  let shouldSuppressAll = false
+  f.onlyDocumented = next
+  if (next) {
+    if (f.docStatus === 'undocumented') shouldSuppressAll = true
+    if (f.docStatus === 'all' || f.docStatus === 'undocumented') f.docStatus = 'documented'
+  } else if (f.docStatus === 'documented') {
+    f.docStatus = 'all'
+  }
+  return shouldSuppressAll
+}
+
+export function resolveSelectedColumnMeta(
+  node: LogbookNodeSelection | null,
+  columnsByObj: Record<string, ColumnRecord[]>
+): ColumnRecord | null {
+  if (!node || node.kind !== 'column' || !node.objectId) return null
+  const needle = node.columnName.trim().toLowerCase()
+  return (columnsByObj[node.objectId] ?? []).find((c) => c.name.trim().toLowerCase() === needle) ?? null
+}
+
+export function buildColumnSelectionFromObject(
+  cur: LogbookNodeSelection,
+  colName: string,
+  srv?: ServerView,
+  db?: DatabaseRecord,
+  obj?: DBObjectRecord
+): LogbookNodeSelection {
+  if (srv && db && obj) return buildColumnNode(srv, db, obj, colName)
+  const qName = qualifiedObjectName(cur.schemaName, cur.objectName)
+  return {
+    ...cur,
+    kind: 'column',
+    canonicalKey: `${cur.serverId}/${cur.databaseName}/${qName}.${colName}`,
+    label: `${cur.serverName} / ${cur.databaseName} / ${qName}.${colName}`,
+    columnName: colName,
+    foreignKeys: undefined,
+  }
 }

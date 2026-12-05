@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogbookView from './LogbookView.vue'
+import { resetI18nForTests, setLocale } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
@@ -12,15 +13,20 @@ import {
   type CatalogDependencyRecord,
   type DatabaseCatalogView,
   type DatabaseRecord,
+  type LogbookOverview,
+  type LogbookSearchHit,
+  type LogbookSearchRequest,
+  type LogbookSearchResult,
+  type SavedQueryRecord,
   type ServerView,
   type TejonApi,
 } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
 
-function makeServer(): ServerView {
+function makeServer(id = 'srv-1', name = 'Prod SQL 01'): ServerView {
   return {
-    id: 'srv-1',
-    name: 'Prod SQL 01',
+    id,
+    name,
     engine: 'mssql',
     engine_version: 'SQL Server 2019',
     engine_major_version: 15,
@@ -44,11 +50,11 @@ function makeServer(): ServerView {
   }
 }
 
-function makeDatabase(): DatabaseRecord {
+function makeDatabase(id = 'db-1', serverId = 'srv-1', name = 'CoreERP'): DatabaseRecord {
   return {
-    id: 'db-1',
-    server_id: 'srv-1',
-    name: 'CoreERP',
+    id,
+    server_id: serverId,
+    name,
     state: 'ONLINE',
     accessible: true,
     owner: 'sa',
@@ -59,13 +65,13 @@ function makeDatabase(): DatabaseRecord {
   }
 }
 
-function makeCatalog(): DatabaseCatalogView {
+function makeCatalog(db = makeDatabase()): DatabaseCatalogView {
   return {
-    database: makeDatabase(),
+    database: db,
     objects: [
       {
         id: 'obj-orders',
-        database_id: 'db-1',
+        database_id: db.id,
         schema_name: 'dbo',
         name: 'Orders',
         object_type: 'table',
@@ -82,13 +88,168 @@ function makeCatalog(): DatabaseCatalogView {
   }
 }
 
+function makeSavedQuery(): SavedQueryRecord {
+  return {
+    id: 'sq-1',
+    server_id: 'srv-1',
+    database_id: 'db-1',
+    database_name: 'CoreERP',
+    title: 'Ventas diarias',
+    description: 'Resumen de facturación',
+    sql_text: 'SELECT TOP 10 * FROM dbo.Orders;',
+    group_name: 'Facturación',
+    tags: ['diario'],
+    is_favorite: true,
+    related_routine_id: '',
+    recommended_account: 'tejon_ro',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  }
+}
+
+function makeOverview(
+  server = makeServer(),
+  db = makeDatabase(),
+  savedQueries: SavedQueryRecord[] = []
+): LogbookOverview {
+  return {
+    databases: [
+      {
+        server_id: server.id,
+        server_name: server.name,
+        server_engine: server.engine,
+        database_id: db.id,
+        database_name: db.name,
+        canonical_key: `${server.id}/${db.name}`,
+        human_note: '',
+        has_ai_draft: false,
+        marker: '',
+        object_count: 3,
+        routine_count: 1,
+        documented_objects: 1,
+        documented_columns: 0,
+        documented_routines: 0,
+        saved_query_count: savedQueries.length,
+        outgoing_dep_count: 0,
+        incoming_dep_count: 0,
+        updated_at: '2026-12-03T00:00:00Z',
+      },
+    ],
+    active_database: {
+      server_id: server.id,
+      server_name: server.name,
+      server_engine: server.engine,
+      database_id: db.id,
+      database_name: db.name,
+      canonical_key: `${server.id}/${db.name}`,
+      human_note: '',
+      ai_drafts: [],
+      marker: '',
+      total_objects: 3,
+      total_routines: 1,
+      documented_object_count: 1,
+      documented_column_count: 0,
+      documented_routine_count: 0,
+      undocumented_object_count: 2,
+      undocumented_routine_count: 1,
+      documented_objects: [
+        {
+          object_id: 'obj-orders',
+          canonical_key: `${server.id}/${db.name}/dbo.Orders`,
+          schema_name: 'dbo',
+          object_name: 'Orders',
+          object_type: 'table',
+          title: 'dbo.Orders',
+          self_documented: true,
+          human_note: 'Pedidos de clientes',
+          ai_drafts: [],
+          has_ai_draft: false,
+          native_description: '',
+          marker: '',
+          updated_at: '',
+          outgoing_deps: [],
+          incoming_deps: [],
+          annotated_columns: [],
+        },
+      ],
+      documented_routines: [],
+      database_dependencies: [],
+      incoming_dependencies: [],
+      saved_queries: savedQueries,
+    },
+  }
+}
+
+function makeObjectHit(overrides: Partial<LogbookSearchHit> = {}): LogbookSearchHit {
+  return {
+    kind: 'object',
+    canonical_key: 'srv-1/CoreERP/dbo.Orders',
+    title: 'dbo.Orders',
+    breadcrumb: 'Prod SQL 01 / CoreERP / dbo.Orders',
+    server_id: 'srv-1',
+    server_name: 'Prod SQL 01',
+    database_id: 'db-1',
+    database_name: 'CoreERP',
+    object_id: 'obj-orders',
+    schema_name: 'dbo',
+    object_name: 'Orders',
+    column_name: '',
+    routine_id: '',
+    routine_type: '',
+    saved_query_id: '',
+    data_type: '',
+    doc_status: 'documented',
+    has_human_note: true,
+    has_ai_draft: false,
+    human_note_preview: 'Pedidos y facturas',
+    native_description: '',
+    marker: '',
+    outgoing_dep_count: 0,
+    incoming_dep_count: 0,
+    updated_at: '2026-12-03T00:00:00Z',
+    matched_fields: ['human_note'],
+    snippet_field: 'human_note',
+    snippet_segments: [
+      { text: 'Pedidos y ', match: false },
+      { text: 'facturas', match: true },
+    ],
+    score: 8,
+    ...overrides,
+  }
+}
+
+function makeSearchResult(items: LogbookSearchHit[] = [], query = ''): LogbookSearchResult {
+  return {
+    query,
+    total: items.length,
+    has_more: false,
+    relaxed_match: false,
+    took_ms: 2,
+    items,
+    facets: {
+      by_kind: items.reduce<Record<string, number>>((acc, item) => {
+        acc[item.kind] = (acc[item.kind] ?? 0) + 1
+        return acc
+      }, {}),
+      by_marker: {},
+      documented_count: items.filter((i) => i.doc_status === 'documented').length,
+      undocumented_count: items.filter((i) => i.doc_status === 'undocumented').length,
+      schemas: ['dbo'],
+    },
+  }
+}
+
 describe('LogbookView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    resetI18nForTests()
+    setLocale('es')
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     resetApiOverride()
+    resetI18nForTests()
     vi.restoreAllMocks()
   })
 
@@ -111,6 +272,7 @@ describe('LogbookView', () => {
       annotations.push(rec)
       return rec
     })
+    const getLogbookOverview = vi.fn(async () => makeOverview(server, db))
 
     setApiOverride({
       ...base,
@@ -118,6 +280,8 @@ describe('LogbookView', () => {
       listServerDatabases: vi.fn(async () => [db]),
       listAnnotations: vi.fn(async () => [...annotations]),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview,
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       getAIConfig: vi.fn(async () => ({
         enabled: true,
         provider_id: 'openai',
@@ -130,6 +294,15 @@ describe('LogbookView', () => {
 
     const serversStore = useServersStore()
     const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Initial Inspector selection defaults to ActiveDatabase (srv-1/CoreERP)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP')
+
+    // Switch to Catalog Tree to select srv-1 explicitly
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-node-server-srv-1"]').trigger('click')
     await flushPromises()
 
     const descInput = wrapper.get('[data-testid="logbook-desc-input"]')
@@ -202,11 +375,18 @@ describe('LogbookView', () => {
       listServerDatabases: vi.fn(async () => [db]),
       listAnnotations: vi.fn(async () => [...drafts]),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       upsertAnnotation,
       deleteAnnotation,
     } as TejonApi)
 
     const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-node-server-srv-1"]').trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="accept-draft-btn-draft-keep"]').trigger('click')
@@ -249,6 +429,8 @@ describe('LogbookView', () => {
       listServerDatabases: vi.fn(async () => [db]),
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       upsertCatalogDependency,
       deleteCatalogDependency,
     } as TejonApi)
@@ -256,6 +438,8 @@ describe('LogbookView', () => {
     const wrapper = mount(LogbookView)
     await flushPromises()
 
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
     await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
     await flushPromises()
 
@@ -283,7 +467,7 @@ describe('LogbookView', () => {
     expect(wrapper.find('[data-testid="dep-delete-btn-dep-1"]').exists()).toBe(false)
   })
 
-  it('preserves unsaved description drafts across catalogVersion reloads', async () => {
+  it('preserves unsaved description drafts across catalogVersion reloads, mode switches, and inspector tab switches', async () => {
     const server = makeServer()
     const db = makeDatabase()
     const base = createFallbackMockApi()
@@ -295,8 +479,8 @@ describe('LogbookView', () => {
       listAnnotations: vi.fn(async () => [
         {
           id: 'ann-1',
-          target_kind: 'server',
-          target_key: 'srv-1',
+          target_kind: 'database',
+          target_key: 'srv-1/CoreERP',
           notes: 'Nota guardada original',
           source: 'human',
           revision: 1,
@@ -304,6 +488,8 @@ describe('LogbookView', () => {
         },
       ]),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
     } as TejonApi)
 
     const serversStore = useServersStore()
@@ -314,16 +500,31 @@ describe('LogbookView', () => {
     expect(textarea.element.value).toBe('Nota guardada original')
 
     await textarea.setValue('Borrador local sin guardar')
+
+    // Switch across modes
+    await wrapper.get('[data-testid="logbook-mode-search"]').trigger('click')
+    await flushPromises()
+    expect(textarea.element.value).toBe('Borrador local sin guardar')
+
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
+    expect(textarea.element.value).toBe('Borrador local sin guardar')
+
+    // Switch Inspector tabs (edit -> ask -> edit)
+    await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
+    await wrapper.get('[data-testid="inspector-tab-edit"]').trigger('click')
+    expect(textarea.element.value).toBe('Borrador local sin guardar')
+
+    // Catalog version reload
     serversStore.bumpCatalogVersion()
     await flushPromises()
-
     expect(textarea.element.value).toBe('Borrador local sin guardar')
   })
 
   it('renders AskAI answers as plain text without HTML injection and opens SQL without auto-executing', async () => {
     const server = makeServer()
     const db = makeDatabase()
-    const cat = makeCatalog()
+    const cat = makeCatalog(db)
     const base = createFallbackMockApi()
     const executeReadOnlyQuery = vi.fn()
     const askResult: AskAIResult = {
@@ -345,6 +546,8 @@ describe('LogbookView', () => {
       listDatabaseCatalog: vi.fn(async () => cat),
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       getAIConfig: vi.fn(async () => ({
         enabled: true,
         provider_id: 'openai',
@@ -362,6 +565,7 @@ describe('LogbookView', () => {
     const wrapper = mount(LogbookView)
     await flushPromises()
 
+    await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
     await wrapper.get('[data-testid="ask-ai-input"]').setValue('¿Cómo consulto pedidos?')
     await wrapper.get('[data-testid="ask-ai-submit-btn"]').trigger('click')
     await flushPromises()
@@ -401,6 +605,8 @@ describe('LogbookView', () => {
       listServerDatabases: vi.fn(async () => [db]),
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       getAIConfig: vi.fn(async () => ({
         enabled: true,
         provider_id: 'openai',
@@ -414,6 +620,7 @@ describe('LogbookView', () => {
     const wrapper = mount(LogbookView)
     await flushPromises()
 
+    await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
     const input = wrapper.get('[data-testid="ask-ai-input"]')
     const submitBtn = wrapper.get<HTMLButtonElement>('[data-testid="ask-ai-submit-btn"]')
 
@@ -441,11 +648,11 @@ describe('LogbookView', () => {
     expect(wrapper.find('[data-testid="ask-ai-answer"]').exists()).toBe(false)
   })
 
-  it('auto-expands DB on click to list SPs, supports routine annotations/dependencies, and filters by marker tier', async () => {
+  it('auto-expands DB on click to list SPs, supports routine annotations/dependencies, and filters tree via unified search bar marker', async () => {
     const server = makeServer()
     const db = makeDatabase()
     const cat: DatabaseCatalogView = {
-      ...makeCatalog(),
+      ...makeCatalog(db),
       routines: [
         {
           id: 'rt-1',
@@ -488,11 +695,16 @@ describe('LogbookView', () => {
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
       listCatalogBookmarks: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       upsertAnnotation,
       upsertCatalogBookmark,
     } as TejonApi)
 
     const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
     await flushPromises()
 
     // Clicking the database row auto-expands it and renders both objects and SPs.
@@ -515,7 +727,7 @@ describe('LogbookView', () => {
       source: 'human',
     })
 
-    // Mark routine as critical via 1-click marker tier pill and filter tree by critical.
+    // Mark routine as critical via 1-click marker tier pill and filter tree via unified search bar.
     await wrapper.get('[data-testid="marker-tier-critical"]').trigger('click')
     await flushPromises()
     expect(upsertCatalogBookmark).toHaveBeenCalledWith(
@@ -536,7 +748,7 @@ describe('LogbookView', () => {
   it('shows column data types, PK, and technical metadata in tree, table card, and column detail panel', async () => {
     const server = makeServer()
     const db = makeDatabase()
-    const cat = makeCatalog()
+    const cat = makeCatalog(db)
     const base = createFallbackMockApi()
 
     setApiOverride({
@@ -580,9 +792,14 @@ describe('LogbookView', () => {
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
       listCatalogBookmarks: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
     } as TejonApi)
 
     const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
@@ -643,6 +860,8 @@ describe('LogbookView', () => {
       listServerDatabases: vi.fn(async () => [db]),
       listAnnotations: vi.fn(async () => []),
       listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
       getAIConfig,
       askAIAboutCatalog,
     } as TejonApi)
@@ -666,6 +885,8 @@ describe('LogbookView', () => {
 
     const wrapper = mount(LogbookView)
     await flushPromises()
+
+    await wrapper.get('[data-testid="inspector-tab-ask"]').trigger('click')
 
     // 1. enforce_host_redaction locks ask-ai-redact-checkbox checked & disabled + shows banner
     expect(wrapper.find('[data-testid="ask-ai-redaction-policy-banner"]').exists()).toBe(true)
@@ -701,5 +922,394 @@ describe('LogbookView', () => {
     expect((openQueryBtn.element as HTMLButtonElement).disabled).toBe(true)
     await openQueryBtn.trigger('click')
     expect(openNewQuerySpy).not.toHaveBeenCalled()
+  })
+
+  it('starts in overview with ActiveDatabase selected (falling back to servers[0]), keeps overview on server/DB changes, and auto-switches to search on query or Only documented toggle', async () => {
+    vi.useFakeTimers()
+    const srv1 = makeServer('srv-1', 'Prod SQL 01')
+    const srv2 = makeServer('srv-2', 'BI Warehouse')
+    const db1 = makeDatabase('db-1', 'srv-1', 'CoreERP')
+    const db2 = makeDatabase('db-2', 'srv-2', 'Analytics')
+    const base = createFallbackMockApi()
+
+    const getLogbookOverview = vi.fn(async (serverId: string, databaseId: string): Promise<LogbookOverview> => {
+      const ov1 = makeOverview(srv1, db1)
+      const ov2 = makeOverview(srv2, db2)
+      const allDbs = [...ov1.databases, ...ov2.databases]
+      const chosen =
+        (databaseId && allDbs.find((d) => d.database_id === databaseId)) ||
+        (serverId && allDbs.find((d) => d.server_id === serverId)) ||
+        allDbs[0]!
+      const detail = chosen.database_id === 'db-2' ? ov2.active_database : ov1.active_database
+      return { databases: allDbs, active_database: detail }
+    })
+    const searchLogbook = vi.fn(async (req: LogbookSearchRequest) =>
+      makeSearchResult([makeObjectHit()], req.query ?? '')
+    )
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [srv1, srv2]),
+      listServerDatabases: vi.fn(async (srvId: string) => (srvId === 'srv-2' ? [db2] : [db1])),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview,
+      searchLogbook,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="logbook-mode-overview"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="overview-active-database-sheet"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP')
+
+    // Changing Servidor / BD in LogbookSearchBar stays in Resumen por BD
+    await wrapper.get('[data-testid="logbook-filter-server"]').setValue('srv-2')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-overview"]').attributes('aria-selected')).toBe('true')
+    expect(getLogbookOverview).toHaveBeenLastCalledWith('srv-2', '')
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-2/Analytics')
+
+    await wrapper.get('[data-testid="logbook-filter-database"]').setValue('db-2')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-overview"]').attributes('aria-selected')).toBe('true')
+    expect(getLogbookOverview).toHaveBeenLastCalledWith('srv-2', 'db-2')
+    expect(searchLogbook).not.toHaveBeenCalled()
+
+    // Typing search query auto-switches after debounce
+    const searchInput = wrapper.get('[data-testid="logbook-global-search-input"]')
+    await searchInput.setValue('facturas')
+    expect(searchLogbook).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-search"]').attributes('aria-selected')).toBe('true')
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'facturas' }))
+
+    // Enter executes immediately from overview
+    await wrapper.get('[data-testid="logbook-clear-filters-btn"]').trigger('click')
+    await wrapper.get('[data-testid="logbook-mode-overview"]').trigger('click')
+    await flushPromises()
+    searchLogbook.mockClear()
+
+    await searchInput.setValue('orders')
+    await searchInput.trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-search"]').attributes('aria-selected')).toBe('true')
+    expect(searchLogbook).toHaveBeenCalledWith(expect.objectContaining({ query: 'orders' }))
+
+    // Toggling "Solo documentados" auto-switches from overview to search with doc_status='documented'
+    await wrapper.get('[data-testid="logbook-clear-filters-btn"]').trigger('click')
+    await wrapper.get('[data-testid="logbook-mode-overview"]').trigger('click')
+    await flushPromises()
+    searchLogbook.mockClear()
+
+    await wrapper.get('[data-testid="logbook-only-documented-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-search"]').attributes('aria-selected')).toBe('true')
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ doc_status: 'documented' }))
+
+    // Un-toggling resets doc_status back to 'all'
+    await wrapper.get('[data-testid="logbook-only-documented-btn"]').trigger('click')
+    await flushPromises()
+    expect(searchLogbook).toHaveBeenLastCalledWith(expect.objectContaining({ doc_status: 'all' }))
+    wrapper.unmount()
+
+    // Fallback to servers[0] when workspace has 0 scanned DBs
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [srv1]),
+      listServerDatabases: vi.fn(async () => []),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => ({ databases: [], active_database: null })),
+      searchLogbook,
+    } as TejonApi)
+    const emptyDbWrapper = mount(LogbookView)
+    await flushPromises()
+    expect(emptyDbWrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('Prod SQL 01')
+    emptyDbWrapper.unmount()
+  })
+
+  it('jumps from View N undocumented to search, opens saved_query read-only, and expands tree on Ver en árbol', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    const sq = makeSavedQuery()
+    const base = createFallbackMockApi()
+
+    const undocHit = makeObjectHit({
+      doc_status: 'undocumented',
+      has_human_note: false,
+      human_note_preview: '',
+      snippet_field: '',
+      snippet_segments: [],
+    })
+    const colHit: LogbookSearchHit = {
+      ...makeObjectHit(),
+      kind: 'column',
+      canonical_key: 'srv-1/CoreERP/dbo.Orders.OrderId',
+      title: 'dbo.Orders.OrderId',
+      breadcrumb: 'Prod SQL 01 / CoreERP / dbo.Orders.OrderId',
+      column_name: 'OrderId',
+      data_type: 'int',
+    }
+    const searchLogbook = vi.fn(async (req: LogbookSearchRequest) => {
+      if (req.doc_status === 'undocumented') {
+        return makeSearchResult([undocHit, colHit], req.query ?? '')
+      }
+      return makeSearchResult([makeObjectHit()], req.query ?? '')
+    })
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      getObjectDetail: vi.fn(async () => ({
+        object: cat.objects[0]!,
+        database: db,
+        server,
+        columns: [
+          {
+            id: 'col-1',
+            object_id: 'obj-orders',
+            ordinal_pos: 1,
+            name: 'OrderId',
+            data_type: 'int',
+            is_nullable: false,
+            is_pk: true,
+            default_expr: '',
+            description: '',
+            check_or_enum_values: '',
+          },
+        ],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listSavedQueries: vi.fn(async () => [sq]),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db, [sq])),
+      searchLogbook,
+    } as TejonApi)
+
+    const appStore = useAppStore()
+    const openSavedSpy = vi.spyOn(appStore, 'openSavedQueryById')
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Click saved query in overview -> opens read-only card in Inspector
+    await wrapper.get('[data-testid="overview-saved-query-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="inspector-saved-query-card"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="inspector-open-saved-query-btn"]').trigger('click')
+    expect(openSavedSpy).toHaveBeenCalledWith('sq-1')
+
+    // Click "Ver N sin documentar" -> jumps to Search with doc_status='undocumented' and kinds=['object', 'routine']
+    await wrapper.get('[data-testid="overview-view-undocumented-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-search"]').attributes('aria-selected')).toBe('true')
+    expect(searchLogbook).toHaveBeenCalledWith(
+      expect.objectContaining({
+        database_id: 'db-1',
+        kinds: ['object', 'routine'],
+        doc_status: 'undocumented',
+      })
+    )
+
+    // Click "Ver en árbol" on column hit -> expands server/DB/object/column and switches to tree
+    await wrapper.get('[data-testid="search-hit-open-tree-btn-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="logbook-mode-tree"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="logbook-node-object-obj-orders"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="logbook-node-column-col-1"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders.OrderId')
+  })
+
+  it('focuses search bar on / and Ctrl+K outside editable fields, ignores / in desc textarea, and cleans up keydown listener', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const base = createFallbackMockApi()
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+    } as TejonApi)
+
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const wrapper = mount(LogbookView, { attachTo: document.body })
+    await flushPromises()
+
+    const searchInput = wrapper.get<HTMLInputElement>('[data-testid="logbook-global-search-input"]')
+    const descInput = wrapper.get<HTMLTextAreaElement>('[data-testid="logbook-desc-input"]')
+
+    // '/' focuses search when outside inputs
+    ;(document.body as HTMLElement).focus?.()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }))
+    expect(document.activeElement).toBe(searchInput.element)
+
+    // '/' is ignored while typing in logbook-desc-input
+    descInput.element.focus()
+    expect(document.activeElement).toBe(descInput.element)
+    await descInput.trigger('keydown', { key: '/' })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }))
+    expect(document.activeElement).toBe(descInput.element)
+
+    // Ctrl+K focuses search bar
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    expect(document.activeElement).toBe(searchInput.element)
+
+    // Unmount cleans up keydown listener
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
+  })
+
+  it('refreshes overview and active search after saving description or dependency while keeping descDraft clean and selection intact', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    const annotations: AnnotationRecord[] = []
+    const base = createFallbackMockApi()
+
+    const getLogbookOverview = vi.fn(async () => makeOverview(server, db))
+    const searchLogbook = vi.fn(async () => makeSearchResult([makeObjectHit()]))
+    const upsertAnnotation = vi.fn(async (req: { target_kind: string; target_key: string; notes: string; source: string }) => {
+      const rec: AnnotationRecord = {
+        id: 'ann-obj',
+        target_kind: req.target_kind,
+        target_key: req.target_key,
+        notes: req.notes,
+        source: req.source,
+        revision: 1,
+        updated_at: '2026-12-03T00:00:00Z',
+      }
+      annotations.splice(0, annotations.length, rec)
+      return rec
+    })
+    const upsertCatalogDependency = vi.fn(async () => ({
+      id: 'dep-obj',
+      source_kind: 'object',
+      source_key: 'srv-1/CoreERP/dbo.Orders',
+      target_kind: 'external',
+      target_key: 'ERP_Billing',
+      notes: 'Sincroniza facturas',
+      source: 'human',
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      getObjectDetail: vi.fn(async () => ({
+        object: cat.objects[0]!,
+        database: db,
+        server,
+        columns: [],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => [...annotations]),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview,
+      searchLogbook,
+      upsertAnnotation,
+      upsertCatalogDependency,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Select object from overview
+    await wrapper.get('[data-testid="overview-select-object-obj-orders"]').trigger('click')
+    await flushPromises()
+    const overviewCallsBeforeSave = getLogbookOverview.mock.calls.length
+
+    const descInput = wrapper.get<HTMLTextAreaElement>('[data-testid="logbook-desc-input"]')
+    await descInput.setValue('  Tabla de órdenes principales  ')
+    await wrapper.get('[data-testid="logbook-save-desc-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getLogbookOverview.mock.calls.length).toBeGreaterThan(overviewCallsBeforeSave)
+    expect(descInput.element.value).toBe('Tabla de órdenes principales')
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders')
+
+    // Switch to Search mode and add dependency -> refreshes both searchLogbook and overview
+    await wrapper.get('[data-testid="logbook-mode-search"]').trigger('click')
+    await flushPromises()
+    const searchCallsBeforeDep = searchLogbook.mock.calls.length
+    const overviewCallsBeforeDep = getLogbookOverview.mock.calls.length
+
+    await wrapper.get('[data-testid="dep-mode-external"]').setValue(true)
+    await wrapper.get('[data-testid="dep-external-input"]').setValue('ERP_Billing')
+    await wrapper.get('[data-testid="logbook-dep-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(searchLogbook.mock.calls.length).toBeGreaterThan(searchCallsBeforeDep)
+    expect(getLogbookOverview.mock.calls.length).toBeGreaterThan(overviewCallsBeforeDep)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders')
+  })
+
+  it('applies pendingLogbookTarget for column selection and clears the store intent', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    const base = createFallbackMockApi()
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      getObjectDetail: vi.fn(async () => ({
+        object: cat.objects[0]!,
+        database: db,
+        server,
+        columns: [
+          {
+            id: 'col-1',
+            object_id: 'obj-orders',
+            ordinal_pos: 1,
+            name: 'OrderId',
+            data_type: 'int',
+            is_nullable: false,
+            is_pk: true,
+            default_expr: '',
+            description: 'PK pedido',
+            check_or_enum_values: '',
+          },
+        ],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+    } as TejonApi)
+
+    const appStore = useAppStore()
+    appStore.openInLogbook({
+      kind: 'column',
+      serverId: 'srv-1',
+      databaseId: 'db-1',
+      objectId: 'obj-orders',
+      columnName: 'OrderId',
+    })
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    expect(appStore.pendingLogbookTarget).toBeNull()
+    expect(wrapper.find('[data-testid="logbook-column-meta"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders.OrderId')
   })
 })
