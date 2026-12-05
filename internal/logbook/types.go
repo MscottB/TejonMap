@@ -91,3 +91,131 @@ type SearchResult struct {
 	Items        []SearchHit  `json:"items"`
 	Facets       SearchFacets `json:"facets"`
 }
+
+// DependencySummary describes a resolved declared dependency link in readable form.
+type DependencySummary struct {
+	ID          string `json:"id"`
+	SourceKind  string `json:"source_kind"`
+	SourceKey   string `json:"source_key"`
+	SourceLabel string `json:"source_label"`
+	TargetKind  string `json:"target_kind"`
+	TargetKey   string `json:"target_key"`
+	TargetLabel string `json:"target_label"`
+	IsExternal  bool   `json:"is_external"`
+	Notes       string `json:"notes"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// DatabaseSummary summarizes documentation coverage and metadata for one cataloged database.
+type DatabaseSummary struct {
+	ServerID           string `json:"server_id"`
+	ServerName         string `json:"server_name"`
+	ServerEngine       string `json:"server_engine"`
+	DatabaseID         string `json:"database_id"`
+	DatabaseName       string `json:"database_name"`
+	CanonicalKey       string `json:"canonical_key"`
+	HumanNote          string `json:"human_note"`
+	HasAIDraft         bool   `json:"has_ai_draft"`
+	Marker             string `json:"marker"`
+	ObjectCount        int    `json:"object_count"`
+	RoutineCount       int    `json:"routine_count"`
+	DocumentedObjects  int    `json:"documented_objects"`
+	DocumentedColumns  int    `json:"documented_columns"`
+	DocumentedRoutines int    `json:"documented_routines"`
+	SavedQueryCount    int    `json:"saved_query_count"`
+	OutgoingDepCount   int    `json:"outgoing_dep_count"`
+	IncomingDepCount   int    `json:"incoming_dep_count"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+// DocumentedColumnItem describes an annotated, marked, or dependency-linked column shown inline under its table.
+type DocumentedColumnItem struct {
+	ColumnID          string                     `json:"column_id"`
+	CanonicalKey      string                     `json:"canonical_key"`
+	ColumnName        string                     `json:"column_name"`
+	DataType          string                     `json:"data_type"`
+	IsPK              bool                       `json:"is_pk"`
+	IsNullable        bool                       `json:"is_nullable"`
+	DefaultExpr       string                     `json:"default_expr"`
+	CheckOrEnumValues string                     `json:"check_or_enum_values"`
+	HumanNote         string                     `json:"human_note"`
+	AIDrafts          []storage.AnnotationRecord `json:"ai_drafts"`
+	HasAIDraft        bool                       `json:"has_ai_draft"`
+	NativeDescription string                     `json:"native_description"`
+	Marker            string                     `json:"marker"`
+	UpdatedAt         string                     `json:"updated_at"`
+	OutgoingDeps      []DependencySummary        `json:"outgoing_deps"`
+	IncomingDeps      []DependencySummary        `json:"incoming_deps"`
+}
+
+// DocumentedObjectItem describes a table or view included in the consolidated database overview.
+// Objects included solely because they have annotated columns carry SelfDocumented == false.
+type DocumentedObjectItem struct {
+	ObjectID          string                     `json:"object_id"`
+	CanonicalKey      string                     `json:"canonical_key"`
+	SchemaName        string                     `json:"schema_name"`
+	ObjectName        string                     `json:"object_name"`
+	ObjectType        string                     `json:"object_type"`
+	Title             string                     `json:"title"`
+	SelfDocumented    bool                       `json:"self_documented"`
+	HumanNote         string                     `json:"human_note"`
+	AIDrafts          []storage.AnnotationRecord `json:"ai_drafts"`
+	HasAIDraft        bool                       `json:"has_ai_draft"`
+	NativeDescription string                     `json:"native_description"`
+	Marker            string                     `json:"marker"`
+	UpdatedAt         string                     `json:"updated_at"`
+	OutgoingDeps      []DependencySummary        `json:"outgoing_deps"`
+	IncomingDeps      []DependencySummary        `json:"incoming_deps"`
+	AnnotatedColumns  []DocumentedColumnItem     `json:"annotated_columns"`
+}
+
+// DocumentedRoutineItem describes a stored procedure, function, or trigger with registered knowledge.
+type DocumentedRoutineItem struct {
+	RoutineID         string                     `json:"routine_id"`
+	CanonicalKey      string                     `json:"canonical_key"`
+	SchemaName        string                     `json:"schema_name"`
+	RoutineName       string                     `json:"routine_name"`
+	Title             string                     `json:"title"`
+	RoutineType       string                     `json:"routine_type"`
+	Signature         string                     `json:"signature"`
+	IsEncrypted       bool                       `json:"is_encrypted"`
+	HumanNote         string                     `json:"human_note"`
+	AIDrafts          []storage.AnnotationRecord `json:"ai_drafts"`
+	HasAIDraft        bool                       `json:"has_ai_draft"`
+	NativeDescription string                     `json:"native_description"`
+	Marker            string                     `json:"marker"`
+	UpdatedAt         string                     `json:"updated_at"`
+	OutgoingDeps      []DependencySummary        `json:"outgoing_deps"`
+	IncomingDeps      []DependencySummary        `json:"incoming_deps"`
+}
+
+// DatabaseDetail holds the consolidated knowledge sheet for the active database.
+type DatabaseDetail struct {
+	ServerID                 string                     `json:"server_id"`
+	ServerName               string                     `json:"server_name"`
+	ServerEngine             string                     `json:"server_engine"`
+	DatabaseID               string                     `json:"database_id"`
+	DatabaseName             string                     `json:"database_name"`
+	CanonicalKey             string                     `json:"canonical_key"`
+	HumanNote                string                     `json:"human_note"`
+	AIDrafts                 []storage.AnnotationRecord `json:"ai_drafts"`
+	Marker                   string                     `json:"marker"`
+	TotalObjects             int                        `json:"total_objects"`
+	TotalRoutines            int                        `json:"total_routines"`
+	DocumentedObjectCount    int                        `json:"documented_object_count"`
+	DocumentedColumnCount    int                        `json:"documented_column_count"`
+	DocumentedRoutineCount   int                        `json:"documented_routine_count"`
+	UndocumentedObjectCount  int                        `json:"undocumented_object_count"`
+	UndocumentedRoutineCount int                        `json:"undocumented_routine_count"`
+	DocumentedObjects        []DocumentedObjectItem     `json:"documented_objects"`
+	DocumentedRoutines       []DocumentedRoutineItem    `json:"documented_routines"`
+	DatabaseDependencies     []DependencySummary        `json:"database_dependencies"`
+	IncomingDependencies     []DependencySummary        `json:"incoming_dependencies"`
+	SavedQueries             []storage.SavedQueryRecord `json:"saved_queries"`
+}
+
+// Overview bundles all workspace database summaries and the consolidated sheet for the active database.
+type Overview struct {
+	Databases      []DatabaseSummary `json:"databases"`
+	ActiveDatabase *DatabaseDetail   `json:"active_database"`
+}
