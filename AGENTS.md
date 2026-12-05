@@ -11,3 +11,9 @@ Every user-requested change that modifies behavior, UI/UX, backend services, bui
    - **PATCH (`X.Y.Z`)**: Bug fixes, copy/i18n tweaks, layout polish, performance improvements, or refactors (`fix`, `perf`, `refactor`).
 3. **Display format:** Builds automatically format `<MAJOR.MINOR.PATCH>-<git>` (e.g., `1.1.0-<sha>` or `1.1.0-<sha>-dirty`) via `scripts/build.ps1` and CI/CD workflows unless `HEAD` carries an exact `vX.Y.Z` Git tag.
 4. **Verify:** Run `$env:CGO_ENABLED="0"; go test -buildvcs=false ./internal/buildinfo` to confirm `VERSION` and `DefaultBaseVersion` match.
+
+## Política de Git, Ramas y Commits
+
+1. **Commits en español con descripción:** Todo commit debe redactarse en **español** siguiendo Conventional Commits (`<tipo>(<alcance>): <resumen en español>`) e incluir siempre un **cuerpo descriptivo** detallando qué cambios se realizaron.
+2. **Trabajo en ramas dedicadas:** Todos los cambios futuros deben desarrollarse en una rama dedicada creada desde `main` (`feat/...`, `fix/...`, `docs/...`), nunca directamente sobre `main`.
+3. **Limpieza después de integrar:** Tras hacer `merge` hacia `main`, verificar pruebas y subir (`push`) al remoto, eliminar la rama integrada tanto en local (`git branch -d <rama>`) como en el remoto (`git push origin --delete <rama>` si se llegó a subir) y ejecutar `git fetch --prune` para mantener ambos repositorios limpios sin ramas sin usar.
