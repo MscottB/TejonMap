@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -676,4 +678,192 @@ func TestLogbookInFlightBuildRaceDoesNotRepopulateAfterLock(t *testing.T) {
 			t.Fatal("expected single valid cached index after concurrent cold builds")
 		}
 	})
+
+	t.Run("Unlocked cold build retries cleanly when invalidated mid-build", func(t *testing.T) {
+		h := newTestHarness(t)
+		defer h.svc.Shutdown(ctx)
+		srv, _, _, objKey := seedLogbookTestCatalog(t, h, "Retry")
+
+		var calls atomic.Int32
+		h.svc.logbookMu.Lock()
+		h.svc.logbookDatasetLoader = func(loadCtx context.Context) (logbook.Dataset, error) {
+			ds, err := h.svc.buildLogbookDataset(loadCtx)
+			if err != nil {
+				return ds, err
+			}
+			if calls.Add(1) == 1 {
+				// Simulate a concurrent unlocked annotation save invalidating the epoch while cold build is in flight.
+				if _, upErr := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+					TargetKind: "object",
+					TargetKey:  objKey,
+					Notes:      "UpdatedDuringColdBuildToken",
+					Source:     "human",
+				}); upErr != nil {
+					return logbook.Dataset{}, upErr
+				}
+			}
+			return ds, nil
+		}
+		h.svc.logbookMu.Unlock()
+
+		res, err := h.svc.SearchLogbook(logbook.SearchRequest{Query: "UpdatedDuringColdBuildToken"})
+		if err != nil {
+			t.Fatalf("expected SearchLogbook to retry and succeed after unlocked mid-build invalidation, got err=%v", err)
+		}
+		if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ServerID != srv.ID {
+			t.Fatalf("expected refreshed hit after retry, got %+v", res)
+		}
+		if calls.Load() < 2 {
+			t.Fatalf("expected at least 2 loader calls on retry, got %d", calls.Load())
+		}
+	})
+}
+
+func TestLogbookConcurrentReadersAndInvalidationsNoClosedErrors(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+	defer h.svc.Shutdown(ctx)
+
+	srv, dbID, _, objKey := seedLogbookTestCatalog(t, h, "Stress")
+
+	// Warm initial index so readers and writers exercise both cache-hit WaitGroup draining and cold rebuild retries.
+	if _, err := h.svc.SearchLogbook(logbook.SearchRequest{Query: "Billing_Stress"}); err != nil {
+		t.Fatalf("initial SearchLogbook: %v", err)
+	}
+
+	const (
+		numReaders       = 4
+		readerIterations = 20
+	)
+
+	var (
+		errMu sync.Mutex
+		errs  []string
+	)
+	recordErr := func(msg string) {
+		errMu.Lock()
+		errs = append(errs, msg)
+		errMu.Unlock()
+	}
+
+	stopWriters := make(chan struct{})
+	var writerWG sync.WaitGroup
+
+	// Writer 1: continuously updates annotations (mutating SQLite + invalidating cache).
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopWriters:
+				return
+			default:
+			}
+			if _, err := h.svc.UpsertAnnotation(UpsertAnnotationRequest{
+				TargetKind: "object",
+				TargetKey:  objKey,
+				Notes:      fmt.Sprintf("Facturacion consolidada Stress rev %d", i),
+				Source:     "human",
+			}); err != nil {
+				recordErr(fmt.Sprintf("UpsertAnnotation[%d]: %v", i, err))
+				return
+			}
+			time.Sleep(35 * time.Millisecond)
+		}
+	}()
+
+	// Writer 2: triggers periodic cache invalidations alongside readers.
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for {
+			select {
+			case <-stopWriters:
+				return
+			default:
+			}
+			h.svc.invalidateLogbookCache()
+			time.Sleep(45 * time.Millisecond)
+		}
+	}()
+
+	var readerWG sync.WaitGroup
+	for r := 0; r < numReaders; r++ {
+		readerWG.Add(1)
+		go func(readerID int) {
+			defer readerWG.Done()
+			for i := 0; i < readerIterations; i++ {
+				res, err := h.svc.SearchLogbook(logbook.SearchRequest{Query: "Billing_Stress"})
+				if err != nil {
+					recordErr(fmt.Sprintf("reader[%d] iter[%d] SearchLogbook err: %v", readerID, i, err))
+					return
+				}
+				if res.Total < 1 {
+					recordErr(fmt.Sprintf("reader[%d] iter[%d] SearchLogbook returned 0 hits: %+v", readerID, i, res))
+					return
+				}
+
+				ov, err := h.svc.GetLogbookOverview(srv.ID, dbID)
+				if err != nil {
+					recordErr(fmt.Sprintf("reader[%d] iter[%d] GetLogbookOverview err: %v", readerID, i, err))
+					return
+				}
+				if len(ov.Databases) != 1 || ov.ActiveDatabase == nil || ov.ActiveDatabase.DatabaseID != dbID {
+					recordErr(fmt.Sprintf("reader[%d] iter[%d] GetLogbookOverview returned empty/unexpected overview: %+v", readerID, i, ov))
+					return
+				}
+			}
+		}(r)
+	}
+
+	readerWG.Wait()
+	close(stopWriters)
+	writerWG.Wait()
+
+	if len(errs) > 0 {
+		t.Fatalf("concurrent reader/invalidator errors:\n%s", strings.Join(errs, "\n"))
+	}
+}
+
+func TestLogbookInvalidateWaitsForPinnedReaderBeforeClosingIndex(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+	defer h.svc.Shutdown(ctx)
+
+	seedLogbookTestCatalog(t, h, "Pinned")
+
+	entry, err := h.svc.acquireLogbookIndex(ctx)
+	if err != nil {
+		t.Fatalf("acquireLogbookIndex: %v", err)
+	}
+	pinnedIdx := entry.index
+
+	invalidated := make(chan struct{})
+	go func() {
+		h.svc.invalidateLogbookCache()
+		close(invalidated)
+	}()
+
+	// Give the invalidator time to enter old.wg.Wait(); it must not close pinnedIdx while pinned.
+	select {
+	case <-invalidated:
+		t.Fatal("expected invalidateLogbookCache to wait while reader holds entry.wg")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	res, err := pinnedIdx.Search(ctx, logbook.SearchRequest{Query: "Billing_Pinned"})
+	if err != nil || res.Total != 1 {
+		t.Fatalf("expected pinned index to stay open while WaitGroup is held, got total=%d err=%v", res.Total, err)
+	}
+
+	entry.release()
+	select {
+	case <-invalidated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for invalidateLogbookCache after entry.wg.Done()")
+	}
+
+	if _, err := pinnedIdx.Search(ctx, logbook.SearchRequest{Query: "Billing_Pinned"}); err == nil {
+		t.Fatal("expected pinnedIdx to be closed once invalidateLogbookCache finished")
+	}
 }

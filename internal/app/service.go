@@ -71,18 +71,19 @@ type Service struct {
 	activeScans        map[string]*activeScan
 	activeQueries      map[string]context.CancelFunc
 	activeQueryExports map[string]context.CancelFunc
-	adHocCacheMu         sync.Mutex
-	adHocCache           map[adHocAuditCacheKey]adHocAuditCacheEntry
-	logbookMu            sync.Mutex
-	logbookEpoch         uint64
-	logbookCache         *cachedLogbookIndex
-	logbookDatasetLoader func(context.Context) (logbook.Dataset, error)
-	exportSem            chan struct{}
+	adHocCacheMu       sync.Mutex
+	adHocCache         map[adHocAuditCacheKey]adHocAuditCacheEntry
+	exportSem          chan struct{}
 	maxExportRows      int64
 	maxExportBytes     int64
 	maxAIRequestTokens int
 	selectedBundlePath string
 	locale             string
+
+	logbookMu            sync.Mutex
+	logbookEpoch         uint64
+	logbookCache         *cachedLogbookIndex
+	logbookDatasetLoader func(context.Context) (logbook.Dataset, error)
 }
 
 // NewService constructs a Wails-bindable application service.

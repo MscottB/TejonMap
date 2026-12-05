@@ -3,16 +3,36 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"tejonmap/internal/logbook"
 	"tejonmap/internal/secrets"
 )
 
+const maxLogbookAcquireRetries = 3
+
+var errLogbookIndexInvalidated = errors.New("logbook index invalidated during build")
+
 type cachedLogbookIndex struct {
 	workspaceID string
 	index       *logbook.Index
 	builtAt     time.Time
+	wg          sync.WaitGroup
+	ephemeral   bool
+}
+
+func (c *cachedLogbookIndex) release() {
+	if c == nil {
+		return
+	}
+	if c.ephemeral {
+		if c.index != nil {
+			_ = c.index.Close()
+		}
+		return
+	}
+	c.wg.Done()
 }
 
 // SearchLogbook executes an offline full-text and faceted search across the active workspace's logbook.
@@ -21,11 +41,13 @@ func (s *Service) SearchLogbook(req logbook.SearchRequest) (logbook.SearchResult
 		return logbook.SearchResult{}, err
 	}
 	ctx := s.baseContext()
-	idx, err := s.ensureLogbookIndex(ctx)
+	entry, err := s.acquireLogbookIndex(ctx)
 	if err != nil {
 		return logbook.SearchResult{}, err
 	}
-	res, err := idx.Search(ctx, req)
+	defer entry.release()
+
+	res, err := entry.index.Search(ctx, req)
 	if lockErr := s.requireUnlocked(); lockErr != nil {
 		return logbook.SearchResult{}, lockErr
 	}
@@ -42,11 +64,13 @@ func (s *Service) GetLogbookOverview(serverID, databaseID string) (logbook.Overv
 		return logbook.Overview{}, err
 	}
 	ctx := s.baseContext()
-	idx, err := s.ensureLogbookIndex(ctx)
+	entry, err := s.acquireLogbookIndex(ctx)
 	if err != nil {
 		return logbook.Overview{}, err
 	}
-	ov := idx.Overview(serverID, databaseID)
+	defer entry.release()
+
+	ov := entry.index.Overview(serverID, databaseID)
 	if lockErr := s.requireUnlocked(); lockErr != nil {
 		return logbook.Overview{}, lockErr
 	}
@@ -60,8 +84,11 @@ func (s *Service) clearLogbookCache() {
 	s.logbookCache = nil
 	s.logbookMu.Unlock()
 
-	if old != nil && old.index != nil {
-		_ = old.index.Close()
+	if old != nil {
+		old.wg.Wait()
+		if old.index != nil {
+			_ = old.index.Close()
+		}
 	}
 }
 
@@ -69,7 +96,40 @@ func (s *Service) invalidateLogbookCache() {
 	s.clearLogbookCache()
 }
 
+func (s *Service) acquireLogbookIndex(ctx context.Context) (*cachedLogbookIndex, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; attempt <= maxLogbookAcquireRetries; attempt++ {
+		if err := s.requireUnlocked(); err != nil {
+			return nil, err
+		}
+		allowFallback := attempt == maxLogbookAcquireRetries
+		entry, err := s.ensureLogbookEntry(ctx, allowFallback)
+		if err == nil {
+			return entry, nil
+		}
+		if lockErr := s.requireUnlocked(); lockErr != nil {
+			return nil, lockErr
+		}
+		if !errors.Is(err, errLogbookIndexInvalidated) || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, errLogbookIndexInvalidated
+}
+
 func (s *Service) ensureLogbookIndex(ctx context.Context) (*logbook.Index, error) {
+	entry, err := s.ensureLogbookEntry(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	idx := entry.index
+	entry.release()
+	return idx, nil
+}
+
+func (s *Service) ensureLogbookEntry(ctx context.Context, allowStaleEpochFallback bool) (*cachedLogbookIndex, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -80,9 +140,10 @@ func (s *Service) ensureLogbookIndex(ctx context.Context) (*logbook.Index, error
 	wsID := s.activeWorkspaceID()
 	s.logbookMu.Lock()
 	if s.logbookCache != nil && s.logbookCache.workspaceID == wsID && s.logbookCache.index != nil && s.vault != nil && s.vault.IsUnlocked() {
-		idx := s.logbookCache.index
+		entry := s.logbookCache
+		entry.wg.Add(1)
 		s.logbookMu.Unlock()
-		return idx, nil
+		return entry, nil
 	}
 	startEpoch := s.logbookEpoch
 	loader := s.logbookDatasetLoader
@@ -104,40 +165,56 @@ func (s *Service) ensureLogbookIndex(ctx context.Context) (*logbook.Index, error
 	s.logbookMu.Lock()
 	unlocked := s.vault != nil && s.vault.IsUnlocked()
 	currentWS := s.activeWorkspaceID()
-	if !unlocked || currentWS != wsID || s.logbookEpoch != startEpoch {
+	if !unlocked || currentWS != wsID {
 		s.logbookMu.Unlock()
 		_ = idx.Close()
 		if !unlocked {
 			return nil, secrets.ErrVaultLocked
 		}
-		return nil, errors.New("logbook index invalidated during build")
+		return nil, errLogbookIndexInvalidated
 	}
+	if s.logbookEpoch != startEpoch {
+		if allowStaleEpochFallback {
+			// Vault is still unlocked on the same workspace after exhausting retries:
+			// serve this snapshot once without caching it so the next call rebuilds fresh.
+			s.logbookMu.Unlock()
+			return &cachedLogbookIndex{
+				workspaceID: wsID,
+				index:       idx,
+				builtAt:     builtAt,
+				ephemeral:   true,
+			}, nil
+		}
+		s.logbookMu.Unlock()
+		_ = idx.Close()
+		return nil, errLogbookIndexInvalidated
+	}
+	var old *cachedLogbookIndex
 	if s.logbookCache != nil {
 		if s.logbookCache.workspaceID == wsID && s.logbookCache.index != nil {
-			winner := s.logbookCache.index
+			winner := s.logbookCache
+			winner.wg.Add(1)
 			s.logbookMu.Unlock()
 			_ = idx.Close()
 			return winner, nil
 		}
-		old := s.logbookCache
-		s.logbookCache = &cachedLogbookIndex{
-			workspaceID: wsID,
-			index:       idx,
-			builtAt:     builtAt,
-		}
-		s.logbookMu.Unlock()
-		if old.index != nil {
-			_ = old.index.Close()
-		}
-		return idx, nil
+		old = s.logbookCache
 	}
-	s.logbookCache = &cachedLogbookIndex{
+	entry := &cachedLogbookIndex{
 		workspaceID: wsID,
 		index:       idx,
 		builtAt:     builtAt,
 	}
+	entry.wg.Add(1)
+	s.logbookCache = entry
 	s.logbookMu.Unlock()
-	return idx, nil
+	if old != nil {
+		old.wg.Wait()
+		if old.index != nil {
+			_ = old.index.Close()
+		}
+	}
+	return entry, nil
 }
 
 func (s *Service) buildLogbookDataset(ctx context.Context) (logbook.Dataset, error) {
