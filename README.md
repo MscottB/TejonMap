@@ -10,22 +10,30 @@
 
 Al igual que el tejón excava y construye extensas redes de túneles subterráneos con total precisión, TejonMap se sumerge en las profundidades de tus bases de datos para descubrir, conectar y trazar un mapa visual claro de toda tu arquitectura de información.
 
-## Características principales (v1)
+## Características principales
 
 - **Descubrimiento de catálogo:** Plantillas `SELECT` fijas y validables mediante el guardián por dialecto (`ReadOnlyGuard`), sin métodos `Exec` y con parámetros read-only de sesión.
 - **Consultas ad-hoc de solo lectura (opcionales):** Se validan mediante `ReadOnlyGuard` (filtro léxico de sentencias y funciones por dialecto, de mejor esfuerzo), requieren auditoría previa sin permisos de escritura (**VERDE** o **ROJO**; quedan bloqueadas en servidores sin auditar y en servidores **ÁMBAR** incluso con la excepción de catálogo activa) y corren dentro de una transacción `READ ONLY` (PostgreSQL) o una transacción con `ROLLBACK` forzado (SQL Server). La defensa real ante el motor proviene de operar con una cuenta dedicada de privilegios mínimos sin permisos de escritura y transacciones read-only/rollback; los resultados reales se muestran o exportan únicamente por acción explícita del usuario y nunca se guardan en SQLite, paquetes ni contexto de IA.
-- **Auditoría Previa (*Pre-Flight Audit*):** Verifica roles y permisos efectivos (incluido `CONTROL SERVER`, `ALTER ANY LOGIN/DATABASE`, `IMPERSONATE ANY LOGIN` y escritura a nivel de objeto en SQL Server) antes de escanear y genera scripts SQL mínimos para crear la cuenta dedicada `tejonmap_ro` sin tocar la cuenta conectada.
-- **Protección de carga y sesión:** Límites estrictos de concurrencia (`MaxOpenConns=2`), `READ UNCOMMITTED` / `READ ONLY`, `LOCK_TIMEOUT` / `statement_timeout`, TLS seguro por defecto (`tls_mode=true` y verificación de certificado; opción explícita `legacy_tls10`), cancelación inmediata y compatibilidad desde **SQL Server 2008 R2+** y **PostgreSQL 9.5+**.
+- **Auditoría Previa (*Pre-Flight Audit*) y compuerta ÁMBAR:** Verifica roles y permisos efectivos (incluido `CONTROL SERVER`, `ALTER ANY LOGIN/DATABASE`, `IMPERSONATE ANY LOGIN` y escritura a nivel de objeto en SQL Server) antes de escanear, bloquea cuentas **ÁMBAR** por defecto hasta completar la compuerta de responsabilidad explícita con vencimiento y revocación, y genera scripts SQL mínimos para crear la cuenta dedicada `tejonmap_ro` sin tocar la cuenta conectada.
+- **Gobernanza empresarial y auditoría de seguridad (SHA-256):** Soporta políticas a nivel de máquina (`EnterprisePolicy`, configurables vía JSON corporativo o Registro de Windows; ver [`docs/enterprise-policy.example.json`](./docs/enterprise-policy.example.json) y [`docs/enterprise-policy.example.reg`](./docs/enterprise-policy.example.reg)) para desactivar consultas ad-hoc (`disable_adhoc_queries`), desactivar IA remota (`disable_remote_ai`) y forzar enmascaramiento de hosts (`enforce_host_redaction`), junto con aceptación versionada del EULA de Pergamio y un log local de auditoría encadenado con **SHA-256** verificable para trazabilidad de eventos sensibles.
+- **Protección de carga y sesión:** Límites estrictos de concurrencia (`MaxOpenConns=2`), `READ UNCOMMITTED` + `DEADLOCK_PRIORITY LOW` (SQL Server) / `READ ONLY` (PostgreSQL), `LOCK_TIMEOUT` / `statement_timeout`, TLS seguro por defecto (`tls_mode=true` y verificación de certificado; opción explícita `legacy_tls10`), cancelación inmediata y compatibilidad desde **SQL Server 2008 R2+** y **PostgreSQL 9.5+**.
 - **Caché local offline cifrada en reposo:** Persistencia en `%APPDATA%\TejonMap\tejonmap.db` (SQLite puro Go con `modernc.org/sqlite` en modo WAL) con cifrado **AES-256-GCM**, sello mediante **Windows DPAPI**, **Windows Credential Manager** y bloqueo opcional con frase maestra **Argon2id** (que elimina el respaldo automático en Windows al activarse).
 - **Multi-idioma extensible (i18n):** Interfaz de escritorio y mensajes de escaneo disponibles en **Español (`es`)** e **Inglés (`en`)**, con arquitectura basada en registro de diccionarios para sumar nuevos idiomas fácilmente.
 - **Cero telemetría:** Sin salidas automáticas a internet ni envío de datos de negocio (el proveedor IA opcional exige HTTPS para hosts remotos, admite `http://` solo en loopback para Ollama/LM Studio, deshabilita redirecciones HTTP y vincula cada API key a la URL normalizada del proveedor).
 - **Mapa interactivo, Explorador y Constructor de Contexto IA:** Visualización en 3 niveles con `@vue-flow/core`, análisis de reglas condicionales en SPs/triggers, anotaciones por servidor/base protegidas frente a sobrescritura por borradores IA, paquetes binarios cifrados `.tejonmap` (Argon2id + AES-256-GCM + gzip con cabecera AAD y frase obligatoria >= 8 caracteres), fusión inteligente con emparejamiento de servidores y espacios de trabajo aislados en `%APPDATA%\TejonMap\workspaces\*.db`.
 
-## Bitácora, colaboración y preguntas a la IA
+## Bitácora (Knowledge Hub), colaboración y preguntas a la IA
 
-La vista **Bitácora** centraliza el conocimiento operativo en una jerarquía de cuatro niveles (`Servidor -> Base -> Tabla/Vista/SP -> Columna`) y cinco tipos de entidad (`server`, `database`, `object`, `column` y `routine` en `annotations`, protegiendo las notas humanas frente a `ai_draft`), junto con marcadores de importancia (`catalog_bookmarks`), consultas solo lectura guardadas (`saved_queries`) y dependencias declaradas (`catalog_dependencies`). Todo se almacena cifrado en SQLite y se comparte en paquetes binarios cifrados `.tejonmap`: al importar, el usuario puede **fusionar en el espacio actual** (emparejando servidores repetidos y combinando notas humanas por autor/fecha sin pisarlas) o **abrirlo como un espacio/bitácora aparte** aislado con su propia base SQLite y claves separadas en el llavero del sistema.
+La vista **Bitácora** funciona como un **Knowledge Hub offline** con tres modos integrados bajo una barra global de búsqueda y filtros:
 
-El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ejecuta cuando el usuario lo solicita explícitamente: arma contexto con la selección actual o el buscador local, permite activar o desactivar el enmascaramiento de nombres de servidor/host (`redact_hosts`) antes de enviarlo al proveedor configurado por HTTPS (o loopback HTTP local), muestra la respuesta siempre como texto plano sin ejecutar código ni HTML y ofrece abrir bloques `SELECT` sugeridos en el corredor ad-hoc de solo lectura (nunca los ejecuta de forma automática ni los guarda en SQLite).
+- **Resumen por BD:** Ficha consolidada de lectura corrida por base de datos con barras de cobertura, nota y marcador de BD, tablas documentadas con columnas anotadas en línea, procedimientos/rutinas, dependencias salientes y entrantes, consultas RO asociadas y salto directo `"Ver N sin documentar"`.
+- **Búsqueda / Índice offline (SQLite FTS5/BM25 en `:memory:`):** Índice en memoria con normalización sin tildes (`unicode61 remove_diacritics 2`) sobre descripciones humanas, borradores IA, dependencias, marcadores, descripciones nativas del motor, metadatos de columnas y definiciones SQL, con facetas multi-criterio, respaldo automático `AND`→`OR` (`relaxed_match`), resaltado seguro sin `v-html` y limpieza inmediata de RAM al bloquear la bóveda (`LockVault`), cambiar/eliminar workspace o cerrar la aplicación.
+- **Árbol del catálogo unificado:** Conserva la navegación y edición jerárquica de cuatro niveles (`Servidor -> Base -> Tabla/Vista/SP -> Columna`) y cinco tipos de entidad (`server`, `database`, `object`, `column` y `routine` en `annotations`, protegiendo las notas humanas frente a `ai_draft`), compartiendo la barra de filtros superior.
+- **Inspector lateral fijo:** Incluye pestañas `[Ficha y Edición]` y `[Preguntar a la IA]` preservando estado, sección `"Usado por (dependencias entrantes)"`, atajos `/` y `Ctrl+K`, preservación de borradores sin guardar y ficha de solo lectura para `saved_query` con salto `"Abrir en Consultas RO"` (habilitado para inspección de solo lectura incluso bajo `disable_adhoc_queries: true`, manteniendo bloqueadas las consultas ad-hoc nuevas y exportaciones).
+
+Todo el conocimiento (`annotations`, `catalog_bookmarks`, `saved_queries` y `catalog_dependencies`) se almacena cifrado en SQLite y se comparte en paquetes binarios cifrados `.tejonmap`: al importar, el usuario puede **fusionar en el espacio actual** (emparejando servidores repetidos y combinando notas humanas por autor/fecha sin pisarlas) o **abrirlo como un espacio/bitácora aparte** aislado con su propia base SQLite y claves separadas en el llavero del sistema.
+
+El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ejecuta cuando el usuario lo solicita explícitamente: arma contexto con la selección actual o el buscador local, permite activar o desactivar el enmascaramiento de nombres de servidor/host (`redact_hosts`, o forzarlo mediante `enforce_host_redaction`) antes de enviarlo al proveedor configurado por HTTPS (o loopback HTTP local), muestra la respuesta siempre como texto plano sin ejecutar código ni HTML y ofrece abrir bloques `SELECT` sugeridos en el corredor ad-hoc de solo lectura (nunca los ejecuta de forma automática ni los guarda en SQLite).
 
 ## Compilación y versionado Git (Windows)
 
@@ -37,7 +45,7 @@ El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ej
 
 ### Compilación con versión automática desde Git
 
-El script `scripts/build.ps1` toma la versión base de [`VERSION`](./VERSION) junto con el estado de Git (`git rev-parse --short HEAD`, `git status --porcelain --untracked-files=no` y `git tag --points-at HEAD`): en una etiqueta limpia `vX.Y.Z` usa `X.Y.Z` sin sufijo, y en commits no etiquetados formatea `<VERSION>-<sha>` (o `<VERSION>-<sha>-dirty`), inyectándolo en `tejonmap/internal/buildinfo` mediante `-trimpath -ldflags` y sincronizando temporalmente `wails.json` sin dejar cambios pendientes:
+El script `scripts/build.ps1` toma la versión base de [`VERSION`](./VERSION) junto con el estado de Git (`git rev-parse --short HEAD`, `git status --porcelain --untracked-files=no` y `git tag --points-at HEAD`): en una etiqueta limpia `vX.Y.Z` usa `X.Y.Z` sin sufijo, y en commits no etiquetados formatea `<VERSION>-<sha>` (o `<VERSION>-<sha>-dirty`), inyectándolo en `tejonmap/internal/buildinfo` mediante `-trimpath -ldflags` y sincronizando temporalmente `wails.json` sin dejar cambios pendientes (la generación de bindings `-tags bindings` omite `%APPDATA%`, bóveda y SQLite):
 
 ```powershell
 # Compilar frontend + ejecutable Windows con versión Git inyectada
@@ -52,7 +60,7 @@ npm.cmd --prefix frontend run build
 Para publicar un release automático en GitHub (`.github/workflows/release.yml`):
 
 ```powershell
-git tag v1.0.0
+git tag v2.3.2
 git push --tags
 ```
 
