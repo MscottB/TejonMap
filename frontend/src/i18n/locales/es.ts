@@ -120,6 +120,10 @@ export const es = {
   'about.policyFlagRequireTLS': 'Exigir TLS estricto verificado',
   'about.policyFlagDisableRemoteAI': 'Bloquear proveedores IA remotos',
   'about.policyFlagEnforceRedaction': 'Forzar anonimización de hosts',
+  'about.linksTitle': 'Sitio oficial y documentación',
+  'about.websiteBtn': 'Sitio web oficial',
+  'about.helpSiteBtn': 'Centro de Ayuda online',
+  'about.repoBtn': 'Repositorio en GitHub',
 
   // Servers view
   'servers.title': 'Servidores & Seguridad',

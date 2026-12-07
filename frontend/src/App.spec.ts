@@ -254,6 +254,8 @@ describe('App shell', () => {
   })
 
   it('preserves active tab state with KeepAlive, renders background watermark, and toggles AboutModal with Escape', async () => {
+    const openReleasePage = vi.fn().mockResolvedValue(undefined)
+    setApiOverride(createMockApi({ openReleasePage }))
     const wrapper = mount(App, { attachTo: document.body })
     await flushPromises()
 
@@ -286,6 +288,10 @@ describe('App shell', () => {
     expect(aboutModal.find('[data-testid="about-version-value"]').text()).toBe('1.0.0-dev')
     expect(aboutModal.text()).toContain('Propietaria · © 2026 Pergamio')
     expect(aboutModal.text()).toContain('Firewall de Solo Lectura en 4 Capas')
+    expect(aboutModal.text()).toContain('mscottb.github.io/TejonMap')
+    await aboutModal.find('[data-testid="about-website-btn"]').trigger('click')
+    await flushPromises()
+    expect(openReleasePage).toHaveBeenCalledWith('https://mscottb.github.io/TejonMap/')
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()

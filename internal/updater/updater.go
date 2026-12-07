@@ -157,7 +157,9 @@ func ValidateAllowedURL(rawURL string) error {
 	return nil
 }
 
-// ValidateReleasePageURL ensures rawURL points strictly to https://github.com/<owner>/<repo>/...
+// ValidateReleasePageURL ensures rawURL points strictly to an official TejonMap
+// GitHub repository URL (https://github.com/<owner>/<repo>/...) or its GitHub Pages
+// site (https://<owner>.github.io/<repo>/...).
 func ValidateReleasePageURL(rawURL, owner, repo string) error {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -167,15 +169,28 @@ func ValidateReleasePageURL(rawURL, owner, repo string) error {
 	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
 		return fmt.Errorf("%w: invalid release URL", ErrUntrustedURL)
 	}
-	if !strings.EqualFold(u.Hostname(), "github.com") {
-		return fmt.Errorf("%w: host must be github.com", ErrUntrustedURL)
-	}
-	expectedPrefix := "/" + strings.ToLower(strings.TrimSpace(owner)) + "/" + strings.ToLower(strings.TrimSpace(repo))
+	normOwner := strings.ToLower(strings.TrimSpace(owner))
+	normRepo := strings.ToLower(strings.TrimSpace(repo))
+	host := strings.ToLower(u.Hostname())
 	cleanPath := strings.ToLower(u.Path)
-	if cleanPath != expectedPrefix && !strings.HasPrefix(cleanPath, expectedPrefix+"/") {
-		return fmt.Errorf("%w: path outside repository", ErrUntrustedURL)
+
+	if host == "github.com" {
+		expectedPrefix := "/" + normOwner + "/" + normRepo
+		if cleanPath != expectedPrefix && !strings.HasPrefix(cleanPath, expectedPrefix+"/") {
+			return fmt.Errorf("%w: path outside repository", ErrUntrustedURL)
+		}
+		return nil
 	}
-	return nil
+
+	if host == normOwner+".github.io" {
+		expectedPrefix := "/" + normRepo
+		if cleanPath != expectedPrefix && !strings.HasPrefix(cleanPath, expectedPrefix+"/") {
+			return fmt.Errorf("%w: path outside official site", ErrUntrustedURL)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("%w: host must be github.com or %s.github.io", ErrUntrustedURL, normOwner)
 }
 
 func (c *Client) httpClient(timeout time.Duration) *http.Client {

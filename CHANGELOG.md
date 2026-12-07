@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.5.1
+
+### Español
+- Enlaces directos al sitio web oficial, Centro de Ayuda online y repositorio de GitHub dentro de la ventana **Acerca de**.
+- Documentación principal del repositorio actualizada con vista previa visual, guía rápida de descarga e instalación para Windows 10/11 y enlaces directos al Centro de Ayuda.
+
+### English
+- Direct links to the official website, online Help Center, and GitHub repository inside the **About** dialog.
+- Updated repository documentation featuring visual previews, Windows 10/11 download and installation guide, and direct Help Center links.
+
 ## v2.5.0
 
 ### Español

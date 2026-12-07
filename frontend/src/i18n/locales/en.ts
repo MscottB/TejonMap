@@ -121,6 +121,10 @@ export const en: Record<MessageKey, string> = {
   'about.policyFlagRequireTLS': 'Require strict verified TLS',
   'about.policyFlagDisableRemoteAI': 'Disable remote AI providers',
   'about.policyFlagEnforceRedaction': 'Enforce host redaction',
+  'about.linksTitle': 'Official website & documentation',
+  'about.websiteBtn': 'Official website',
+  'about.helpSiteBtn': 'Online Help Center',
+  'about.repoBtn': 'GitHub repository',
 
   // Servers view
   'servers.title': 'Servers & Security',

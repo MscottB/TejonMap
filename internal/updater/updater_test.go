@@ -113,8 +113,24 @@ func TestValidateAllowedURLAndReleasePageURL(t *testing.T) {
 	if err := ValidateReleasePageURL("https://github.com/MscottB/TejonMap/releases/tag/v2.4.0", "MscottB", "TejonMap"); err != nil {
 		t.Fatalf("expected valid release page URL, got %v", err)
 	}
-	if err := ValidateReleasePageURL("https://github.com/OtherUser/OtherRepo/releases", "MscottB", "TejonMap"); err == nil {
-		t.Fatalf("expected error for other repository URL")
+	if err := ValidateReleasePageURL("https://github.com/MscottB/TejonMap", "MscottB", "TejonMap"); err != nil {
+		t.Fatalf("expected valid repo root URL, got %v", err)
+	}
+	if err := ValidateReleasePageURL("https://mscottb.github.io/TejonMap/", "MscottB", "TejonMap"); err != nil {
+		t.Fatalf("expected valid GitHub Pages URL, got %v", err)
+	}
+	if err := ValidateReleasePageURL("https://mscottb.github.io/TejonMap/ayuda.html", "MscottB", "TejonMap"); err != nil {
+		t.Fatalf("expected valid GitHub Pages help URL, got %v", err)
+	}
+	for _, bad := range []string{
+		"https://github.com/OtherUser/OtherRepo/releases",
+		"https://mscottb.github.io/OtherRepo/",
+		"https://otheruser.github.io/TejonMap/",
+		"http://mscottb.github.io/TejonMap/",
+	} {
+		if err := ValidateReleasePageURL(bad, "MscottB", "TejonMap"); err == nil {
+			t.Fatalf("expected error for untrusted URL %q", bad)
+		}
 	}
 }
 

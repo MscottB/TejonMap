@@ -359,6 +359,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       :enterprise-policy="appStore.enterprisePolicy"
       @close="showAboutModal = false"
       @open-updates="showAboutModal = false; appStore.showUpdateModal = true"
+      @open-url="void appStore.openReleasePage($event)"
     />
 
     <UpdateModal

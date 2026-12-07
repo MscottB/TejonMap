@@ -243,6 +243,13 @@ func TestOpenReleasePageValidation(t *testing.T) {
 		t.Fatalf("unexpected opened URL %q", opened)
 	}
 
+	if err := svc.OpenReleasePage("https://mscottb.github.io/TejonMap/"); err != nil {
+		t.Fatalf("expected official site URL allowed, got %v", err)
+	}
+	if opened != "https://mscottb.github.io/TejonMap/" {
+		t.Fatalf("unexpected opened site URL %q", opened)
+	}
+
 	if err := svc.OpenReleasePage("https://evil.example.com/phish"); err == nil {
 		t.Fatalf("expected untrusted URL rejected")
 	}
