@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.5.7
+
+### Español
+- Actualización de la verificación automática de vulnerabilidades para total compatibilidad con Go 1.27.
+
+### English
+- Updated automated vulnerability scanning for full Go 1.27 compatibility.
+
 ## v2.5.6
 
 ### Español
