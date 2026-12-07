@@ -19,6 +19,7 @@ import (
 	"tejonmap/internal/scanner/postgres"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
+	"tejonmap/internal/updater"
 )
 
 const maxDiagnosticLogBytes = 2 << 20 // 2 MiB
@@ -67,11 +68,32 @@ func fatalStartup(title, message string) {
 	log.Fatalf("%s: %s", title, safe)
 }
 
+func newBindingsAppOptions(svc *app.Service) *options.App {
+	return &options.App{
+		OnStartup:  svc.Startup,
+		OnShutdown: svc.Shutdown,
+		Bind: []any{
+			svc,
+		},
+	}
+}
+
 func main() {
+	// Skip runtime AppData, vault, and SQLite startup when Wails only inspects bound Go methods.
+	if isBindingsBuild {
+		if err := wails.Run(newBindingsAppOptions(&app.Service{})); err != nil {
+			log.Fatalf("generate wails bindings: %v", err)
+		}
+		return
+	}
+
 	appDir, err := resolveAppDataDir()
 	if err != nil {
 		fatalStartup("TejonMap Startup Error", fmt.Sprintf("initialize data directory: %v", err))
 	}
+
+	// Best-effort sweep of any leftover temporary installer directories from previous updates.
+	_ = updater.CleanupStaleUpdateDirs(os.TempDir())
 
 	if logFile, logErr := initDiagnosticLog(appDir); logErr != nil {
 		log.Printf("warning: open diagnostic log: %s", scanner.SanitizeSecrets(logErr.Error()))

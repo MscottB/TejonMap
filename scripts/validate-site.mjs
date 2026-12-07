@@ -50,35 +50,62 @@ if (!baseDict) {
   }
 }
 
-const indexHtml = fs.readFileSync(path.join(siteDir, 'index.html'), 'utf8')
-const appJs = fs.readFileSync(path.join(siteDir, 'app.js'), 'utf8')
+const htmlFiles = fs
+  .readdirSync(siteDir)
+  .filter((name) => name.endsWith('.html'))
+  .sort()
 
-const dataI18nMatches = [...indexHtml.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1])
-if (baseDict) {
-  for (const key of dataI18nMatches) {
-    if (!(key in baseDict)) {
-      fail(`site/index.html references missing data-i18n key "${key}"`)
-    }
-  }
+if (htmlFiles.length === 0) {
+  fail('No HTML files found in site/')
 }
 
-const dataAttrMatches = [...indexHtml.matchAll(/data-i18n-attr="([^"]+)"/g)].map((m) => m[1])
-if (baseDict) {
-  for (const spec of dataAttrMatches) {
-    for (const pair of spec.split(',')) {
-      const [, key] = pair.split(':').map((s) => s.trim())
-      if (!key || !(key in baseDict)) {
-        fail(`site/index.html references invalid data-i18n-attr key "${pair}"`)
+let totalBindings = 0
+let totalImages = 0
+
+for (const htmlFile of htmlFiles) {
+  const html = fs.readFileSync(path.join(siteDir, htmlFile), 'utf8')
+  const dataI18nMatches = [...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1])
+  totalBindings += dataI18nMatches.length
+
+  if (baseDict) {
+    for (const key of dataI18nMatches) {
+      if (!(key in baseDict)) {
+        fail(`site/${htmlFile} references missing data-i18n key "${key}"`)
+      }
+    }
+  }
+
+  const dataAttrMatches = [...html.matchAll(/data-i18n-attr="([^"]+)"/g)].map((m) => m[1])
+  if (baseDict) {
+    for (const spec of dataAttrMatches) {
+      for (const pair of spec.split(',')) {
+        const [, key] = pair.split(':').map((s) => s.trim())
+        if (!key || !(key in baseDict)) {
+          fail(`site/${htmlFile} references invalid data-i18n-attr key "${pair}"`)
+        }
+      }
+    }
+  }
+
+  if (/\son[a-z]+\s*=/i.test(html)) {
+    fail(`site/${htmlFile} must not contain inline event handlers`)
+  }
+
+  const imgSrcMatches = [...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi)].map((m) => m[1])
+  for (const src of imgSrcMatches) {
+    if (src.startsWith('assets/')) {
+      totalImages += 1
+      const imgPath = path.join(siteDir, src)
+      if (!fs.existsSync(imgPath)) {
+        fail(`site/${htmlFile} references missing asset "${src}"`)
       }
     }
   }
 }
 
+const appJs = fs.readFileSync(path.join(siteDir, 'app.js'), 'utf8')
 if (/\binnerHTML\b/i.test(appJs)) {
   fail('site/app.js must not use innerHTML')
-}
-if (/\son[a-z]+\s*=/i.test(indexHtml)) {
-  fail('site/index.html must not contain inline event handlers')
 }
 
 const versionPath = path.join(siteDir, 'version.json')
@@ -86,6 +113,6 @@ JSON.parse(fs.readFileSync(versionPath, 'utf8'))
 
 if (!process.exitCode) {
   console.log(
-    `OK: Validated ${dicts.size} site locales (${Object.keys(baseDict || {}).length} keys each) and ${dataI18nMatches.length} HTML bindings.`
+    `OK: Validated ${dicts.size} site locales (${Object.keys(baseDict || {}).length} keys each), ${htmlFiles.length} HTML pages (${htmlFiles.join(', ')}), ${totalBindings} bindings, and ${totalImages} local assets.`
   )
 }

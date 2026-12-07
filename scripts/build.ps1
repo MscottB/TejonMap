@@ -1,6 +1,7 @@
 param(
     [string]$VersionOverride = "",
     [switch]$SkipFrontend,
+    [switch]$Installer,
     [switch]$DryRun
 )
 
@@ -124,6 +125,41 @@ try {
         & $wailsBin @wailsArgs
         if ($LASTEXITCODE -ne 0) {
             throw "wails build failed with exit code $LASTEXITCODE"
+        }
+
+        if ($Installer) {
+            $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            if (-not $makensis) {
+                foreach ($candidate in @(
+                    "C:\Program Files (x86)\NSIS\makensis.exe",
+                    "C:\Program Files\NSIS\makensis.exe"
+                )) {
+                    if (Test-Path $candidate) {
+                        $makensis = $candidate
+                        break
+                    }
+                }
+            }
+            if (-not $makensis) {
+                throw "makensis.exe not found. Install NSIS (e.g. 'winget install NSIS.NSIS' or 'choco install nsis') to build the Windows installer."
+            }
+
+            $nsiScript = Join-Path $RepoRoot "build\windows\installer\tejonmap.nsi"
+            $installerOut = Join-Path $RepoRoot "build\bin\TejonMap-$gitVersion-windows-amd64-setup.exe"
+            $nsisArgs = @(
+                "/V2",
+                "/DAPP_VERSION=$gitVersion",
+                "/DWIN_VERSION=$winVersion.0",
+                "/DWIN_VERSION_SHORT=$winVersion",
+                "/DEXE_PATH=..\..\bin\TejonMap.exe",
+                "/DOUT_FILE=$installerOut",
+                $nsiScript
+            )
+            Write-Host "Building custom NSIS installer -> $installerOut"
+            & $makensis @nsisArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "makensis failed with exit code $LASTEXITCODE"
+            }
         }
 
         # Best-effort Windows Explorer icon cache refresh (including 16x16 List view).

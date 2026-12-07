@@ -17,3 +17,11 @@ Every user-requested change that modifies behavior, UI/UX, backend services, bui
 1. **Commits en español con descripción:** Todo commit debe redactarse en **español** siguiendo Conventional Commits (`<tipo>(<alcance>): <resumen en español>`) e incluir siempre un **cuerpo descriptivo** detallando qué cambios se realizaron.
 2. **Trabajo en ramas dedicadas:** Todos los cambios futuros deben desarrollarse en una rama dedicada creada desde `main` (`feat/...`, `fix/...`, `docs/...`), nunca directamente sobre `main`.
 3. **Limpieza después de integrar:** Tras hacer `merge` hacia `main`, verificar pruebas y subir (`push`) al remoto, eliminar la rama integrada tanto en local (`git branch -d <rama>`) como en el remoto (`git push origin --delete <rama>` si se llegó a subir) y ejecutar `git fetch --prune` para mantener ambos repositorios limpios sin ramas sin usar.
+
+## Política de Notas de Release (`CHANGELOG.md`)
+
+Cada versión publicada en [`VERSION`](./VERSION) **debe** tener una sección `## vX.Y.Z` en [`CHANGELOG.md`](./CHANGELOG.md) con subsecciones `### Español` y `### English`:
+
+1. **Solo orientado al usuario final:** Viñetas breves, precisas y claras sobre cambios visibles para el usuario.
+2. **Sin detalles internos:** Prohibido incluir commits técnicos, números de PR, nombres de archivos internos, refactors o decisiones internas del equipo.
+3. **Verificación obligatoria:** Ejecutar `node scripts/extract-release-notes.mjs --validate-current` antes de commitear y etiquetar un release.

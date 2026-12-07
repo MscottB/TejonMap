@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ShieldAlert, ShieldCheck } from 'lucide-vue-next'
+import { ExternalLink, Globe, ShieldAlert, ShieldCheck } from 'lucide-vue-next'
 import iconUrl from '../assets/tejonmap-icon.png'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
@@ -16,7 +16,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'open-updates'): void
+  (e: 'open-url', url: string): void
 }>()
+
+const OFFICIAL_SITE_URL = 'https://mscottb.github.io/TejonMap/'
+const OFFICIAL_HELP_URL = 'https://mscottb.github.io/TejonMap/ayuda.html'
+const OFFICIAL_REPO_URL = 'https://github.com/MscottB/TejonMap'
 
 const { t } = useI18n()
 
@@ -62,6 +68,7 @@ const policyFlags = computed(() => {
     { key: 'require_tls_strict', label: t('about.policyFlagRequireTLS'), active: pol.require_tls_strict },
     { key: 'disable_remote_ai', label: t('about.policyFlagDisableRemoteAI'), active: pol.disable_remote_ai },
     { key: 'enforce_host_redaction', label: t('about.policyFlagEnforceRedaction'), active: pol.enforce_host_redaction },
+    { key: 'disable_update_checks', label: t('about.policyFlagDisableUpdates'), active: Boolean(pol.disable_update_checks) },
   ]
 })
 </script>
@@ -108,9 +115,58 @@ const policyFlags = computed(() => {
             <span data-testid="about-version-value" class="ml-1.5 font-mono text-slate-700">{{ displayVersion }}</span>
             <span v-if="buildDate" class="ml-2 text-slate-500">· {{ t('about.buildDateLabel') }}: {{ buildDate }}</span>
           </div>
-          <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
-            {{ t('about.licenseValue') }}
-          </span>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="about-check-updates-btn"
+              class="rounded-md border border-tejon-emerald/50 bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
+              @click="emit('open-updates')"
+            >
+              {{ t('about.checkUpdatesBtn') }}
+            </button>
+            <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+              {{ t('about.licenseValue') }}
+            </span>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 font-semibold text-tejon-navy">
+              <Globe class="h-3.5 w-3.5 text-tejon-emerald" aria-hidden="true" />
+              <span>{{ t('about.linksTitle') }}</span>
+            </div>
+            <span class="font-mono text-[11px] text-slate-500">mscottb.github.io/TejonMap</span>
+          </div>
+          <div class="mt-2.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="about-website-btn"
+              class="inline-flex items-center gap-1.5 rounded-md border border-tejon-emerald/50 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-tejon-emerald-dark transition-colors hover:bg-emerald-50"
+              @click="emit('open-url', OFFICIAL_SITE_URL)"
+            >
+              <span>{{ t('about.websiteBtn') }}</span>
+              <ExternalLink class="h-3 w-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="about-help-site-btn"
+              class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+              @click="emit('open-url', OFFICIAL_HELP_URL)"
+            >
+              <span>{{ t('about.helpSiteBtn') }}</span>
+              <ExternalLink class="h-3 w-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="about-repo-btn"
+              class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+              @click="emit('open-url', OFFICIAL_REPO_URL)"
+            >
+              <span>{{ t('about.repoBtn') }}</span>
+              <ExternalLink class="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">

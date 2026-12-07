@@ -40,6 +40,7 @@ export function createFallbackMockApi(): TejonApi {
       require_tls_strict: false,
       disable_remote_ai: false,
       enforce_host_redaction: false,
+      disable_update_checks: false,
       warning: '',
     },
   }
@@ -59,6 +60,7 @@ export function createFallbackMockApi(): TejonApi {
     has_api_key: false,
   }
   const listeners = new Map<string, Set<(data: unknown) => void>>()
+  let autoCheckUpdates = true
   const snapshotLogbookState = () => ({ servers, databases, annotations, dependencies, bookmarks, savedQueries })
 
   return {
@@ -781,6 +783,50 @@ export function createFallbackMockApi(): TejonApi {
     async getLogbookOverview(serverID, databaseID) {
       return buildMockLogbookOverview(snapshotLogbookState(), serverID, databaseID)
     },
+    async getUpdateSettings() {
+      return {
+        auto_check_updates: autoCheckUpdates,
+        blocked_by_policy: Boolean(appStatus.enterprise_policy?.disable_update_checks),
+        current_version: appStatus.app_version || '1.0.0-dev',
+        install_mode: 'installed',
+        repo_url: 'https://github.com/MscottB/TejonMap/releases',
+      }
+    },
+    async setAutoCheckUpdates(enabled: boolean) {
+      autoCheckUpdates = Boolean(enabled)
+      return {
+        auto_check_updates: autoCheckUpdates,
+        blocked_by_policy: Boolean(appStatus.enterprise_policy?.disable_update_checks),
+        current_version: appStatus.app_version || '1.0.0-dev',
+        install_mode: 'installed',
+        repo_url: 'https://github.com/MscottB/TejonMap/releases',
+      }
+    },
+    async checkForUpdates() {
+      return {
+        current_version: appStatus.app_version || '1.0.0-dev',
+        latest_version: appStatus.app_version || '1.0.0-dev',
+        update_available: false,
+        release_notes: '',
+        release_url: 'https://github.com/MscottB/TejonMap/releases',
+        published_at: '',
+        installer_name: '',
+        installer_size: 0,
+        install_mode: 'installed',
+        checked_at: new Date().toISOString(),
+      }
+    },
+    async downloadAndInstallUpdate() {
+      return {
+        launched: true,
+        target_version: appStatus.app_version || '1.0.0-dev',
+        installer_name: 'TejonMap-setup.exe',
+        sha256: '',
+        install_mode: 'installed',
+      }
+    },
+    async cancelUpdateDownload() {},
+    async openReleasePage() {},
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {

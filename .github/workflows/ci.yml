@@ -2,7 +2,7 @@ name: TejonMap CI
 
 on:
   push:
-    branches: [main, feat/tejonmap-v1]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -17,6 +17,7 @@ jobs:
   go:
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -26,6 +27,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Download Go modules (with retry)
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            go mod download && exit 0
+            echo "go mod download attempt $i failed, retrying..."
+            sleep 5
+          done
+          exit 1
       - name: Go vet
         env:
           CGO_ENABLED: "0"
@@ -43,7 +53,7 @@ jobs:
         run: go build -buildvcs=false -ldflags "-X tejonmap/internal/buildinfo.Version=1.0.0-ci" . ./internal/...
       - name: Go vulnerability check
         if: matrix.os == 'ubuntu-latest'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 . ./internal/...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 . ./internal/...
 
   frontend:
     timeout-minutes: 15
@@ -93,13 +103,16 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Generate Wails bindings and smoke-build Windows executable
+      - name: Generate Wails bindings and smoke-build Windows executable and installer
         shell: pwsh
         run: |
-          $env:PATH = "$env:USERPROFILE\go\bin;$env:PATH"
+          $env:PATH = "$env:USERPROFILE\go\bin;C:\Program Files (x86)\NSIS;$env:PATH"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
           wails generate module
           node frontend/scripts/check-wails-bindings.mjs
-          ./scripts/build.ps1 -SkipFrontend
+          ./scripts/build.ps1 -SkipFrontend -Installer
 
   site:
     timeout-minutes: 10
@@ -109,5 +122,7 @@ jobs:
       - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
         with:
           node-version: "22"
-      - name: Validate static site and i18n parity
-        run: node scripts/validate-site.mjs
+      - name: Validate static site, i18n parity, and curated CHANGELOG
+        run: |
+          node scripts/validate-site.mjs
+          node scripts/extract-release-notes.mjs --validate-current

@@ -48,6 +48,9 @@ import type {
   SmartContextResult,
   TargetAccessView,
   UnsubscribeFn,
+  UpdateActionResult,
+  UpdateCheckResult,
+  UpdateSettings,
   UpsertAnnotationRequest,
   UpsertCatalogDependencyRequest,
   WorkspaceInfo,
@@ -157,6 +160,12 @@ export interface TejonApi {
   suggestSmartContext?(req: SmartContextRequest): Promise<SmartContextResult>
   searchLogbook?(req: LogbookSearchRequest): Promise<LogbookSearchResult>
   getLogbookOverview?(serverID: string, databaseID: string): Promise<LogbookOverview>
+  getUpdateSettings?(): Promise<UpdateSettings>
+  setAutoCheckUpdates?(enabled: boolean): Promise<UpdateSettings>
+  checkForUpdates?(): Promise<UpdateCheckResult>
+  downloadAndInstallUpdate?(): Promise<UpdateActionResult>
+  cancelUpdateDownload?(): Promise<void>
+  openReleasePage?(rawURL: string): Promise<void>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -259,6 +268,12 @@ interface WailsServiceProxy {
   AskAIAboutCatalog(req: AskAIRequest): Promise<AskAIResult>
   SearchLogbook(req: LogbookSearchRequest): Promise<LogbookSearchResult>
   GetLogbookOverview(serverID: string, databaseID: string): Promise<LogbookOverview>
+  GetUpdateSettings(): Promise<UpdateSettings>
+  SetAutoCheckUpdates(enabled: boolean): Promise<UpdateSettings>
+  CheckForUpdates(): Promise<UpdateCheckResult>
+  DownloadAndInstallUpdate(): Promise<UpdateActionResult>
+  CancelUpdateDownload(): Promise<void>
+  OpenReleasePage(rawURL: string): Promise<void>
 }
 
 interface WailsWindow extends Window {
@@ -374,6 +389,12 @@ function wailsApi(): TejonApi | null {
     suggestSmartContext: (req) => svc.SuggestSmartContext(req),
     searchLogbook: (req) => svc.SearchLogbook(req),
     getLogbookOverview: (serverID, databaseID) => svc.GetLogbookOverview(serverID, databaseID),
+    getUpdateSettings: () => svc.GetUpdateSettings(),
+    setAutoCheckUpdates: (enabled) => svc.SetAutoCheckUpdates(enabled),
+    checkForUpdates: () => svc.CheckForUpdates(),
+    downloadAndInstallUpdate: () => svc.DownloadAndInstallUpdate(),
+    cancelUpdateDownload: () => svc.CancelUpdateDownload(),
+    openReleasePage: (rawURL) => svc.OpenReleasePage(rawURL),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -490,5 +511,11 @@ export const api: Required<TejonApi> = {
   suggestSmartContext: (req) => requireMethod('suggestSmartContext')(req),
   searchLogbook: (req) => requireMethod('searchLogbook')(req),
   getLogbookOverview: (serverID, databaseID) => requireMethod('getLogbookOverview')(serverID, databaseID),
+  getUpdateSettings: () => requireMethod('getUpdateSettings')(),
+  setAutoCheckUpdates: (enabled) => requireMethod('setAutoCheckUpdates')(enabled),
+  checkForUpdates: () => requireMethod('checkForUpdates')(),
+  downloadAndInstallUpdate: () => requireMethod('downloadAndInstallUpdate')(),
+  cancelUpdateDownload: () => requireMethod('cancelUpdateDownload')(),
+  openReleasePage: (rawURL) => requireMethod('openReleasePage')(rawURL),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

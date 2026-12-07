@@ -1,0 +1,926 @@
+import { createFallbackMockApi } from '../types/mockApi'
+import { buildMockLogbookOverview, searchMockLogbook } from '../types/mockLogbook'
+import { setApiOverride, type TejonApi } from '../types/api'
+import type {
+  AnnotationRecord,
+  AppStatus,
+  CatalogBookmarkRecord,
+  CatalogDependencyRecord,
+  ColumnRecord,
+  ContextPresetRecord,
+  DBObjectRecord,
+  DatabaseRecord,
+  ForeignKeyRecord,
+  GraphEdge,
+  GraphNode,
+  ObjectDetail,
+  PermissionRecord,
+  PrincipalRecord,
+  RoutineRecord,
+  SavedQueryRecord,
+  SecurityAuditRecord,
+  ServerView,
+  UpdateCheckResult,
+  WorkspaceInfo,
+} from '../types/models'
+import { useAppStore, type NavTab } from '../stores/app'
+import { useContextBasketStore } from '../stores/contextBasket'
+
+const NOW = '2026-12-07T14:20:00Z'
+
+const DEMO_SERVERS: ServerView[] = [
+  {
+    id: 'srv-erp-sql',
+    name: 'ERP-PROD-SQL',
+    engine: 'mssql',
+    engine_version: 'Microsoft SQL Server 2022 (RTM-CU14)',
+    engine_major_version: 16,
+    engine_edition: 'Enterprise Edition',
+    host: 'sql-erp-01.corp.local',
+    port: 1433,
+    instance_name: 'ERPMAIN',
+    default_db: 'ContabilidadDB',
+    auth_mode: 'sql',
+    username: 'tejonmap_ro',
+    tls_mode: 'strict',
+    trust_server_cert: false,
+    save_password: true,
+    has_saved_password: true,
+    ro_override_allowed: false,
+    ro_override_mode: '',
+    ro_override_expires_at: '',
+    ro_override_reason: '',
+    ro_override_ticket: '',
+    ro_override_actor: '',
+    ro_override_accepted_at: '',
+    ro_override_audit_codes: [],
+    ro_override_expired: false,
+    last_audit_status: 'green',
+    last_audit_json: JSON.stringify({
+      status: 'green',
+      engine_version: 'Microsoft SQL Server 2022 (RTM-CU14)',
+      engine_major_version: 16,
+      engine_edition: 'Enterprise Edition',
+      issues: [],
+      warnings: [],
+      recommended_ro_script: 'GRANT VIEW ANY DEFINITION TO [tejonmap_ro];',
+    }),
+    last_scanned_at: NOW,
+    database_count: 2,
+    scanning: false,
+  },
+  {
+    id: 'srv-fin-pg',
+    name: 'FINANZAS-PG16',
+    engine: 'postgres',
+    engine_version: 'PostgreSQL 16.4',
+    engine_major_version: 16,
+    engine_edition: 'Community',
+    host: 'pg-finanzas.corp.local',
+    port: 5432,
+    instance_name: '',
+    default_db: 'FinanzasCore',
+    auth_mode: 'sql',
+    username: 'tejonmap_ro',
+    tls_mode: 'strict',
+    trust_server_cert: false,
+    save_password: true,
+    has_saved_password: true,
+    ro_override_allowed: false,
+    ro_override_mode: '',
+    ro_override_expires_at: '',
+    ro_override_reason: '',
+    ro_override_ticket: '',
+    ro_override_actor: '',
+    ro_override_accepted_at: '',
+    ro_override_audit_codes: [],
+    ro_override_expired: false,
+    last_audit_status: 'green',
+    last_audit_json: JSON.stringify({
+      status: 'green',
+      engine_version: 'PostgreSQL 16.4',
+      engine_major_version: 16,
+      engine_edition: 'Community',
+      issues: [],
+      warnings: [],
+      recommended_ro_script: 'GRANT pg_read_all_stats TO tejonmap_ro;',
+    }),
+    last_scanned_at: NOW,
+    database_count: 1,
+    scanning: false,
+  },
+  {
+    id: 'srv-legacy-sql',
+    name: 'LEGACY-2012',
+    engine: 'mssql',
+    engine_version: 'Microsoft SQL Server 2012 (SP4)',
+    engine_major_version: 11,
+    engine_edition: 'Standard Edition',
+    host: 'sql-legacy-02.corp.local',
+    port: 1433,
+    instance_name: '',
+    default_db: 'ArchivoERP',
+    auth_mode: 'sql',
+    username: 'svc_auditoria_ro',
+    tls_mode: 'true',
+    trust_server_cert: true,
+    save_password: false,
+    has_saved_password: false,
+    ro_override_allowed: true,
+    ro_override_mode: 'timed_24h',
+    ro_override_expires_at: '2026-12-08T14:20:00Z',
+    ro_override_reason: 'Ventana de inventario contable anual con cuenta heredada.',
+    ro_override_ticket: 'CHG-2026-0418',
+    ro_override_actor: 'mscott@corp.local',
+    ro_override_accepted_at: NOW,
+    ro_override_audit_codes: ['DB_WRITER_INHERITED'],
+    ro_override_expired: false,
+    last_audit_status: 'amber',
+    last_audit_json: JSON.stringify({
+      status: 'amber',
+      engine_version: 'Microsoft SQL Server 2012 (SP4)',
+      engine_major_version: 11,
+      engine_edition: 'Standard Edition',
+      issues: [
+        {
+          code: 'DB_WRITER_INHERITED',
+          severity: 'amber',
+          message: 'Permiso elevado heredado en base ArchivoERP',
+          detail: 'La cuenta pertenece a un rol heredado con permisos amplios; use override auditable o cuenta RO dedicada.',
+        },
+      ],
+      warnings: ['Motor heredado SQL Server 2012: algunas DMV avanzadas no están disponibles.'],
+      recommended_ro_script: 'CREATE LOGIN [tejonmap_ro] WITH PASSWORD = \'...\';\nGRANT VIEW ANY DEFINITION TO [tejonmap_ro];',
+    }),
+    last_scanned_at: NOW,
+    database_count: 1,
+    scanning: false,
+  },
+]
+
+const DEMO_DATABASES: DatabaseRecord[] = [
+  {
+    id: 'db-contabilidad',
+    server_id: 'srv-erp-sql',
+    name: 'ContabilidadDB',
+    state: 'ONLINE',
+    accessible: true,
+    owner: 'dbo',
+    collation: 'Modern_Spanish_CI_AS',
+    size_mb: 14820,
+    metadata_json: '{}',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'db-ventas',
+    server_id: 'srv-erp-sql',
+    name: 'VentasDB',
+    state: 'ONLINE',
+    accessible: true,
+    owner: 'dbo',
+    collation: 'Modern_Spanish_CI_AS',
+    size_mb: 8940,
+    metadata_json: '{}',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'db-finanzas',
+    server_id: 'srv-fin-pg',
+    name: 'FinanzasCore',
+    state: 'ONLINE',
+    accessible: true,
+    owner: 'postgres',
+    collation: 'es_CL.UTF-8',
+    size_mb: 6120,
+    metadata_json: '{}',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'db-archivo',
+    server_id: 'srv-legacy-sql',
+    name: 'ArchivoERP',
+    state: 'ONLINE',
+    accessible: true,
+    owner: 'dbo',
+    collation: 'SQL_Latin1_General_CP1_CI_AS',
+    size_mb: 22400,
+    metadata_json: '{}',
+    last_seen_at: NOW,
+  },
+]
+
+const DEMO_OBJECTS: DBObjectRecord[] = [
+  {
+    id: 'obj-facturas',
+    database_id: 'db-contabilidad',
+    schema_name: 'dbo',
+    name: 'Facturas',
+    object_type: 'TABLE',
+    parent_object_id: '',
+    row_estimate: 1425800,
+    description: 'Cabecera de facturas tributarias emitidas y conciliadas.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-facturas',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'obj-clientes',
+    database_id: 'db-contabilidad',
+    schema_name: 'dbo',
+    name: 'Clientes',
+    object_type: 'TABLE',
+    parent_object_id: '',
+    row_estimate: 48200,
+    description: 'Maestro de clientes activos con segmento tributario.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-clientes',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'obj-asientos',
+    database_id: 'db-contabilidad',
+    schema_name: 'dbo',
+    name: 'AsientosContables',
+    object_type: 'TABLE',
+    parent_object_id: '',
+    row_estimate: 6810400,
+    description: 'Libro diario contable por centro de costo y periodo.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-asientos',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'obj-vw-resumen',
+    database_id: 'db-contabilidad',
+    schema_name: 'dbo',
+    name: 'vw_ResumenMensual',
+    object_type: 'VIEW',
+    parent_object_id: '',
+    row_estimate: 1850,
+    description: 'Vista consolidada de facturación mensual por unidad.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-vw-resumen',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'obj-pedidos',
+    database_id: 'db-ventas',
+    schema_name: 'dbo',
+    name: 'Pedidos',
+    object_type: 'TABLE',
+    parent_object_id: '',
+    row_estimate: 920300,
+    description: 'Órdenes comerciales origen de facturación.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-pedidos',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'obj-pagos',
+    database_id: 'db-finanzas',
+    schema_name: 'finance',
+    name: 'pagos_conciliados',
+    object_type: 'TABLE',
+    parent_object_id: '',
+    row_estimate: 1185000,
+    description: 'Pagos bancarios conciliados vía FDW desde ERP.',
+    is_encrypted: false,
+    metadata_json: '{}',
+    content_hash: 'h-pagos',
+    last_seen_at: NOW,
+  },
+]
+
+const DEMO_COLUMNS: Record<string, ColumnRecord[]> = {
+  'obj-facturas': [
+    { id: 'c-f-1', object_id: 'obj-facturas', ordinal_pos: 1, name: 'FacturaID', data_type: 'bigint', is_nullable: false, is_pk: true, default_expr: '', description: 'Identificador interno de factura', check_or_enum_values: '' },
+    { id: 'c-f-2', object_id: 'obj-facturas', ordinal_pos: 2, name: 'ClienteID', data_type: 'int', is_nullable: false, is_pk: false, default_expr: '', description: 'Referencia al maestro dbo.Clientes', check_or_enum_values: '' },
+    { id: 'c-f-3', object_id: 'obj-facturas', ordinal_pos: 3, name: 'FolioSII', data_type: 'varchar(32)', is_nullable: false, is_pk: false, default_expr: '', description: 'Folio electrónico oficial', check_or_enum_values: '' },
+    { id: 'c-f-4', object_id: 'obj-facturas', ordinal_pos: 4, name: 'FechaEmision', data_type: 'date', is_nullable: false, is_pk: false, default_expr: 'GETDATE()', description: 'Fecha contable de emisión', check_or_enum_values: '' },
+    { id: 'c-f-5', object_id: 'obj-facturas', ordinal_pos: 5, name: 'MontoTotal', data_type: 'decimal(18,2)', is_nullable: false, is_pk: false, default_expr: '0', description: 'Monto bruto en moneda base', check_or_enum_values: '' },
+    { id: 'c-f-6', object_id: 'obj-facturas', ordinal_pos: 6, name: 'Estado', data_type: 'varchar(20)', is_nullable: false, is_pk: false, default_expr: "'EMITIDA'", description: 'Ciclo de vida de conciliación', check_or_enum_values: 'EMITIDA|CONCILIADA|ANULADA' },
+  ],
+  'obj-clientes': [
+    { id: 'c-c-1', object_id: 'obj-clientes', ordinal_pos: 1, name: 'ClienteID', data_type: 'int', is_nullable: false, is_pk: true, default_expr: '', description: 'PK cliente', check_or_enum_values: '' },
+    { id: 'c-c-2', object_id: 'obj-clientes', ordinal_pos: 2, name: 'RazonSocial', data_type: 'nvarchar(180)', is_nullable: false, is_pk: false, default_expr: '', description: 'Nombre legal', check_or_enum_values: '' },
+    { id: 'c-c-3', object_id: 'obj-clientes', ordinal_pos: 3, name: 'Segmento', data_type: 'varchar(30)', is_nullable: false, is_pk: false, default_expr: "'PYME'", description: 'Clasificación comercial', check_or_enum_values: 'ENTERPRISE|PYME|PUBLICO' },
+  ],
+}
+
+const DEMO_FKS: ForeignKeyRecord[] = [
+  {
+    id: 'fk-fact-cli',
+    database_id: 'db-contabilidad',
+    constraint_name: 'FK_Facturas_Clientes',
+    src_object_id: 'obj-facturas',
+    src_column: 'ClienteID',
+    dst_object_id: 'obj-clientes',
+    dst_column: 'ClienteID',
+  },
+  {
+    id: 'fk-asiento-fact',
+    database_id: 'db-contabilidad',
+    constraint_name: 'FK_Asientos_Facturas',
+    src_object_id: 'obj-asientos',
+    src_column: 'FacturaID',
+    dst_object_id: 'obj-facturas',
+    dst_column: 'FacturaID',
+  },
+]
+
+const DEMO_ROUTINES: RoutineRecord[] = [
+  {
+    id: 'rtn-cerrar-mes',
+    database_id: 'db-contabilidad',
+    schema_name: 'dbo',
+    name: 'sp_CerrarPeriodoContable',
+    routine_type: 'PROCEDURE',
+    signature: 'dbo.sp_CerrarPeriodoContable(@Periodo char(6), @Usuario varchar(64))',
+    description: 'Cierra el periodo mensual y valida cuadratura entre Facturas y AsientosContables.',
+    definition:
+      'CREATE PROCEDURE dbo.sp_CerrarPeriodoContable @Periodo char(6), @Usuario varchar(64) AS\nBEGIN\n  SET NOCOUNT ON;\n  SELECT f.FacturaID, f.MontoTotal FROM dbo.Facturas f WHERE f.Estado = \'CONCILIADA\';\nEND',
+    is_encrypted: false,
+    content_hash: 'h-rtn-1',
+    last_seen_at: NOW,
+  },
+  {
+    id: 'rtn-conciliar-pagos',
+    database_id: 'db-finanzas',
+    schema_name: 'finance',
+    name: 'fn_conciliar_transferencias',
+    routine_type: 'FUNCTION',
+    signature: 'finance.fn_conciliar_transferencias(p_fecha date)',
+    description: 'Cruza pagos bancarios con facturas emitidas del ERP.',
+    definition:
+      'CREATE FUNCTION finance.fn_conciliar_transferencias(p_fecha date) RETURNS integer AS $$\nBEGIN\n  RETURN (SELECT count(*) FROM finance.pagos_conciliados WHERE fecha = p_fecha);\nEND;\n$$ LANGUAGE plpgsql;',
+    is_encrypted: false,
+    content_hash: 'h-rtn-2',
+    last_seen_at: NOW,
+  },
+]
+
+const DEMO_PRINCIPALS: PrincipalRecord[] = [
+  { id: 'pr-ro', server_id: 'srv-erp-sql', database_id: '', name: 'tejonmap_ro', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+  { id: 'pr-bi', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', name: 'rol_reportes_bi', principal_type: 'DATABASE_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+  { id: 'pr-erp', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', name: 'svc_erp_facturacion', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+  { id: 'pr-dba', server_id: 'srv-erp-sql', database_id: '', name: 'dba_guardia', principal_type: 'WINDOWS_LOGIN', is_superuser_or_sysadmin: true, is_disabled: false, metadata_json: '{}' },
+]
+
+const DEMO_PERMISSIONS: PermissionRecord[] = [
+  { id: 'perm-1', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', principal_id: 'pr-ro', scope_type: 'SERVER', object_name: 'ERP-PROD-SQL', permission_name: 'VIEW ANY DEFINITION', state: 'GRANT' },
+  { id: 'perm-2', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', principal_id: 'pr-ro', scope_type: 'OBJECT', object_name: 'dbo.Facturas', permission_name: 'SELECT', state: 'GRANT' },
+  { id: 'perm-3', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', principal_id: 'pr-erp', scope_type: 'OBJECT', object_name: 'dbo.Facturas', permission_name: 'INSERT', state: 'GRANT' },
+  { id: 'perm-4', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', principal_id: 'pr-erp', scope_type: 'OBJECT', object_name: 'dbo.Facturas', permission_name: 'UPDATE', state: 'GRANT' },
+  { id: 'perm-5', server_id: 'srv-erp-sql', database_id: 'db-contabilidad', principal_id: 'pr-bi', scope_type: 'OBJECT', object_name: 'dbo.vw_ResumenMensual', permission_name: 'SELECT', state: 'GRANT' },
+]
+
+const DEMO_ANNOTATIONS: AnnotationRecord[] = [
+  {
+    id: 'ann-1',
+    target_kind: 'object',
+    target_key: 'srv-erp-sql::ContabilidadDB::dbo.Facturas',
+    notes: 'Tabla crítica de cierre contable. No ejecutar reportes pesados entre 23:00 y 01:00 por proceso batch SII.',
+    source: 'human',
+    revision: 3,
+    updated_at: NOW,
+  },
+  {
+    id: 'ann-2',
+    target_kind: 'routine',
+    target_key: 'srv-erp-sql::ContabilidadDB::dbo.sp_CerrarPeriodoContable',
+    notes: 'Ejecutado el día 2 hábil de cada mes por Finanzas. Valida cuadratura antes de bloquear asientos.',
+    source: 'human',
+    revision: 2,
+    updated_at: NOW,
+  },
+  {
+    id: 'ann-3',
+    target_kind: 'object',
+    target_key: 'srv-fin-pg::FinanzasCore::finance.pagos_conciliados',
+    notes: 'Borrador IA: Almacena conciliación bancaria diaria sincronizada con ContabilidadDB vía postgres_fdw.',
+    source: 'ai_draft',
+    revision: 1,
+    updated_at: NOW,
+  },
+]
+
+const DEMO_BOOKMARKS: CatalogBookmarkRecord[] = [
+  {
+    id: 'bm-1',
+    server_id: 'srv-erp-sql',
+    database_id: 'db-contabilidad',
+    target_kind: 'object',
+    target_id: 'obj-facturas',
+    label: 'dbo.Facturas (Cierre mensual)',
+    group_name: 'Cierre Contable',
+    tags: ['facturacion', 'critico', 'sii'],
+    is_favorite: true,
+    recommended_account: 'tejonmap_ro',
+    notes: 'Tabla principal para auditoría tributaria y conciliación.',
+    created_at: NOW,
+    updated_at: NOW,
+  },
+  {
+    id: 'bm-2',
+    server_id: 'srv-fin-pg',
+    database_id: 'db-finanzas',
+    target_kind: 'object',
+    target_id: 'obj-pagos',
+    label: 'finance.pagos_conciliados',
+    group_name: 'Tesorería',
+    tags: ['pagos', 'fdw'],
+    is_favorite: true,
+    recommended_account: 'tejonmap_ro',
+    notes: 'Destino principal de conciliación bancaria.',
+    created_at: NOW,
+    updated_at: NOW,
+  },
+]
+
+const DEMO_DEPENDENCIES: CatalogDependencyRecord[] = [
+  {
+    id: 'dep-1',
+    source_kind: 'object',
+    source_key: 'srv-erp-sql::ContabilidadDB::dbo.Facturas',
+    target_kind: 'object',
+    target_key: 'srv-fin-pg::FinanzasCore::finance.pagos_conciliados',
+    notes: 'Sincronización nocturna de facturas emitidas hacia conciliación bancaria.',
+    source: 'human',
+    updated_at: NOW,
+  },
+  {
+    id: 'dep-2',
+    source_kind: 'object',
+    source_key: 'srv-erp-sql::VentasDB::dbo.Pedidos',
+    target_kind: 'object',
+    target_key: 'srv-erp-sql::ContabilidadDB::dbo.Facturas',
+    notes: 'Pedidos aprobados generan la emisión automática de facturas.',
+    source: 'human',
+    updated_at: NOW,
+  },
+]
+
+const DEMO_SAVED_QUERIES: SavedQueryRecord[] = [
+  {
+    id: 'sq-1',
+    server_id: 'srv-erp-sql',
+    database_id: 'db-contabilidad',
+    database_name: 'ContabilidadDB',
+    title: 'Facturas emitidas últimos 30 días por estado',
+    description: 'Control diario de cuadratura entre emisión SII y conciliación bancaria.',
+    sql_text:
+      'SELECT TOP 100\n  f.Estado,\n  COUNT(*) AS Cantidad,\n  SUM(f.MontoTotal) AS MontoTotal\nFROM dbo.Facturas f\nWHERE f.FechaEmision >= DATEADD(DAY, -30, CAST(GETDATE() AS date))\nGROUP BY f.Estado\nORDER BY MontoTotal DESC;',
+    group_name: 'Cierre Contable',
+    tags: ['cierre', 'facturas', 'ro'],
+    is_favorite: true,
+    related_routine_id: 'rtn-cerrar-mes',
+    recommended_account: 'tejonmap_ro',
+    created_at: NOW,
+    updated_at: NOW,
+  },
+  {
+    id: 'sq-2',
+    server_id: 'srv-fin-pg',
+    database_id: 'db-finanzas',
+    database_name: 'FinanzasCore',
+    title: 'Resumen de pagos conciliados por banco',
+    description: 'Verificación de transferencias liquidadas del día.',
+    sql_text:
+      'SELECT banco, COUNT(*) AS operaciones, SUM(monto) AS total_clp\nFROM finance.pagos_conciliados\nWHERE fecha >= CURRENT_DATE - INTERVAL \'7 days\'\nGROUP BY banco\nORDER BY total_clp DESC\nLIMIT 50;',
+    group_name: 'Tesorería',
+    tags: ['pagos', 'postgres'],
+    is_favorite: false,
+    related_routine_id: 'rtn-conciliar-pagos',
+    recommended_account: 'tejonmap_ro',
+    created_at: NOW,
+    updated_at: NOW,
+  },
+]
+
+const DEMO_PRESETS: ContextPresetRecord[] = [
+  {
+    id: 'preset-cierre',
+    name: 'Paquete Cierre Contable Mensual',
+    description: 'Tablas núcleo de facturación, clientes y SP de cierre con hosts anonimizados.',
+    selection_json: JSON.stringify({
+      object_ids: ['obj-facturas', 'obj-clientes', 'obj-asientos'],
+      routine_ids: ['rtn-cerrar-mes'],
+    }),
+    format: 'markdown',
+    redact_hosts: true,
+    created_at: NOW,
+    updated_at: NOW,
+  },
+]
+
+const DEMO_WORKSPACES: WorkspaceInfo[] = [
+  {
+    id: 'default',
+    name: 'Producción Corporativa',
+    is_default: true,
+    is_active: true,
+    server_count: 3,
+    annotation_count: 3,
+    source_author: 'mscott',
+    imported_at: NOW,
+  },
+  {
+    id: 'ws-qa-finanzas',
+    name: 'Auditoría Finanzas Q4',
+    is_default: false,
+    is_active: false,
+    server_count: 2,
+    annotation_count: 14,
+    source_author: 'equipo-dba',
+    imported_at: '2026-12-03T10:15:00Z',
+  },
+]
+
+const DEMO_AUDIT_LOG: SecurityAuditRecord[] = [
+  {
+    seq: 12,
+    id: 'aud-12',
+    occurred_at: NOW,
+    event_type: 'server_audit_green',
+    severity: 'info',
+    workspace_id: 'default',
+    actor_os: 'CORP\\mscott',
+    server_id: 'srv-erp-sql',
+    server_name: 'ERP-PROD-SQL',
+    database_name: 'ContabilidadDB',
+    summary: 'Auditoría RO aprobada (GREEN) en ERP-PROD-SQL con cuenta tejonmap_ro.',
+    details_json: '{"status":"green"}',
+    prev_hash: 'a1b2c3d4',
+    entry_hash: 'e5f6a7b8',
+  },
+  {
+    seq: 11,
+    id: 'aud-11',
+    occurred_at: '2026-12-07T14:05:00Z',
+    event_type: 'amber_override_granted',
+    severity: 'warn',
+    workspace_id: 'default',
+    actor_os: 'CORP\\mscott',
+    server_id: 'srv-legacy-sql',
+    server_name: 'LEGACY-2012',
+    database_name: 'ArchivoERP',
+    summary: 'Override AMBER temporal (24h) otorgado bajo ticket CHG-2026-0418.',
+    details_json: '{"ticket":"CHG-2026-0418","mode":"timed_24h"}',
+    prev_hash: '99887766',
+    entry_hash: 'a1b2c3d4',
+  },
+]
+
+const DEMO_UPDATE_CHECK: UpdateCheckResult = {
+  current_version: '2.5.0',
+  latest_version: '2.6.0',
+  update_available: true,
+  release_notes:
+    '## v2.6.0\n\n### Español\n- Centro de Ayuda integrado con capturas reales, procesos paso a paso y glosario A–Z.\n- Verificación SHA-256 automática antes de lanzar el instalador de actualización.\n- Mejoras de contraste y accesibilidad en mapas topológicos.\n',
+  release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.6.0',
+  published_at: NOW,
+  installer_name: 'TejonMap-2.6.0-windows-amd64-setup.exe',
+  installer_size: 18454937,
+  install_mode: 'installed',
+  checked_at: NOW,
+}
+
+export function createCaptureDemoApi(): TejonApi {
+  const base = createFallbackMockApi()
+  const appStatus: AppStatus = {
+    disclaimer_accepted: true,
+    disclaimer_accepted_at: NOW,
+    eula_version: '2026-12-pergamio-v1',
+    passphrase_enabled: true,
+    vault_unlocked: true,
+    app_version: '2.5.0',
+    git_commit: 'help-demo',
+    build_date: '2026-12-07',
+    locale: 'es',
+    active_workspace_id: 'default',
+    active_workspace_name: 'Producción Corporativa',
+    enterprise_policy: {
+      active: false,
+      source: 'none',
+      organization_name: '',
+      block_amber_override: false,
+      disable_adhoc_queries: false,
+      require_ticket_for_amber: false,
+      require_tls_strict: false,
+      disable_remote_ai: false,
+      enforce_host_redaction: false,
+      disable_update_checks: false,
+      warning: '',
+    },
+  }
+
+  const logbookState = () => ({
+    servers: DEMO_SERVERS,
+    databases: DEMO_DATABASES,
+    annotations: DEMO_ANNOTATIONS,
+    dependencies: DEMO_DEPENDENCIES,
+    bookmarks: DEMO_BOOKMARKS,
+    savedQueries: DEMO_SAVED_QUERIES,
+  })
+
+  return {
+    ...base,
+    async getAppStatus() {
+      return { ...appStatus }
+    },
+    async listServers() {
+      return DEMO_SERVERS.map((s) => ({ ...s }))
+    },
+    async listServerDatabases(serverID: string) {
+      return DEMO_DATABASES.filter((d) => !serverID || d.server_id === serverID).map((d) => ({ ...d }))
+    },
+    async listDatabaseCatalog(databaseID: string) {
+      const db = DEMO_DATABASES.find((d) => d.id === databaseID) ?? DEMO_DATABASES[0]!
+      return {
+        database: { ...db },
+        objects: DEMO_OBJECTS.filter((o) => o.database_id === db.id).map((o) => ({ ...o })),
+        routines: DEMO_ROUTINES.filter((r) => r.database_id === db.id).map((r) => ({ ...r })),
+      }
+    },
+    async searchCatalog(query: string) {
+      const q = query.trim().toLowerCase()
+      return {
+        query,
+        objects: DEMO_OBJECTS.filter(
+          (o) => !q || o.name.toLowerCase().includes(q) || o.description.toLowerCase().includes(q)
+        ).map((o) => {
+          const db = DEMO_DATABASES.find((d) => d.id === o.database_id) ?? DEMO_DATABASES[0]!
+          const srv = DEMO_SERVERS.find((s) => s.id === db.server_id) ?? DEMO_SERVERS[0]!
+          return { ...o, server_id: srv.id, server_name: srv.name, database_name: db.name }
+        }),
+        columns: [],
+        routines: DEMO_ROUTINES.map((r) => {
+          const db = DEMO_DATABASES.find((d) => d.id === r.database_id) ?? DEMO_DATABASES[0]!
+          const srv = DEMO_SERVERS.find((s) => s.id === db.server_id) ?? DEMO_SERVERS[0]!
+          return {
+            id: r.id,
+            database_id: db.id,
+            server_id: srv.id,
+            server_name: srv.name,
+            database_name: db.name,
+            schema_name: r.schema_name,
+            name: r.name,
+            routine_type: r.routine_type,
+            signature: r.signature,
+            description: r.description,
+          }
+        }),
+        annotations: DEMO_ANNOTATIONS,
+      }
+    },
+    async getObjectDetail(objectID: string): Promise<ObjectDetail> {
+      const obj = DEMO_OBJECTS.find((o) => o.id === objectID) ?? DEMO_OBJECTS[0]!
+      const db = DEMO_DATABASES.find((d) => d.id === obj.database_id) ?? DEMO_DATABASES[0]!
+      const srv = DEMO_SERVERS.find((s) => s.id === db.server_id) ?? DEMO_SERVERS[0]!
+      const cols = DEMO_COLUMNS[obj.id] ?? DEMO_COLUMNS['obj-facturas'] ?? []
+      return {
+        object: { ...obj },
+        database: { ...db },
+        server: { ...srv },
+        columns: cols.map((c) => ({ ...c })),
+        foreign_keys: DEMO_FKS.filter((fk) => fk.src_object_id === obj.id || fk.dst_object_id === obj.id),
+        annotations: DEMO_ANNOTATIONS.filter((a) => a.target_key.includes(obj.name)),
+        annotation_key: `${srv.id}::${db.name}::${obj.schema_name}.${obj.name}`,
+        column_annotation_keys: {},
+      }
+    },
+    async getRoutineDetail(routineID: string) {
+      return DEMO_ROUTINES.find((r) => r.id === routineID) ?? DEMO_ROUTINES[0]!
+    },
+    async findReferencingRoutines() {
+      return [
+        {
+          routine_id: 'rtn-cerrar-mes',
+          schema_name: 'dbo',
+          routine_name: 'sp_CerrarPeriodoContable',
+          routine_type: 'PROCEDURE',
+          access_kind: 'READ',
+          has_conditional_logic: true,
+          snippets: ["SELECT f.FacturaID, f.MontoTotal FROM dbo.Facturas f WHERE f.Estado = 'CONCILIADA';"],
+        },
+      ]
+    },
+    async listPrincipals(_serverID: string, query: string) {
+      const q = query.trim().toLowerCase()
+      return DEMO_PRINCIPALS.filter((p) => !q || p.name.toLowerCase().includes(q))
+    },
+    async queryPrincipalAccess(principalID: string) {
+      const principal = DEMO_PRINCIPALS.find((p) => p.id === principalID) ?? DEMO_PRINCIPALS[0]!
+      return {
+        principal,
+        inherited_roles: [DEMO_PRINCIPALS[1]!],
+        permissions: DEMO_PERMISSIONS.filter((p) => p.principal_id === principal.id || principal.id === 'pr-ro'),
+      }
+    },
+    async queryTargetAccess(serverID: string, dbName: string, objectName: string) {
+      return {
+        server_id: serverID || 'srv-erp-sql',
+        db_name: dbName || 'ContabilidadDB',
+        object_name: objectName || 'dbo.Facturas',
+        entries: DEMO_PERMISSIONS.slice(0, 4).map((perm) => ({
+          principal: DEMO_PRINCIPALS.find((p) => p.id === perm.principal_id) ?? DEMO_PRINCIPALS[0]!,
+          permission: perm,
+        })),
+      }
+    },
+    async getGraph(level: number) {
+      const nodes: GraphNode[] = [
+        {
+          id: 'srv-erp-sql',
+          type: 'server',
+          label: 'ERP-PROD-SQL',
+          engine: 'mssql',
+          provenance: 'live_db',
+          data: { host: 'sql-erp-01.corp.local', database_count: 2, status: 'green' },
+        },
+        {
+          id: 'srv-fin-pg',
+          type: 'server',
+          label: 'FINANZAS-PG16',
+          engine: 'postgres',
+          provenance: 'live_db',
+          data: { host: 'pg-finanzas.corp.local', database_count: 1, status: 'green' },
+        },
+        {
+          id: 'srv-legacy-sql',
+          type: 'server',
+          label: 'LEGACY-2012',
+          engine: 'mssql',
+          provenance: 'live_db',
+          data: { host: 'sql-legacy-02.corp.local', database_count: 1, status: 'amber' },
+        },
+        {
+          id: 'ext-sii-gateway',
+          type: 'external',
+          label: 'SII-GATEWAY (Linked)',
+          engine: 'external',
+          provenance: 'manual',
+          data: { provider: 'ODBC / Linked Server' },
+        },
+      ]
+      const edges: GraphEdge[] = [
+        {
+          id: 'e-erp-fin',
+          source: 'srv-erp-sql',
+          target: 'srv-fin-pg',
+          label: 'postgres_fdw · conciliación',
+          provenance: 'live_db',
+          dashed: false,
+          data: {},
+        },
+        {
+          id: 'e-erp-legacy',
+          source: 'srv-erp-sql',
+          target: 'srv-legacy-sql',
+          label: 'LINKED SERVER · histórico',
+          provenance: 'live_db',
+          dashed: false,
+          data: {},
+        },
+        {
+          id: 'e-erp-sii',
+          source: 'srv-erp-sql',
+          target: 'ext-sii-gateway',
+          label: 'Integración tributaria (manual)',
+          provenance: 'manual',
+          dashed: true,
+          data: {},
+        },
+      ]
+      return { level, nodes, edges }
+    },
+    async listAnnotations() {
+      return DEMO_ANNOTATIONS.map((a) => ({ ...a }))
+    },
+    async listCatalogDependencies() {
+      return DEMO_DEPENDENCIES.map((d) => ({ ...d }))
+    },
+    async listCatalogBookmarks() {
+      return DEMO_BOOKMARKS.map((b) => ({ ...b, tags: [...b.tags] }))
+    },
+    async listSavedQueries() {
+      return DEMO_SAVED_QUERIES.map((q) => ({ ...q, tags: [...q.tags] }))
+    },
+    async executeReadOnlyQuery(req) {
+      return {
+        columns: ['Estado', 'Cantidad', 'MontoTotal'],
+        column_types: ['varchar(20)', 'int', 'decimal(18,2)'],
+        rows: [
+          ['CONCILIADA', 12840, 482910450.0],
+          ['EMITIDA', 1945, 74120800.0],
+          ['ANULADA', 112, 3980200.0],
+        ],
+        row_count: 3,
+        truncated: false,
+        max_rows: req.max_rows || 500,
+        duration_ms: 28,
+        database: req.database_name || 'ContabilidadDB',
+      }
+    },
+    async listPresets() {
+      return DEMO_PRESETS.map((p) => ({ ...p }))
+    },
+    async previewAIContext(req) {
+      const hostLabel = req.redact_hosts ? '<SERVER_01>' : 'sql-erp-01.corp.local'
+      const content = [
+        '# TejonMap Context Package — Cierre Contable',
+        '',
+        `## Servidor: ERP-PROD-SQL (${hostLabel}) — SQL Server 2022`,
+        '### Base de datos: ContabilidadDB',
+        '',
+        '#### Tabla `dbo.Facturas` (~1.42M filas)',
+        '- `FacturaID` bigint PK NOT NULL',
+        '- `ClienteID` int NOT NULL → `dbo.Clientes(ClienteID)`',
+        '- `FolioSII` varchar(32) NOT NULL',
+        '- `FechaEmision` date NOT NULL',
+        '- `MontoTotal` decimal(18,2) NOT NULL',
+        '- `Estado` varchar(20) NOT NULL (`EMITIDA|CONCILIADA|ANULADA`)',
+        '> Nota humana: Tabla crítica de cierre contable. No ejecutar reportes pesados entre 23:00 y 01:00.',
+        '',
+        '#### Procedimiento `dbo.sp_CerrarPeriodoContable`',
+        '- Firma: `dbo.sp_CerrarPeriodoContable(@Periodo char(6), @Usuario varchar(64))`',
+        '- Lecturas: `dbo.Facturas`, `dbo.AsientosContables`',
+      ].join('\n')
+      return {
+        content,
+        char_count: content.length,
+        estimated_tokens: Math.ceil(content.length / 4),
+        privacy_summary: {
+          row_data_included: false,
+          secrets_redacted: true,
+          hosts_anonymized: req.redact_hosts,
+        },
+      }
+    },
+    async listWorkspaces() {
+      return DEMO_WORKSPACES.map((w) => ({ ...w }))
+    },
+    async listSecurityAuditLog() {
+      return { entries: DEMO_AUDIT_LOG, total: DEMO_AUDIT_LOG.length }
+    },
+    async verifySecurityAuditLog() {
+      return {
+        valid: true,
+        total_entries: DEMO_AUDIT_LOG.length,
+        first_broken_seq: 0,
+        detail: `Cadena SHA-256 intacta (${DEMO_AUDIT_LOG.length} eventos)`,
+      }
+    },
+    async searchLogbook(req) {
+      return searchMockLogbook(logbookState(), req)
+    },
+    async getLogbookOverview(serverID, databaseID) {
+      return buildMockLogbookOverview(logbookState(), serverID, databaseID)
+    },
+    async getUpdateSettings() {
+      return {
+        auto_check_updates: true,
+        blocked_by_policy: false,
+        current_version: '2.5.0',
+        install_mode: 'installed',
+        repo_url: 'https://github.com/MscottB/TejonMap/releases',
+      }
+    },
+    async checkForUpdates() {
+      return { ...DEMO_UPDATE_CHECK }
+    },
+  }
+}
+
+export function installCaptureDemo(): void {
+  setApiOverride(createCaptureDemoApi())
+}
+
+export function applyCaptureQueryParams(): void {
+  const params = new URLSearchParams(window.location.search)
+  const appStore = useAppStore()
+  const tab = params.get('tab') as NavTab | null
+  const validTabs: NavTab[] = ['servers', 'map', 'explorer', 'logbook', 'queries', 'context']
+  if (tab && validTabs.includes(tab)) {
+    appStore.setActiveTab(tab)
+  }
+
+  if (tab === 'context') {
+    const basket = useContextBasketStore()
+    basket.addObject('obj-facturas', 'ContabilidadDB · dbo.Facturas')
+    basket.addObject('obj-clientes', 'ContabilidadDB · dbo.Clientes')
+    basket.addRoutine('rtn-cerrar-mes', 'ContabilidadDB · dbo.sp_CerrarPeriodoContable')
+  }
+
+  const modal = params.get('modal')
+  if (modal === 'bundle') {
+    appStore.showBundleModal = true
+  } else if (modal === 'updates') {
+    appStore.showUpdateModal = true
+  }
+}

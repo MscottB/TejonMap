@@ -21,6 +21,7 @@ import (
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
+	"tejonmap/internal/updater"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 	settingDisclaimerAccepted = "disclaimer_accepted"
 	settingAIConfig           = "ai_provider_config"
 	settingUILocale           = "ui_locale"
+	settingAutoCheckUpdates   = "auto_check_updates"
 	defaultScanThrottleDelay  = 50 * time.Millisecond
 	defaultAuditTimeout       = 30 * time.Second
 	activeWorkShutdownTimeout = 5 * time.Second
@@ -84,6 +86,15 @@ type Service struct {
 	logbookEpoch         uint64
 	logbookCache         *cachedLogbookIndex
 	logbookDatasetLoader func(context.Context) (logbook.Dataset, error)
+
+	updaterClient       *updater.Client
+	updateCancel        context.CancelFunc
+	updateInFlight      bool
+	lastRelease         *updater.ReleaseInfo
+	launchUpdateFn      func(installerPath, tempDir, locale string, pid int, isInstalled bool) error
+	quitAppFn           func()
+	openBrowserFn       func(url string)
+	detectInstallModeFn func() string
 }
 
 // NewService constructs a Wails-bindable application service.
@@ -106,6 +117,7 @@ func NewService(store *storage.Store, vault *secrets.Vault, registry *scanner.Re
 		activeQueryExports: make(map[string]context.CancelFunc),
 		adHocCache:         make(map[adHocAuditCacheKey]adHocAuditCacheEntry),
 		exportSem:          make(chan struct{}, 1),
+		updaterClient:      updater.NewClient(),
 	}
 	svc.initActiveWorkspace()
 	return svc
@@ -160,6 +172,7 @@ func (s *Service) snapshotAndCancelActiveWork() []activeScanSnapshot {
 	}
 	_ = s.CancelQueryExport("")
 	_ = s.CancelReadOnlyQuery("")
+	_ = s.CancelUpdateDownload()
 	return snaps
 }
 

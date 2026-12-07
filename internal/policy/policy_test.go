@@ -289,7 +289,35 @@ func TestExamplePolicyJSONParsesCleanly(t *testing.T) {
 	if p.Warning != "" {
 		t.Fatalf("expected no warning for example JSON, got %q", p.Warning)
 	}
-	if !p.BlockAmberOverride || !p.DisableAdHocQueries || !p.RequireTicketForAmber || !p.RequireTLSStrict || !p.DisableRemoteAI || !p.EnforceHostRedaction {
+	if !p.BlockAmberOverride || !p.DisableAdHocQueries || !p.RequireTicketForAmber || !p.RequireTLSStrict || !p.DisableRemoteAI || !p.EnforceHostRedaction || !p.DisableUpdateChecks {
 		t.Fatalf("expected all policy flags enabled in example template, got %+v", p)
 	}
+}
+
+func TestDisableUpdateChecksJSONRegistryAndFailSafe(t *testing.T) {
+	t.Run("json_enables_disable_update_checks", func(t *testing.T) {
+		pPath := writeTempPolicyFile(t, []byte(`{"disable_update_checks": true}`))
+		p := LoadFromSources(pPath, mockRegistryReader{})
+		if !p.Active || !p.DisableUpdateChecks || p.Source != SourceFile {
+			t.Fatalf("expected Active=true DisableUpdateChecks=true Source=file, got %+v", p)
+		}
+	})
+
+	t.Run("registry_overrides_json_disable_update_checks", func(t *testing.T) {
+		pPath := writeTempPolicyFile(t, []byte(`{"disable_update_checks": true}`))
+		p := LoadFromSources(pPath, mockRegistryReader{
+			vals: RegistryValues{DisableUpdateChecks: boolPtr(false)},
+		})
+		if !p.Active || p.DisableUpdateChecks || p.Source != SourceRegistryAndFile {
+			t.Fatalf("expected registry false override, got %+v", p)
+		}
+	})
+
+	t.Run("invalid_json_failsafe_disables_update_checks", func(t *testing.T) {
+		pPath := writeTempPolicyFile(t, []byte(`{invalid-json`))
+		p := LoadFromSources(pPath, mockRegistryReader{})
+		if !p.Active || !p.DisableUpdateChecks || p.Source != SourceInvalidFileFailSafe {
+			t.Fatalf("expected fail-safe to set DisableUpdateChecks=true, got %+v", p)
+		}
+	})
 }

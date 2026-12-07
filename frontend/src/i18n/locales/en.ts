@@ -1,6 +1,7 @@
 import type { MessageKey } from './es'
 import { queriesEn } from './queries_en'
 import { logbookEn } from './logbook_en'
+import { helpEn } from './help_en'
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -120,6 +121,10 @@ export const en: Record<MessageKey, string> = {
   'about.policyFlagRequireTLS': 'Require strict verified TLS',
   'about.policyFlagDisableRemoteAI': 'Disable remote AI providers',
   'about.policyFlagEnforceRedaction': 'Enforce host redaction',
+  'about.linksTitle': 'Official website & documentation',
+  'about.websiteBtn': 'Official website',
+  'about.helpSiteBtn': 'Online Help Center',
+  'about.repoBtn': 'GitHub repository',
 
   // Servers view
   'servers.title': 'Servers & Security',
@@ -933,6 +938,39 @@ export const en: Record<MessageKey, string> = {
   'securityAudit.event.adhoc_blocked_guard': 'Ad-hoc blocked (ReadOnlyGuard)',
   'securityAudit.event.adhoc_blocked_policy': 'Ad-hoc blocked (IT Policy)',
   'securityAudit.event.policy_blocked_action': 'Action blocked by IT Policy',
+  'securityAudit.event.update_started': 'TejonMap update launched',
+  'nav.updates': 'Updates',
+  'about.policyFlagDisableUpdates': 'Block updates',
+  'about.checkUpdatesBtn': 'Check for updates',
+  'updates.title': 'TejonMap Updates',
+  'updates.subtitle': 'SHA-256 verified installer · Windows 10/11',
+  'updates.currentVersionLabel': 'Current version',
+  'updates.latestVersionLabel': 'New version available',
+  'updates.publishedLabel': 'Published:',
+  'updates.statusUpToDate': 'Up to date',
+  'updates.statusAvailable': 'Update available',
+  'updates.statusChecking': 'Checking…',
+  'updates.statusBlocked': 'Blocked by IT Policy',
+  'updates.upToDateMessage': 'You are already running the latest version of TejonMap ({version}).',
+  'updates.notCheckedYet': 'Click "Check for updates" to query the latest official GitHub Release.',
+  'updates.releaseNotesTitle': 'What is new in v{version}',
+  'updates.noReleaseNotes': 'This release does not include detailed notes.',
+  'updates.autoCheckLabel': 'Automatically check for updates on startup (zero telemetry)',
+  'updates.autoCheckPolicyHint': 'Disabled by this workstation enterprise policy.',
+  'updates.policyBlockedBanner': 'Update checks and downloads are disabled by IT enterprise policy on this workstation.',
+  'updates.portableNoticeTitle': 'Portable executable mode detected',
+  'updates.portableNoticeBody': 'You are running the standalone .exe. Continuing will download and verify the official Windows installer (cleaning up temporary files automatically), or you can open the GitHub Release page.',
+  'updates.unsupportedNotice': 'Automatic in-app installation is only available on Windows 10/11. You can view releases directly on GitHub.',
+  'updates.progressDownloading': 'Downloading official installer ({percent}%)…',
+  'updates.progressVerifying': 'Verifying SHA-256 integrity…',
+  'updates.progressLaunching': 'Launching update wizard and closing TejonMap…',
+  'updates.checkNowBtn': 'Check for updates',
+  'updates.checkingBtn': 'Checking…',
+  'updates.updateNowBtn': 'Update to v{version}',
+  'updates.installUpdateBtn': 'Install v{version}',
+  'updates.cancelDownloadBtn': 'Cancel download',
+  'updates.viewOnGithubBtn': 'View on GitHub',
   ...queriesEn,
   ...logbookEn,
+  ...helpEn,
 }

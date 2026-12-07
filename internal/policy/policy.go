@@ -40,6 +40,7 @@ type EnterprisePolicy struct {
 	RequireTLSStrict      bool   `json:"require_tls_strict"`
 	DisableRemoteAI       bool   `json:"disable_remote_ai"`
 	EnforceHostRedaction  bool   `json:"enforce_host_redaction"`
+	DisableUpdateChecks   bool   `json:"disable_update_checks"`
 	Warning               string `json:"warning,omitempty"`
 }
 
@@ -53,6 +54,7 @@ type RegistryValues struct {
 	RequireTLSStrict      *bool   `json:"require_tls_strict"`
 	DisableRemoteAI       *bool   `json:"disable_remote_ai"`
 	EnforceHostRedaction  *bool   `json:"enforce_host_redaction"`
+	DisableUpdateChecks   *bool   `json:"disable_update_checks"`
 }
 
 // RegistryReader reads machine-level enterprise policy overrides from an OS policy store.
@@ -166,6 +168,7 @@ func LoadFromSources(filePath string, regReader RegistryReader) EnterprisePolicy
 		p.RequireTLSStrict ||
 		p.DisableRemoteAI ||
 		p.EnforceHostRedaction ||
+		p.DisableUpdateChecks ||
 		p.Warning != ""
 
 	return p
@@ -200,6 +203,7 @@ func activateFailSafe(p *EnterprisePolicy, source string, warning string) {
 	}
 	p.BlockAmberOverride = true
 	p.DisableAdHocQueries = true
+	p.DisableUpdateChecks = true
 	p.Warning = warning
 }
 
@@ -210,6 +214,7 @@ func hasAnyConfig(v RegistryValues) bool {
 		v.RequireTLSStrict != nil ||
 		v.DisableRemoteAI != nil ||
 		v.EnforceHostRedaction != nil ||
+		v.DisableUpdateChecks != nil ||
 		(v.OrganizationName != nil && strings.TrimSpace(*v.OrganizationName) != "")
 }
 
@@ -234,6 +239,9 @@ func applyValues(p *EnterprisePolicy, v RegistryValues) {
 	}
 	if v.EnforceHostRedaction != nil {
 		p.EnforceHostRedaction = *v.EnforceHostRedaction
+	}
+	if v.DisableUpdateChecks != nil {
+		p.DisableUpdateChecks = *v.DisableUpdateChecks
 	}
 }
 

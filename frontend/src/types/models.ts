@@ -24,6 +24,7 @@ export interface EnterprisePolicy {
   require_tls_strict: boolean
   disable_remote_ai: boolean
   enforce_host_redaction: boolean
+  disable_update_checks?: boolean
   warning?: string
 }
 
@@ -970,6 +971,44 @@ export interface LogbookDatabaseDetail {
 export interface LogbookOverview {
   databases: LogbookDatabaseSummary[]
   active_database: LogbookDatabaseDetail | null
+}
+
+export type UpdateInstallMode = 'installed' | 'portable' | 'unsupported'
+
+export interface UpdateSettings {
+  auto_check_updates: boolean
+  blocked_by_policy: boolean
+  current_version: string
+  install_mode: UpdateInstallMode | string
+  repo_url: string
+}
+
+export interface UpdateCheckResult {
+  current_version: string
+  latest_version: string
+  update_available: boolean
+  release_notes: string
+  release_url: string
+  published_at: string
+  installer_name: string
+  installer_size: number
+  install_mode: UpdateInstallMode | string
+  checked_at: string
+}
+
+export interface UpdateProgressEvent {
+  phase: 'downloading' | 'verifying' | 'launching' | string
+  percent: number
+  downloaded_bytes: number
+  total_bytes: number
+}
+
+export interface UpdateActionResult {
+  launched: boolean
+  target_version: string
+  installer_name: string
+  sha256: string
+  install_mode: UpdateInstallMode | string
 }
 
 export type UnsubscribeFn = () => void

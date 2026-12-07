@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,33 @@ func (p xorProtector) Protect(plain []byte) ([]byte, error) {
 
 func (p xorProtector) Unprotect(cipher []byte) ([]byte, error) {
 	return p.Protect(cipher)
+}
+
+type taggedTestProtector struct {
+	mask byte
+}
+
+func (p taggedTestProtector) Protect(plain []byte) ([]byte, error) {
+	if len(plain) == 0 {
+		return nil, ErrDecryptFailed
+	}
+	out := make([]byte, 5+len(plain))
+	copy(out[:5], "TAG1:")
+	for i, b := range plain {
+		out[5+i] = b ^ p.mask
+	}
+	return out, nil
+}
+
+func (p taggedTestProtector) Unprotect(cipher []byte) ([]byte, error) {
+	if len(cipher) <= 5 || string(cipher[:5]) != "TAG1:" {
+		return nil, ErrDecryptFailed
+	}
+	out := make([]byte, len(cipher)-5)
+	for i, b := range cipher[5:] {
+		out[i] = b ^ p.mask
+	}
+	return out, nil
 }
 
 func TestVaultEncryptDecryptRoundTrip(t *testing.T) {
@@ -301,6 +329,12 @@ func TestWindowsDPAPIRoundTripAndRestrictedDir(t *testing.T) {
 
 	dp := NewWindowsDPAPI()
 	secret := []byte("0123456789abcdef0123456789abcdef")
+	if runtime.GOOS != "windows" {
+		if _, err := dp.Protect(secret); err == nil {
+			t.Fatal("expected DPAPI Protect to fail on non-Windows")
+		}
+		return
+	}
 	protected, err := dp.Protect(secret)
 	if err != nil {
 		t.Fatalf("DPAPI Protect failed: %v", err)
@@ -359,7 +393,10 @@ func TestVaultCorruptAndZeroByteKeyRecovery(t *testing.T) {
 	// 1. Corrupted non-empty vault.key (DPAPI unprotect failure) recovers from keyring backup.
 	dir := t.TempDir()
 	kr := newMemKeyring()
-	dp := NewWindowsDPAPI()
+	var dp DataProtector = taggedTestProtector{mask: 0x33}
+	if runtime.GOOS == "windows" {
+		dp = NewWindowsDPAPI()
+	}
 
 	v1, err := NewVault(dir, kr, dp)
 	if err != nil {
@@ -504,8 +541,12 @@ func TestVaultEdgeCasesAndValidation(t *testing.T) {
 	if _, err := DecryptWithPassphrase(make([]byte, 64), ""); !errors.Is(err, ErrDecryptFailed) {
 		t.Fatalf("expected ErrDecryptFailed for empty passphrase, got %v", err)
 	}
-	if _, err := NewWindowsDPAPI().Unprotect(nil); !errors.Is(err, ErrDecryptFailed) {
-		t.Fatalf("expected ErrDecryptFailed for empty DPAPI blob, got %v", err)
+	if _, err := NewWindowsDPAPI().Unprotect(nil); runtime.GOOS == "windows" {
+		if !errors.Is(err, ErrDecryptFailed) {
+			t.Fatalf("expected ErrDecryptFailed for empty DPAPI blob, got %v", err)
+		}
+	} else if err == nil {
+		t.Fatal("expected error for DPAPI Unprotect on non-Windows")
 	}
 }
 

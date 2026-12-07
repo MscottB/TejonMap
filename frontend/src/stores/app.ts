@@ -1,7 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { normalizeLocale, setLocale as setI18nLocale } from '../i18n'
-import { api, getApi, type AppStatus, type EnterprisePolicy, type WorkspaceInfo } from '../types/api'
+import {
+  api,
+  getApi,
+  type AppStatus,
+  type EnterprisePolicy,
+  type UnsubscribeFn,
+  type UpdateActionResult,
+  type UpdateCheckResult,
+  type UpdateProgressEvent,
+  type UpdateSettings,
+  type WorkspaceInfo,
+} from '../types/api'
 
 const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   active: false,
@@ -13,10 +24,11 @@ const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   require_tls_strict: false,
   disable_remote_ai: false,
   enforce_host_redaction: false,
+  disable_update_checks: false,
   warning: '',
 }
 
-export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context'
+export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context' | 'help'
 
 export interface LogbookTargetIntent {
   kind: 'server' | 'database' | 'object' | 'routine' | 'column'
@@ -60,7 +72,22 @@ export const useAppStore = defineStore('app', () => {
   const showBundleModal = ref(false)
   const showPassphraseSetup = ref(false)
   const vaultModalMode = ref<VaultModalMode>(null)
-  const showHelpModal = ref(false)
+  const pendingHelpSection = ref<string | null>(null)
+  const showUpdateModal = ref(false)
+  const updateSettings = ref<UpdateSettings>({
+    auto_check_updates: true,
+    blocked_by_policy: false,
+    current_version: '1.0.0-dev',
+    install_mode: 'installed',
+    repo_url: 'https://github.com/MscottB/TejonMap/releases',
+  })
+  const updateCheck = ref<UpdateCheckResult | null>(null)
+  const updateChecking = ref(false)
+  const updateDownloading = ref(false)
+  const updateProgress = ref<UpdateProgressEvent | null>(null)
+  const updateError = ref<string | null>(null)
+  let unsubUpdateProgress: UnsubscribeFn | null = null
+  let silentUpdateCheckAttempted = false
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
@@ -82,6 +109,128 @@ export const useAppStore = defineStore('app', () => {
     ...EMPTY_ENTERPRISE_POLICY,
     ...(status.value.enterprise_policy ?? {}),
   }))
+
+  const updateAvailable = computed<boolean>(() => Boolean(updateCheck.value?.update_available))
+
+  function bindUpdateEvents(): void {
+    if (unsubUpdateProgress) return
+    try {
+      unsubUpdateProgress = api.eventsOn<UpdateProgressEvent>('update:progress', (ev) => {
+        updateProgress.value = ev
+      })
+    } catch {
+      // Ignore when running without Wails event bridge
+    }
+  }
+
+  function unbindUpdateEvents(): void {
+    if (unsubUpdateProgress) {
+      unsubUpdateProgress()
+      unsubUpdateProgress = null
+    }
+  }
+
+  async function loadUpdateSettings(): Promise<UpdateSettings | null> {
+    try {
+      const fn = getApi().getUpdateSettings
+      if (typeof fn !== 'function') return null
+      const res = await fn()
+      updateSettings.value = res
+      return res
+    } catch {
+      return null
+    }
+  }
+
+  async function setAutoCheckUpdates(enabled: boolean): Promise<void> {
+    updateError.value = null
+    try {
+      const fn = getApi().setAutoCheckUpdates
+      if (typeof fn !== 'function') return
+      updateSettings.value = await fn(enabled)
+    } catch (err) {
+      updateError.value = err instanceof Error ? err.message : String(err)
+      throw err
+    }
+  }
+
+  async function checkForUpdates(silent = false): Promise<UpdateCheckResult | null> {
+    if (silent) {
+      if (silentUpdateCheckAttempted) return updateCheck.value
+      silentUpdateCheckAttempted = true
+    }
+    try {
+      const getSettingsFn = getApi().getUpdateSettings
+      const checkFn = getApi().checkForUpdates
+      if (typeof checkFn !== 'function') return null
+
+      if (typeof getSettingsFn === 'function') {
+        const s = await getSettingsFn()
+        updateSettings.value = s
+        if (silent && (!s.auto_check_updates || s.blocked_by_policy)) {
+          return null
+        }
+      }
+      if (enterprisePolicy.value.disable_update_checks) {
+        if (silent) return null
+      }
+
+      updateChecking.value = true
+      if (!silent) {
+        updateError.value = null
+      }
+      const res = await checkFn()
+      updateCheck.value = res
+      return res
+    } catch (err) {
+      if (!silent) {
+        updateError.value = err instanceof Error ? err.message : String(err)
+      }
+      return null
+    } finally {
+      updateChecking.value = false
+    }
+  }
+
+  async function downloadAndInstallUpdate(): Promise<UpdateActionResult> {
+    updateDownloading.value = true
+    updateError.value = null
+    updateProgress.value = { phase: 'downloading', percent: 0, downloaded_bytes: 0, total_bytes: 0 }
+    try {
+      const res = await api.downloadAndInstallUpdate()
+      return res
+    } catch (err) {
+      updateError.value = err instanceof Error ? err.message : String(err)
+      updateProgress.value = null
+      throw err
+    } finally {
+      updateDownloading.value = false
+    }
+  }
+
+  async function cancelUpdateDownload(): Promise<void> {
+    try {
+      const fn = getApi().cancelUpdateDownload
+      if (typeof fn === 'function') {
+        await fn()
+      }
+    } finally {
+      updateDownloading.value = false
+      updateProgress.value = null
+    }
+  }
+
+  async function openReleasePage(rawURL?: string): Promise<void> {
+    updateError.value = null
+    try {
+      const fn = getApi().openReleasePage
+      if (typeof fn === 'function') {
+        await fn(rawURL || updateCheck.value?.release_url || updateSettings.value.repo_url)
+      }
+    } catch (err) {
+      updateError.value = err instanceof Error ? err.message : String(err)
+    }
+  }
 
   async function loadWorkspaces(): Promise<void> {
     if (!status.value.vault_unlocked) {
@@ -329,6 +478,17 @@ export const useAppStore = defineStore('app', () => {
     return id
   }
 
+  function openHelpSection(sectionId?: string): void {
+    pendingHelpSection.value = sectionId ?? null
+    activeTab.value = 'help'
+  }
+
+  function consumePendingHelpSection(): string | null {
+    const section = pendingHelpSection.value
+    pendingHelpSection.value = null
+    return section
+  }
+
   return {
     status,
     loaded,
@@ -339,7 +499,15 @@ export const useAppStore = defineStore('app', () => {
     showBundleModal,
     showPassphraseSetup,
     vaultModalMode,
-    showHelpModal,
+    pendingHelpSection,
+    showUpdateModal,
+    updateSettings,
+    updateCheck,
+    updateChecking,
+    updateDownloading,
+    updateProgress,
+    updateError,
+    updateAvailable,
     pendingQueryDraft,
     pendingLogbookTarget,
     pendingQueriesServerId,
@@ -370,5 +538,15 @@ export const useAppStore = defineStore('app', () => {
     consumePendingQueriesServerId,
     openSavedQueryById,
     consumePendingSavedQueryId,
+    openHelpSection,
+    consumePendingHelpSection,
+    bindUpdateEvents,
+    unbindUpdateEvents,
+    loadUpdateSettings,
+    setAutoCheckUpdates,
+    checkForUpdates,
+    downloadAndInstallUpdate,
+    cancelUpdateDownload,
+    openReleasePage,
   }
 })

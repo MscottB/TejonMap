@@ -6,8 +6,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"tejonmap/internal/app"
 )
 
 type failingStderrWriter struct{}
@@ -69,5 +72,22 @@ func TestInitDiagnosticLogCreatesAndTruncatesLargeFile(t *testing.T) {
 	}
 	if info.Size() >= maxDiagnosticLogBytes {
 		t.Fatalf("expected oversized log to be truncated, got size %d", info.Size())
+	}
+}
+
+func TestNewBindingsAppOptionsBindsServiceWithLifecycleExemptions(t *testing.T) {
+	svc := &app.Service{}
+	opts := newBindingsAppOptions(svc)
+	if opts == nil {
+		t.Fatal("expected non-nil options")
+	}
+	if opts.OnStartup == nil || opts.OnShutdown == nil {
+		t.Fatalf("expected OnStartup and OnShutdown exemptions to be wired for bindings inspection")
+	}
+	if len(opts.Bind) != 1 {
+		t.Fatalf("expected 1 bound service, got %d", len(opts.Bind))
+	}
+	if gotType, wantType := reflect.TypeOf(opts.Bind[0]), reflect.TypeOf(svc); gotType != wantType {
+		t.Fatalf("expected bound service type %v, got %v", wantType, gotType)
 	}
 }

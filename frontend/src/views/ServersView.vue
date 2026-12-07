@@ -461,7 +461,7 @@ function addServerToBasket(srv: ServerView): void {
         <button
           type="button"
           class="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-100"
-          @click="appStore.showHelpModal = true"
+          @click="appStore.openHelpSection('servers')"
         >
           {{ t('nav.help') }}
         </button>
@@ -614,7 +614,7 @@ function addServerToBasket(srv: ServerView): void {
         @request-amber-override="requestAmberOverride(srv)"
         @revoke-amber-override="handleRevokeAmberOverride(srv)"
         @refresh-script="handleRefreshScript(srv)"
-        @open-help="appStore.showHelpModal = true"
+        @open-help="appStore.openHelpSection('servers')"
         @open-script="handleOpenScript(srv)"
         @dismiss-error="delete serverErrors[srv.id]"
         @dismiss-notice="delete serverNotices[srv.id]"

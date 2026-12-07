@@ -6,15 +6,16 @@ import AboutModal from './components/AboutModal.vue'
 import AISettingsModal from './components/AISettingsModal.vue'
 import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
-import HelpModal from './components/HelpModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
+import UpdateModal from './components/UpdateModal.vue'
 import { useI18n } from './i18n'
 import { useAppStore, type NavTab } from './stores/app'
 import { useContextBasketStore } from './stores/contextBasket'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
+import HelpView from './views/HelpView.vue'
 import LogbookView from './views/LogbookView.vue'
 import MapView from './views/MapView.vue'
 import QueriesView from './views/QueriesView.vue'
@@ -34,6 +35,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   logbook: LogbookView,
   queries: QueriesView,
   context: ContextBuilderView,
+  help: HelpView,
 }
 const activeWorkspaceComponent = computed(() => workspaceTabs[appStore.activeTab])
 
@@ -65,6 +67,8 @@ watch(
   (ready) => {
     if (ready) {
       serversStore.bindScanEvents()
+      appStore.bindUpdateEvents()
+      void appStore.checkForUpdates(true)
     }
   },
   { immediate: true }
@@ -72,6 +76,7 @@ watch(
 
 onUnmounted(() => {
   serversStore.unbindScanEvents()
+  appStore.unbindUpdateEvents()
 })
 
 const unlockModalOpen = computed(
@@ -205,14 +210,17 @@ async function handleBundleImported(switched = false): Promise<void> {
       :switching-workspace="appStore.switchingWorkspace"
       :has-active-scans="hasActiveScans"
       :enterprise-policy="appStore.enterprisePolicy"
+      :update-available="appStore.updateAvailable"
+      :available-update-version="appStore.updateCheck?.latest_version || ''"
       @select-tab="appStore.setActiveTab"
       @select-locale="appStore.setLocale"
       @open-bundle="appStore.showBundleModal = true"
       @open-ai-settings="appStore.showAISettingsModal = true"
       @open-passphrase="openPassphraseModal"
       @lock-vault="handleLockVault"
-      @open-help="appStore.showHelpModal = true"
+      @open-help="appStore.openHelpSection()"
       @open-about="showAboutModal = true"
+      @open-updates="appStore.showUpdateModal = true"
       @switch-workspace="handleSwitchWorkspace"
       @rename-workspace="handleRenameWorkspace"
       @delete-workspace="handleDeleteWorkspace"
@@ -350,11 +358,25 @@ async function handleBundleImported(switched = false): Promise<void> {
       :build-date="appStore.status.build_date || ''"
       :enterprise-policy="appStore.enterprisePolicy"
       @close="showAboutModal = false"
+      @open-updates="showAboutModal = false; appStore.showUpdateModal = true"
+      @open-url="void appStore.openReleasePage($event)"
     />
 
-    <HelpModal
-      :open="appStore.showHelpModal"
-      @close="appStore.showHelpModal = false"
+    <UpdateModal
+      :open="appStore.showUpdateModal"
+      :app-version="appStore.status.app_version || '1.0.0-dev'"
+      :settings="appStore.updateSettings"
+      :check-result="appStore.updateCheck"
+      :checking="appStore.updateChecking"
+      :downloading="appStore.updateDownloading"
+      :progress="appStore.updateProgress"
+      :error="appStore.updateError"
+      @close="appStore.showUpdateModal = false"
+      @check="void appStore.checkForUpdates(false)"
+      @toggle-auto-check="void appStore.setAutoCheckUpdates($event)"
+      @download-install="void appStore.downloadAndInstallUpdate().catch(() => {})"
+      @cancel-download="void appStore.cancelUpdateDownload()"
+      @open-release-page="void appStore.openReleasePage($event)"
     />
   </div>
 </template>
