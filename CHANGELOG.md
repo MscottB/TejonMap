@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.4.1
+
+### Español
+- Sitio web oficial rediseñado con tema oscuro y claro, vistas previas interactivas de los módulos y descargas directas para Windows 10 y 11.
+
+### English
+- Redesigned official website featuring dark and light themes, interactive module previews, and direct downloads for Windows 10 and 11.
+
 ## v2.4.0
 
 ### Español
