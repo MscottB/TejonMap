@@ -1,5 +1,6 @@
-/* TejonMap Blueprint Editorial Design System
- * Dual-theme (Midnight Navy Blueprint Dark + Warm Paper Light)
+/* TejonMap Logo-Derived Editorial Design System
+ * Dual-theme anchored directly on the TejonMap logo:
+ *   Badger Slate (#182030) · Crisp Badger White (#FFFFFF / #F4F7FA) · Jade (#10B078) · Circuit Mint (#00E078)
  * Zero external font/CDN dependencies, WCAG AA contrast, 44px touch targets.
  */
 
@@ -13,54 +14,58 @@
   --radius-lg: 16px;
   --container-max: 1120px;
 
-  /* Dark Theme (Default) — TejonMap Deep Navy + Emerald */
-  --bg: #0a0f16;
-  --bg-tinted: #0e151f;
-  --surface: #111924;
-  --surface-soft: #172231;
-  --board: #070b11;
-  --board-text: #e8eef5;
-  --board-muted: #8ea0b5;
-  --text: #eef2f6;
-  --text-muted: #97a6b8;
-  --accent: #10b981;
-  --accent-strong: #0fa968;
-  --accent-hover: #34d399;
-  --accent-text: #042317;
-  --accent-soft: rgba(16, 185, 129, 0.12);
-  --border: #1f2c3d;
-  --border-strong: #2e4057;
-  --border-dashed: #344963;
-  --grid-line: rgba(255, 255, 255, 0.045);
-  --shadow: 0 0 0 transparent;
-  --shadow-window: 0 24px 60px rgba(0, 0, 0, 0.45);
-  --header-bg: rgba(10, 15, 22, 0.86);
+  /* Light Theme (Default) — Badger Daylight (#FFFFFF / #F4F7FA + #182030 + #10B078 / #00E078) */
+  --bg: #f4f7fa;
+  --bg-tinted: #ebf1f6;
+  --surface: #ffffff;
+  --surface-soft: #edf3f8;
+  --board: #182030;
+  --board-text: #f2f6fa;
+  --board-muted: #9aa9c0;
+  --text: #182030;
+  --text-muted: #4a5a72;
+  --accent: #0a875d;
+  --accent-strong: #0d9668;
+  --accent-bright: #00e078;
+  --accent-hover: #08734e;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(16, 176, 120, 0.11);
+  --accent-gradient: linear-gradient(120deg, #0a875d 0%, #10b078 65%, #00c970 100%);
+  --border: #d6e0ec;
+  --border-strong: #b8c7da;
+  --border-dashed: #9eb2ca;
+  --grid-line: rgba(24, 32, 48, 0.06);
+  --shadow: 0 1px 2px rgba(24, 32, 48, 0.05), 0 8px 24px rgba(24, 32, 48, 0.07);
+  --shadow-window: 0 20px 48px rgba(24, 32, 48, 0.16);
+  --header-bg: rgba(244, 247, 250, 0.9);
   --logo-stage-bg: #ffffff;
 }
 
-html[data-theme="light"] {
-  /* Light Theme — Warm Editorial Paper + TejonMap Deep Navy & WCAG AA Emerald */
-  --bg: #f7f6f2;
-  --bg-tinted: #efede7;
-  --surface: #fffefa;
-  --surface-soft: #f0eee8;
-  --board: #131c28;
-  --board-text: #edf2f7;
-  --board-muted: #9eb0c4;
-  --text: #131c28;
-  --text-muted: #4d5c6e;
-  --accent: #097d4c;
-  --accent-strong: #097d4c;
-  --accent-hover: #07663e;
-  --accent-text: #ffffff;
-  --accent-soft: rgba(9, 125, 76, 0.09);
-  --border: #e0ddd5;
-  --border-strong: #c5c0b5;
-  --border-dashed: #beb9ad;
-  --grid-line: rgba(19, 28, 40, 0.055);
-  --shadow: 0 1px 2px rgba(19, 28, 40, 0.05), 0 8px 24px rgba(19, 28, 40, 0.06);
-  --shadow-window: 0 16px 40px rgba(19, 28, 40, 0.12);
-  --header-bg: rgba(247, 246, 242, 0.88);
+html[data-theme="dark"] {
+  /* Dark Theme — Badger Slate Midnight (#101622 / #182030 + #00E078 / #10B078) */
+  --bg: #101622;
+  --bg-tinted: #141c2b;
+  --surface: #182030;
+  --surface-soft: #202b40;
+  --board: #0c111b;
+  --board-text: #f2f6fa;
+  --board-muted: #98a8c0;
+  --text: #f4f7fb;
+  --text-muted: #9aa9c0;
+  --accent: #00e078;
+  --accent-strong: #10b078;
+  --accent-bright: #00e078;
+  --accent-hover: #2ee890;
+  --accent-text: #071913;
+  --accent-soft: rgba(0, 224, 120, 0.11);
+  --accent-gradient: linear-gradient(120deg, #00e078 0%, #10b078 100%);
+  --border: #26334a;
+  --border-strong: #354766;
+  --border-dashed: #3e5375;
+  --grid-line: rgba(0, 224, 120, 0.055);
+  --shadow: 0 2px 8px rgba(4, 8, 16, 0.32);
+  --shadow-window: 0 24px 60px rgba(4, 8, 16, 0.55);
+  --header-bg: rgba(16, 22, 34, 0.88);
   --logo-stage-bg: #ffffff;
 }
 
@@ -509,6 +514,10 @@ html[data-theme="light"] .theme-knob {
   font-style: italic;
   font-weight: 400;
   color: var(--accent);
+  background: var(--accent-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
   letter-spacing: -0.01em;
 }
 
@@ -783,8 +792,8 @@ html[data-theme="light"] .theme-knob {
 }
 
 .c-diff-add {
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.12);
+  color: var(--accent-bright);
+  background: rgba(0, 224, 120, 0.12);
   padding: 0.1rem 0.35rem;
   border-radius: 4px;
 }
@@ -801,7 +810,7 @@ html[data-theme="light"] .theme-knob {
 }
 
 .c-ok {
-  color: #34d399;
+  color: var(--accent-bright);
   font-weight: 700;
 }
 
@@ -918,8 +927,8 @@ html[data-theme="light"] .theme-knob {
 }
 
 .dot-green {
-  background: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+  background: #10b078;
+  box-shadow: 0 0 0 3px rgba(16, 176, 120, 0.24);
 }
 
 .dot-amber {
@@ -941,8 +950,8 @@ html[data-theme="light"] .theme-knob {
 }
 
 .pill-green {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.12);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .pill-amber {
@@ -1303,8 +1312,8 @@ html[data-theme="light"] .theme-knob {
   padding: 0 0.75rem;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(17, 25, 36, 0.85);
-  color: #e2e8f0;
+  background: rgba(24, 32, 48, 0.9);
+  color: #f2f6fa;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 600;
@@ -1312,15 +1321,15 @@ html[data-theme="light"] .theme-knob {
 }
 
 .copy-btn:hover {
-  border-color: var(--accent);
-  color: #6ee7b7;
+  border-color: var(--accent-bright);
+  color: var(--accent-bright);
 }
 
 .code-board {
   margin: 0;
   padding: 1.25rem 5.5rem 1.25rem 1.25rem;
   background: var(--board);
-  color: #a7f3d0;
+  color: #9bf5c8;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   overflow-x: auto;
@@ -1407,9 +1416,10 @@ html[data-theme="light"] .theme-knob {
   gap: 1.5rem;
   padding: 2rem;
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-strong);
-  background: linear-gradient(135deg, var(--surface) 0%, var(--accent-soft) 100%);
-  box-shadow: var(--shadow);
+  border: 1px solid color-mix(in srgb, var(--accent-bright) 32%, var(--border-strong));
+  background: linear-gradient(135deg, var(--board) 0%, #1f2b40 100%);
+  color: var(--board-text);
+  box-shadow: var(--shadow-window);
 }
 
 .cta-brand {
@@ -1423,17 +1433,18 @@ html[data-theme="light"] .theme-knob {
   border-radius: 9px;
   background: #ffffff;
   padding: 3px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
 
 .cta-copy h2 {
   margin: 0;
   font-size: clamp(1.25rem, 2.4vw, 1.65rem);
+  color: var(--board-text);
 }
 
 .cta-copy p {
   margin: 0;
-  color: var(--text-muted);
+  color: var(--board-muted);
   font-size: 0.94rem;
 }
 
@@ -1441,6 +1452,28 @@ html[data-theme="light"] .theme-knob {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
+}
+
+.cta-banner .btn-primary {
+  background: var(--accent-bright);
+  border-color: var(--accent-bright);
+  color: #071913;
+}
+
+.cta-banner .btn-primary:hover {
+  background: #2ee890;
+  border-color: #2ee890;
+}
+
+.cta-banner .btn-secondary {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--board-text);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.cta-banner .btn-secondary:hover {
+  border-color: var(--accent-bright);
+  background: rgba(0, 224, 120, 0.14);
 }
 
 /* Footer */
@@ -1893,11 +1926,11 @@ html.js-reveal .reveal.is-visible {
   bottom: 10px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(10, 15, 22, 0.86);
-  color: #eef2f6;
+  background: rgba(24, 32, 48, 0.9);
+  color: #f2f6fa;
   font-size: 0.72rem;
   font-weight: 600;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(0, 224, 120, 0.32);
 }
 
 .help-proc-goal {

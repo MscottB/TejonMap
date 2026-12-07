@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.5.3
+
+### Español
+- Nueva paleta visual dual (clara por defecto y oscura) en el sitio web oficial y Centro de Ayuda online inspirada directamente en los colores del logotipo de TejonMap (pizarra profunda, blanco frío y acentos verde jade/menta).
+
+### English
+- New dual-theme visual palette (light default and dark) across the official website and online Help Center inspired directly by the TejonMap logo's deep slate, crisp white, and jade/mint accents.
+
 ## v2.5.2
 
 ### Español

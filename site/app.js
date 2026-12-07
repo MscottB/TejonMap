@@ -138,16 +138,16 @@ function populateLocaleSelect(selectEl) {
 
 function initThemeToggle() {
   const btn = document.getElementById('theme-toggle-btn')
-  let initial = 'dark'
+  let initial = 'light'
   try {
     const stored = window.localStorage.getItem(STORAGE_THEME_KEY)
     if (stored === 'light' || stored === 'dark') {
       initial = stored
-    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-      initial = 'light'
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      initial = 'dark'
     }
   } catch {
-    // Keep dark default
+    // Keep light default
   }
 
   const applyTheme = (theme) => {
@@ -323,10 +323,10 @@ async function hydrateVersionMetadata() {
     const label =
       info.commit && info.version && !String(info.version).includes(info.commit)
         ? `${info.version}-${info.commit}`
-        : info.version || '2.5.2'
+        : info.version || '2.5.3'
 
     if (versionBadge) versionBadge.textContent = label
-    if (headerVer) headerVer.textContent = `v${info.version || '2.5.2'}`
+    if (headerVer) headerVer.textContent = `v${info.version || '2.5.3'}`
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label
 
     const repoUrl = info.repoUrl || inferRepoUrlFromLocation()
