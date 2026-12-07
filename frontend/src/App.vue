@@ -6,7 +6,6 @@ import AboutModal from './components/AboutModal.vue'
 import AISettingsModal from './components/AISettingsModal.vue'
 import BundleModal from './components/BundleModal.vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
-import HelpModal from './components/HelpModal.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
 import UpdateModal from './components/UpdateModal.vue'
@@ -16,6 +15,7 @@ import { useContextBasketStore } from './stores/contextBasket'
 import { useServersStore } from './stores/servers'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
+import HelpView from './views/HelpView.vue'
 import LogbookView from './views/LogbookView.vue'
 import MapView from './views/MapView.vue'
 import QueriesView from './views/QueriesView.vue'
@@ -35,6 +35,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   logbook: LogbookView,
   queries: QueriesView,
   context: ContextBuilderView,
+  help: HelpView,
 }
 const activeWorkspaceComponent = computed(() => workspaceTabs[appStore.activeTab])
 
@@ -217,7 +218,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       @open-ai-settings="appStore.showAISettingsModal = true"
       @open-passphrase="openPassphraseModal"
       @lock-vault="handleLockVault"
-      @open-help="appStore.showHelpModal = true"
+      @open-help="appStore.openHelpSection()"
       @open-about="showAboutModal = true"
       @open-updates="appStore.showUpdateModal = true"
       @switch-workspace="handleSwitchWorkspace"
@@ -375,11 +376,6 @@ async function handleBundleImported(switched = false): Promise<void> {
       @download-install="void appStore.downloadAndInstallUpdate().catch(() => {})"
       @cancel-download="void appStore.cancelUpdateDownload()"
       @open-release-page="void appStore.openReleasePage($event)"
-    />
-
-    <HelpModal
-      :open="appStore.showHelpModal"
-      @close="appStore.showHelpModal = false"
     />
   </div>
 </template>

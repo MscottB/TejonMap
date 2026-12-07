@@ -28,7 +28,7 @@ const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   warning: '',
 }
 
-export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context'
+export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context' | 'help'
 
 export interface LogbookTargetIntent {
   kind: 'server' | 'database' | 'object' | 'routine' | 'column'
@@ -72,7 +72,7 @@ export const useAppStore = defineStore('app', () => {
   const showBundleModal = ref(false)
   const showPassphraseSetup = ref(false)
   const vaultModalMode = ref<VaultModalMode>(null)
-  const showHelpModal = ref(false)
+  const pendingHelpSection = ref<string | null>(null)
   const showUpdateModal = ref(false)
   const updateSettings = ref<UpdateSettings>({
     auto_check_updates: true,
@@ -478,6 +478,17 @@ export const useAppStore = defineStore('app', () => {
     return id
   }
 
+  function openHelpSection(sectionId?: string): void {
+    pendingHelpSection.value = sectionId ?? null
+    activeTab.value = 'help'
+  }
+
+  function consumePendingHelpSection(): string | null {
+    const section = pendingHelpSection.value
+    pendingHelpSection.value = null
+    return section
+  }
+
   return {
     status,
     loaded,
@@ -488,7 +499,7 @@ export const useAppStore = defineStore('app', () => {
     showBundleModal,
     showPassphraseSetup,
     vaultModalMode,
-    showHelpModal,
+    pendingHelpSection,
     showUpdateModal,
     updateSettings,
     updateCheck,
@@ -527,6 +538,8 @@ export const useAppStore = defineStore('app', () => {
     consumePendingQueriesServerId,
     openSavedQueryById,
     consumePendingSavedQueryId,
+    openHelpSection,
+    consumePendingHelpSection,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

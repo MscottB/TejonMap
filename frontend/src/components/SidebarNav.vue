@@ -219,10 +219,18 @@ function onLocaleChange(code: string): void {
         <button
           type="button"
           data-testid="nav-help-btn"
-          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          :class="
+            activeTab === 'help'
+              ? 'border-tejon-emerald bg-tejon-emerald text-white font-semibold'
+              : 'border-white/10 text-slate-200 hover:bg-white/10 hover:text-white'
+          "
+          class="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors"
           @click="emit('open-help')"
         >
-          <HelpCircle class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+          <HelpCircle
+            class="h-3.5 w-3.5 shrink-0"
+            :class="activeTab === 'help' ? 'text-white' : 'text-tejon-emerald'"
+          />
           <span class="truncate">{{ t('nav.help') }}</span>
         </button>
         <button

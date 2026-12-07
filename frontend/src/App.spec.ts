@@ -293,12 +293,9 @@ describe('App shell', () => {
 
     await wrapper.find('[data-testid="nav-help-btn"]').trigger('click')
     await flushPromises()
-    const helpModal = wrapper.find('[data-testid="help-modal"]')
-    expect(helpModal.exists()).toBe(true)
-    expect(helpModal.text()).toContain('tejonmap_ro')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="help-modal"]').exists()).toBe(false)
+    const helpView = wrapper.find('[data-testid="help-view"]')
+    expect(helpView.exists()).toBe(true)
+    expect(helpView.text()).toContain('tejonmap_ro')
     wrapper.unmount()
   })
 

@@ -6,5 +6,18 @@ import '@vue-flow/core/dist/theme-default.css'
 import './style.css'
 
 const app = createApp(App)
-app.use(createPinia())
-app.mount('#app')
+const pinia = createPinia()
+app.use(pinia)
+
+async function bootstrap(): Promise<void> {
+  if (import.meta.env.DEV && window.location.search.includes('tejon_capture=1')) {
+    const demo = await import('./dev/captureDemo')
+    demo.installCaptureDemo()
+    app.mount('#app')
+    demo.applyCaptureQueryParams()
+    return
+  }
+  app.mount('#app')
+}
+
+void bootstrap()

@@ -72,12 +72,13 @@ function applyTranslations(code, dict, fallbackDict) {
   fallbackDictCache = fallbackDict || {}
 
   document.documentElement.lang = code
-  const titleText = lookupText('meta.title')
+  const isHelpPage = document.body && document.body.dataset.page === 'help'
+  const titleText = lookupText(isHelpPage ? 'help.meta.title' : 'meta.title')
   if (titleText) {
     document.title = titleText
   }
   const metaDesc = document.querySelector('meta[name="description"]')
-  const descText = lookupText('meta.description')
+  const descText = lookupText(isHelpPage ? 'help.meta.description' : 'meta.description')
   if (metaDesc && descText) {
     metaDesc.setAttribute('content', descText)
   }
@@ -322,10 +323,10 @@ async function hydrateVersionMetadata() {
     const label =
       info.commit && info.version && !String(info.version).includes(info.commit)
         ? `${info.version}-${info.commit}`
-        : info.version || '2.4.1'
+        : info.version || '2.5.0'
 
     if (versionBadge) versionBadge.textContent = label
-    if (headerVer) headerVer.textContent = `v${info.version || '2.4.1'}`
+    if (headerVer) headerVer.textContent = `v${info.version || '2.5.0'}`
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label
 
     const repoUrl = info.repoUrl || inferRepoUrlFromLocation()
@@ -352,6 +353,102 @@ async function hydrateVersionMetadata() {
   }
 }
 
+function normalizeHelpText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+function initHelpSearch() {
+  const input = document.getElementById('help-search-input')
+  const clearBtn = document.getElementById('help-search-clear')
+  const emptyEl = document.getElementById('help-search-empty')
+  const letterBtns = Array.from(document.querySelectorAll('[data-glossary-letter]'))
+  if (!input && letterBtns.length === 0) return
+
+  let activeLetter = 'ALL'
+
+  const applyFilter = () => {
+    const raw = input ? input.value.trim() : ''
+    const tokens = normalizeHelpText(raw).split(/\s+/).filter(Boolean)
+    if (clearBtn) clearBtn.hidden = raw.length === 0
+
+    let visibleCount = 0
+    document.querySelectorAll('[data-help-item]').forEach((item) => {
+      const letter = item.getAttribute('data-letter')
+      const letterOk = !letter || activeLetter === 'ALL' || tokens.length > 0 || letter === activeLetter
+      const haystack = normalizeHelpText(item.textContent || '')
+      const queryOk = tokens.length === 0 || tokens.every((tok) => haystack.includes(tok))
+      const show = letterOk && queryOk
+      item.hidden = !show
+      if (show) visibleCount += 1
+    })
+
+    document.querySelectorAll('[data-help-section]').forEach((section) => {
+      const items = Array.from(section.querySelectorAll('[data-help-item]'))
+      section.hidden = items.length > 0 && items.every((el) => el.hidden)
+    })
+
+    if (emptyEl) {
+      emptyEl.hidden = visibleCount > 0
+    }
+  }
+
+  if (input) {
+    input.addEventListener('input', applyFilter)
+  }
+  if (clearBtn && input) {
+    clearBtn.addEventListener('click', () => {
+      input.value = ''
+      activeLetter = 'ALL'
+      letterBtns.forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-glossary-letter') === 'ALL'))
+      applyFilter()
+      input.focus()
+    })
+  }
+
+  letterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeLetter = btn.getAttribute('data-glossary-letter') || 'ALL'
+      letterBtns.forEach((b) => b.classList.toggle('is-active', b === btn))
+      applyFilter()
+    })
+  })
+}
+
+function initHelpLightbox() {
+  const dialog = document.getElementById('help-lightbox')
+  const closeBtn = document.getElementById('help-lightbox-close')
+  const imgEl = document.getElementById('help-lightbox-img')
+  const titleEl = document.getElementById('help-lightbox-title')
+  const captionEl = document.getElementById('help-lightbox-caption')
+  if (!dialog || !imgEl || typeof dialog.showModal !== 'function') return
+
+  document.querySelectorAll('[data-lightbox-src]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const src = btn.getAttribute('data-lightbox-src') || ''
+      const titleKey = btn.getAttribute('data-lightbox-title-key') || ''
+      const captionKey = btn.getAttribute('data-lightbox-caption-key') || ''
+      const titleText = lookupText(titleKey) || btn.textContent || ''
+      const captionText = lookupText(captionKey) || ''
+
+      imgEl.setAttribute('src', src)
+      imgEl.setAttribute('alt', captionText || titleText)
+      if (titleEl) titleEl.textContent = titleText
+      if (captionEl) captionEl.textContent = captionText
+      dialog.showModal()
+    })
+  })
+
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => dialog.close())
+  }
+  dialog.addEventListener('click', (ev) => {
+    if (ev.target === dialog) dialog.close()
+  })
+}
+
 async function init() {
   initThemeToggle()
   initMobileMenu()
@@ -359,6 +456,8 @@ async function init() {
   initMapLevelSwitcher()
   initCopyButtons()
   initScrollReveal()
+  initHelpSearch()
+  initHelpLightbox()
 
   const selectEl = document.getElementById('locale-select')
   try {

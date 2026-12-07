@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.5.0
+
+### Español
+- Nuevo Centro de Ayuda offline integrado dentro de TejonMap con guías visuales de los 8 módulos, capturas reales ampliables, procesos paso a paso, glosario A–Z, atajos de teclado y solución de problemas.
+- Búsqueda instantánea dentro de la ayuda para encontrar módulos, procesos o términos técnicos sin conexión a internet.
+- Nuevo Centro de Ayuda público en el sitio web oficial (disponible en español e inglés, tema oscuro y claro) enlazado desde la navegación principal.
+
+### English
+- New offline Help Center built into TejonMap with visual guides for all 8 modules, zoomable real screenshots, step-by-step workflows, A–Z glossary, keyboard shortcuts, and troubleshooting.
+- Instant offline search inside the Help Center to locate modules, processes, or technical terms quickly.
+- New public Help Center on the official website (bilingual Spanish/English, dark and light themes) linked from the main navigation.
+
 ## v2.4.1
 
 ### Español

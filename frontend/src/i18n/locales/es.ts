@@ -1,5 +1,6 @@
 import { queriesEs } from './queries_es'
 import { logbookEs } from './logbook_es'
+import { helpEs } from './help_es'
 
 export const es = {
   // Common
@@ -967,6 +968,7 @@ export const es = {
   'updates.viewOnGithubBtn': 'Ver en GitHub',
   ...queriesEs,
   ...logbookEs,
+  ...helpEs,
 } as const
 
 export type MessageKey = keyof typeof es
