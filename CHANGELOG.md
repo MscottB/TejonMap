@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.5.8
+
+### Español
+- Documentación pública y sitio web enfocados únicamente en la descarga, instalación y verificación para usuarios de Windows.
+- Actualización de dependencias de interfaz y mantenimiento general de estabilidad.
+
+### English
+- Public documentation and website focused exclusively on download, installation, and verification for Windows users.
+- UI dependency updates and general stability maintenance.
+
 ## v2.5.7
 
 ### Español

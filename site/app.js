@@ -254,28 +254,6 @@ function initMapLevelSwitcher() {
   })
 }
 
-function initCopyButtons() {
-  document.querySelectorAll('[data-copy-target]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const targetId = btn.getAttribute('data-copy-target')
-      const el = targetId ? document.getElementById(targetId) : null
-      if (!el) return
-      const text = el.textContent || ''
-      try {
-        await navigator.clipboard.writeText(text.trim())
-        const copiedLabel = lookupText('common.copied') || 'Copiado'
-        const defaultLabel = lookupText('common.copy') || 'Copiar'
-        btn.textContent = copiedLabel
-        window.setTimeout(() => {
-          btn.textContent = lookupText('common.copy') || defaultLabel
-        }, 1600)
-      } catch {
-        // Ignore clipboard errors in restricted contexts
-      }
-    })
-  })
-}
-
 function initScrollReveal() {
   const reduceMotion =
     window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -323,10 +301,10 @@ async function hydrateVersionMetadata() {
     const label =
       info.commit && info.version && !String(info.version).includes(info.commit)
         ? `${info.version}-${info.commit}`
-        : info.version || '2.5.7'
+        : info.version || '2.5.8'
 
     if (versionBadge) versionBadge.textContent = label
-    if (headerVer) headerVer.textContent = `v${info.version || '2.5.7'}`
+    if (headerVer) headerVer.textContent = `v${info.version || '2.5.8'}`
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label
 
     const repoUrl = info.repoUrl || inferRepoUrlFromLocation()
@@ -522,7 +500,6 @@ async function init() {
   initMapLevelSwitcher()
   initHeroStageSwitcher()
   initSpotlightSwitchers()
-  initCopyButtons()
   initScrollReveal()
   initHelpSearch()
   initHelpLightbox()
