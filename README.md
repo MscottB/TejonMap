@@ -18,7 +18,7 @@
 
 ---
 
-**TejonMap** es una aplicación de escritorio nativa para **Windows 10 y 11 (64 bits)** construida con **Wails v2 + Go + Vue 3 + SQLite puro en Go**. Permite inventariar entornos mixtos de **SQL Server (2008 R2–2022)** y **PostgreSQL (9.5–17)** en modo **estrictamente de solo lectura**, visualizar dependencias entre servidores y tablas en 3 niveles, documentar reglas de negocio offline y generar contexto anonimizado listo para asistentes de IA — **100% local, cifrado en reposo y con cero telemetría**.
+**TejonMap** es una aplicación de escritorio nativa para **Windows 10 y 11 (64 bits)** diseñada para inventariar entornos mixtos de **SQL Server (2008 R2–2022)** y **PostgreSQL (9.5–17)** en modo **estrictamente de solo lectura**, visualizar dependencias entre servidores y tablas en 3 niveles, documentar reglas de negocio offline y generar contexto anonimizado listo para asistentes de IA — **100% local, cifrado en reposo y con cero telemetría**.
 
 > Al igual que el tejón excava y conecta extensas redes de túneles subterráneos con precisión, TejonMap recorre tus bases de datos para trazar un mapa claro, seguro y compartible de toda tu arquitectura de información.
 
@@ -66,57 +66,6 @@ Descarga la última versión estable desde **[GitHub Releases](https://github.co
 - **Guía web interactiva (Español / Inglés, tema oscuro y claro):** [mscottb.github.io/TejonMap/ayuda.html](https://mscottb.github.io/TejonMap/ayuda.html)
 - **Ayuda offline integrada:** Disponible directamente desde el botón **Ayuda** en la barra lateral de TejonMap.
 - **Historial de versiones:** [`CHANGELOG.md`](./CHANGELOG.md)
-
-## Compilación desde código fuente (Windows)
-
-### Requisitos
-
-- **Go** `1.27+` (`CGO_ENABLED=0`)
-- **Node.js** `20+` y `npm`
-- **Wails CLI** `v2` (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`) y WebView2 Runtime en Windows 10/11
-- **NSIS (`makensis`)** opcional si deseas generar el instalador `.exe` localmente
-
-### Compilación con versionado automático desde Git
-
-`scripts/build.ps1` toma la versión base de [`VERSION`](./VERSION) junto al estado de Git (`vX.Y.Z` en etiquetas limpias o `<VERSION>-<sha>` en commits intermedios) e inyecta los metadatos en `internal/buildinfo`:
-
-```powershell
-# Compilar frontend + ejecutable Windows (+ instalador NSIS con -Installer)
-npm.cmd --prefix frontend install
-npm.cmd --prefix frontend run build
-./scripts/build.ps1
-./scripts/build.ps1 -SkipFrontend -Installer
-
-# Previsualizar versión calculada sin compilar
-./scripts/build.ps1 -DryRun
-```
-
-### Verificación y pruebas
-
-```powershell
-# Backend Go
-$env:CGO_ENABLED="0"; go vet -buildvcs=false . ./internal/...
-$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 . ./internal/...
-
-# Frontend, paridad de bindings Wails, sitio web y notas de release
-npm.cmd --prefix frontend run lint
-npm.cmd --prefix frontend test
-node frontend/scripts/check-wails-bindings.mjs --from-go
-node scripts/validate-site.mjs
-node scripts/extract-release-notes.mjs --validate-current
-```
-
-### Sitio web y GitHub Pages
-
-El directorio `site/` contiene la landing page y el Centro de Ayuda público (`site/index.html` y `site/ayuda.html`):
-
-1. En GitHub configura **Settings -> Pages -> Build and deployment -> Source -> GitHub Actions**.
-2. Cada push a `main` que modifique `site/` o cada nuevo release ejecuta [`.github/workflows/pages.yml`](./.github/workflows/pages.yml), valida los diccionarios i18n/assets y despliega en GitHub Pages.
-
-### Cómo agregar un nuevo idioma
-
-- **Aplicación de escritorio:** Crea `frontend/src/i18n/locales/<codigo>.ts` (y módulos auxiliares si corresponde) tomando `es.ts` como base, regístralo en `frontend/src/i18n/registry.ts` y agrega los mensajes de escaneo en `internal/app/messages.go`.
-- **Sitio web (`site/`):** Crea `site/i18n/<codigo>.json`, regístralo en `site/i18n/locales.json` y valida con `node scripts/validate-site.mjs`.
 
 ## Seguridad y reporte de vulnerabilidades
 

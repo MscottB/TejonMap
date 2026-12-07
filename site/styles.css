@@ -997,7 +997,7 @@ a {
 }
 
 /* ============================================================
- * Section 4: Install vs Build
+ * Section 4: Install & Verification
  * ============================================================ */
 .install-grid {
   display: grid;
@@ -1023,19 +1023,19 @@ a {
   color: var(--text);
 }
 
-.install-dev-lead {
-  margin: 0.45rem 0 1rem;
-  font-size: 0.88rem;
-  color: var(--text-muted);
-}
-
-.install-steps {
+.install-steps,
+.install-checks {
   margin: 1rem 0 1.4rem;
   padding-left: 1.25rem;
   display: grid;
   gap: 0.7rem;
   font-size: 0.92rem;
+  line-height: 1.55;
   color: var(--text);
+}
+
+.install-checks {
+  margin-bottom: 0;
 }
 
 .install-actions {
@@ -1043,44 +1043,6 @@ a {
   display: flex;
   flex-wrap: wrap;
   gap: 0.65rem;
-}
-
-.code-wrap {
-  position: relative;
-}
-
-.copy-btn {
-  position: absolute;
-  top: 0.65rem;
-  right: 0.65rem;
-  min-height: 32px;
-  padding: 0 0.72rem;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(24, 32, 48, 0.9);
-  color: #f2f6fa;
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.copy-btn:hover {
-  border-color: var(--accent-bright);
-  color: var(--accent-bright);
-}
-
-.code-board {
-  margin: 0;
-  padding: 1.15rem 5.2rem 1.15rem 1.15rem;
-  background: var(--board);
-  color: #9bf5c8;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  overflow-x: auto;
-  font-family: var(--font-mono);
-  font-size: 0.82rem;
-  line-height: 1.65;
 }
 
 /* ============================================================

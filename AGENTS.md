@@ -15,8 +15,8 @@ Every user-requested change that modifies behavior, UI/UX, backend services, bui
 ## Política de Git, Ramas y Commits
 
 1. **Commits en español con descripción:** Todo commit debe redactarse en **español** siguiendo Conventional Commits (`<tipo>(<alcance>): <resumen en español>`) e incluir siempre un **cuerpo descriptivo** detallando qué cambios se realizaron.
-2. **Trabajo en ramas dedicadas:** Todos los cambios futuros deben desarrollarse en una rama dedicada creada desde `main` (`feat/...`, `fix/...`, `docs/...`), nunca directamente sobre `main`.
-3. **Limpieza después de integrar:** Tras hacer `merge` hacia `main`, verificar pruebas y subir (`push`) al remoto, eliminar la rama integrada tanto en local (`git branch -d <rama>`) como en el remoto (`git push origin --delete <rama>` si se llegó a subir) y ejecutar `git fetch --prune` para mantener ambos repositorios limpios sin ramas sin usar.
+2. **Rama dedicada y Pull Request obligatorio por tema:** Cada tema debe desarrollarse en una rama dedicada creada desde `main` (`feat/...`, `fix/...`, `docs/...`, `chore/...`), nunca directamente sobre `main`. Al completar el tema se debe abrir su Pull Request en GitHub, verificar que todos los checks de CI pasen en verde y fusionar el PR **antes de iniciar el siguiente tema**.
+3. **Limpieza total al cerrar cada tema:** Tras fusionar el PR hacia `main` (con `delete_branch_on_merge` activo en GitHub), actualizar `main` local (`git pull --ff-only`), eliminar la rama integrada en local (`git branch -d <rama>`) y en el remoto si permaneciera (`git push origin --delete <rama>`), y ejecutar `git fetch --prune` para mantener ambos repositorios limpios con solo `main` antes de abrir el siguiente tema.
 
 ## Política de Notas de Release (`CHANGELOG.md`)
 

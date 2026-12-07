@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.5.7</code>
+          <code id="header-version-pill" class="brand-ver">v2.5.8</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -165,7 +165,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.5.7</code>
+                <code id="site-version-badge">2.5.8</code>
               </span>
             </div>
 
@@ -582,7 +582,7 @@
               <article class="why-card reveal">
                 <h3 data-i18n="why.card4Title">Bilingüe y auditable</h3>
                 <p data-i18n="why.card4Body">
-                  Interfaz completa en español e inglés, licencia source-available y cadena local SHA-256 de auditoría.
+                  Interfaz completa en español e inglés, licencia comercial propietaria y cadena local SHA-256 de auditoría.
                 </p>
               </article>
             </div>
@@ -590,17 +590,17 @@
         </div>
       </section>
 
-      <!-- Section 4: Install on Windows vs Build from Source -->
+      <!-- Section 4: Install on Windows -->
       <section id="install" class="section">
         <div class="container">
           <div class="section-head">
             <p class="section-kicker" data-i18n="install.kicker">EMPEZAR EN MINUTOS</p>
-            <h2 class="section-title" data-i18n="install.title">Instala en Windows o compila desde fuente</h2>
+            <h2 class="section-title" data-i18n="install.title">Instala y verifica TejonMap en Windows</h2>
           </div>
 
           <div class="install-grid">
             <article class="install-card reveal">
-              <h3 data-i18n="install.userTitle">Para usuarios (Windows 10 / 11 x64)</h3>
+              <h3 data-i18n="install.userTitle">Instalador oficial o portable (Windows 10 / 11 x64)</h3>
               <ol class="install-steps">
                 <li data-i18n="install.step1">Descarga el instalador oficial (.exe setup) o el ejecutable portable desde GitHub Releases.</li>
                 <li data-i18n="install.step2">Opcionalmente valida el hash contra SHA256SUMS.txt (el actualizador integrado lo verifica automáticamente).</li>
@@ -622,32 +622,12 @@
             </article>
 
             <article class="install-card reveal">
-              <h3 data-i18n="install.devTitle">Para compilar desde código fuente</h3>
-              <p class="install-dev-lead" data-i18n="install.devLead">
-                Requiere Go 1.27+ (CGO_ENABLED=0), Node.js 20+ y Wails CLI v2.
-              </p>
-              <div class="code-wrap">
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-copy-target="code-quickstart"
-                  data-i18n="common.copy"
-                >
-                  Copiar
-                </button>
-                <pre
-                  id="code-quickstart"
-                  class="code-board"
-                  role="region"
-                  tabindex="0"
-                  aria-label="Comandos de compilación y pruebas en PowerShell"
-                  data-i18n-attr="aria-label:quickstart.codeAria"
-                ><code>npm.cmd --prefix frontend install
-npm.cmd --prefix frontend run build
-$env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 . ./internal/...
-npm.cmd --prefix frontend test
-./scripts/build.ps1 -Installer</code></pre>
-              </div>
+              <h3 data-i18n="install.verifyTitle">Requisitos y verificación de integridad</h3>
+              <ul class="install-checks">
+                <li data-i18n="install.verify1">Windows 10 u 11 (64 bits) con WebView2 Runtime (preinstalado en Windows 11). Instalación por usuario sin permisos de administrador en %LOCALAPPDATA%\Programs\TejonMap.</li>
+                <li data-i18n="install.verify2">Cada lanzamiento publica SHA256SUMS.txt. El actualizador integrado valida el digest SHA-256 antes de instalar y elimina archivos temporales automáticamente.</li>
+                <li data-i18n="install.verify3">Tus espacios, catálogo, bitácora y configuración en %APPDATA%\TejonMap permanecen cifrados e intactos entre actualizaciones o reinstalaciones.</li>
+              </ul>
             </article>
           </div>
         </div>
@@ -767,8 +747,8 @@ npm.cmd --prefix frontend test
             © 2026 Pergamio · Licencia comercial propietaria · Entregado "TAL CUAL" (AS-IS) sin garantías.
           </p>
           <p class="footer-meta">
-            <span data-i18n="footer.metaPrefix">Compilación del sitio:</span>
-            <code id="footer-version-meta">2.5.7</code>
+            <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
+            <code id="footer-version-meta">2.5.8</code>
           </p>
         </div>
       </div>
