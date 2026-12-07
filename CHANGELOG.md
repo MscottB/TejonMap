@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.5.5
+
+### Español
+- Mejoras de estabilidad en pruebas multiplataforma y limpieza general de documentación del repositorio.
+
+### English
+- Cross-platform test stability improvements and general repository documentation cleanup.
+
 ## v2.5.4
 
 ### Español
