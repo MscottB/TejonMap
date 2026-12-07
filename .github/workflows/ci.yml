@@ -17,6 +17,7 @@ jobs:
   go:
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -26,6 +27,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Download Go modules (with retry)
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            go mod download && exit 0
+            echo "go mod download attempt $i failed, retrying..."
+            sleep 5
+          done
+          exit 1
       - name: Go vet
         env:
           CGO_ENABLED: "0"

@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.5.6
+
+### Español
+- Mayor confiabilidad en la compilación y validación automatizada frente a intermitencias de red y gestión más segura de actualizaciones de dependencias.
+
+### English
+- Improved automated build and validation reliability against transient network errors and safer dependency update management.
+
 ## v2.5.5
 
 ### Español
