@@ -118,25 +118,6 @@ El directorio `site/` contiene la landing page y el Centro de Ayuda público (`s
 - **Aplicación de escritorio:** Crea `frontend/src/i18n/locales/<codigo>.ts` (y módulos auxiliares si corresponde) tomando `es.ts` como base, regístralo en `frontend/src/i18n/registry.ts` y agrega los mensajes de escaneo en `internal/app/messages.go`.
 - **Sitio web (`site/`):** Crea `site/i18n/<codigo>.json`, regístralo en `site/i18n/locales.json` y valida con `node scripts/validate-site.mjs`.
 
-### Pruebas de integración en vivo con Docker (opcionales)
-
-Las pruebas contra contenedores reales se omiten automáticamente si sus variables de entorno no están definidas y usan puertos dedicados (`15433` y `11433`):
-
-```powershell
-# PostgreSQL (256 MB RAM)
-docker run -d --name tejonmap-test-pg --memory=256m --cpus=0.5 -e POSTGRES_PASSWORD=TejonTestPg123! -p 127.0.0.1:15433:5432 postgres:16.8-alpine postgres -c shared_buffers=32MB -c max_connections=20
-Get-Content docker/playground/integration-seed/seed-postgres-integration.sql -Raw | docker exec -i tejonmap-test-pg psql -U postgres -d postgres -v ON_ERROR_STOP=1
-$env:CGO_ENABLED="0"; $env:TEJONMAP_TEST_PG_PORT="15433"; go test -buildvcs=false -count=1 -v ./internal/scanner/postgres -run TestLivePostgresDocker
-docker rm -f tejonmap-test-pg
-
-# SQL Server 2022 Express (ejecutar después de detener PostgreSQL)
-docker run -d --name tejonmap-test-mssql --memory=2g --cpus=1 -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e MSSQL_MEMORY_LIMIT_MB=1024 -e MSSQL_SA_PASSWORD=TejonTestSql123! -p 127.0.0.1:11433:1433 mcr.microsoft.com/mssql/server:2022-CU18-ubuntu-22.04
-docker cp docker/playground/integration-seed/seed-mssql-integration.sql tejonmap-test-mssql:/tmp/seed-mssql-integration.sql
-docker exec tejonmap-test-mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P TejonTestSql123! -b -i /tmp/seed-mssql-integration.sql
-$env:CGO_ENABLED="0"; $env:TEJONMAP_TEST_MSSQL_PORT="11433"; go test -buildvcs=false -count=1 -v ./internal/scanner/mssql -run TestLiveMSSQLDocker
-docker rm -f tejonmap-test-mssql
-```
-
 ## Seguridad y reporte de vulnerabilidades
 
 Si detectas una vulnerabilidad de seguridad (aislamiento de solo lectura, cifrado en reposo, anonimización o validación de actualizaciones), **no abras un issue público**. Consulta [`SECURITY.md`](./SECURITY.md) y utiliza **GitHub Private Vulnerability Reporting**.

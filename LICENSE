@@ -1,18 +1,20 @@
-TejonMap Proprietary Commercial License
+TejonMap Proprietary Commercial License (Source-Available)
 
 Copyright (c) 2026 Pergamio. All rights reserved.
 
 This software, including its source code, compiled binaries, documentation,
-visual assets, and related materials (the "Software"), is the proprietary and
-confidential intellectual property of Pergamio ("Licensor").
+visual assets, and related materials (the "Software"), is the proprietary
+intellectual property of Pergamio ("Licensor").
 
-1. Reservation of Rights
-No license or right is granted by implication, estoppel, or otherwise under any
-intellectual property rights owned or controlled by Pergamio. You may not copy,
-modify, adapt, translate, distribute, publish, sublicense, rent, lease, lend,
-decompile, reverse engineer, disassemble, or create derivative works of the
-Software, in whole or in part, except as expressly authorized in writing by
-Pergamio under a valid commercial license agreement (EULA).
+1. Source-Available Access and Reservation of Rights
+Public visibility of the Software's source code in this repository is provided
+solely for transparency, evaluation, and security auditing. No license or right
+is granted by implication, estoppel, or otherwise under any intellectual
+property rights owned or controlled by Pergamio. You may not copy, modify,
+adapt, translate, distribute, publish, sublicense, rent, lease, lend, create
+derivative works of, or use the Software for commercial or production purposes,
+in whole or in part, except as expressly authorized in writing by Pergamio under
+a valid commercial license agreement (EULA).
 
 2. Trademarks
 "TejonMap", "Pergamio", and associated logos and brand assets are trademarks of

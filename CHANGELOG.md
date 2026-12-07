@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.5.2
+
+### Español
+- Instalador oficial para Windows 10 y 11 (64 bits, por usuario y sin permisos de administrador) con actualización integrada verificada mediante SHA-256 y limpieza automática de temporales.
+- Centro de Ayuda completo integrado offline dentro de TejonMap y publicado en el sitio web oficial (`mscottb.github.io/TejonMap/ayuda.html`), con capturas reales, procesos paso a paso, glosario A–Z y solución de problemas.
+- Enlaces directos al sitio web oficial, Centro de Ayuda online y repositorio desde la ventana **Acerca de**.
+- Licencia propietaria *source-available* (Pergamio) y preparación del lanzamiento público sin entorno de pruebas local.
+
+### English
+- Official Windows 10 & 11 (64-bit) per-user installer requiring no administrator privileges, with built-in SHA-256 verified updates and automatic temporary file cleanup.
+- Full Help Center integrated offline inside TejonMap and published on the official website (`mscottb.github.io/TejonMap/ayuda.html`), featuring real UI screenshots, step-by-step workflows, A–Z glossary, and troubleshooting.
+- Direct links to the official website, online Help Center, and repository inside the **About** dialog.
+- Source-available proprietary commercial license (Pergamio) and public release cleanup without local test database fixtures.
+
 ## v2.5.1
 
 ### Español
