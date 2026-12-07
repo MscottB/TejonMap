@@ -341,3 +341,43 @@ type QueryExportProgressEvent struct {
 	RowCount int64  `json:"row_count"`
 	Done     bool   `json:"done"`
 }
+
+// UpdateSettings describes the user's update preferences, IT policy state, and current version.
+type UpdateSettings struct {
+	AutoCheckUpdates bool   `json:"auto_check_updates"`
+	BlockedByPolicy  bool   `json:"blocked_by_policy"`
+	CurrentVersion   string `json:"current_version"`
+	InstallMode      string `json:"install_mode"`
+	RepoURL          string `json:"repo_url"`
+}
+
+// UpdateCheckResult summarizes the result of checking GitHub Releases against the running version.
+type UpdateCheckResult struct {
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version"`
+	UpdateAvailable bool   `json:"update_available"`
+	ReleaseNotes    string `json:"release_notes"`
+	ReleaseURL      string `json:"release_url"`
+	PublishedAt     string `json:"published_at"`
+	InstallerName   string `json:"installer_name"`
+	InstallerSize   int64  `json:"installer_size"`
+	InstallMode     string `json:"install_mode"`
+	CheckedAt       string `json:"checked_at"`
+}
+
+// UpdateProgressEvent is emitted on "update:progress" while downloading, verifying, or launching an update.
+type UpdateProgressEvent struct {
+	Phase           string `json:"phase"`
+	Percent         int    `json:"percent"`
+	DownloadedBytes int64  `json:"downloaded_bytes"`
+	TotalBytes      int64  `json:"total_bytes"`
+}
+
+// UpdateActionResult reports the outcome of launching the verified Windows installer.
+type UpdateActionResult struct {
+	Launched      bool   `json:"launched"`
+	TargetVersion string `json:"target_version"`
+	InstallerName string `json:"installer_name"`
+	SHA256        string `json:"sha256"`
+	InstallMode   string `json:"install_mode"`
+}

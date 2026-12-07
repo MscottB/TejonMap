@@ -53,13 +53,13 @@
   "faq.q1": "Can TejonMap accidentally run DELETE or modify data?",
   "faq.a1": "Catalog scans use fixed templates, and optional saved read-only queries pass through the best-effort ReadOnlyGuard lexical filter, require a write-free pre-flight audit (blocked on AMBER and unaudited servers), run inside READ ONLY (PostgreSQL) or forced-ROLLBACK (SQL Server) transactions, and rely on a dedicated least-privilege account (tejonmap_ro) as the primary defense.",
   "faq.q2": "Does it require internet access or upload my schemas to the cloud?",
-  "faq.a2": "No. TejonMap works 100% offline. Direct AI inference (BYOK) is optional and disabled by default; you can copy anonymized prompts manually or run Ollama on localhost.",
+  "faq.a2": "No. TejonMap works 100% offline and sends zero telemetry or schema data. Optional GitHub Releases update checks (verified with SHA-256) and direct AI inference (BYOK) can be disabled by the user or blocked via enterprise policy.",
   "faq.q3": "How do I add a new language?",
   "faq.a3": "Both the desktop app (frontend/src/i18n/) and this site (site/i18n/) use declarative dictionaries with automatic fallback to Spanish. Adding a language only requires adding a translation file and registering it in the catalog.",
   "faq.q4": "Under what license is TejonMap released?",
   "faq.a4": "Proprietary commercial license by Pergamio (© 2026 Pergamio, all rights reserved). Provided \"AS-IS\" without warranty; always ensure you have authorization before inspecting servers.",
   "faq.q5": "Can administrators restrict ad-hoc queries or remote AI?",
-  "faq.a5": "Yes. Machine-level enterprise policies (via JSON file or Windows Registry) can disable ad-hoc queries, block remote AI providers, and enforce host redaction, while recording sensitive actions in a local SHA-256 hash-chained audit log.",
+  "faq.a5": "Yes. Machine-level enterprise policies (via JSON file or Windows Registry) can disable ad-hoc queries, block remote AI providers, disable update checks, and enforce host redaction, while recording sensitive actions in a local SHA-256 hash-chained audit log.",
   "footer.license": "© 2026 Pergamio · Proprietary commercial license · Provided \"AS-IS\" without warranty.",
   "footer.metaPrefix": "Site build:"
 }

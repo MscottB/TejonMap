@@ -19,6 +19,7 @@ import (
 	"tejonmap/internal/scanner/postgres"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
+	"tejonmap/internal/updater"
 )
 
 const maxDiagnosticLogBytes = 2 << 20 // 2 MiB
@@ -90,6 +91,9 @@ func main() {
 	if err != nil {
 		fatalStartup("TejonMap Startup Error", fmt.Sprintf("initialize data directory: %v", err))
 	}
+
+	// Best-effort sweep of any leftover temporary installer directories from previous updates.
+	_ = updater.CleanupStaleUpdateDirs(os.TempDir())
 
 	if logFile, logErr := initDiagnosticLog(appDir); logErr != nil {
 		log.Printf("warning: open diagnostic log: %s", scanner.SanitizeSecrets(logErr.Error()))

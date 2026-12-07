@@ -441,4 +441,53 @@ describe('App shell', () => {
 
     wrapper.unmount()
   })
+
+  it('shows sidebar update badge after silent startup check and opens UpdateModal with current version', async () => {
+    setApiOverride(
+      createMockApi({
+        getAppStatus: vi.fn().mockResolvedValue({
+          disclaimer_accepted: true,
+          disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+          passphrase_enabled: false,
+          vault_unlocked: true,
+          app_version: '2.4.0',
+        }),
+        getUpdateSettings: vi.fn().mockResolvedValue({
+          auto_check_updates: true,
+          blocked_by_policy: false,
+          current_version: '2.4.0',
+          install_mode: 'installed',
+          repo_url: 'https://github.com/MscottB/TejonMap/releases',
+        }),
+        checkForUpdates: vi.fn().mockResolvedValue({
+          current_version: '2.4.0',
+          latest_version: '2.5.0',
+          update_available: true,
+          release_notes: '- Novedad de prueba.',
+          release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.5.0',
+          published_at: '2026-12-08T00:00:00Z',
+          installer_name: 'TejonMap-2.5.0-windows-amd64-setup.exe',
+          installer_size: 25_000_000,
+          install_mode: 'installed',
+          checked_at: '2026-12-08T00:01:00Z',
+        }),
+      })
+    )
+
+    const wrapper = mount(App, { attachTo: document.body })
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="nav-updates-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toContain('v2.5.0')
+
+    await wrapper.find('[data-testid="nav-updates"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="update-current-version"]').text()).toContain('v2.4.0')
+    expect(wrapper.find('[data-testid="update-latest-version"]').text()).toContain('v2.5.0')
+
+    wrapper.unmount()
+  })
 })

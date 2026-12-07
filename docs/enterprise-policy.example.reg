@@ -35,3 +35,6 @@ Windows Registry Editor Version 5.00
 
 ; Lock host/server anonymization on for AI context exports and team bundles (JSON: "enforce_host_redaction").
 "EnforceHostRedaction"=dword:00000001
+
+; Disable automatic and manual GitHub Release update checks and downloads (JSON: "disable_update_checks").
+"DisableUpdateChecks"=dword:00000001

@@ -55,6 +55,7 @@ func (windowsRegistryReader) Read() (RegistryValues, error) {
 		{primary: "RequireTLSStrict", fallback: "require_tls_strict", target: &vals.RequireTLSStrict},
 		{primary: "DisableRemoteAI", fallback: "disable_remote_ai", target: &vals.DisableRemoteAI},
 		{primary: "EnforceHostRedaction", fallback: "enforce_host_redaction", target: &vals.EnforceHostRedaction},
+		{primary: "DisableUpdateChecks", fallback: "disable_update_checks", target: &vals.DisableUpdateChecks},
 	}
 
 	for _, f := range boolFields {

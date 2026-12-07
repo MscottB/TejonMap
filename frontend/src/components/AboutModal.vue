@@ -16,6 +16,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'open-updates'): void
 }>()
 
 const { t } = useI18n()
@@ -62,6 +63,7 @@ const policyFlags = computed(() => {
     { key: 'require_tls_strict', label: t('about.policyFlagRequireTLS'), active: pol.require_tls_strict },
     { key: 'disable_remote_ai', label: t('about.policyFlagDisableRemoteAI'), active: pol.disable_remote_ai },
     { key: 'enforce_host_redaction', label: t('about.policyFlagEnforceRedaction'), active: pol.enforce_host_redaction },
+    { key: 'disable_update_checks', label: t('about.policyFlagDisableUpdates'), active: Boolean(pol.disable_update_checks) },
   ]
 })
 </script>
@@ -108,9 +110,19 @@ const policyFlags = computed(() => {
             <span data-testid="about-version-value" class="ml-1.5 font-mono text-slate-700">{{ displayVersion }}</span>
             <span v-if="buildDate" class="ml-2 text-slate-500">· {{ t('about.buildDateLabel') }}: {{ buildDate }}</span>
           </div>
-          <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
-            {{ t('about.licenseValue') }}
-          </span>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="about-check-updates-btn"
+              class="rounded-md border border-tejon-emerald/50 bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
+              @click="emit('open-updates')"
+            >
+              {{ t('about.checkUpdatesBtn') }}
+            </button>
+            <span class="rounded-full bg-slate-200 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+              {{ t('about.licenseValue') }}
+            </span>
+          </div>
         </div>
 
         <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">

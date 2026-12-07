@@ -11,6 +11,7 @@ import {
   Info,
   Lock,
   Network,
+  RefreshCw,
   Search,
   Server,
   ShieldAlert,
@@ -35,6 +36,8 @@ defineProps<{
   switchingWorkspace?: boolean
   hasActiveScans?: boolean
   enterprisePolicy?: EnterprisePolicy
+  updateAvailable?: boolean
+  availableUpdateVersion?: string
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +49,7 @@ const emit = defineEmits<{
   (e: 'lock-vault'): void
   (e: 'open-help'): void
   (e: 'open-about'): void
+  (e: 'open-updates'): void
   (e: 'switch-workspace', workspaceId: string): void
   (e: 'rename-workspace', workspaceId: string, newName: string): void
   (e: 'delete-workspace', workspaceId: string): void
@@ -188,6 +192,24 @@ function onLocaleChange(code: string): void {
         >
           <Lock class="h-4 w-4 shrink-0 text-amber-300" />
           <span class="truncate">{{ t('vault.lockNowBtn') }}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="nav-updates"
+          class="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-updates')"
+        >
+          <span class="flex min-w-0 items-center gap-2.5">
+            <RefreshCw class="h-4 w-4 shrink-0 text-tejon-emerald" />
+            <span class="truncate">{{ t('nav.updates') }}</span>
+          </span>
+          <span
+            v-if="updateAvailable"
+            data-testid="nav-updates-badge"
+            class="shrink-0 rounded-full bg-tejon-emerald px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-950"
+          >
+            {{ availableUpdateVersion ? `v${availableUpdateVersion}` : '!' }}
+          </span>
         </button>
       </div>
     </div>

@@ -2,7 +2,7 @@ name: TejonMap CI
 
 on:
   push:
-    branches: [main, feat/tejonmap-v1]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -93,13 +93,16 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Generate Wails bindings and smoke-build Windows executable
+      - name: Generate Wails bindings and smoke-build Windows executable and installer
         shell: pwsh
         run: |
-          $env:PATH = "$env:USERPROFILE\go\bin;$env:PATH"
+          $env:PATH = "$env:USERPROFILE\go\bin;C:\Program Files (x86)\NSIS;$env:PATH"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
           wails generate module
           node frontend/scripts/check-wails-bindings.mjs
-          ./scripts/build.ps1 -SkipFrontend
+          ./scripts/build.ps1 -SkipFrontend -Installer
 
   site:
     timeout-minutes: 10
@@ -109,5 +112,7 @@ jobs:
       - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
         with:
           node-version: "22"
-      - name: Validate static site and i18n parity
-        run: node scripts/validate-site.mjs
+      - name: Validate static site, i18n parity, and curated CHANGELOG
+        run: |
+          node scripts/validate-site.mjs
+          node scripts/extract-release-notes.mjs --validate-current

@@ -15,11 +15,11 @@ Al igual que el tejón excava y construye extensas redes de túneles subterráne
 - **Descubrimiento de catálogo:** Plantillas `SELECT` fijas y validables mediante el guardián por dialecto (`ReadOnlyGuard`), sin métodos `Exec` y con parámetros read-only de sesión.
 - **Consultas ad-hoc de solo lectura (opcionales):** Se validan mediante `ReadOnlyGuard` (filtro léxico de sentencias y funciones por dialecto, de mejor esfuerzo), requieren auditoría previa sin permisos de escritura (**VERDE** o **ROJO**; quedan bloqueadas en servidores sin auditar y en servidores **ÁMBAR** incluso con la excepción de catálogo activa) y corren dentro de una transacción `READ ONLY` (PostgreSQL) o una transacción con `ROLLBACK` forzado (SQL Server). La defensa real ante el motor proviene de operar con una cuenta dedicada de privilegios mínimos sin permisos de escritura y transacciones read-only/rollback; los resultados reales se muestran o exportan únicamente por acción explícita del usuario y nunca se guardan en SQLite, paquetes ni contexto de IA.
 - **Auditoría Previa (*Pre-Flight Audit*) y compuerta ÁMBAR:** Verifica roles y permisos efectivos (incluido `CONTROL SERVER`, `ALTER ANY LOGIN/DATABASE`, `IMPERSONATE ANY LOGIN` y escritura a nivel de objeto en SQL Server) antes de escanear, bloquea cuentas **ÁMBAR** por defecto hasta completar la compuerta de responsabilidad explícita con vencimiento y revocación, y genera scripts SQL mínimos para crear la cuenta dedicada `tejonmap_ro` sin tocar la cuenta conectada.
-- **Gobernanza empresarial y auditoría de seguridad (SHA-256):** Soporta políticas a nivel de máquina (`EnterprisePolicy`, configurables vía JSON corporativo o Registro de Windows; ver [`docs/enterprise-policy.example.json`](./docs/enterprise-policy.example.json) y [`docs/enterprise-policy.example.reg`](./docs/enterprise-policy.example.reg)) para desactivar consultas ad-hoc (`disable_adhoc_queries`), desactivar IA remota (`disable_remote_ai`) y forzar enmascaramiento de hosts (`enforce_host_redaction`), junto con aceptación versionada del EULA de Pergamio y un log local de auditoría encadenado con **SHA-256** verificable para trazabilidad de eventos sensibles.
+- **Gobernanza empresarial y auditoría de seguridad (SHA-256):** Soporta políticas a nivel de máquina (`EnterprisePolicy`, configurables vía JSON corporativo o Registro de Windows; ver [`docs/enterprise-policy.example.json`](./docs/enterprise-policy.example.json) y [`docs/enterprise-policy.example.reg`](./docs/enterprise-policy.example.reg)) para desactivar consultas ad-hoc (`disable_adhoc_queries`), desactivar IA remota (`disable_remote_ai`), forzar enmascaramiento de hosts (`enforce_host_redaction`) y desactivar comprobaciones de actualización (`disable_update_checks`), junto con aceptación versionada del EULA de Pergamio y un log local de auditoría encadenado con **SHA-256** verificable para trazabilidad de eventos sensibles.
 - **Protección de carga y sesión:** Límites estrictos de concurrencia (`MaxOpenConns=2`), `READ UNCOMMITTED` + `DEADLOCK_PRIORITY LOW` (SQL Server) / `READ ONLY` (PostgreSQL), `LOCK_TIMEOUT` / `statement_timeout`, TLS seguro por defecto (`tls_mode=true` y verificación de certificado; opción explícita `legacy_tls10`), cancelación inmediata y compatibilidad desde **SQL Server 2008 R2+** y **PostgreSQL 9.5+**.
 - **Caché local offline cifrada en reposo:** Persistencia en `%APPDATA%\TejonMap\tejonmap.db` (SQLite puro Go con `modernc.org/sqlite` en modo WAL) con cifrado **AES-256-GCM**, sello mediante **Windows DPAPI**, **Windows Credential Manager** y bloqueo opcional con frase maestra **Argon2id** (que elimina el respaldo automático en Windows al activarse).
 - **Multi-idioma extensible (i18n):** Interfaz de escritorio y mensajes de escaneo disponibles en **Español (`es`)** e **Inglés (`en`)**, con arquitectura basada en registro de diccionarios para sumar nuevos idiomas fácilmente.
-- **Cero telemetría:** Sin salidas automáticas a internet ni envío de datos de negocio (el proveedor IA opcional exige HTTPS para hosts remotos, admite `http://` solo en loopback para Ollama/LM Studio, deshabilita redirecciones HTTP y vincula cada API key a la URL normalizada del proveedor).
+- **Cero telemetría y actualizaciones verificadas (Windows 10/11):** Sin envío de telemetría ni datos de negocio. Incluye instalador personalizado para Windows 10/11 (64 bits, por usuario y sin permisos de administrador) con modos diferenciados de instalación/actualización y limpieza automática de temporales. La comprobación opcional de nuevas versiones contra GitHub Releases puede desactivarse desde la aplicación o bloquearse mediante `disable_update_checks`, y toda descarga verifica obligatoriamente el hash **SHA-256** contra `SHA256SUMS.txt` antes de ejecutarse (el proveedor IA opcional exige HTTPS para hosts remotos, admite `http://` solo en loopback para Ollama/LM Studio, deshabilita redirecciones HTTP y vincula cada API key a la URL normalizada del proveedor).
 - **Mapa interactivo, Explorador y Constructor de Contexto IA:** Visualización en 3 niveles con `@vue-flow/core`, análisis de reglas condicionales en SPs/triggers, anotaciones por servidor/base protegidas frente a sobrescritura por borradores IA, paquetes binarios cifrados `.tejonmap` (Argon2id + AES-256-GCM + gzip con cabecera AAD y frase obligatoria >= 8 caracteres), fusión inteligente con emparejamiento de servidores y espacios de trabajo aislados en `%APPDATA%\TejonMap\workspaces\*.db`.
 
 ## Bitácora (Knowledge Hub), colaboración y preguntas a la IA
@@ -48,19 +48,20 @@ El panel opcional **Preguntar a la IA** (`Service.AskAIAboutCatalog`) solo se ej
 El script `scripts/build.ps1` toma la versión base de [`VERSION`](./VERSION) junto con el estado de Git (`git rev-parse --short HEAD`, `git status --porcelain --untracked-files=no` y `git tag --points-at HEAD`): en una etiqueta limpia `vX.Y.Z` usa `X.Y.Z` sin sufijo, y en commits no etiquetados formatea `<VERSION>-<sha>` (o `<VERSION>-<sha>-dirty`), inyectándolo en `tejonmap/internal/buildinfo` mediante `-trimpath -ldflags` y sincronizando temporalmente `wails.json` sin dejar cambios pendientes (la generación de bindings `-tags bindings` omite `%APPDATA%`, bóveda y SQLite):
 
 ```powershell
-# Compilar frontend + ejecutable Windows con versión Git inyectada
+# Compilar frontend + ejecutable Windows (+ instalador NSIS con -Installer si tienes makensis)
 npm.cmd --prefix frontend install
 npm.cmd --prefix frontend run build
 ./scripts/build.ps1
+./scripts/build.ps1 -SkipFrontend -Installer
 
 # Solo previsualizar la versión calculada sin compilar
 ./scripts/build.ps1 -DryRun
 ```
 
-Para publicar un release automático en GitHub (`.github/workflows/release.yml`):
+Para publicar un release automático en GitHub (`.github/workflows/release.yml`, usando las notas curadas de `CHANGELOG.md`):
 
 ```powershell
-git tag v2.3.2
+git tag v2.4.0
 git push --tags
 ```
 

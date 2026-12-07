@@ -5,5 +5,6 @@
   "require_ticket_for_amber": true,
   "require_tls_strict": true,
   "disable_remote_ai": true,
-  "enforce_host_redaction": true
+  "enforce_host_redaction": true,
+  "disable_update_checks": true
 }

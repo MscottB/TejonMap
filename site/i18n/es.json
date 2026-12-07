@@ -53,13 +53,13 @@
   "faq.q1": "¿Puede TejonMap ejecutar DELETE o modificar datos por error?",
   "faq.a1": "Las consultas de inventario son plantillas fijas y las consultas RO opcionales pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.",
   "faq.q2": "¿Necesita conexión a internet o enviar mis esquemas a la nube?",
-  "faq.a2": "No. TejonMap funciona 100% offline. La integración directa con IA (BYOK) es opcional y permanece desactivada por defecto; puedes copiar prompts anonimizados manualmente o usar Ollama en localhost.",
+  "faq.a2": "No. TejonMap funciona 100% offline y no envía telemetría ni esquemas. La comprobación opcional de actualizaciones en GitHub Releases (verificada con SHA-256) y la integración directa con IA (BYOK) pueden desactivarse por el usuario o mediante política corporativa.",
   "faq.q3": "¿Cómo contribuyo un nuevo idioma?",
   "faq.a3": "Tanto la aplicación de escritorio (frontend/src/i18n/) como este sitio (site/i18n/) usan diccionarios declarativos con respaldo automático al español. Agregar un idioma requiere añadir su archivo de traducción y registrarlo en el catálogo.",
   "faq.q4": "¿Bajo qué licencia se distribuye?",
   "faq.a4": "Licencia comercial propietaria de Pergamio (© 2026 Pergamio, todos los derechos reservados). El software se entrega \"TAL CUAL\" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.",
   "faq.q5": "¿Pueden los administradores restringir consultas ad-hoc o la IA remota?",
-  "faq.a5": "Sí. Mediante políticas corporativas a nivel de máquina (archivo JSON o Registro de Windows) es posible desactivar consultas ad-hoc, bloquear proveedores IA remotos y forzar el enmascaramiento de hosts, registrando eventos sensibles en un log local encadenado con SHA-256.",
+  "faq.a5": "Sí. Mediante políticas corporativas a nivel de máquina (archivo JSON o Registro de Windows) es posible desactivar consultas ad-hoc, bloquear proveedores IA remotos, deshabilitar comprobaciones de actualización y forzar el enmascaramiento de hosts, registrando eventos sensibles en un log local encadenado con SHA-256.",
   "footer.license": "© 2026 Pergamio · Licencia comercial propietaria · Entregado \"TAL CUAL\" (AS-IS) sin garantías.",
   "footer.metaPrefix": "Compilación del sitio:"
 }
