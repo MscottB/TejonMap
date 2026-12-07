@@ -15,23 +15,22 @@
   <body>
     <a class="skip-link" href="#main-content" data-i18n="skipLink">Saltar al contenido principal</a>
 
-    <!-- Sticky Persistent Desktop Header (never collapses on desktop scroll) -->
     <header class="site-header">
       <div class="container header-inner">
         <a class="brand" href="#main-content">
           <span class="brand-mark">
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
-          <span class="brand-name">TejonMap</span>
-          <code id="header-version-pill" class="brand-ver">v2.5.3</code>
+          <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
+          <code id="header-version-pill" class="brand-ver">v2.5.4</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
           <ul class="nav-links">
-            <li><a href="#blueprint" data-i18n="nav.blueprint">Arquitectura</a></li>
-            <li><a href="#modules" data-i18n="nav.modules">Módulos</a></li>
+            <li><a href="#security" data-i18n="nav.security">Seguridad RO</a></li>
+            <li><a href="#tour" data-i18n="nav.tour">Recorrido</a></li>
             <li><a href="#why" data-i18n="nav.why">¿Por qué?</a></li>
-            <li><a href="#quickstart" data-i18n="nav.quickstart">Compilar</a></li>
+            <li><a href="#install" data-i18n="nav.install">Instalar</a></li>
             <li><a href="#faq" data-i18n="nav.faq">FAQ</a></li>
             <li><a href="ayuda.html" data-i18n="nav.help">Ayuda</a></li>
           </ul>
@@ -96,13 +95,12 @@
         </div>
       </div>
 
-      <!-- Compact Mobile Popover Drawer (< 1040px only) -->
       <div id="mobile-nav-panel" class="mobile-nav-panel" hidden>
         <ul class="mobile-nav-links">
-          <li><a href="#blueprint" data-i18n="nav.blueprint">Arquitectura</a></li>
-          <li><a href="#modules" data-i18n="nav.modules">Módulos</a></li>
+          <li><a href="#security" data-i18n="nav.security">Seguridad RO</a></li>
+          <li><a href="#tour" data-i18n="nav.tour">Recorrido</a></li>
           <li><a href="#why" data-i18n="nav.why">¿Por qué?</a></li>
-          <li><a href="#quickstart" data-i18n="nav.quickstart">Compilar</a></li>
+          <li><a href="#install" data-i18n="nav.install">Instalar</a></li>
           <li><a href="#faq" data-i18n="nav.faq">FAQ</a></li>
           <li><a href="ayuda.html" data-i18n="nav.help">Ayuda</a></li>
         </ul>
@@ -110,640 +108,560 @@
     </header>
 
     <main id="main-content" tabindex="-1">
-      <!-- Editorial Blueprint Hero -->
-      <section class="hero">
-        <div class="container hero-inner">
-          <p class="eyebrow" data-i18n="hero.badge">Solo Lectura por Capas · Windows 10 / 11 (64 bits)</p>
+      <!-- Asymmetric Product-First Split Hero -->
+      <section class="hero-band">
+        <svg class="hero-circuit-art" viewBox="0 0 420 260" fill="none" aria-hidden="true">
+          <path d="M 16 128 H 142 L 194 76 H 292" stroke="currentColor" stroke-width="2" />
+          <path d="M 64 196 H 168 L 218 146 H 340" stroke="currentColor" stroke-width="2" />
+          <path d="M 142 128 L 194 180 H 276" stroke="currentColor" stroke-width="2" />
+          <circle cx="16" cy="128" r="7" fill="var(--accent-bright)" />
+          <circle cx="64" cy="196" r="7" fill="var(--accent-strong)" />
+          <circle cx="142" cy="128" r="6" fill="currentColor" />
+          <circle cx="194" cy="76" r="6" fill="var(--accent-strong)" />
+          <circle cx="292" cy="76" r="7" stroke="var(--accent-bright)" stroke-width="3" fill="var(--bg)" />
+          <circle cx="340" cy="146" r="6" fill="var(--accent-bright)" />
+          <circle cx="276" cy="180" r="6" stroke="var(--accent-strong)" stroke-width="3" fill="var(--bg)" />
+        </svg>
 
-          <h1 class="hero-title">
-            <span data-i18n="hero.titleLead">Mapea tus bases de datos,</span>
-            <em data-i18n="hero.titleAccent">sin riesgo de escritura.</em>
-          </h1>
+        <div class="container hero-split">
+          <div class="hero-copy">
+            <p class="hero-pill">
+              <span class="pulse-dot dot-green" aria-hidden="true"></span>
+              <span data-i18n="hero.badge">Solo Lectura · Windows 10 / 11 · 0 Telemetría</span>
+            </p>
 
-          <p class="hero-subtitle" data-i18n="hero.subtitle">
-            Descubrimiento offline para SQL Server (2008 R2+) y PostgreSQL (9.5+). Visualiza topología en 3 niveles, busca todo tu catálogo con FTS5, aplica políticas corporativas y prepara contexto anonimizado para IA.
-          </p>
+            <h1 class="hero-headline">
+              <span data-i18n="hero.titleLead">Mapea SQL Server y PostgreSQL</span>
+              <span class="hero-accent" data-i18n="hero.titleAccent">sin tocar tus datos.</span>
+            </h1>
 
-          <!-- Split CTA + Secondary Action -->
-          <div class="hero-actions">
-            <div class="split-cta">
+            <p class="hero-lead" data-i18n="hero.subtitle">
+              Aplicación de escritorio offline para descubrir topología en 3 niveles, auditar permisos, documentar tu catálogo con FTS5 y exportar contexto anonimizado para IA.
+            </p>
+
+            <div class="hero-cta-row">
               <a
                 id="download-release-link"
-                class="btn btn-primary split-main"
+                class="btn btn-primary"
                 href="https://github.com/MscottB/TejonMap/releases/latest"
                 data-release-href="latest"
                 data-i18n="hero.downloadBtn"
               >
-                Descargar instalador (Windows)
+                Descargar para Windows
               </a>
-              <details class="split-dropdown">
-                <summary
-                  class="btn btn-primary split-toggle"
-                  aria-label="Más opciones de descarga"
-                  data-i18n-attr="aria-label:hero.moreDownloadsAria"
-                >
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </summary>
-                <div class="dropdown-menu">
-                  <a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="hero.dlSetup">
-                    Instalador Windows 10/11 (.exe setup · sin admin)
-                  </a>
-                  <a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="hero.dlPortable">
-                    Ejecutable portable (.exe suelto)
-                  </a>
-                  <a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="hero.dlChecksums">
-                    Verificación SHA256SUMS.txt
-                  </a>
-                  <a href="https://github.com/MscottB/TejonMap/releases" data-release-href="all" data-i18n="hero.dlAllReleases">
-                    Todas las versiones y notas
-                  </a>
-                </div>
-              </details>
+              <a class="btn btn-secondary" href="ayuda.html" data-i18n="hero.helpBtn">
+                Ver Centro de Ayuda
+              </a>
             </div>
 
-            <a class="btn btn-secondary" href="#modules" data-i18n="hero.exploreBtn">
-              Explorar módulos
+            <div class="hero-sublinks">
+              <a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="hero.portableLink">
+                Ejecutable portable (.exe)
+              </a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="hero.checksumLink">
+                SHA256SUMS.txt
+              </a>
+              <span aria-hidden="true">·</span>
+              <span>
+                <span data-i18n="hero.versionPrefix">Versión</span>
+                <code id="site-version-badge">2.5.4</code>
+              </span>
+            </div>
+
+            <dl class="hero-specs">
+              <div>
+                <dt data-i18n="hero.spec1Title">SQL Server &amp; PostgreSQL</dt>
+                <dd data-i18n="hero.spec1Sub">2008 R2–2022 · 9.5–17</dd>
+              </div>
+              <div>
+                <dt data-i18n="hero.spec2Title">Escudo RO en 4 capas</dt>
+                <dd data-i18n="hero.spec2Sub">0 filas en catálogo ni IA</dd>
+              </div>
+              <div>
+                <dt data-i18n="hero.spec3Title">Bóveda local cifrada</dt>
+                <dd data-i18n="hero.spec3Sub">AES-256-GCM · DPAPI · Argon2id</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="hero-stage" aria-label="Vista previa real de TejonMap" data-i18n-attr="aria-label:hero.stageAria">
+            <div class="stage-frame">
+              <div class="stage-chrome">
+                <div class="stage-brand">
+                  <img src="assets/appicon.png" alt="" width="18" height="18" />
+                  <span>TejonMap</span>
+                </div>
+                <div class="stage-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab is-active"
+                    aria-selected="true"
+                    data-stage-tab
+                    data-src="assets/screenshots/01-servers-audit.png"
+                    data-title-key="help.mod.1.title"
+                    data-caption-key="help.mod.1.caption"
+                    data-i18n="hero.tabServers"
+                  >
+                    Servidores RO
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab"
+                    aria-selected="false"
+                    data-stage-tab
+                    data-src="assets/screenshots/02-map-topology.png"
+                    data-title-key="help.mod.2.title"
+                    data-caption-key="help.mod.2.caption"
+                    data-i18n="hero.tabMap"
+                  >
+                    Mapa Topológico
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab"
+                    aria-selected="false"
+                    data-stage-tab
+                    data-src="assets/screenshots/04-logbook-hub.png"
+                    data-title-key="help.mod.4.title"
+                    data-caption-key="help.mod.4.caption"
+                    data-i18n="hero.tabLogbook"
+                  >
+                    Bitácora
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab"
+                    aria-selected="false"
+                    data-stage-tab
+                    data-src="assets/screenshots/06-context-ai.png"
+                    data-title-key="help.mod.6.title"
+                    data-caption-key="help.mod.6.caption"
+                    data-i18n="hero.tabAI"
+                  >
+                    Contexto IA
+                  </button>
+                </div>
+              </div>
+
+              <button
+                id="hero-stage-zoom-btn"
+                type="button"
+                class="stage-shot-btn"
+                data-lightbox-src="assets/screenshots/01-servers-audit.png"
+                data-lightbox-title-key="help.mod.1.title"
+                data-lightbox-caption-key="help.mod.1.caption"
+              >
+                <img
+                  id="hero-stage-img"
+                  src="assets/screenshots/01-servers-audit.png"
+                  alt="Vista Servidores y Seguridad de TejonMap"
+                  data-i18n-attr="alt:help.mod.1.caption"
+                  fetchpriority="high"
+                />
+                <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 1: Signature Dark Badger-Slate 4-Layer Read-Only Security Vault Band -->
+      <section id="security" class="vault-band">
+        <div class="container">
+          <div class="vault-head">
+            <div>
+              <p class="section-kicker section-kicker-mint" data-i18n="security.kicker">ARQUITECTURA DE SOLO LECTURA</p>
+              <h2 class="section-title vault-title" data-i18n="security.title">Cuatro barreras antes de tocar producción</h2>
+              <p class="vault-lead" data-i18n="security.subtitle">
+                TejonMap está diseñado para operar sobre servidores críticos sin riesgo de escritura, bloqueando privilegios excesivos y aislando cada sesión.
+              </p>
+            </div>
+
+            <div class="semaphore-strip" aria-label="Semáforo de auditoría Pre-Flight">
+              <span class="sem-chip sem-green">
+                <i class="pulse-dot dot-green" aria-hidden="true"></i>
+                <span data-i18n="security.green">VERDE · tejonmap_ro</span>
+              </span>
+              <span class="sem-chip sem-amber">
+                <i class="pulse-dot dot-amber" aria-hidden="true"></i>
+                <span data-i18n="security.amber">ÁMBAR · override con ticket</span>
+              </span>
+              <span class="sem-chip sem-red">
+                <i class="pulse-dot dot-red" aria-hidden="true"></i>
+                <span data-i18n="security.red">ROJO · sysadmin bloqueado</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="vault-pipeline">
+            <article class="vault-step reveal">
+              <h3 data-i18n="security.l1Title">01 · Auditoría Pre-Flight</h3>
+              <p data-i18n="security.l1Body">
+                Clasifica cada cuenta en VERDE, ÁMBAR o ROJO antes de escanear y genera el script mínimo tejonmap_ro.
+              </p>
+            </article>
+            <article class="vault-step reveal">
+              <h3 data-i18n="security.l2Title">02 · Guardia Léxica SQL</h3>
+              <p data-i18n="security.l2Body">
+                Rechaza INSERT, UPDATE, DELETE, DROP, ALTER, EXEC o lotes encadenados antes de llegar al driver.
+              </p>
+            </article>
+            <article class="vault-step reveal">
+              <h3 data-i18n="security.l3Title">03 · Sesión READ ONLY / ROLLBACK</h3>
+              <p data-i18n="security.l3Body">
+                Transacciones de solo lectura o ROLLBACK forzado con MaxOpenConns=2, prioridad baja y timeouts estrictos.
+              </p>
+            </article>
+            <article class="vault-step reveal">
+              <h3 data-i18n="security.l4Title">04 · Bóveda y Cadena SHA-256</h3>
+              <p data-i18n="security.l4Body">
+                Catálogo SQLite cifrado localmente en %APPDATA%\TejonMap con registro de auditoría verificable.
+              </p>
+            </article>
+          </div>
+
+          <div class="guard-ticker reveal">
+            <span class="guard-label" data-i18n="security.guardLabel">Interceptado antes del driver:</span>
+            <code class="guard-sql">DELETE FROM dbo.Facturas WHERE id = 1042;</code>
+            <span class="guard-verdict" data-i18n="security.guardBlocked">Bloqueado por ReadOnlyGuard (solo SELECT / WITH)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Alternating Real-Screenshot Product Tour -->
+      <section id="tour" class="section">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="tour.kicker">RECORRIDO REAL POR EL PRODUCTO</p>
+            <h2 class="section-title" data-i18n="tour.title">Todo tu ecosistema de bases en una sola app de escritorio</h2>
+            <p class="section-lead" data-i18n="tour.subtitle">
+              Capturas reales de TejonMap en acción. Haz clic en cualquier pantalla para inspeccionarla ampliada.
+            </p>
+          </div>
+
+          <div class="spotlight-stack">
+            <!-- Spotlight 1 -->
+            <article class="spotlight-row reveal">
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s1Tag">TOPOLOGÍA EN 3 NIVELES</span>
+                <h3 data-i18n="tour.s1Title">De Linked Servers y FDW hasta diagramas ER de 1 salto</h3>
+                <p data-i18n="tour.s1Body">
+                  Visualiza cómo se conectan tus servidores SQL Server y PostgreSQL, distingue vínculos detectados del motor frente a enlaces manuales y profundiza hasta las columnas clave.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s1B1">Nivel 1: Servidores, Linked Servers, FDW y nodos externos.</li>
+                  <li data-i18n="tour.s1B2">Nivel 2 y 3: Bases de datos, tablas, vistas y relaciones FK.</li>
+                  <li data-i18n="tour.s1B3">Envía cualquier nodo directo a Bitácora o al Constructor de Contexto IA.</li>
+                </ul>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-lightbox-src="assets/screenshots/02-map-topology.png"
+                  data-lightbox-title-key="help.mod.2.title"
+                  data-lightbox-caption-key="help.mod.2.caption"
+                >
+                  <img src="assets/screenshots/02-map-topology.png" loading="lazy" alt="Mapa de Arquitectura" data-i18n-attr="alt:help.mod.2.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
+
+            <!-- Spotlight 2 (Reversed, paired toggle) -->
+            <article class="spotlight-row spotlight-reverse reveal" data-spotlight-group>
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s2Tag">EXPLORADOR &amp; BITÁCORA FTS5</span>
+                <h3 data-i18n="tour.s2Title">Audita permisos efectivos y centraliza el conocimiento del equipo</h3>
+                <p data-i18n="tour.s2Body">
+                  Descubre quién accede a cada tabla, qué procedimientos almacenados la leen o escriben, y busca en milisegundos sin tildes sobre todo tu catálogo offline.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s2B1">Matriz de accesos por principal o por objeto con herencia de roles.</li>
+                  <li data-i18n="tour.s2B2">Notas humanas protegidas frente a borradores IA y marcadores de criticidad.</li>
+                  <li data-i18n="tour.s2B3">Índice SQLite FTS5/BM25 en memoria que se limpia al bloquear la bóveda.</li>
+                </ul>
+                <div class="shot-switcher" role="group">
+                  <button
+                    type="button"
+                    class="shot-pill is-active"
+                    data-shot-btn
+                    data-src="assets/screenshots/03-explorer-permissions.png"
+                    data-title-key="help.mod.3.title"
+                    data-caption-key="help.mod.3.caption"
+                    data-i18n="tour.s2TabA"
+                  >
+                    Explorador &amp; Permisos
+                  </button>
+                  <button
+                    type="button"
+                    class="shot-pill"
+                    data-shot-btn
+                    data-src="assets/screenshots/04-logbook-hub.png"
+                    data-title-key="help.mod.4.title"
+                    data-caption-key="help.mod.4.caption"
+                    data-i18n="tour.s2TabB"
+                  >
+                    Bitácora de Catálogo
+                  </button>
+                </div>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-spotlight-zoom
+                  data-lightbox-src="assets/screenshots/03-explorer-permissions.png"
+                  data-lightbox-title-key="help.mod.3.title"
+                  data-lightbox-caption-key="help.mod.3.caption"
+                >
+                  <img data-spotlight-img src="assets/screenshots/03-explorer-permissions.png" loading="lazy" alt="Explorador y Permisos" data-i18n-attr="alt:help.mod.3.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
+
+            <!-- Spotlight 3 (paired toggle) -->
+            <article class="spotlight-row reveal" data-spotlight-group>
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s3Tag">CONSULTAS RO &amp; CONTEXTO IA</span>
+                <h3 data-i18n="tour.s3Title">Ejecuta consultas seguras y arma contexto limpio con Graph-RAG</h3>
+                <p data-i18n="tour.s3Body">
+                  Guarda tu biblioteca SELECT/WITH con exportación en streaming y prepara paquetes Markdown, JSON o Mermaid con hosts anonimizados (&lt;SERVER_01&gt;) y 0 filas de datos.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s3B1">Graph-RAG local sugiere tablas + vecinos FK (1 salto) + SPs dentro de tu presupuesto de tokens.</li>
+                  <li data-i18n="tour.s3B2">Exportación de consultas a CSV, TSV, JSON o Markdown sin guardar filas en SQLite.</li>
+                  <li data-i18n="tour.s3B3">Proveedor IA opcional (BYOK): OpenAI, Gemini, Anthropic u Ollama local.</li>
+                </ul>
+                <div class="shot-switcher" role="group">
+                  <button
+                    type="button"
+                    class="shot-pill is-active"
+                    data-shot-btn
+                    data-src="assets/screenshots/06-context-ai.png"
+                    data-title-key="help.mod.6.title"
+                    data-caption-key="help.mod.6.caption"
+                    data-i18n="tour.s3TabA"
+                  >
+                    Contexto IA (Graph-RAG)
+                  </button>
+                  <button
+                    type="button"
+                    class="shot-pill"
+                    data-shot-btn
+                    data-src="assets/screenshots/05-queries-ro.png"
+                    data-title-key="help.mod.5.title"
+                    data-caption-key="help.mod.5.caption"
+                    data-i18n="tour.s3TabB"
+                  >
+                    Consultas Solo Lectura
+                  </button>
+                </div>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-spotlight-zoom
+                  data-lightbox-src="assets/screenshots/06-context-ai.png"
+                  data-lightbox-title-key="help.mod.6.title"
+                  data-lightbox-caption-key="help.mod.6.caption"
+                >
+                  <img data-spotlight-img src="assets/screenshots/06-context-ai.png" loading="lazy" alt="Constructor de Contexto IA" data-i18n-attr="alt:help.mod.6.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
+
+            <!-- Spotlight 4 (Reversed, paired toggle) -->
+            <article class="spotlight-row spotlight-reverse reveal" data-spotlight-group>
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s4Tag">EQUIPOS .TEJONMAP &amp; GOBERNANZA TI</span>
+                <h3 data-i18n="tour.s4Title">Comparte catálogos cifrados y aplica políticas corporativas</h3>
+                <p data-i18n="tour.s4Body">
+                  Empaqueta mapas, notas y consultas en archivos .tejonmap (Argon2id + AES-256-GCM) sin contraseñas, controla entornos con políticas de máquina TI y actualiza con verificación SHA-256.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s4B1">Importación con diff previo: fusiona o abre en un espacio de trabajo aislado.</li>
+                  <li data-i18n="tour.s4B2">Políticas TI (JSON / Registro Windows HKLM) para TLS estricto, bloqueo de IA o updates.</li>
+                  <li data-i18n="tour.s4B3">Actualizador integrado con notas bilingües y limpieza automática de temporales.</li>
+                </ul>
+                <div class="shot-switcher" role="group">
+                  <button
+                    type="button"
+                    class="shot-pill is-active"
+                    data-shot-btn
+                    data-src="assets/screenshots/07-bundle-workspaces.png"
+                    data-title-key="help.mod.7.title"
+                    data-caption-key="help.mod.7.caption"
+                    data-i18n="tour.s4TabA"
+                  >
+                    Paquetes .tejonmap
+                  </button>
+                  <button
+                    type="button"
+                    class="shot-pill"
+                    data-shot-btn
+                    data-src="assets/screenshots/08-updates-governance.png"
+                    data-title-key="help.mod.8.title"
+                    data-caption-key="help.mod.8.caption"
+                    data-i18n="tour.s4TabB"
+                  >
+                    Actualizador SHA-256
+                  </button>
+                </div>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-spotlight-zoom
+                  data-lightbox-src="assets/screenshots/07-bundle-workspaces.png"
+                  data-lightbox-title-key="help.mod.7.title"
+                  data-lightbox-caption-key="help.mod.7.caption"
+                >
+                  <img data-spotlight-img src="assets/screenshots/07-bundle-workspaces.png" loading="lazy" alt="Paquetes de Equipo" data-i18n-attr="alt:help.mod.7.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <div class="tour-footer-banner reveal">
+            <p data-i18n="tour.allModulesTitle">¿Quieres ver los 8 módulos, procesos paso a paso y el glosario A–Z?</p>
+            <a class="btn btn-primary btn-sm" href="ayuda.html" data-i18n="tour.allModulesBtn">
+              Abrir Centro de Ayuda completo →
             </a>
           </div>
-
-          <!-- Compact OS & Version Note -->
-          <div class="hero-meta">
-            <span data-i18n="hero.osNote">Instalación por usuario sin UAC · Actualizador SHA-256 integrado</span>
-            <span class="meta-sep" aria-hidden="true">·</span>
-            <span>
-              <span data-i18n="hero.versionPrefix">Versión actual:</span>
-              <code id="site-version-badge">2.4.1</code>
-            </span>
-          </div>
-
-          <!-- Above-the-fold Branded Blueprint Plaque -->
-          <div class="hero-showcase reveal">
-            <div class="hero-logo-stage">
-              <img
-                src="assets/tejonmap-logo.png"
-                alt="TejonMap"
-                width="841"
-                height="250"
-                fetchpriority="high"
-              />
-            </div>
-            <div class="hero-guarantees" role="list">
-              <div class="guarantee-pill" role="listitem">
-                <span class="dot dot-emerald" aria-hidden="true"></span>
-                <span data-i18n="hero.pill1">0 escrituras · ReadOnlyGuard</span>
-              </div>
-              <div class="guarantee-pill" role="listitem">
-                <span class="dot dot-emerald" aria-hidden="true"></span>
-                <span data-i18n="hero.pill2">SQLite cifrado AES-256-GCM</span>
-              </div>
-              <div class="guarantee-pill" role="listitem">
-                <span class="dot dot-emerald" aria-hidden="true"></span>
-                <span data-i18n="hero.pill3">Auditoría SHA-256 encadenada</span>
-              </div>
-              <div class="guarantee-pill" role="listitem">
-                <span class="dot dot-emerald" aria-hidden="true"></span>
-                <span data-i18n="hero.pill4">Offline-first · 0 telemetría</span>
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 
-      <!-- Technical Blueprint Bento Grid (FIG 1 - FIG 5) -->
-      <section id="blueprint" class="section">
+      <!-- Section 3: Badger Identity & Engineering Bento -->
+      <section id="why" class="section section-tinted">
         <div class="container">
           <div class="section-head">
-            <p class="section-kicker" data-i18n="blueprint.kicker">ARQUITECTURA VERIFICABLE</p>
-            <h2 class="section-title">
-              <span data-i18n="blueprint.titleLead">Defensa en profundidad,</span>
-              <em data-i18n="blueprint.titleAccent">diseñada para producción.</em>
-            </h2>
-            <p class="section-lead" data-i18n="blueprint.subtitle">
-              Cada escaneo, consulta y exportación atraviesa barreras estrictas de solo lectura y cifrado local sin tocar tus datos de negocio.
-            </p>
+            <p class="section-kicker" data-i18n="why.kicker">IDENTIDAD Y ARQUITECTURA</p>
+            <h2 class="section-title" data-i18n="why.title">Por qué se llama TejonMap</h2>
           </div>
 
-          <div class="bento-grid">
-            <!-- FIG 1: 2x2 Read-Only Firewall Live Console -->
-            <article class="fig-card fig-wide fig-tall reveal">
-              <header class="fig-head">
-                <span class="fig-label">FIG 1 · <span data-i18n="fig1.tag">FIREWALL DE SOLO LECTURA</span></span>
-                <span class="fig-badge" data-i18n="fig1.badge">4 capas activas</span>
-              </header>
-
-              <div class="console-board" aria-label="Ejemplo de protección de solo lectura" data-i18n-attr="aria-label:fig1.boardAria">
-                <div class="console-bar">
-                  <span class="console-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                  <span class="console-title">tejonmap · readonly-guard</span>
-                </div>
-                <div class="console-body">
-                  <div class="c-line c-muted">-- 1. Intento de escritura interceptado antes del driver</div>
-                  <div class="c-line c-diff-del">- DELETE FROM dbo.Facturas WHERE id = 1042;</div>
-                  <div class="c-line c-err">✗ ReadOnlyGuard: sentencia bloqueada (solo SELECT / WITH / SHOW)</div>
-                  <div class="c-line c-gap"></div>
-                  <div class="c-line c-muted">-- 2. Sesión de escaneo seguro (SQL Server / PostgreSQL)</div>
-                  <div class="c-line c-diff-add">+ SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;</div>
-                  <div class="c-line c-diff-add">+ SET DEADLOCK_PRIORITY LOW; SET LOCK_TIMEOUT 2000;</div>
-                  <div class="c-line c-gap"></div>
-                  <div class="c-line c-status">
-                    <span class="c-ok">200 ●</span>
-                    <span>pre-flight: VERDE (tejonmap_ro)</span>
-                    <span class="c-time">MaxOpenConns=2</span>
-                  </div>
-                  <div class="c-line c-status">
-                    <span class="c-ok">200 ●</span>
-                    <span>catalog-scan: 184 tablas · 62 SPs</span>
-                    <span class="c-time">0 filas leídas</span>
-                  </div>
-                  <div class="c-line c-status">
-                    <span class="c-ok">SHA ●</span>
-                    <span>audit-chain: 9f4c…e81a verified</span>
-                    <span class="c-time">AES-256-GCM</span>
-                  </div>
-                </div>
+          <div class="why-bento">
+            <article class="why-story-card reveal">
+              <div class="why-logo-wrap">
+                <img src="assets/tejonmap-logo.png" alt="TejonMap" width="841" height="250" loading="lazy" />
               </div>
-
-              <p class="fig-caption" data-i18n="fig1.caption">
-                Plantillas SELECT fijas para el inventario, filtro léxico por dialecto, transacciones READ ONLY o con ROLLBACK forzado y cuenta mínima tejonmap_ro.
-              </p>
+              <blockquote class="why-quote" data-i18n="why.quote">
+                Al igual que el tejón excava y conecta extensas redes de túneles subterráneos con precisión, TejonMap recorre tus bases de datos para trazar un mapa claro, seguro y compartible de toda tu arquitectura de información.
+              </blockquote>
             </article>
 
-            <!-- FIG 2: 1x1 Isometric SVG Flow -->
-            <article class="fig-card reveal">
-              <header class="fig-head">
-                <span class="fig-label">FIG 2 · <span data-i18n="fig2.tag">EL FLUJO</span></span>
-              </header>
-
-              <div class="svg-stage">
-                <svg viewBox="0 0 320 190" class="flow-svg" role="img" aria-label="Flujo de solo lectura desde SQL Server y PostgreSQL hacia TejonMap" data-i18n-attr="aria-label:fig2.svgAria">
-                  <g class="flow-paths" fill="none" stroke-width="1.5">
-                    <path class="flow-line flow-mssql" d="M 88 52 C 122 52, 122 95, 148 95" />
-                    <path class="flow-line flow-pg" d="M 88 138 C 122 138, 122 95, 148 95" />
-                    <path class="flow-line flow-out" d="M 196 95 C 222 95, 222 46, 246 46" />
-                    <path class="flow-line flow-out" d="M 196 95 L 246 95" />
-                    <path class="flow-line flow-out" d="M 196 95 C 222 95, 222 144, 246 144" />
-                  </g>
-                  <!-- Sources -->
-                  <rect x="12" y="34" width="76" height="36" rx="7" class="svg-node" />
-                  <circle cx="25" cy="52" r="4" fill="#f59e0b" />
-                  <text x="35" y="56" class="svg-txt">MSSQL</text>
-
-                  <rect x="12" y="120" width="76" height="36" rx="7" class="svg-node" />
-                  <circle cx="25" cy="138" r="4" fill="#3b82f6" />
-                  <text x="35" y="142" class="svg-txt">Postgres</text>
-
-                  <!-- Center TejonMap RO Core -->
-                  <rect x="148" y="68" width="48" height="54" rx="9" class="svg-core" />
-                  <text x="172" y="92" text-anchor="middle" class="svg-core-txt">RO</text>
-                  <text x="172" y="108" text-anchor="middle" class="svg-sub">SQLite</text>
-
-                  <!-- Outputs -->
-                  <rect x="246" y="30" width="64" height="32" rx="6" class="svg-node" />
-                  <text x="278" y="50" text-anchor="middle" class="svg-txt">Mapa</text>
-
-                  <rect x="246" y="79" width="64" height="32" rx="6" class="svg-node" />
-                  <text x="278" y="99" text-anchor="middle" class="svg-txt">FTS5</text>
-
-                  <rect x="246" y="128" width="64" height="32" rx="6" class="svg-node" />
-                  <text x="278" y="148" text-anchor="middle" class="svg-txt">IA</text>
-                </svg>
-              </div>
-
-              <p class="fig-caption" data-i18n="fig2.caption">
-                Extrae únicamente metadatos y definiciones SQL a tu bóveda local sin persistir filas de negocio.
-              </p>
-            </article>
-
-            <!-- FIG 3: 1x1 Pre-Flight Audit Semaphore -->
-            <article class="fig-card reveal">
-              <header class="fig-head">
-                <span class="fig-label">FIG 3 · <span data-i18n="fig3.tag">AUDITORÍA PRE-FLIGHT</span></span>
-              </header>
-
-              <ul class="status-list">
-                <li>
-                  <span class="status-left">
-                    <span class="pulse-dot dot-green" aria-hidden="true"></span>
-                    <span class="status-name">ERP-PROD-SQL</span>
-                  </span>
-                  <span class="status-pill pill-green" data-i18n="fig3.green">VERDE · listo</span>
-                </li>
-                <li>
-                  <span class="status-left">
-                    <span class="pulse-dot dot-green" aria-hidden="true"></span>
-                    <span class="status-name">FINANZAS-PG16</span>
-                  </span>
-                  <span class="status-pill pill-green" data-i18n="fig3.green">VERDE · listo</span>
-                </li>
-                <li>
-                  <span class="status-left">
-                    <span class="pulse-dot dot-amber" aria-hidden="true"></span>
-                    <span class="status-name">LEGACY-2012</span>
-                  </span>
-                  <span class="status-pill pill-amber" data-i18n="fig3.amber">ÁMBAR · compuerta</span>
-                </li>
-                <li>
-                  <span class="status-left">
-                    <span class="pulse-dot dot-red" aria-hidden="true"></span>
-                    <span class="status-name">REPORTING-RO</span>
-                  </span>
-                  <span class="status-pill pill-red" data-i18n="fig3.red">ROJO · parcial</span>
-                </li>
-              </ul>
-
-              <p class="fig-caption" data-i18n="fig3.caption">
-                Evalúa privilegios efectivos antes de escanear y genera el script mínimo para crear tejonmap_ro.
-              </p>
-            </article>
-
-            <!-- FIG 4: 2x1 Logbook Knowledge Hub & FTS5 -->
-            <article class="fig-card fig-wide reveal">
-              <header class="fig-head">
-                <span class="fig-label">FIG 4 · <span data-i18n="fig4.tag">BITÁCORA KNOWLEDGE HUB &amp; FTS5</span></span>
-                <span class="fig-badge">SQLite FTS5 / BM25</span>
-              </header>
-
-              <div class="mini-hub">
-                <div class="mini-search">
-                  <span class="mini-search-icon" aria-hidden="true">⌕</span>
-                  <span class="mini-search-text" data-i18n="fig4.queryExample">facturacion saldo_pendiente sp_cierre</span>
-                  <span class="mini-search-kbd">Ctrl+K</span>
-                </div>
-
-                <div class="mini-hub-grid">
-                  <div class="mini-coverage">
-                    <div class="mini-cov-head">
-                      <strong>ContabilidadDB</strong>
-                      <span class="mini-cov-pct">84%</span>
-                    </div>
-                    <div class="mini-bar"><span class="mini-bar-fill"></span></div>
-                    <p class="mini-cov-sub" data-i18n="fig4.coverageDesc">
-                      42 tablas documentadas · 19 rutinas · limpieza de RAM al bloquear bóveda
-                    </p>
-                  </div>
-                  <div class="mini-deps">
-                    <span class="mini-deps-title" data-i18n="fig4.usedByTitle">Usado por (dependencias entrantes)</span>
-                    <div class="chip-row">
-                      <span class="chip">sp_CierreMensual</span>
-                      <span class="chip">vw_BalanceGeneral</span>
-                      <span class="chip">trg_AuditoriaSaldo</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <p class="fig-caption" data-i18n="fig4.caption">
-                Índice offline en memoria sin tildes sobre notas humanas, borradores IA, columnas, dependencias y definiciones SQL.
-              </p>
-            </article>
-
-            <!-- FIG 5: 1x1 Vault & Encrypted Bundles -->
-            <article class="fig-card reveal">
-              <header class="fig-head">
-                <span class="fig-label">FIG 5 · <span data-i18n="fig5.tag">BÓVEDA &amp; .TEJONMAP</span></span>
-              </header>
-
-              <div class="vault-stack">
-                <div class="vault-row">
-                  <span class="vault-k">SQLite</span>
-                  <span class="vault-v">AES-256-GCM + DPAPI</span>
-                </div>
-                <div class="vault-row">
-                  <span class="vault-k">Master</span>
-                  <span class="vault-v">Argon2id · 64 MiB</span>
-                </div>
-                <div class="vault-row">
-                  <span class="vault-k">Bundle</span>
-                  <span class="vault-v">.tejonmap (0 passwords)</span>
-                </div>
-                <div class="vault-row">
-                  <span class="vault-k">Update</span>
-                  <span class="vault-v">SHA256SUMS.txt</span>
-                </div>
-              </div>
-
-              <p class="fig-caption" data-i18n="fig5.caption">
-                Comparte conocimiento con tu equipo en paquetes cifrados o espacios aislados sin exponer credenciales.
-              </p>
-            </article>
+            <div class="why-cards-grid">
+              <article class="why-card reveal">
+                <h3 data-i18n="why.card1Title">Instalación sin administrador</h3>
+                <p data-i18n="why.card1Body">
+                  Se instala por usuario en %LOCALAPPDATA%\Programs\TejonMap y conserva tu catálogo en %APPDATA%\TejonMap al actualizar.
+                </p>
+              </article>
+              <article class="why-card reveal">
+                <h3 data-i18n="why.card2Title">Cero filas y cero telemetría</h3>
+                <p data-i18n="why.card2Body">
+                  Funciona 100% offline. El catálogo guarda únicamente metadatos estructurales y definiciones SQL.
+                </p>
+              </article>
+              <article class="why-card reveal">
+                <h3 data-i18n="why.card3Title">Reglas en SPs y triggers</h3>
+                <p data-i18n="why.card3Body">
+                  Detecta dependencias ocultas y lógica condicional dentro de procedimientos almacenados para documentar reglas reales.
+                </p>
+              </article>
+              <article class="why-card reveal">
+                <h3 data-i18n="why.card4Title">Bilingüe y auditable</h3>
+                <p data-i18n="why.card4Body">
+                  Interfaz completa en español e inglés, licencia source-available y cadena local SHA-256 de auditoría.
+                </p>
+              </article>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Interactive 4-Module Desktop Window Showcase -->
-      <section id="modules" class="section section-tinted">
+      <!-- Section 4: Install on Windows vs Build from Source -->
+      <section id="install" class="section">
         <div class="container">
-          <div class="section-head section-head-center">
-            <p class="section-kicker" data-i18n="modules.kicker">FLUJO INTEGRADO</p>
-            <h2 class="section-title">
-              <span data-i18n="modules.titleLead">Una app de escritorio,</span>
-              <em data-i18n="modules.titleAccent">cuatro módulos clave.</em>
-            </h2>
-            <p class="section-lead" data-i18n="modules.subtitle">
-              Desde el descubrimiento visual hasta documentación viva, consultas solo lectura y gobierno corporativo en Windows 10/11.
-            </p>
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="install.kicker">EMPEZAR EN MINUTOS</p>
+            <h2 class="section-title" data-i18n="install.title">Instala en Windows o compila desde fuente</h2>
           </div>
 
-          <div class="app-window reveal">
-            <div class="window-bar">
-              <div class="window-brand">
-                <img src="assets/appicon.png" alt="" width="20" height="20" />
-                <span>TejonMap</span>
-              </div>
-
-              <div class="window-tabs" role="tablist" aria-label="Módulos de TejonMap" data-i18n-attr="aria-label:modules.tablistAria">
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-map"
-                  class="window-tab"
-                  aria-selected="true"
-                  aria-controls="panel-map"
-                  data-tab="map"
-                  data-i18n="modules.tabMap"
+          <div class="install-grid">
+            <article class="install-card reveal">
+              <h3 data-i18n="install.userTitle">Para usuarios (Windows 10 / 11 x64)</h3>
+              <ol class="install-steps">
+                <li data-i18n="install.step1">Descarga el instalador oficial (.exe setup) o el ejecutable portable desde GitHub Releases.</li>
+                <li data-i18n="install.step2">Opcionalmente valida el hash contra SHA256SUMS.txt (el actualizador integrado lo verifica automáticamente).</li>
+                <li data-i18n="install.step3">Abre TejonMap, genera el script tejonmap_ro desde Servidores y escanea tu primera instancia.</li>
+              </ol>
+              <div class="install-actions">
+                <a
+                  class="btn btn-primary btn-sm"
+                  href="https://github.com/MscottB/TejonMap/releases/latest"
+                  data-release-href="latest"
+                  data-i18n="hero.downloadBtn"
                 >
-                  Mapa 3 Niveles
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-logbook"
-                  class="window-tab"
-                  aria-selected="false"
-                  aria-controls="panel-logbook"
-                  tabindex="-1"
-                  data-tab="logbook"
-                  data-i18n="modules.tabLogbook"
-                >
-                  Bitácora FTS5
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-ai"
-                  class="window-tab"
-                  aria-selected="false"
-                  aria-controls="panel-ai"
-                  tabindex="-1"
-                  data-tab="ai"
-                  data-i18n="modules.tabAI"
-                >
-                  Consultas RO &amp; IA
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  id="tab-governance"
-                  class="window-tab"
-                  aria-selected="false"
-                  aria-controls="panel-governance"
-                  tabindex="-1"
-                  data-tab="governance"
-                  data-i18n="modules.tabGov"
-                >
-                  Instalador &amp; TI
-                </button>
+                  Descargar para Windows
+                </a>
+                <a class="btn btn-secondary btn-sm" href="ayuda.html" data-i18n="hero.helpBtn">
+                  Ver Centro de Ayuda
+                </a>
               </div>
+            </article>
 
-              <span class="window-addr">tejonmap.db · offline</span>
-            </div>
-
-            <!-- Panel 1: Interactive 3-Level Map Switcher -->
-            <div id="panel-map" class="window-panel" role="tabpanel" aria-labelledby="tab-map">
-              <div class="panel-intro">
-                <div>
-                  <h3 data-i18n="modules.mapTitle">Navega de servidores a columnas en 3 niveles</h3>
-                  <p data-i18n="modules.mapDesc">
-                    Haz clic en cada nivel para ver cómo TejonMap pasa de Linked Servers y FDWs a dependencias internas y diagramas ER enfocados a 1 salto.
-                  </p>
-                </div>
-                <div class="level-switcher" role="group" aria-label="Nivel del mapa" data-i18n-attr="aria-label:modules.mapLevelAria">
-                  <button type="button" class="level-btn is-active" data-map-level="1" data-i18n="modules.lvl1Btn">Nivel 1 · Servidores</button>
-                  <button type="button" class="level-btn" data-map-level="2" data-i18n="modules.lvl2Btn">Nivel 2 · Base</button>
-                  <button type="button" class="level-btn" data-map-level="3" data-i18n="modules.lvl3Btn">Nivel 3 · ER 1-Salto</button>
-                </div>
-              </div>
-
-              <div class="map-preview-stage">
-                <div class="map-level-view" data-map-view="1">
-                  <div class="node-card node-primary">
-                    <span class="node-kind">MSSQL · PROD</span>
-                    <strong>ERP-CORE-01</strong>
-                    <span>14 bases · 3 Linked Servers</span>
-                  </div>
-                  <div class="node-edge" aria-hidden="true">── Linked Server ──▶</div>
-                  <div class="node-card">
-                    <span class="node-kind">POSTGRES · 16</span>
-                    <strong>BI-ANALYTICS-PG</strong>
-                    <span>6 bases · 2 FDW activos</span>
-                  </div>
-                </div>
-
-                <div class="map-level-view" data-map-view="2" hidden>
-                  <div class="node-card">
-                    <span class="node-kind">STORED PROC</span>
-                    <strong>dbo.sp_CierreDiario</strong>
-                    <span>Lee 4 tablas · 1 regla condicional</span>
-                  </div>
-                  <div class="node-edge" aria-hidden="true">── referencia SQL ──▶</div>
-                  <div class="node-card node-primary">
-                    <span class="node-kind">TABLA</span>
-                    <strong>dbo.Movimientos</strong>
-                    <span>PK id · 3 FKs · 12 columnas</span>
-                  </div>
-                </div>
-
-                <div class="map-level-view" data-map-view="3" hidden>
-                  <div class="node-card node-primary">
-                    <span class="node-kind">ER FOCUS</span>
-                    <strong>dbo.Facturas</strong>
-                    <code>id INT PK · cliente_id FK · total DECIMAL(18,2)</code>
-                  </div>
-                  <div class="node-edge" aria-hidden="true">── FK_Facturas_Clientes ──▶</div>
-                  <div class="node-card">
-                    <span class="node-kind">1-SALTO</span>
-                    <strong>dbo.Clientes</strong>
-                    <code>id INT PK · rut VARCHAR(20) · estado CHAR(1)</code>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 2: Logbook Knowledge Hub -->
-            <div id="panel-logbook" class="window-panel" role="tabpanel" aria-labelledby="tab-logbook" hidden>
-              <div class="panel-intro">
-                <div>
-                  <h3 data-i18n="modules.logbookTitle">Knowledge Hub offline con búsqueda FTS5/BM25</h3>
-                  <p data-i18n="modules.logbookDesc">
-                    Consolida descripciones humanas protegidas frente a borradores IA, marcadores de criticidad y trazabilidad completa de dependencias entrantes y salientes.
-                  </p>
-                </div>
-              </div>
-              <div class="logbook-preview-grid">
-                <div class="preview-card">
-                  <span class="preview-kicker">RESUMEN POR BD</span>
-                  <h4>VentasDB · SQL Server</h4>
-                  <p data-i18n="modules.logbookCard1">
-                    Ficha de lectura corrida con barras de cobertura, tablas documentadas, columnas anotadas en línea y salto directo a entidades pendientes.
-                  </p>
-                </div>
-                <div class="preview-card">
-                  <span class="preview-kicker">COLABORACIÓN .TEJONMAP</span>
-                  <h4>Fusión inteligente o espacio aparte</h4>
-                  <p data-i18n="modules.logbookCard2">
-                    Comparte el conocimiento del equipo en paquetes binarios cifrados sin sobrescribir notas humanas ni exponer contraseñas del llavero.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel 3: Read-Only Queries & Sanitized AI Context -->
-            <div id="panel-ai" class="window-panel" role="tabpanel" aria-labelledby="tab-ai" hidden>
-              <div class="panel-intro">
-                <div>
-                  <h3 data-i18n="modules.aiTitle">Consultas RO y Contexto IA anonimizado</h3>
-                  <p data-i18n="modules.aiDesc">
-                    Exporta DDL, Mermaid o JSON reemplazando nombres reales de servidores por alias seguros para cualquier LLM, o conecta OpenAI, Gemini, Anthropic u Ollama local.
-                  </p>
-                </div>
-              </div>
+            <article class="install-card reveal">
+              <h3 data-i18n="install.devTitle">Para compilar desde código fuente</h3>
+              <p class="install-dev-lead" data-i18n="install.devLead">
+                Requiere Go 1.27+ (CGO_ENABLED=0), Node.js 20+ y Wails CLI v2.
+              </p>
               <div class="code-wrap">
                 <button
                   type="button"
                   class="copy-btn"
-                  data-copy-target="code-ai-context"
+                  data-copy-target="code-quickstart"
                   data-i18n="common.copy"
                 >
                   Copiar
                 </button>
-                <pre id="code-ai-context" class="code-board"><code># Contexto anonimizado (enforce_host_redaction = true)
-Servidor: SRV_01 (SQL Server 2022) · Base: ContabilidadDB
-
-erDiagram
-  Facturas ||--o{ FacturaDetalle : "FK_Detalle_Factura"
-  Clientes ||--o{ Facturas : "FK_Facturas_Clientes"
-
--- Nota humana validada:
--- columna estado='C' se deriva en dbo.sp_CierreMensual</code></pre>
-              </div>
-            </div>
-
-            <!-- Panel 4: Installer & Enterprise Governance -->
-            <div id="panel-governance" class="window-panel" role="tabpanel" aria-labelledby="tab-governance" hidden>
-              <div class="panel-intro">
-                <div>
-                  <h3 data-i18n="modules.govTitle">Instalador Windows 10/11 y políticas de máquina TI</h3>
-                  <p data-i18n="modules.govDesc">
-                    Instalación por usuario sin UAC, actualización in-place verificada con SHA-256 sin archivos residuales, y control corporativo vía JSON o Registro de Windows.
-                  </p>
-                </div>
-              </div>
-              <div class="code-wrap">
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-copy-target="code-policy-json"
-                  data-i18n="common.copy"
-                >
-                  Copiar
-                </button>
-                <pre id="code-policy-json" class="code-board"><code>{
-  "organization_name": "Pergamio Enterprise",
-  "block_amber_override": true,
-  "disable_adhoc_queries": true,
-  "require_tls_strict": true,
-  "disable_remote_ai": true,
-  "enforce_host_redaction": true,
-  "disable_update_checks": true
-}</code></pre>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Why TejonMap Story + 3 Pillars -->
-      <section id="why" class="section">
-        <div class="container">
-          <div class="section-head">
-            <p class="section-kicker" data-i18n="why.kicker">FILOSOFÍA</p>
-            <h2 class="section-title" data-i18n="why.title">¿Por qué TejonMap?</h2>
-          </div>
-
-          <blockquote class="story-quote reveal" data-i18n="why.quote">
-            Al igual que el tejón excava y construye extensas redes de túneles subterráneos con total precisión, TejonMap se sumerge en las profundidades de tus bases de datos para descubrir, conectar y trazar un mapa visual claro de toda tu arquitectura de información.
-          </blockquote>
-
-          <div class="pillars-grid">
-            <article class="fig-card reveal">
-              <h3 data-i18n="why.point1Title">Solo Lectura por Capas</h3>
-              <p data-i18n="why.point1Desc">
-                Combina plantillas fijas para inventariar catálogo y una biblioteca opcional de consultas solo lectura protegida por filtro léxico por dialecto de mejor esfuerzo, compuerta de auditoría previa, transacción READ ONLY o con ROLLBACK forzado y cuentas de privilegios mínimos como defensa real.
-              </p>
-            </article>
-            <article class="fig-card reveal">
-              <h3 data-i18n="why.point2Title">Cero filas en catálogo o IA</h3>
-              <p data-i18n="why.point2Desc">
-                El inventario extrae solo metadatos de estructura; las consultas RO opcionales muestran o exportan filas únicamente bajo acción explícita del usuario sin persistirlas nunca en SQLite, paquetes ni contexto IA.
-              </p>
-            </article>
-            <article class="fig-card reveal">
-              <h3 data-i18n="why.point3Title">Reglas condicionales y SPs masivos</h3>
-              <p data-i18n="why.point3Desc">
-                Detecta dependencias ocultas y columnas derivadas condicionalmente desde procedimientos almacenados o triggers, consolidando conocimiento de negocio validado por tu equipo.
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- Local Build & Verification -->
-      <section id="quickstart" class="section section-tinted">
-        <div class="container">
-          <div class="section-head">
-            <p class="section-kicker" data-i18n="quickstart.kicker">DESARROLLO Y COMPILACIÓN</p>
-            <h2 class="section-title" data-i18n="quickstart.title">Compilación local y pruebas</h2>
-            <p class="section-lead" data-i18n="quickstart.subtitle">
-              Construye el ejecutable y el instalador NSIS de TejonMap desde código fuente con versionado automático basado en Git.
-            </p>
-          </div>
-
-          <div class="code-wrap reveal">
-            <button
-              type="button"
-              class="copy-btn"
-              data-copy-target="code-quickstart"
-              data-i18n="common.copy"
-            >
-              Copiar
-            </button>
-            <pre
-              id="code-quickstart"
-              class="code-board"
-              role="region"
-              tabindex="0"
-              aria-label="Comandos de compilación y pruebas en PowerShell"
-              data-i18n-attr="aria-label:quickstart.codeAria"
-            ><code>npm.cmd --prefix frontend install
+                <pre
+                  id="code-quickstart"
+                  class="code-board"
+                  role="region"
+                  tabindex="0"
+                  aria-label="Comandos de compilación y pruebas en PowerShell"
+                  data-i18n-attr="aria-label:quickstart.codeAria"
+                ><code>npm.cmd --prefix frontend install
 npm.cmd --prefix frontend run build
 $env:CGO_ENABLED="0"; go test -buildvcs=false -count=1 . ./internal/...
 npm.cmd --prefix frontend test
 ./scripts/build.ps1 -Installer</code></pre>
+              </div>
+            </article>
           </div>
         </div>
       </section>
 
-      <!-- Accessible FAQ -->
-      <section id="faq" class="section">
+      <!-- Section 5: 2-Column FAQ -->
+      <section id="faq" class="section section-tinted">
         <div class="container">
           <div class="section-head">
             <p class="section-kicker" data-i18n="faq.kicker">PREGUNTAS FRECUENTES</p>
             <h2 class="section-title" data-i18n="faq.title">Preguntas frecuentes</h2>
           </div>
 
-          <div class="faq-list">
+          <div class="faq-grid">
             <details class="faq-item" open>
               <summary data-i18n="faq.q1">¿Puede TejonMap ejecutar DELETE o modificar datos por error?</summary>
               <p data-i18n="faq.a1">
@@ -768,7 +686,7 @@ npm.cmd --prefix frontend test
                 Licencia comercial propietaria de Pergamio (© 2026 Pergamio, todos los derechos reservados). El software se entrega "TAL CUAL" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.
               </p>
             </details>
-            <details class="faq-item">
+            <details class="faq-item faq-wide">
               <summary data-i18n="faq.q5">¿Pueden los administradores restringir consultas ad-hoc, IA o actualizaciones?</summary>
               <p data-i18n="faq.a5">
                 Sí. Mediante políticas corporativas a nivel de máquina (archivo JSON o Registro de Windows) es posible desactivar consultas ad-hoc, bloquear proveedores IA remotos, deshabilitar comprobaciones de actualización y forzar el enmascaramiento de hosts, registrando eventos sensibles en un log local encadenado con SHA-256.
@@ -778,7 +696,7 @@ npm.cmd --prefix frontend test
         </div>
       </section>
 
-      <!-- Closing CTA Band -->
+      <!-- Closing Badger-Slate CTA Band -->
       <section class="section section-cta">
         <div class="container">
           <div class="cta-banner reveal">
@@ -801,6 +719,9 @@ npm.cmd --prefix frontend test
               >
                 Descargar TejonMap
               </a>
+              <a class="btn btn-secondary" href="ayuda.html" data-i18n="hero.helpBtn">
+                Ver Centro de Ayuda
+              </a>
               <a
                 id="closing-repo-link"
                 class="btn btn-secondary"
@@ -815,13 +736,26 @@ npm.cmd --prefix frontend test
       </section>
     </main>
 
+    <dialog id="help-lightbox" class="help-lightbox">
+      <div class="help-lightbox-head">
+        <p id="help-lightbox-title"></p>
+        <button id="help-lightbox-close" type="button" class="btn btn-secondary btn-sm" data-i18n="help.lightbox.close">
+          Cerrar vista ampliada
+        </button>
+      </div>
+      <div class="help-lightbox-body">
+        <img id="help-lightbox-img" src="assets/screenshots/01-servers-audit.png" alt="" />
+      </div>
+      <p id="help-lightbox-caption" class="help-lightbox-caption"></p>
+    </dialog>
+
     <footer class="site-footer">
       <div class="container footer-inner">
         <nav class="footer-links" aria-label="Enlaces del pie" data-i18n-attr="aria-label:footer.linksAria">
-          <a href="#blueprint" data-i18n="nav.blueprint">Arquitectura</a>
-          <a href="#modules" data-i18n="nav.modules">Módulos</a>
+          <a href="#security" data-i18n="nav.security">Seguridad RO</a>
+          <a href="#tour" data-i18n="nav.tour">Recorrido</a>
           <a href="#why" data-i18n="nav.why">¿Por qué?</a>
-          <a href="#quickstart" data-i18n="nav.quickstart">Compilar</a>
+          <a href="#install" data-i18n="nav.install">Instalar</a>
           <a href="#faq" data-i18n="nav.faq">FAQ</a>
           <a href="ayuda.html" data-i18n="nav.help">Ayuda</a>
           <a href="https://github.com/MscottB/TejonMap/releases" data-release-href="all" data-i18n="footer.releases">Versiones</a>
@@ -834,7 +768,7 @@ npm.cmd --prefix frontend test
           </p>
           <p class="footer-meta">
             <span data-i18n="footer.metaPrefix">Compilación del sitio:</span>
-            <code id="footer-version-meta">2.5.3</code>
+            <code id="footer-version-meta">2.5.4</code>
           </p>
         </div>
       </div>

@@ -323,10 +323,10 @@ async function hydrateVersionMetadata() {
     const label =
       info.commit && info.version && !String(info.version).includes(info.commit)
         ? `${info.version}-${info.commit}`
-        : info.version || '2.5.3'
+        : info.version || '2.5.4'
 
     if (versionBadge) versionBadge.textContent = label
-    if (headerVer) headerVer.textContent = `v${info.version || '2.5.3'}`
+    if (headerVer) headerVer.textContent = `v${info.version || '2.5.4'}`
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label
 
     const repoUrl = info.repoUrl || inferRepoUrlFromLocation()
@@ -449,11 +449,79 @@ function initHelpLightbox() {
   })
 }
 
+function initHeroStageSwitcher() {
+  const tabs = Array.from(document.querySelectorAll('[data-stage-tab]'))
+  const img = document.getElementById('hero-stage-img')
+  const zoomBtn = document.getElementById('hero-stage-zoom-btn')
+  if (tabs.length === 0 || !img || !zoomBtn) return
+
+  tabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const src = tab.getAttribute('data-src') || ''
+      const titleKey = tab.getAttribute('data-title-key') || ''
+      const captionKey = tab.getAttribute('data-caption-key') || ''
+
+      tabs.forEach((t) => {
+        const active = t === tab
+        t.classList.toggle('is-active', active)
+        t.setAttribute('aria-selected', active ? 'true' : 'false')
+      })
+
+      if (src) {
+        img.setAttribute('src', src)
+        zoomBtn.setAttribute('data-lightbox-src', src)
+      }
+      if (titleKey) {
+        zoomBtn.setAttribute('data-lightbox-title-key', titleKey)
+      }
+      if (captionKey) {
+        zoomBtn.setAttribute('data-lightbox-caption-key', captionKey)
+        const altText = lookupText(captionKey)
+        if (altText) img.setAttribute('alt', altText)
+      }
+    })
+  })
+}
+
+function initSpotlightSwitchers() {
+  document.querySelectorAll('[data-spotlight-group]').forEach((group) => {
+    const buttons = Array.from(group.querySelectorAll('[data-shot-btn]'))
+    const img = group.querySelector('[data-spotlight-img]')
+    const zoomBtn = group.querySelector('[data-spotlight-zoom]')
+    if (buttons.length === 0 || !img || !zoomBtn) return
+
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = btn.getAttribute('data-src') || ''
+        const titleKey = btn.getAttribute('data-title-key') || ''
+        const captionKey = btn.getAttribute('data-caption-key') || ''
+
+        buttons.forEach((b) => b.classList.toggle('is-active', b === btn))
+
+        if (src) {
+          img.setAttribute('src', src)
+          zoomBtn.setAttribute('data-lightbox-src', src)
+        }
+        if (titleKey) {
+          zoomBtn.setAttribute('data-lightbox-title-key', titleKey)
+        }
+        if (captionKey) {
+          zoomBtn.setAttribute('data-lightbox-caption-key', captionKey)
+          const altText = lookupText(captionKey)
+          if (altText) img.setAttribute('alt', altText)
+        }
+      })
+    })
+  })
+}
+
 async function init() {
   initThemeToggle()
   initMobileMenu()
   initWindowTabs()
   initMapLevelSwitcher()
+  initHeroStageSwitcher()
+  initSpotlightSwitchers()
   initCopyButtons()
   initScrollReveal()
   initHelpSearch()

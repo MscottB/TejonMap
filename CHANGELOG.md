@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.5.4
+
+### Español
+- Rediseño integral del sitio web oficial con identidad propia de TejonMap: portada asimétrica con capturas reales interactivas de la aplicación, banda de seguridad de solo lectura en 4 capas, recorridos visuales por módulo con visor ampliable y paleta dual basada en el logotipo.
+
+### English
+- Full redesign of the official website with TejonMap's own product-first identity: asymmetric hero with interactive real application screenshots, 4-layer read-only security band, visual module spotlights with zoom lightbox, and logo-derived dual theme.
+
 ## v2.5.3
 
 ### Español
