@@ -3,12 +3,14 @@
 ## v2.5.8
 
 ### Español
-- Documentación pública y sitio web enfocados únicamente en la descarga, instalación y verificación para usuarios de Windows.
-- Actualización de dependencias de interfaz y mantenimiento general de estabilidad.
+- Rediseño integral del sitio web oficial y Centro de Ayuda con paleta dual (clara y oscura) basada en el logotipo de TejonMap, capturas reales interactivas, banda de seguridad de solo lectura en 4 capas y visor ampliable.
+- Documentación pública y sitio web enfocados exclusivamente en la descarga, instalación y verificación de integridad (SHA-256) para usuarios de Windows 10/11.
+- Actualización de dependencias de interfaz, mejoras de estabilidad multiplataforma y mantenimiento general de seguridad.
 
 ### English
-- Public documentation and website focused exclusively on download, installation, and verification for Windows users.
-- UI dependency updates and general stability maintenance.
+- Full redesign of the official website and Help Center featuring a dual theme (light and dark) derived from the TejonMap logo, interactive real screenshots, 4-layer read-only security overview, and zoom lightbox.
+- Public documentation and website focused exclusively on download, installation, and SHA-256 integrity verification for Windows 10/11 users.
+- UI dependency updates, cross-platform stability improvements, and general security maintenance.
 
 ## v2.5.7
 
