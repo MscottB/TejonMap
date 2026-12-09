@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.6.0
+
+### Español
+- Nuevo módulo dedicado **Accesos & Cuentas** para visualizar quién tiene acceso a cada base de datos escaneada, filtrado por servidor, base de datos, nivel de acceso (Admin, Escritura, Ejecución SP, Solo lectura) y cuentas deshabilitadas.
+- Diagnóstico explícito de visibilidad y limitaciones de permisos por servidor, indicando qué datos pudieron o no leerse y el permiso mínimo de solo lectura sugerido cuando la visibilidad es parcial o restringida.
+- Registro cifrado de custodia y entrega de cuentas (persona/equipo/aplicación asignada, área/sistema, ticket, fecha de entrega, propósito y notas), exportable a CSV y Markdown y compartible en paquetes `.tejonmap` sin contraseñas.
+- Mapeo detallado por cuenta de procedimientos almacenados (SPs) y funciones asociadas (permiso directo, vía rol, por esquema o cláusula `EXECUTE AS`), permisos sobre tablas/vistas/esquemas y sesiones activas observadas, incluyendo permisos de ejecución de rutinas en PostgreSQL.
+
+### English
+- New dedicated **Access & Accounts** module to inspect who has access to each scanned database, filterable by server, database, access level (Admin, Write, SP Execute, Read-only), and disabled accounts.
+- Explicit per-server visibility and permission-limitation diagnostics showing which account/permission data was readable and the suggested least-privilege read-only grant whenever visibility is partial or restricted.
+- Encrypted account delivery & custody registry (assigned person/team/app, area/system, ticket, delivery date, purpose, and notes), exportable to CSV and Markdown and shareable via `.tejonmap` team bundles without passwords.
+- Detailed per-account mapping of associated stored procedures (SPs) and functions (direct, role-inherited, schema-level, or `EXECUTE AS` clause), table/view/schema permissions, and observed active sessions, including PostgreSQL routine execution ACLs.
+
 ## v2.5.8
 
 ### Español

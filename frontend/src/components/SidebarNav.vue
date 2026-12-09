@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserCheck,
 } from 'lucide-vue-next'
 import iconUrl from '../assets/tejonmap-icon.png'
 import WorkspaceSwitcher from './WorkspaceSwitcher.vue'
@@ -61,6 +62,7 @@ const catalogItems = computed<Array<{ id: NavTab; label: string; icon: typeof Se
   { id: 'servers', label: t('nav.servers'), icon: Server },
   { id: 'map', label: t('nav.map'), icon: Network },
   { id: 'explorer', label: t('nav.explorer'), icon: Search },
+  { id: 'access', label: t('nav.access'), icon: UserCheck },
 ])
 
 const knowledgeItems = computed<Array<{ id: NavTab; label: string; icon: typeof Server }>>(() => [

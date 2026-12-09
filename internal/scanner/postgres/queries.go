@@ -405,6 +405,22 @@ WHERE c.relacl IS NOT NULL
   AND n.nspname NOT LIKE 'pg_toast%'
   AND n.nspname NOT LIKE 'pg_temp_%'
 ORDER BY n.nspname, c.relname, a.grantee, a.privilege_type`
+
+	queryDBRoutinePermissions = `SELECT DISTINCT
+	n.nspname AS schema_name,
+	p.proname AS routine_name,
+	a.grantee,
+	a.privilege_type,
+	a.is_grantable
+FROM pg_catalog.pg_proc p
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+WHERE p.proacl IS NOT NULL
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, p.proname, a.grantee, a.privilege_type`
 )
 
 func allCatalogQueries() map[string]string {
@@ -434,5 +450,6 @@ func allCatalogQueries() map[string]string {
 		"db_foreign_servers":        queryDBForeignServers,
 		"db_user_mappings":          queryDBUserMappings,
 		"db_table_permissions":      queryDBTablePermissions,
+		"db_routine_permissions":    queryDBRoutinePermissions,
 	}
 }

@@ -213,7 +213,82 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro queryRunner, serverID, 
 			State:          state,
 		})
 	}
-	return permRows.Err()
+	if err := permRows.Err(); err != nil {
+		return err
+	}
+
+	rCtx, rCancel := withQueryTimeout(ctx)
+	defer rCancel()
+	rtRows, rtErr := ro.Query(rCtx, queryDBRoutinePermissions)
+	if rtErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions in %q skipped: %v", dbName, rtErr))
+		return nil
+	}
+	defer rtRows.Close()
+
+	for rtRows.Next() {
+		var (
+			schemaName, routineName, privType string
+			granteeOID                        uint32
+			isGrantable                       bool
+		)
+		if err := rtRows.Scan(&schemaName, &routineName, &granteeOID, &privType, &isGrantable); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permission row in %q skipped: %v", dbName, err))
+			return nil
+		}
+		if isSystemSchema(schemaName) {
+			continue
+		}
+		granteeID := principalMap[granteeOID]
+		if granteeOID == 0 && granteeID == "" {
+			granteeID = makeStableID("dprin", serverKey, dbName, "0", "PUBLIC")
+			principalMap[0] = granteeID
+			if !hasPublic {
+				snap.Principals = append(snap.Principals, storage.PrincipalRecord{
+					ID:            granteeID,
+					ServerID:      serverID,
+					Name:          "PUBLIC",
+					PrincipalType: "PSEUDO_ROLE",
+				})
+				hasPublic = true
+			}
+		}
+		if granteeID == "" {
+			continue
+		}
+		state := "GRANT"
+		if isGrantable {
+			state = "GRANT_WITH_GRANT_OPTION"
+		}
+		qualifiedRt := schemaName + "." + routineName
+		id := makeStableID("dperm", serverKey, dbName, granteeID, "ROUTINE", qualifiedRt, privType, state)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+			ID:             id,
+			ServerID:       serverID,
+			PrincipalID:    granteeID,
+			ScopeType:      "ROUTINE",
+			ObjectName:     qualifiedRt,
+			PermissionName: privType,
+			State:          state,
+		})
+	}
+	if err := rtRows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions iteration in %q skipped: %v", dbName, err))
+	}
+	return nil
 }
 
 func parseFDWOptionPairs(pairs []string) map[string]string {

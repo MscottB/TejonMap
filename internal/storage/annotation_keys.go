@@ -59,6 +59,21 @@ func AnnotationKeyRoutine(serverID, dbName, schema, routineName string) string {
 	return joinNonEmptySlash(serverID, dbName, qRt)
 }
 
+// AnnotationKeyPrincipal returns the canonical annotation key for a server or database principal:
+// server_id/_server/principal_name (when dbName is empty) or server_id/db_name/principal_name.
+func AnnotationKeyPrincipal(serverID, dbName, principalName string) string {
+	srv := strings.TrimSpace(serverID)
+	prin := strings.TrimSpace(principalName)
+	if srv == "" || prin == "" {
+		return ""
+	}
+	scope := strings.TrimSpace(dbName)
+	if scope == "" {
+		scope = "_server"
+	}
+	return srv + "/" + scope + "/" + prin
+}
+
 // ParsedAnnotationKey holds the structured components extracted from a canonical annotation or dependency key.
 type ParsedAnnotationKey struct {
 	ServerID        string
@@ -130,6 +145,26 @@ func ParseAnnotationKey(kind, key string) (ParsedAnnotationKey, bool) {
 			DatabaseName:    dbName,
 			SchemaName:      schema,
 			ObjectOrRoutine: obj,
+		}, true
+	case "principal":
+		parts := strings.SplitN(raw, "/", 3)
+		if len(parts) != 3 {
+			return ParsedAnnotationKey{}, false
+		}
+		srvID := strings.TrimSpace(parts[0])
+		scope := strings.TrimSpace(parts[1])
+		prin := strings.TrimSpace(parts[2])
+		if srvID == "" || scope == "" || prin == "" {
+			return ParsedAnnotationKey{}, false
+		}
+		dbName := scope
+		if scope == "_server" {
+			dbName = ""
+		}
+		return ParsedAnnotationKey{
+			ServerID:        srvID,
+			DatabaseName:    dbName,
+			ObjectOrRoutine: prin,
 		}, true
 	default:
 		return ParsedAnnotationKey{}, false

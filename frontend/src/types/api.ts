@@ -1,5 +1,6 @@
 import { t } from '../i18n'
 import type {
+  AccessGovernanceReport,
   AIConfigView,
   AIConnectionTestResult,
   AIProviderConfig,
@@ -32,11 +33,14 @@ import type {
   ManualLinkRecord,
   ObjectDetail,
   PreviewBundleRequest,
+  PrincipalAccessDetail,
   PrincipalAccessView,
+  PrincipalCustody,
   PrincipalRecord,
   ReadOnlyQueryResult,
   RoutineHit,
   RoutineRecord,
+  SavePrincipalCustodyRequest,
   SaveServerRequest,
   SavedQueryRecord,
   SearchResults,
@@ -166,6 +170,9 @@ export interface TejonApi {
   downloadAndInstallUpdate?(): Promise<UpdateActionResult>
   cancelUpdateDownload?(): Promise<void>
   openReleasePage?(rawURL: string): Promise<void>
+  getServerAccessGovernance?(serverID: string): Promise<AccessGovernanceReport>
+  getPrincipalAccessDetail?(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
+  savePrincipalCustody?(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -274,6 +281,9 @@ interface WailsServiceProxy {
   DownloadAndInstallUpdate(): Promise<UpdateActionResult>
   CancelUpdateDownload(): Promise<void>
   OpenReleasePage(rawURL: string): Promise<void>
+  GetServerAccessGovernance(serverID: string): Promise<AccessGovernanceReport>
+  GetPrincipalAccessDetail(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
+  SavePrincipalCustody(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
 }
 
 interface WailsWindow extends Window {
@@ -395,6 +405,9 @@ function wailsApi(): TejonApi | null {
     downloadAndInstallUpdate: () => svc.DownloadAndInstallUpdate(),
     cancelUpdateDownload: () => svc.CancelUpdateDownload(),
     openReleasePage: (rawURL) => svc.OpenReleasePage(rawURL),
+    getServerAccessGovernance: (serverID) => svc.GetServerAccessGovernance(serverID),
+    getPrincipalAccessDetail: (serverID, principalID) => svc.GetPrincipalAccessDetail(serverID, principalID),
+    savePrincipalCustody: (req) => svc.SavePrincipalCustody(req),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -517,5 +530,9 @@ export const api: Required<TejonApi> = {
   downloadAndInstallUpdate: () => requireMethod('downloadAndInstallUpdate')(),
   cancelUpdateDownload: () => requireMethod('cancelUpdateDownload')(),
   openReleasePage: (rawURL) => requireMethod('openReleasePage')(rawURL),
+  getServerAccessGovernance: (serverID) => requireMethod('getServerAccessGovernance')(serverID),
+  getPrincipalAccessDetail: (serverID, principalID) =>
+    requireMethod('getPrincipalAccessDetail')(serverID, principalID),
+  savePrincipalCustody: (req) => requireMethod('savePrincipalCustody')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

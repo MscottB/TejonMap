@@ -1,6 +1,7 @@
 import { queriesEs } from './queries_es'
 import { logbookEs } from './logbook_es'
 import { helpEs } from './help_es'
+import { accessEs } from './access_es'
 
 export const es = {
   // Common
@@ -973,6 +974,7 @@ export const es = {
   ...queriesEs,
   ...logbookEs,
   ...helpEs,
+  ...accessEs,
 } as const
 
 export type MessageKey = keyof typeof es
