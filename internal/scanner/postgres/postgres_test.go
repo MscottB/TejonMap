@@ -583,6 +583,10 @@ func TestScanDatabasePartitionsAndFDWScrub(t *testing.T) {
 						{"public", "orders", "r", uint32(16384), "SELECT", false},
 					},
 				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+					rows:  [][]any{},
+				},
 			},
 		}
 	}
@@ -715,6 +719,10 @@ func TestScanDatabasePG96UsesLegacyCatalogQueries(t *testing.T) {
 			},
 			{
 				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
 				rows:  [][]any{},
 			},
 		},
@@ -923,6 +931,10 @@ func TestOverloadedRoutinesUniqueCodeReferenceIDs(t *testing.T) {
 				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
 				rows:  [][]any{},
 			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
 		},
 	}
 
@@ -1036,6 +1048,10 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 						{"public", "orders", "r", uint32(16384), "SELECT", false}, // duplicate from second grantor
 					},
 				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+					rows:  [][]any{},
+				},
 			},
 		}, nil
 	})
@@ -1123,6 +1139,10 @@ func TestOrphanColumnFKAndFDWUserMappingErr(t *testing.T) {
 			},
 			{
 				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
 				rows:  [][]any{},
 			},
 		},
@@ -1586,5 +1606,84 @@ func TestFormatPGFieldType(t *testing.T) {
 	}
 	if got := formatPGFieldType(pgconn.FieldDescription{DataTypeOID: pgtype.Int4OID, TypeModifier: -1}, nil); got != "integer" {
 		t.Fatalf("nil TypeMap should fall back to default map, got %q", got)
+	}
+}
+
+func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
+	ctx := context.Background()
+	cfg := scanner.ServerConfig{ID: "srv-pg-rt", Host: "10.0.0.2", Port: 5432, DefaultDB: "erp"}
+
+	baseExpectations := func(proaclExp queryExpectation) []queryExpectation {
+		return []queryExpectation{
+			{match: func(s string) bool { return strings.Contains(s, "server_version_num") }, rows: [][]any{{"16.2", 160002, "PostgreSQL 16.2", "tejonmap_ro"}}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_class c") && strings.Contains(s, "reltuples") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_attribute a") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "contype = 'c'") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_enum") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "contype = 'f'") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_get_functiondef") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") }, rows: [][]any{}},
+			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") }, rows: [][]any{
+				{uint32(16384), "svc_billing", "LOGIN_ROLE", false, false, false, false, false, false},
+			}},
+			{match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") }, rows: [][]any{
+				{"public", "invoices", "r", uint32(16384), "SELECT", false},
+			}},
+			proaclExp,
+		}
+	}
+
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &mockRunner{
+			expectations: baseExpectations(queryExpectation{
+				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				rows: [][]any{
+					{"public", "sp_close_invoice", uint32(16384), "EXECUTE", false},
+					{"public", "fn_calc_tax", uint32(0), "EXECUTE", true},
+					{"pg_catalog", "pg_sleep", uint32(0), "EXECUTE", false}, // system schema excluded
+				},
+			}),
+		}, nil
+	})
+	snap, err := sc.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase routine ACL error: %v", err)
+	}
+	var routinePerms []storage.PermissionRecord
+	for _, p := range snap.Permissions {
+		if p.ScopeType == "ROUTINE" {
+			routinePerms = append(routinePerms, p)
+		}
+	}
+	if len(routinePerms) != 2 {
+		t.Fatalf("expected 2 non-system routine permissions, got %+v", routinePerms)
+	}
+
+	// Verify graceful warning when pg_proc ACL query fails without losing table permissions.
+	scWarn := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &mockRunner{
+			expectations: baseExpectations(queryExpectation{
+				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				err:   errors.New("permission denied for table pg_proc"),
+			}),
+		}, nil
+	})
+	snapWarn, err := scWarn.ScanDatabase(ctx, cfg, "erp")
+	if err != nil {
+		t.Fatalf("ScanDatabase should degrade gracefully on proacl denial: %v", err)
+	}
+	if len(snapWarn.Permissions) != 1 || snapWarn.Permissions[0].ObjectName != "public.invoices" {
+		t.Fatalf("expected table permission preserved, got %+v", snapWarn.Permissions)
+	}
+	foundWarn := false
+	for _, w := range snapWarn.Warnings {
+		if strings.Contains(w, "routine permissions") {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected routine permissions skip warning, got %+v", snapWarn.Warnings)
 	}
 }

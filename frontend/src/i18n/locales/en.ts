@@ -2,6 +2,7 @@ import type { MessageKey } from './es'
 import { queriesEn } from './queries_en'
 import { logbookEn } from './logbook_en'
 import { helpEn } from './help_en'
+import { accessEn } from './access_en'
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -973,4 +974,5 @@ export const en: Record<MessageKey, string> = {
   ...queriesEn,
   ...logbookEn,
   ...helpEn,
+  ...accessEn,
 }

@@ -1011,4 +1011,141 @@ export interface UpdateActionResult {
   install_mode: UpdateInstallMode | string
 }
 
+export interface PrincipalCustody {
+  assigned_to: string
+  owner_area?: string
+  ticket_ref?: string
+  granted_at?: string
+  purpose?: string
+  notes?: string
+  updated_at?: string
+}
+
+export interface SavePrincipalCustodyRequest {
+  server_id: string
+  database_name: string
+  principal_name: string
+  assigned_to: string
+  owner_area: string
+  ticket_ref: string
+  granted_at: string
+  purpose: string
+  notes: string
+}
+
+export interface AccessLimitation {
+  code: string
+  severity: 'amber' | 'red' | 'info' | string
+  scope: string
+  message: string
+  remediation_sql?: string
+}
+
+export interface AccessVisibilityStatus {
+  level: 'full' | 'partial' | 'restricted' | 'unscanned' | string
+  can_scan_principals: boolean
+  can_scan_permissions: boolean
+  can_scan_sessions: boolean
+  last_scanned_at: string
+  limitations: AccessLimitation[]
+  warnings: string[]
+}
+
+export interface AccessGovernanceSummary {
+  total_accounts: number
+  system_principals: number
+  admin_accounts: number
+  write_accounts: number
+  execute_accounts: number
+  read_only_accounts: number
+  disabled_accounts: number
+  documented_accounts: number
+  undocumented_accounts: number
+}
+
+export interface AccessAccountSummary {
+  principal: PrincipalRecord
+  database_name: string
+  is_system: boolean
+  access_level: 'admin' | 'write' | 'execute' | 'read' | 'deny_only' | 'none' | string
+  inherited_roles: string[]
+  databases: string[]
+  routine_count: number
+  object_count: number
+  permission_count: number
+  active_session_count: number
+  observed_apps: string[]
+  custody_key: string
+  custody?: PrincipalCustody | null
+}
+
+export interface AccessGovernanceReport {
+  server_id: string
+  server_name: string
+  engine: string
+  visibility: AccessVisibilityStatus
+  summary: AccessGovernanceSummary
+  databases: DatabaseRecord[]
+  accounts: AccessAccountSummary[]
+}
+
+export interface PrincipalDatabaseAccess {
+  database_id: string
+  database_name: string
+  access_level: string
+  roles: string[]
+  permission_count: number
+  routine_count: number
+  write_permission_count: number
+  deny_count: number
+}
+
+export interface PrincipalRoutineAccess {
+  database_id: string
+  database_name: string
+  routine_id: string
+  schema_name: string
+  routine_name: string
+  routine_type: string
+  permission_name: string
+  state: string
+  via_role?: string
+  association_kind: 'direct_permission' | 'role_permission' | 'schema_permission' | 'execute_as' | string
+}
+
+export interface PrincipalObjectAccess {
+  database_id: string
+  database_name: string
+  scope_type: string
+  object_name: string
+  object_type: string
+  permission_name: string
+  state: string
+  via_role?: string
+  is_write: boolean
+}
+
+export interface SessionSnapshotItem {
+  id: string
+  scan_run_id: string
+  server_id: string
+  captured_at: string
+  database_name: string
+  login_name: string
+  client_host: string
+  client_ip: string
+  app_name: string
+  session_count: number
+}
+
+export interface PrincipalAccessDetail {
+  account: AccessAccountSummary
+  inherited_roles: PrincipalRecord[]
+  member_principals: PrincipalRecord[]
+  database_access: PrincipalDatabaseAccess[]
+  routines: PrincipalRoutineAccess[]
+  objects: PrincipalObjectAccess[]
+  sessions: SessionSnapshotItem[]
+}
+
 export type UnsubscribeFn = () => void

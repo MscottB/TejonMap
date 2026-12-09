@@ -28,7 +28,7 @@ const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   warning: '',
 }
 
-export type NavTab = 'servers' | 'map' | 'explorer' | 'logbook' | 'queries' | 'context' | 'help'
+export type NavTab = 'servers' | 'map' | 'explorer' | 'access' | 'logbook' | 'queries' | 'context' | 'help'
 
 export interface LogbookTargetIntent {
   kind: 'server' | 'database' | 'object' | 'routine' | 'column'

@@ -1,0 +1,223 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AccessGovernanceView from './AccessGovernanceView.vue'
+import { resetApiOverride, setApiOverride, type AccessGovernanceReport, type PrincipalAccessDetail, type TejonApi } from '../types/api'
+
+function makeSampleReport(): AccessGovernanceReport {
+  return {
+    server_id: 'srv-1',
+    server_name: 'SQL-ERP-PROD',
+    engine: 'mssql',
+    visibility: {
+      level: 'partial',
+      can_scan_principals: true,
+      can_scan_permissions: true,
+      can_scan_sessions: false,
+      last_scanned_at: '2026-12-09T10:00:00Z',
+      limitations: [
+        {
+          code: 'MISSING_VIEW_SERVER_STATE',
+          severity: 'amber',
+          scope: 'sessions',
+          message: 'Missing VIEW SERVER STATE server permission',
+          remediation_sql: 'GRANT VIEW SERVER STATE TO [tejonmap_ro];',
+        },
+      ],
+      warnings: ['active sessions skipped: permission denied'],
+    },
+    summary: {
+      total_accounts: 2,
+      system_principals: 1,
+      admin_accounts: 0,
+      write_accounts: 1,
+      execute_accounts: 0,
+      read_only_accounts: 1,
+      disabled_accounts: 0,
+      documented_accounts: 0,
+      undocumented_accounts: 2,
+    },
+    databases: [
+      { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 100, metadata_json: '', last_seen_at: '' },
+      { id: 'db-2', server_id: 'srv-1', name: 'Reporting', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 50, metadata_json: '', last_seen_at: '' },
+    ],
+    accounts: [
+      {
+        principal: { id: 'p-ventas', server_id: 'srv-1', database_id: '', name: 'app_ventas', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: false,
+        access_level: 'write',
+        inherited_roles: ['rol_ventas_exec'],
+        databases: ['CoreERP'],
+        routine_count: 2,
+        object_count: 1,
+        permission_count: 3,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/app_ventas',
+        custody: null,
+      },
+      {
+        principal: { id: 'p-bi', server_id: 'srv-1', database_id: '', name: 'svc_bi_ro', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: false,
+        access_level: 'read',
+        inherited_roles: [],
+        databases: ['Reporting'],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/svc_bi_ro',
+        custody: null,
+      },
+      {
+        principal: { id: 'p-sa', server_id: 'srv-1', database_id: '', name: 'sa', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: true, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: true,
+        access_level: 'admin',
+        inherited_roles: [],
+        databases: [],
+        routine_count: 0,
+        object_count: 0,
+        permission_count: 0,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/sa',
+        custody: null,
+      },
+    ],
+  }
+}
+
+function makeDetail(report: AccessGovernanceReport): PrincipalAccessDetail {
+  return {
+    account: report.accounts[0]!,
+    inherited_roles: [
+      { id: 'dp-role', server_id: 'srv-1', database_id: 'db-1', name: 'rol_ventas_exec', principal_type: 'DATABASE_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+    ],
+    member_principals: [],
+    database_access: [
+      { database_id: 'db-1', database_name: 'CoreERP', access_level: 'write', roles: ['rol_ventas_exec'], permission_count: 3, routine_count: 2, write_permission_count: 1, deny_count: 0 },
+    ],
+    routines: [
+      { database_id: 'db-1', database_name: 'CoreERP', routine_id: 'rt-1', schema_name: 'dbo', routine_name: 'sp_CreateOrder', routine_type: 'PROCEDURE', permission_name: 'EXECUTE', state: 'GRANT', via_role: 'rol_ventas_exec', association_kind: 'role_permission' },
+      { database_id: 'db-1', database_name: 'CoreERP', routine_id: 'rt-2', schema_name: 'dbo', routine_name: 'sp_AuditSale', routine_type: 'PROCEDURE', permission_name: 'EXECUTE AS', state: 'GRANT', association_kind: 'execute_as' },
+    ],
+    objects: [
+      { database_id: 'db-1', database_name: 'CoreERP', scope_type: 'OBJECT_OR_COLUMN', object_name: 'dbo.Orders', object_type: 'TABLE', permission_name: 'INSERT', state: 'GRANT', is_write: true },
+    ],
+    sessions: [],
+  }
+}
+
+describe('AccessGovernanceView', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    resetApiOverride()
+  })
+
+  it('displays visibility limitations with remediation SQL, saves custody, lists associated SPs, and exports CSV', async () => {
+    const report = makeSampleReport()
+    const detail = makeDetail(report)
+
+    const saveCustodySpy = vi.fn().mockResolvedValue({
+      assigned_to: 'Equipo Facturación',
+      owner_area: 'Finanzas',
+      ticket_ref: 'INC-441',
+      granted_at: '2026-05-10',
+      purpose: 'API Ventas',
+      notes: 'Revisar cada trimestre',
+      updated_at: '2026-12-09T12:00:00Z',
+    })
+    const exportSpy = vi.fn().mockResolvedValue('C:\\Exports\\accesos_SQL-ERP-PROD.csv')
+
+    const mockApi: Partial<TejonApi> = {
+      listServers: vi.fn().mockResolvedValue([
+        {
+          id: 'srv-1',
+          name: 'SQL-ERP-PROD',
+          engine: 'mssql',
+          host: '10.0.0.20',
+          port: 1433,
+          instance_name: '',
+          default_db: 'master',
+          auth_mode: 'sql',
+          username: 'tejonmap_ro',
+          tls_mode: 'disable',
+          trust_server_cert: true,
+          save_password: false,
+          ro_override_allowed: false,
+          last_audit_status: 'amber',
+          last_scanned_at: '2026-12-09T10:00:00Z',
+          has_saved_password: false,
+          scanning: false,
+        },
+      ]),
+      getServerAccessGovernance: vi.fn().mockResolvedValue(report),
+      getPrincipalAccessDetail: vi.fn().mockResolvedValue(detail),
+      savePrincipalCustody: saveCustodySpy,
+      saveTextExportFile: exportSpy,
+      eventsOn: vi.fn().mockReturnValue(() => {}),
+    }
+    setApiOverride(mockApi as TejonApi)
+
+    const wrapper = mount(AccessGovernanceView)
+    await flushPromises()
+
+    // 1. Visibility limitation banner & remediation SQL rendered.
+    const banner = wrapper.find('[data-testid="access-visibility-limited"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('MISSING_VIEW_SERVER_STATE')
+    expect(banner.text()).toContain('GRANT VIEW SERVER STATE TO [tejonmap_ro];')
+
+    // 2. Non-system accounts shown by default (sa hidden).
+    expect(wrapper.find('[data-testid="access-row-p-ventas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-row-p-bi"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-row-p-sa"]').exists()).toBe(false)
+
+    // 3. Filter by database Reporting -> shows only svc_bi_ro.
+    await wrapper.find('[data-testid="access-db-select"]').setValue('Reporting')
+    expect(wrapper.find('[data-testid="access-row-p-ventas"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="access-row-p-bi"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="access-db-select"]').setValue('')
+
+    // 4. Save custody record and verify table row updates immediately.
+    await wrapper.find('[data-testid="custody-assigned-to"]').setValue('Equipo Facturación')
+    await wrapper.find('[data-testid="custody-owner-area"]').setValue('Finanzas')
+    await wrapper.find('[data-testid="custody-ticket-ref"]').setValue('INC-441')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(saveCustodySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        server_id: 'srv-1',
+        principal_name: 'app_ventas',
+        assigned_to: 'Equipo Facturación',
+        owner_area: 'Finanzas',
+        ticket_ref: 'INC-441',
+      })
+    )
+    expect(wrapper.find('[data-testid="access-row-p-ventas"]').text()).toContain('Equipo Facturación')
+
+    // 5. Switch to SPs & Functions tab -> verifies role-inherited + EXECUTE AS routines.
+    await wrapper.find('[data-testid="access-tab-routines"]').trigger('click')
+    expect(wrapper.text()).toContain('dbo.sp_CreateOrder')
+    expect(wrapper.text()).toContain('dbo.sp_AuditSale')
+    expect(wrapper.text()).toContain('EXECUTE AS')
+
+    // 6. Export CSV calls native save dialog with custody and account info.
+    await wrapper.find('[data-testid="access-export-csv"]').trigger('click')
+    await flushPromises()
+    expect(exportSpy).toHaveBeenCalledWith(
+      'accesos_SQL-ERP-PROD.csv',
+      'CSV (*.csv)',
+      '*.csv',
+      expect.stringContaining('Equipo Facturación')
+    )
+  })
+})
