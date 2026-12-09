@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.6.1
+
+### Español
+- Mejoras de estabilidad y resiliencia en la validación automatizada para Windows.
+
+### English
+- Improved stability and resilience of automated Windows validation.
+
 ## v2.6.0
 
 ### Español
