@@ -194,6 +194,7 @@ func main() {
 		},
 		Windows: &windows.Options{
 			Theme:                               windows.Dark,
+			DisablePinchZoom:                    true,
 			ResizeDebounceMS:                    50,
 			WebviewUserDataPath:                 resolveWebviewUserDataDir(),
 			WebviewGpuIsDisabled:                disableWebviewGPU(),

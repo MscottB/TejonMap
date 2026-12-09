@@ -55,7 +55,7 @@ const splitLabel = computed<{ schema: string; name: string }>(() => {
 <template>
   <div
     :data-testid="`map-node-${node.id}`"
-    class="min-w-[205px] max-w-[260px] cursor-pointer rounded-xl border p-3 shadow-sm transition"
+    class="min-w-[205px] max-w-[260px] cursor-pointer select-none rounded-xl border p-3 shadow-sm transition"
     :class="
       node.type === 'unmapped'
         ? 'border-dashed border-amber-500 bg-amber-50 hover:bg-amber-100'

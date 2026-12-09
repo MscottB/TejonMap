@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.8.3
+
+### Español
+- **Prevención de bloqueos de la barra de tareas en Windows 11:** se bloquea el arrastre nativo innecesario del visor, el desplazamiento automático con el botón central del mouse y el zoom táctil por pellizco en paneles táctiles de notebooks, además de cerrar automáticamente los menús flotantes al cambiar de ventana para evitar que el foco o el puntero queden atrapados en Windows 11.
+
+### English
+- **Windows 11 taskbar input-capture lockup prevention:** blocks unnecessary native browser drag-and-drop sessions, middle-click autoscroll capture, and laptop touchpad pinch-zoom gestures, and automatically dismisses floating menus when switching windows so mouse input never gets trapped on Windows 11.
+
 ## v2.8.2
 
 ### Español
