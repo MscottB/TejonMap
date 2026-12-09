@@ -251,4 +251,21 @@ export const logbookEs = {
     'Política TI activa: la consulta permanece inspeccionable en modo solo lectura; la ejecución y creación ad-hoc están bloqueadas.',
   'logbook.askContextBadge': 'Contexto: {scope}',
   'logbook.askContextCatalog': 'Todo el catálogo',
+
+  // Database operational lifecycle status & overview quick filter
+  'logbook.dbStatusSectionTitle': 'Estado operativo de la BD',
+  'logbook.dbStatusHint':
+    'Clasifica si esta BD está activa, sin uso, respaldo o dada de baja (clic nuevamente para quitar).',
+  'logbook.dbStatusSavedNotice': 'Estado operativo de la base actualizado.',
+  'logbook.dbStatus_active': 'Activa',
+  'logbook.dbStatus_testing': 'Pruebas / QA',
+  'logbook.dbStatus_backup': 'Respaldo / Backup',
+  'logbook.dbStatus_unused': 'Sin uso',
+  'logbook.dbStatus_deprecated': 'Obsoleta',
+  'logbook.dbStatus_decommissioned': 'Dada de baja',
+  'logbook.overviewDbQuickFilterPlaceholder': 'Filtrar BD por nombre o servidor...',
+  'logbook.overviewDbStatusFilterAria': 'Filtrar por estado de BD',
+  'logbook.overviewDbStatusAll': 'Todos los estados',
+  'logbook.overviewDbStatusUnclassified': 'Sin clasificar',
+  'logbook.overviewFilteredEmpty': 'Ninguna base coincide con el filtro rápido.',
 } as const

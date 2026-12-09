@@ -1166,4 +1166,201 @@ describe('Logbook Knowledge Hub components & helpers', () => {
       expect(wrapper.emitted('update:onlyDocumented')).toEqual([[true]])
     })
   })
+
+  describe('Independent scroll containers & database lifecycle status', () => {
+    it('renders independent scroll regions and filters overview databases by quick search and lifecycle status', async () => {
+      const ov: LogbookOverview = {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-1',
+            database_name: 'CoreERP',
+            canonical_key: 'srv-1/CoreERP',
+            human_note: 'BD principal',
+            has_ai_draft: false,
+            marker: 'critical',
+            db_status: 'active',
+            object_count: 5,
+            routine_count: 2,
+            documented_objects: 2,
+            documented_columns: 1,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 0,
+            updated_at: '2026-12-09T00:00:00Z',
+          },
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-2',
+            database_name: 'LegacyBackup2021',
+            canonical_key: 'srv-1/LegacyBackup2021',
+            human_note: '',
+            has_ai_draft: false,
+            marker: '',
+            db_status: 'decommissioned',
+            object_count: 2,
+            routine_count: 0,
+            documented_objects: 0,
+            documented_columns: 0,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 0,
+            updated_at: '2026-12-09T00:00:00Z',
+          },
+          {
+            server_id: 'srv-1',
+            server_name: 'Prod SQL 01',
+            server_engine: 'mssql',
+            database_id: 'db-3',
+            database_name: 'SinClasificarDB',
+            canonical_key: 'srv-1/SinClasificarDB',
+            human_note: '',
+            has_ai_draft: false,
+            marker: '',
+            db_status: '',
+            object_count: 1,
+            routine_count: 0,
+            documented_objects: 0,
+            documented_columns: 0,
+            documented_routines: 0,
+            saved_query_count: 0,
+            outgoing_dep_count: 0,
+            incoming_dep_count: 0,
+            updated_at: '2026-12-09T00:00:00Z',
+          },
+        ],
+        active_database: {
+          server_id: 'srv-1',
+          server_name: 'Prod SQL 01',
+          server_engine: 'mssql',
+          database_id: 'db-2',
+          database_name: 'LegacyBackup2021',
+          canonical_key: 'srv-1/LegacyBackup2021',
+          human_note: '',
+          ai_drafts: [],
+          marker: '',
+          db_status: 'decommissioned',
+          total_objects: 2,
+          total_routines: 0,
+          documented_object_count: 0,
+          documented_column_count: 0,
+          documented_routine_count: 0,
+          undocumented_object_count: 2,
+          undocumented_routine_count: 0,
+          documented_objects: [],
+          documented_routines: [],
+          database_dependencies: [],
+          incoming_dependencies: [],
+          saved_queries: [],
+        },
+      }
+
+      const wrapper = mount(LogbookDatabaseOverview, {
+        props: { overview: ov, selectedKey: 'database|srv-1/LegacyBackup2021' },
+      })
+
+      expect(wrapper.find('[data-testid="overview-db-list-scroll"]').classes()).toContain('overflow-y-auto')
+      expect(wrapper.find('[data-testid="overview-sheet-scroll"]').classes()).toContain('overflow-y-auto')
+      expect(wrapper.get('[data-testid="overview-db-status-badge-db-2"]').text()).toContain('Dada de baja')
+      expect(wrapper.get('[data-testid="overview-active-db-status-badge"]').text()).toContain('Dada de baja')
+
+      // Filter by status = decommissioned
+      await wrapper.get('[data-testid="overview-db-status-filter"]').setValue('decommissioned')
+      expect(wrapper.find('[data-testid="overview-db-card-db-2"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="overview-db-card-db-1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="overview-db-card-db-3"]').exists()).toBe(false)
+
+      // Filter by status = unclassified
+      await wrapper.get('[data-testid="overview-db-status-filter"]').setValue('unclassified')
+      expect(wrapper.find('[data-testid="overview-db-card-db-3"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="overview-db-card-db-2"]').exists()).toBe(false)
+
+      // Filter by quick name search
+      await wrapper.get('[data-testid="overview-db-status-filter"]').setValue('all')
+      await wrapper.get('[data-testid="overview-db-quick-filter"]').setValue('coreerp')
+      expect(wrapper.find('[data-testid="overview-db-card-db-1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="overview-db-card-db-2"]').exists()).toBe(false)
+    })
+
+    it('lets users declare and clear a database lifecycle status in LogbookInspectorPanel while preserving existing marker and tags', async () => {
+      const base = createFallbackMockApi()
+      const upsertSpy = vi.fn(async (req) => ({ ...req, id: req.id || 'bm-db-1' }))
+      setApiOverride({ ...base, upsertCatalogBookmark: upsertSpy } as TejonApi)
+
+      const existingBookmark = {
+        id: 'bm-db-1',
+        target_kind: 'database',
+        target_id: 'db-1',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'Prod SQL 01 / CoreERP',
+        group_name: 'Finanzas',
+        tags: ['marker:important', 'legacy'],
+        is_favorite: true,
+        recommended_account: 'tejon_ro',
+        notes: 'No borrar todavía',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      }
+
+      const wrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: {
+            kind: 'database',
+            canonicalKey: 'srv-1/CoreERP',
+            label: 'Prod SQL 01 / CoreERP',
+            serverId: 'srv-1',
+            serverName: 'Prod SQL 01',
+            databaseId: 'db-1',
+            databaseName: 'CoreERP',
+            objectId: '',
+            schemaName: '',
+            objectName: '',
+            columnName: '',
+          },
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [makeDatabase()] },
+          annotations: [],
+          dependencies: [],
+          bookmarks: [existingBookmark],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+
+      expect(wrapper.find('[data-testid="db-status-selector"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="inspector-panel-edit"]').classes()).toContain('lg:overflow-y-auto')
+      expect(wrapper.get('[data-testid="inspector-panel-ask"]').classes()).toContain('lg:overflow-y-auto')
+
+      await wrapper.get('[data-testid="db-status-btn-decommissioned"]').trigger('click')
+      await flushPromises()
+
+      expect(upsertSpy).toHaveBeenCalledTimes(1)
+      const savedPayload = upsertSpy.mock.calls[0]?.[0]
+      expect(savedPayload.tags).toEqual(['db_status:decommissioned', 'marker:important', 'legacy'])
+      expect(savedPayload.group_name).toBe('Finanzas')
+      expect(savedPayload.is_favorite).toBe(true)
+      expect(wrapper.emitted('bookmark-saved')?.[0]?.[0]).toMatchObject({
+        target_kind: 'database',
+        target_id: 'db-1',
+      })
+
+      // Updating bookmarks prop reflects badge and clicking same status clears it
+      await wrapper.setProps({
+        bookmarks: [{ ...existingBookmark, tags: ['db_status:decommissioned', 'marker:important', 'legacy'] }],
+      })
+      expect(wrapper.get('[data-testid="inspector-db-status-badge"]').text()).toContain('Dada de baja')
+
+      await wrapper.get('[data-testid="db-status-btn-decommissioned"]').trigger('click')
+      await flushPromises()
+      expect(upsertSpy.mock.calls[1]?.[0]?.tags).toEqual(['marker:important', 'legacy'])
+    })
+  })
 })

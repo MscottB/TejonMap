@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.8.0
+
+### Español
+- **Bitácora con paneles de desplazamiento independiente:** las vistas de **Resumen por BD**, **Búsqueda / Índice** y **Árbol del catálogo** ahora tienen scroll propio, mientras el panel derecho (**Ficha y Edición** y **Preguntar a la IA**) permanece fijo a la vista con desplazamiento interno para documentar y consultar sin subir ni bajar la página completa.
+- **Estado operativo de bases de datos:** ahora puedes clasificar cualquier base de datos desde la Bitácora como **Activa**, **Pruebas / QA**, **Respaldo / Backup**, **Sin uso**, **Obsoleta** o **Dada de baja**, con filtro rápido por nombre y estado en Resumen por BD, insignias visibles en el árbol y búsqueda bilingüe instantánea (y sincronizada al exportar paquetes `.tejonmap`).
+- **Menú lateral reorganizado sin scroll:** la barra izquierda compacta herramientas, configuración, idioma y escudo de solo lectura para caber completa en pantalla sin barra de desplazamiento, y agrupa automáticamente cualquier módulo adicional futuro en un menú flotante **Más** si el alto de la ventana se reduce.
+
+### English
+- **Independent-scroll Catalog Logbook workspace:** **DB Overview**, **Search / Index**, and **Catalog Tree** now each scroll independently inside the left pane, while the right inspector (**Details & Edit** and **Ask AI**) stays pinned in view with its own internal scroll so you never have to scroll the whole page up and down.
+- **Database operational lifecycle status:** classify any database directly from the Logbook as **Active**, **Testing / QA**, **Backup**, **Unused**, **Deprecated**, or **Decommissioned**, with quick name/status filtering in DB Overview, status badges in the tree, instant bilingual search, and automatic sync in `.tejonmap` team bundles.
+- **Zero-scroll adaptive sidebar menu:** reorganized settings, tools, language selector, and read-only shield into a compact layout that fits without vertical scrolling, automatically folding any extra future modules into a floating **More** menu when vertical space is tight.
+
 ## v2.7.0
 
 ### Español

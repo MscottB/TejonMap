@@ -16,15 +16,25 @@ import { computed, ref, watch } from 'vue'
 import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
-import type {
-  AnnotationRecord,
-  CatalogBookmarkRecord,
-  CatalogDependencyRecord,
-  ColumnRecord,
-  DatabaseRecord,
-  SavedQueryRecord,
-  ServerView,
+import {
+  getApi,
+  type AnnotationRecord,
+  type CatalogBookmarkRecord,
+  type CatalogDependencyRecord,
+  type ColumnRecord,
+  type DatabaseRecord,
+  type SavedQueryRecord,
+  type ServerView,
 } from '../types/api'
+import {
+  applyDatabaseStatusTag,
+  DATABASE_STATUSES,
+  dbStatusBadgeClass,
+  dbStatusDotClass,
+  dbStatusPillClass,
+  extractDatabaseStatus,
+  type DatabaseStatus,
+} from '../utils/dbStatus'
 import {
   formatDependencySourceLabel,
   type LogbookNodeSelection,
@@ -140,6 +150,59 @@ const selectedBookmark = computed(() => {
   )
 })
 
+const selectedDbStatus = computed<DatabaseStatus | ''>(() => {
+  if (props.selected?.kind !== 'database') return ''
+  return extractDatabaseStatus(selectedBookmark.value?.tags)
+})
+
+const savingDbStatus = ref(false)
+const dbStatusNotice = ref<string | null>(null)
+const dbStatusError = ref<string | null>(null)
+
+watch(
+  () => [props.selected?.kind, props.selected?.canonicalKey],
+  () => {
+    dbStatusNotice.value = null
+    dbStatusError.value = null
+  }
+)
+
+async function toggleDatabaseStatus(status: DatabaseStatus): Promise<void> {
+  const cur = props.selected
+  const target = selectedBookmarkTarget.value
+  if (!cur || cur.kind !== 'database' || !target || savingDbStatus.value) return
+  const client = getApi()
+  if (typeof client.upsertCatalogBookmark !== 'function') return
+  savingDbStatus.value = true
+  dbStatusError.value = null
+  dbStatusNotice.value = null
+  try {
+    const nextStatus: DatabaseStatus | '' = selectedDbStatus.value === status ? '' : status
+    const bm = selectedBookmark.value
+    const saved = await client.upsertCatalogBookmark({
+      id: bm?.id ?? '',
+      target_kind: target.targetKind,
+      target_id: target.targetId,
+      server_id: cur.serverId ?? bm?.server_id ?? '',
+      database_id: cur.databaseId ?? bm?.database_id ?? '',
+      label: cur.label,
+      group_name: bm?.group_name ?? '',
+      tags: applyDatabaseStatusTag(bm?.tags ?? [], nextStatus),
+      is_favorite: Boolean(bm?.is_favorite),
+      recommended_account: bm?.recommended_account ?? '',
+      notes: bm?.notes ?? '',
+      created_at: bm?.created_at ?? '',
+      updated_at: '',
+    })
+    dbStatusNotice.value = t('logbook.dbStatusSavedNotice')
+    emit('bookmark-saved', saved)
+  } catch (err) {
+    dbStatusError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingDbStatus.value = false
+  }
+}
+
 const incomingDependencies = computed<CatalogDependencyRecord[]>(() => {
   const cur = props.selected
   if (!cur) return []
@@ -186,10 +249,10 @@ function openSavedQueryInQueries(): void {
 </script>
 
 <template>
-  <aside class="space-y-3 lg:sticky lg:top-4">
+  <aside data-testid="logbook-inspector-panel" class="flex flex-col gap-3 lg:h-full lg:min-h-0">
     <div
       role="tablist"
-      class="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+      class="flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
     >
       <button
         type="button"
@@ -224,7 +287,12 @@ function openSavedQueryInQueries(): void {
       </button>
     </div>
 
-    <div v-show="localTab === 'edit'" data-testid="inspector-panel-edit" role="tabpanel" class="space-y-4">
+    <div
+      v-show="localTab === 'edit'"
+      data-testid="inspector-panel-edit"
+      role="tabpanel"
+      class="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1"
+    >
       <div
         v-if="selectedSavedQuery && !selected"
         data-testid="inspector-saved-query-card"
@@ -318,6 +386,14 @@ function openSavedQueryInQueries(): void {
                   {{ kindLabel(selected.kind) }}
                 </span>
                 <h3 class="truncate text-sm font-bold text-tejon-navy">{{ selected.label }}</h3>
+                <span
+                  v-if="selected.kind === 'database' && selectedDbStatus"
+                  data-testid="inspector-db-status-badge"
+                  class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                  :class="dbStatusBadgeClass(selectedDbStatus)"
+                >
+                  {{ t(`logbook.dbStatus_${selectedDbStatus}`) }}
+                </span>
               </div>
               <p class="mt-0.5 break-all font-mono text-[11px] text-slate-500">
                 {{ t('logbook.canonicalKeyLabel') }} {{ selected.canonicalKey }}
@@ -392,6 +468,41 @@ function openSavedQueryInQueries(): void {
             max-height-class="max-h-48"
             @select="emit('select-column', $event)"
           />
+
+          <div
+            v-if="selected.kind === 'database'"
+            data-testid="db-status-selector"
+            class="space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] font-bold text-tejon-navy">
+                {{ t('logbook.dbStatusSectionTitle') }}
+              </span>
+              <span v-if="dbStatusNotice" class="text-[11px] font-semibold text-tejon-emerald-dark">
+                {{ dbStatusNotice }}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-500">{{ t('logbook.dbStatusHint') }}</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="st in DATABASE_STATUSES"
+                :key="st"
+                type="button"
+                :data-testid="`db-status-btn-${st}`"
+                :aria-pressed="selectedDbStatus === st"
+                :disabled="savingDbStatus"
+                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                :class="dbStatusPillClass(st, selectedDbStatus === st)"
+                @click="toggleDatabaseStatus(st)"
+              >
+                <span class="h-1.5 w-1.5 rounded-full" :class="dbStatusDotClass(st)" aria-hidden="true" />
+                {{ t(`logbook.dbStatus_${st}`) }}
+              </button>
+            </div>
+            <p v-if="dbStatusError" class="rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
+              {{ dbStatusError }}
+            </p>
+          </div>
 
           <div class="space-y-2">
             <label for="logbook-desc-textarea" class="block font-bold text-tejon-navy">
@@ -577,7 +688,12 @@ function openSavedQueryInQueries(): void {
       </template>
     </div>
 
-    <div v-show="localTab === 'ask'" data-testid="inspector-panel-ask" role="tabpanel" class="space-y-2.5">
+    <div
+      v-show="localTab === 'ask'"
+      data-testid="inspector-panel-ask"
+      role="tabpanel"
+      class="space-y-2.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1"
+    >
       <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-700">
         {{ t('logbook.askContextBadge', { scope: askContextLabel }) }}
       </div>

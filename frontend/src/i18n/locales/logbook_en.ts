@@ -255,4 +255,21 @@ export const logbookEn: Record<LogbookKey, string> = {
     'IT policy active: the query remains inspectable in read-only mode; live execution and ad-hoc creation are blocked.',
   'logbook.askContextBadge': 'Context: {scope}',
   'logbook.askContextCatalog': 'Full catalog',
+
+  // Database operational lifecycle status & overview quick filter
+  'logbook.dbStatusSectionTitle': 'Database operational status',
+  'logbook.dbStatusHint':
+    'Classify whether this DB is active, unused, backup, or decommissioned (click again to clear).',
+  'logbook.dbStatusSavedNotice': 'Database operational status updated.',
+  'logbook.dbStatus_active': 'Active',
+  'logbook.dbStatus_testing': 'Testing / QA',
+  'logbook.dbStatus_backup': 'Backup',
+  'logbook.dbStatus_unused': 'Unused',
+  'logbook.dbStatus_deprecated': 'Deprecated',
+  'logbook.dbStatus_decommissioned': 'Decommissioned',
+  'logbook.overviewDbQuickFilterPlaceholder': 'Filter DB by name or server...',
+  'logbook.overviewDbStatusFilterAria': 'Filter by DB status',
+  'logbook.overviewDbStatusAll': 'All statuses',
+  'logbook.overviewDbStatusUnclassified': 'Unclassified',
+  'logbook.overviewFilteredEmpty': 'No databases match the quick filter.',
 }

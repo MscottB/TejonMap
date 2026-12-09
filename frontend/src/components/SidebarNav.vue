@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BookOpen,
   Bot,
+  ChevronRight,
   Database,
   FileArchive,
   FileCode2,
-  Globe,
   HelpCircle,
   Info,
   Lock,
+  MoreHorizontal,
   Network,
   RefreshCw,
   Search,
@@ -24,8 +25,16 @@ import WorkspaceSwitcher from './WorkspaceSwitcher.vue'
 import { useI18n, type LocaleDefinition } from '../i18n'
 import type { NavTab } from '../stores/app'
 import type { EnterprisePolicy, WorkspaceInfo } from '../types/api'
+import { computeVisibleNavCount } from '../utils/sidebarOverflow'
 
-defineProps<{
+interface NavItem {
+  id: NavTab
+  group: 'catalog' | 'knowledge'
+  label: string
+  icon: typeof Server
+}
+
+const props = defineProps<{
   activeTab: NavTab
   vaultUnlocked: boolean
   passphraseEnabled: boolean
@@ -58,18 +67,103 @@ const emit = defineEmits<{
 
 const { locale: activeLocale, availableLocales: registryLocales, setLocale: applyLocalLocale, t } = useI18n()
 
-const catalogItems = computed<Array<{ id: NavTab; label: string; icon: typeof Server }>>(() => [
-  { id: 'servers', label: t('nav.servers'), icon: Server },
-  { id: 'map', label: t('nav.map'), icon: Network },
-  { id: 'explorer', label: t('nav.explorer'), icon: Search },
-  { id: 'access', label: t('nav.access'), icon: UserCheck },
+const allNavItems = computed<NavItem[]>(() => [
+  { id: 'servers', group: 'catalog', label: t('nav.servers'), icon: Server },
+  { id: 'map', group: 'catalog', label: t('nav.map'), icon: Network },
+  { id: 'explorer', group: 'catalog', label: t('nav.explorer'), icon: Search },
+  { id: 'access', group: 'catalog', label: t('nav.access'), icon: UserCheck },
+  { id: 'logbook', group: 'knowledge', label: t('nav.logbook'), icon: BookOpen },
+  { id: 'queries', group: 'knowledge', label: t('nav.queries'), icon: FileCode2 },
+  { id: 'context', group: 'knowledge', label: t('nav.context'), icon: Sparkles },
 ])
 
-const knowledgeItems = computed<Array<{ id: NavTab; label: string; icon: typeof Server }>>(() => [
-  { id: 'logbook', label: t('nav.logbook'), icon: BookOpen },
-  { id: 'queries', label: t('nav.queries'), icon: FileCode2 },
-  { id: 'context', label: t('nav.context'), icon: Sparkles },
-])
+const navContainerRef = ref<HTMLElement | null>(null)
+const moreBtnRef = ref<HTMLButtonElement | null>(null)
+const moreMenuRef = ref<HTMLElement | null>(null)
+const navHeight = ref(0)
+const moreOpen = ref(false)
+const moreMenuTop = ref(160)
+
+let resizeObserver: ResizeObserver | null = null
+
+const visibleCount = computed(() => computeVisibleNavCount(allNavItems.value.length, navHeight.value))
+const visibleItems = computed(() => allNavItems.value.slice(0, visibleCount.value))
+const overflowItems = computed(() => allNavItems.value.slice(visibleCount.value))
+
+const visibleCatalogItems = computed(() => visibleItems.value.filter((i) => i.group === 'catalog'))
+const visibleKnowledgeItems = computed(() => visibleItems.value.filter((i) => i.group === 'knowledge'))
+const overflowHasActiveTab = computed(() => overflowItems.value.some((i) => i.id === props.activeTab))
+
+const shieldTooltip = computed(
+  () => `${t('nav.shieldDescBefore')} DELETE ${t('nav.shieldDescAfter')}`
+)
+
+watch(overflowItems, (items) => {
+  if (items.length === 0) moreOpen.value = false
+})
+
+function updateMoreMenuPosition(): void {
+  const btn = moreBtnRef.value
+  if (!btn || typeof window === 'undefined') return
+  const rect = btn.getBoundingClientRect()
+  const approxHeight = Math.max(120, overflowItems.value.length * 36 + 24)
+  moreMenuTop.value = Math.max(12, Math.min(rect.top, window.innerHeight - approxHeight - 12))
+}
+
+function toggleMoreMenu(): void {
+  if (moreOpen.value) {
+    moreOpen.value = false
+    return
+  }
+  updateMoreMenuPosition()
+  moreOpen.value = true
+}
+
+function selectOverflowTab(tab: NavTab): void {
+  moreOpen.value = false
+  emit('select-tab', tab)
+}
+
+function handleDocumentPointerDown(evt: MouseEvent): void {
+  if (!moreOpen.value) return
+  const target = evt.target as Node | null
+  if (!target) return
+  if (moreBtnRef.value?.contains(target) || moreMenuRef.value?.contains(target)) return
+  moreOpen.value = false
+}
+
+function handleDocumentKeydown(evt: KeyboardEvent): void {
+  if (evt.key === 'Escape' && moreOpen.value) {
+    moreOpen.value = false
+  }
+}
+
+onMounted(() => {
+  const el = navContainerRef.value
+  if (el) {
+    navHeight.value = el.clientHeight
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const next = entries[0]?.contentRect?.height ?? el.clientHeight
+        navHeight.value = next
+      })
+      resizeObserver.observe(el)
+    }
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', handleDocumentPointerDown)
+    document.addEventListener('keydown', handleDocumentKeydown)
+  }
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('mousedown', handleDocumentPointerDown)
+    document.removeEventListener('keydown', handleDocumentKeydown)
+  }
+})
 
 function onLocaleChange(code: string): void {
   applyLocalLocale(code)
@@ -78,187 +172,38 @@ function onLocaleChange(code: string): void {
 </script>
 
 <template>
-  <aside class="sticky top-0 flex h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto bg-tejon-navy px-4 py-4 text-white">
-    <div class="space-y-4">
-      <div class="flex items-center gap-3 border-b border-white/10 pb-3">
-        <img
-          :src="iconUrl"
-          alt="TejonMap logo"
-          class="h-9 w-9 rounded-lg border border-tejon-emerald/40 bg-white object-contain p-1"
-        />
-        <div class="min-w-0">
-          <h1 class="truncate text-base font-semibold tracking-tight text-white">TejonMap</h1>
-          <p class="truncate text-[11px] text-slate-300">{{ t('app.subtitle') }}</p>
-        </div>
-      </div>
-
-      <WorkspaceSwitcher
-        v-if="vaultUnlocked && (workspaces?.length ?? 0) > 0"
-        :workspaces="workspaces || []"
-        :active-workspace-id="activeWorkspaceId || 'default'"
-        :busy="switchingWorkspace"
-        :scanning="hasActiveScans"
-        @switch="emit('switch-workspace', $event)"
-        @rename="(id, name) => emit('rename-workspace', id, name)"
-        @delete="emit('delete-workspace', $event)"
-        @open-import="emit('open-bundle')"
-      />
-
-      <nav :aria-label="t('nav.ariaLabel')" class="space-y-4">
-        <div class="space-y-1">
-          <p class="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            {{ t('nav.sectionCatalog') }}
-          </p>
-          <button
-            v-for="item in catalogItems"
-            :key="item.id"
-            type="button"
-            :data-testid="`nav-${item.id}`"
-            :aria-current="activeTab === item.id ? 'page' : undefined"
-            class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors"
-            :class="
-              activeTab === item.id
-                ? 'bg-tejon-emerald-dark text-white shadow-sm'
-                : 'text-slate-200 hover:bg-white/10 hover:text-white'
-            "
-            @click="emit('select-tab', item.id)"
-          >
-            <component :is="item.icon" class="h-4 w-4 shrink-0" />
-            <span class="truncate">{{ item.label }}</span>
-          </button>
-        </div>
-
-        <div class="space-y-1 border-t border-white/10 pt-3">
-          <p class="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            {{ t('nav.sectionKnowledge') }}
-          </p>
-          <button
-            v-for="item in knowledgeItems"
-            :key="item.id"
-            type="button"
-            :data-testid="`nav-${item.id}`"
-            :aria-current="activeTab === item.id ? 'page' : undefined"
-            class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors"
-            :class="
-              activeTab === item.id
-                ? 'bg-tejon-emerald-dark text-white shadow-sm'
-                : 'text-slate-200 hover:bg-white/10 hover:text-white'
-            "
-            @click="emit('select-tab', item.id)"
-          >
-            <component :is="item.icon" class="h-4 w-4 shrink-0" />
-            <span class="truncate">{{ item.label }}</span>
-          </button>
-        </div>
-      </nav>
-
-      <div class="space-y-1 border-t border-white/10 pt-3">
-        <p class="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-          {{ t('nav.sectionSettings') }}
-        </p>
-        <button
-          type="button"
-          data-testid="nav-bundle-modal"
-          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('open-bundle')"
-        >
-          <FileArchive class="h-4 w-4 shrink-0 text-tejon-emerald" />
-          <span class="truncate">{{ t('nav.bundle') }}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="nav-ai-settings"
-          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('open-ai-settings')"
-        >
-          <Bot class="h-4 w-4 shrink-0 text-tejon-emerald" />
-          <span class="truncate">{{ t('nav.aiSettings') }}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="nav-vault-passphrase"
-          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('open-passphrase')"
-        >
-          <Lock class="h-4 w-4 shrink-0 text-slate-300" />
-          <span class="truncate">
-            {{ passphraseEnabled ? t('vault.managePassphraseBtn') : t('nav.protectVault') }}
-          </span>
-        </button>
-        <button
-          v-if="passphraseEnabled && vaultUnlocked"
-          type="button"
-          data-testid="nav-lock-vault"
-          class="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('lock-vault')"
-        >
-          <Lock class="h-4 w-4 shrink-0 text-amber-300" />
-          <span class="truncate">{{ t('vault.lockNowBtn') }}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="nav-updates"
-          class="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('open-updates')"
-        >
-          <span class="flex min-w-0 items-center gap-2.5">
-            <RefreshCw class="h-4 w-4 shrink-0 text-tejon-emerald" />
-            <span class="truncate">{{ t('nav.updates') }}</span>
-          </span>
-          <span
-            v-if="updateAvailable"
-            data-testid="nav-updates-badge"
-            class="shrink-0 rounded-full bg-tejon-emerald px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-950"
-          >
-            {{ availableUpdateVersion ? `v${availableUpdateVersion}` : '!' }}
-          </span>
-        </button>
-      </div>
-    </div>
-
-    <div class="mt-4 space-y-2 border-t border-white/10 pt-3">
-      <div class="grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          data-testid="nav-help-btn"
-          :class="
-            activeTab === 'help'
-              ? 'border-tejon-emerald bg-tejon-emerald text-white font-semibold'
-              : 'border-white/10 text-slate-200 hover:bg-white/10 hover:text-white'
-          "
-          class="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors"
-          @click="emit('open-help')"
-        >
-          <HelpCircle
-            class="h-3.5 w-3.5 shrink-0"
-            :class="activeTab === 'help' ? 'text-white' : 'text-tejon-emerald'"
+  <aside
+    data-testid="sidebar-nav"
+    class="sticky top-0 flex h-screen w-64 shrink-0 flex-col justify-between overflow-hidden bg-tejon-navy px-3 py-2.5 text-white"
+  >
+    <div class="shrink-0 space-y-2">
+      <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <img
+            :src="iconUrl"
+            alt="TejonMap logo"
+            class="h-8 w-8 shrink-0 rounded-lg border border-tejon-emerald/40 bg-white object-contain p-0.5"
           />
-          <span class="truncate">{{ t('nav.help') }}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="nav-about-btn"
-          class="flex items-center justify-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
-          @click="emit('open-about')"
-        >
-          <Info class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-          <span class="truncate">{{ t('nav.about') }}</span>
-        </button>
-      </div>
+          <div class="min-w-0">
+            <h1 class="truncate text-sm font-semibold leading-tight tracking-tight text-white">TejonMap</h1>
+            <p
+              v-if="appVersion"
+              data-testid="sidebar-version-badge"
+              class="truncate font-mono text-[10px] leading-tight text-slate-400"
+            >
+              {{ appVersion }}
+            </p>
+            <p v-else class="truncate text-[10px] leading-tight text-slate-300">{{ t('app.subtitle') }}</p>
+          </div>
+        </div>
 
-      <div class="flex items-center justify-between gap-2 px-1">
-        <label
-          for="sidebar-locale-select"
-          class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400"
-        >
-          <Globe class="h-3 w-3 text-tejon-emerald" />
-          <span>{{ t('nav.languageLabel') }}</span>
-        </label>
         <select
           id="sidebar-locale-select"
           data-testid="locale-selector"
+          :aria-label="t('nav.languageLabel')"
+          :title="t('nav.languageLabel')"
           :value="locale || activeLocale"
-          class="rounded-md border border-white/15 bg-slate-900/70 px-2 py-1 text-[11px] text-white focus:border-tejon-emerald focus:outline-none"
+          class="shrink-0 rounded-md border border-white/15 bg-slate-900/70 px-1.5 py-1 text-[10px] font-semibold text-white focus:border-tejon-emerald focus:outline-none"
           @change="onLocaleChange(($event.target as HTMLSelectElement).value)"
         >
           <option
@@ -272,37 +217,252 @@ function onLocaleChange(code: string): void {
         </select>
       </div>
 
+      <WorkspaceSwitcher
+        v-if="vaultUnlocked && (workspaces?.length ?? 0) > 0"
+        :workspaces="workspaces || []"
+        :active-workspace-id="activeWorkspaceId || 'default'"
+        :busy="switchingWorkspace"
+        :scanning="hasActiveScans"
+        @switch="emit('switch-workspace', $event)"
+        @rename="(id, name) => emit('rename-workspace', id, name)"
+        @delete="emit('delete-workspace', $event)"
+        @open-import="emit('open-bundle')"
+      />
+    </div>
+
+    <nav
+      ref="navContainerRef"
+      :aria-label="t('nav.ariaLabel')"
+      class="min-h-0 flex-1 overflow-hidden py-2"
+    >
+      <div class="space-y-2">
+        <div v-if="visibleCatalogItems.length > 0" class="space-y-0.5">
+          <p class="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            {{ t('nav.sectionCatalog') }}
+          </p>
+          <button
+            v-for="item in visibleCatalogItems"
+            :key="item.id"
+            type="button"
+            :data-testid="`nav-${item.id}`"
+            :aria-current="activeTab === item.id ? 'page' : undefined"
+            class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors"
+            :class="
+              activeTab === item.id
+                ? 'bg-tejon-emerald-dark text-white shadow-sm'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
+            "
+            @click="emit('select-tab', item.id)"
+          >
+            <component :is="item.icon" class="h-4 w-4 shrink-0" />
+            <span class="truncate">{{ item.label }}</span>
+          </button>
+        </div>
+
+        <div v-if="visibleKnowledgeItems.length > 0" class="space-y-0.5 border-t border-white/10 pt-2">
+          <p class="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            {{ t('nav.sectionKnowledge') }}
+          </p>
+          <button
+            v-for="item in visibleKnowledgeItems"
+            :key="item.id"
+            type="button"
+            :data-testid="`nav-${item.id}`"
+            :aria-current="activeTab === item.id ? 'page' : undefined"
+            class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors"
+            :class="
+              activeTab === item.id
+                ? 'bg-tejon-emerald-dark text-white shadow-sm'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
+            "
+            @click="emit('select-tab', item.id)"
+          >
+            <component :is="item.icon" class="h-4 w-4 shrink-0" />
+            <span class="truncate">{{ item.label }}</span>
+          </button>
+        </div>
+
+        <div v-if="overflowItems.length > 0" class="border-t border-white/10 pt-1.5">
+          <button
+            ref="moreBtnRef"
+            type="button"
+            data-testid="nav-more-btn"
+            :aria-expanded="moreOpen"
+            :aria-label="t('nav.moreModulesAria')"
+            class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors"
+            :class="
+              overflowHasActiveTab || moreOpen
+                ? 'bg-tejon-emerald-dark text-white shadow-sm'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
+            "
+            @click="toggleMoreMenu"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <MoreHorizontal class="h-4 w-4 shrink-0" />
+              <span class="truncate">{{ t('nav.moreModules', { count: overflowItems.length }) }}</span>
+            </span>
+            <ChevronRight class="h-3.5 w-3.5 shrink-0" />
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <Teleport to="body">
+      <div
+        v-if="moreOpen && overflowItems.length > 0"
+        ref="moreMenuRef"
+        data-testid="nav-more-menu"
+        role="menu"
+        class="fixed left-[16.25rem] z-50 w-56 space-y-1 rounded-xl border border-white/15 bg-tejon-navy p-2 text-white shadow-xl"
+        :style="{ top: `${moreMenuTop}px` }"
+      >
+        <button
+          v-for="item in overflowItems"
+          :key="item.id"
+          type="button"
+          role="menuitem"
+          :data-testid="`nav-${item.id}`"
+          :aria-current="activeTab === item.id ? 'page' : undefined"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors"
+          :class="
+            activeTab === item.id
+              ? 'bg-tejon-emerald-dark text-white shadow-sm'
+              : 'text-slate-200 hover:bg-white/10 hover:text-white'
+          "
+          @click="selectOverflowTab(item.id)"
+        >
+          <component :is="item.icon" class="h-4 w-4 shrink-0" />
+          <span class="truncate">{{ item.label }}</span>
+        </button>
+      </div>
+    </Teleport>
+
+    <div class="shrink-0 space-y-1.5 border-t border-white/10 pt-2">
+      <p class="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+        {{ t('nav.sectionSettings') }}
+      </p>
+
+      <div class="grid grid-cols-2 gap-1">
+        <button
+          type="button"
+          data-testid="nav-bundle-modal"
+          :title="t('nav.bundle')"
+          class="flex items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-bundle')"
+        >
+          <FileArchive class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+          <span class="truncate">{{ t('nav.bundle') }}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-ai-settings"
+          :title="t('nav.aiSettings')"
+          class="flex items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-ai-settings')"
+        >
+          <Bot class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+          <span class="truncate">{{ t('nav.aiSettings') }}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-vault-passphrase"
+          :title="passphraseEnabled ? t('vault.managePassphraseBtn') : t('nav.protectVault')"
+          class="flex items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-passphrase')"
+        >
+          <Lock class="h-3.5 w-3.5 shrink-0 text-slate-300" />
+          <span class="truncate">
+            {{ passphraseEnabled ? t('vault.managePassphraseBtn') : t('nav.protectVault') }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-updates"
+          :title="t('nav.updates')"
+          class="flex items-center justify-between gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-updates')"
+        >
+          <span class="flex min-w-0 items-center gap-1.5">
+            <RefreshCw class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+            <span class="truncate">{{ t('nav.updates') }}</span>
+          </span>
+          <span
+            v-if="updateAvailable"
+            data-testid="nav-updates-badge"
+            class="shrink-0 rounded-full bg-tejon-emerald px-1 py-0.2 font-mono text-[9px] font-bold text-slate-950"
+          >
+            {{ availableUpdateVersion ? `v${availableUpdateVersion}` : '!' }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-help-btn"
+          :title="t('nav.help')"
+          :class="
+            activeTab === 'help'
+              ? 'border-tejon-emerald bg-tejon-emerald text-white font-semibold'
+              : 'border-white/10 text-slate-200 hover:bg-white/10 hover:text-white'
+          "
+          class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] transition-colors"
+          @click="emit('open-help')"
+        >
+          <HelpCircle
+            class="h-3.5 w-3.5 shrink-0"
+            :class="activeTab === 'help' ? 'text-white' : 'text-tejon-emerald'"
+          />
+          <span class="truncate">{{ t('nav.help') }}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="nav-about-btn"
+          :title="t('nav.about')"
+          class="flex items-center gap-1.5 rounded-lg border border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+          @click="emit('open-about')"
+        >
+          <Info class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+          <span class="truncate">{{ t('nav.about') }}</span>
+        </button>
+      </div>
+
+      <button
+        v-if="passphraseEnabled && vaultUnlocked"
+        type="button"
+        data-testid="nav-lock-vault"
+        class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+        @click="emit('lock-vault')"
+      >
+        <Lock class="h-3.5 w-3.5 shrink-0 text-amber-300" />
+        <span class="truncate">{{ t('vault.lockNowBtn') }}</span>
+      </button>
+
       <div
         v-if="enterprisePolicy?.active"
         data-testid="sidebar-enterprise-policy-badge"
-        class="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-2 text-[11px] text-amber-100"
+        :title="enterprisePolicy.warning ? t('nav.itPolicyWarning') : undefined"
+        class="flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-200"
       >
-        <div class="flex items-center gap-1.5 font-semibold text-amber-200">
-          <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
-          <span class="truncate">
-            {{
-              enterprisePolicy.organization_name
-                ? t('nav.itPolicyOrg', { org: enterprisePolicy.organization_name })
-                : t('nav.itPolicyBadge')
-            }}
-          </span>
-        </div>
-        <p v-if="enterprisePolicy.warning" class="mt-0.5 text-[10px] leading-snug text-amber-200/90">
-          {{ t('nav.itPolicyWarning') }}
-        </p>
+        <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+        <span class="truncate">
+          {{
+            enterprisePolicy.organization_name
+              ? t('nav.itPolicyOrg', { org: enterprisePolicy.organization_name })
+              : t('nav.itPolicyBadge')
+          }}
+        </span>
       </div>
 
       <div
         data-testid="readonly-shield-indicator"
-        class="rounded-lg border border-tejon-emerald/40 bg-tejon-emerald/15 p-2.5 text-[11px]"
+        :title="shieldTooltip"
+        class="flex items-center gap-1.5 rounded-lg border border-tejon-emerald/40 bg-tejon-emerald/15 px-2 py-1.5 text-[11px] font-semibold text-emerald-300"
       >
-        <div class="flex items-center gap-1.5 font-semibold text-emerald-300">
-          <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-          <span>{{ t('nav.shieldTitle') }}</span>
-        </div>
-        <p class="mt-1 leading-snug text-slate-300">
-          {{ t('nav.shieldDescBefore') }} <code class="text-emerald-200">DELETE</code> {{ t('nav.shieldDescAfter') }}
-        </p>
+        <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+        <span class="truncate">{{ t('nav.shieldTitle') }}</span>
       </div>
 
       <div class="flex items-center justify-between px-1 text-[10px] text-slate-400">
@@ -314,14 +474,6 @@ function onLocaleChange(code: string): void {
           {{ vaultUnlocked ? t('nav.vaultUnlocked') : t('nav.vaultLocked') }}
         </span>
       </div>
-
-      <p
-        v-if="appVersion"
-        data-testid="sidebar-version-badge"
-        class="truncate px-1 font-mono text-[10px] text-slate-400"
-      >
-        {{ appVersion }}
-      </p>
     </div>
   </aside>
 </template>

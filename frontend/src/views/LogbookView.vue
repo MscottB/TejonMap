@@ -605,7 +605,7 @@ async function confirmDeleteDependency(): Promise<void> {
 </script>
 
 <template>
-  <section class="space-y-4">
+  <section class="space-y-3">
     <header>
       <div class="flex items-center gap-2">
         <BookOpen class="h-5 w-5 text-tejon-emerald-dark" aria-hidden="true" />
@@ -666,14 +666,18 @@ async function confirmDeleteDependency(): Promise<void> {
       >{{ t(m[1]) }}</button>
     </div>
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <div class="lg:col-span-7">
+    <div data-testid="logbook-split-grid" class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+      <div
+        data-testid="logbook-left-pane"
+        class="flex flex-col lg:col-span-7 lg:h-[calc(100vh-13.5rem)] lg:min-h-[440px] lg:min-w-0"
+      >
         <LogbookDatabaseOverview
           v-if="activeMode === 'overview'"
           :overview="overview"
           :server-id="filters.serverId"
           :loading="overviewLoading"
           :selected-key="selectedCompoundKey"
+          :bookmarks="bookmarks"
           @select-database="handleSelectOverviewDatabase"
           @select-database-node="selectOverviewDbNode"
           @explore-in-tree="handleOverviewExploreInTree"
@@ -722,7 +726,10 @@ async function confirmDeleteDependency(): Promise<void> {
         />
       </div>
 
-      <div class="lg:col-span-5">
+      <div
+        data-testid="logbook-right-pane"
+        class="flex flex-col lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-13.5rem)] lg:min-h-[440px] lg:min-w-0"
+      >
         <LogbookInspectorPanel
           :selected="selectedNode"
           :selected-saved-query="selectedSavedQuery"

@@ -520,3 +520,69 @@ func TestOverviewNativeDescriptionsDoNotInflateDocumentedCoverage(t *testing.T) 
 		t.Fatalf("expected non-nil empty slices on ActiveDatabase for guided empty state, got %+v", ad)
 	}
 }
+
+func TestOverviewAndSearchProjectDatabaseLifecycleStatus(t *testing.T) {
+	ds := buildTestDataset()
+	ds.Databases = append(ds.Databases, storage.DatabaseRecord{
+		ID:       "db-legacy",
+		ServerID: "srv-1",
+		Name:     "LegacyStagingDB",
+		State:    "ONLINE",
+	})
+	ds.Bookmarks = append(ds.Bookmarks, storage.CatalogBookmarkRecord{
+		ID:         "bm-db-decomm",
+		TargetKind: "database",
+		TargetID:   "db-legacy",
+		ServerID:   "srv-1",
+		DatabaseID: "db-legacy",
+		Label:      "LegacyStagingDB",
+		Tags:       []string{"db_status:decommissioned", "legacy"},
+		UpdatedAt:  "2026-12-09T12:00:00Z",
+	})
+
+	idx := openTestIndex(t, ds)
+	ov := idx.Overview("", "db-legacy")
+	if ov.ActiveDatabase == nil || ov.ActiveDatabase.DBStatus != "decommissioned" {
+		t.Fatalf("expected ActiveDatabase DBStatus=decommissioned, got %+v", ov.ActiveDatabase)
+	}
+
+	foundSummary := false
+	for _, s := range ov.Databases {
+		if s.DatabaseID == "db-legacy" {
+			foundSummary = true
+			if s.DBStatus != "decommissioned" {
+				t.Fatalf("expected DatabaseSummary DBStatus=decommissioned, got %+v", s)
+			}
+		}
+	}
+	if !foundSummary {
+		t.Fatalf("expected db-legacy in overview summaries")
+	}
+
+	// Bilingual FTS5 search ("dada de baja" / "no sirve") matches db_status:decommissioned.
+	res, err := idx.Search(context.Background(), SearchRequest{
+		Query: "dada de baja",
+		Kinds: []string{"database"},
+		Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("Search failed: %v", err)
+	}
+	if res.Total != 1 || res.Items[0].DatabaseID != "db-legacy" || res.Items[0].DBStatus != "decommissioned" {
+		t.Fatalf("expected db-legacy decommissioned hit for 'dada de baja', got %+v", res.Items)
+	}
+	if res.Items[0].DocStatus != "documented" {
+		t.Fatalf("expected db with db_status to count as documented, got %+v", res.Items[0])
+	}
+
+	// Raw db_status:* must be stripped from MarkerTags.
+	doc := idx.byDocKey["database|db-legacy"]
+	if doc == nil {
+		t.Fatalf("expected doc database|db-legacy in index")
+	}
+	for _, tag := range doc.MarkerTags {
+		if strings.HasPrefix(strings.ToLower(tag), "db_status:") {
+			t.Fatalf("raw db_status tag leaked into MarkerTags: %+v", doc.MarkerTags)
+		}
+	}
+}

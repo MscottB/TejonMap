@@ -86,7 +86,7 @@ func (b *indexBuilder) buildServerDocs() {
 		}
 		humanNote, aiDrafts, aiDraftText, annUpdated := b.annLookup.collect("server", candKeys...)
 		bm, hasBM := b.bmLookup.find("server", srv.ID, canon)
-		marker, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
+		marker, _, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
 
 		b.registerDoc(&docRecord{
 			DocKey:          makeDocKey("server", srv.ID, canon),
@@ -127,7 +127,7 @@ func (b *indexBuilder) buildDatabaseDocs() {
 		}
 		humanNote, aiDrafts, aiDraftText, annUpdated := b.annLookup.collect("database", candKeys...)
 		bm, hasBM := b.bmLookup.find("database", db.ID, canon)
-		marker, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
+		marker, dbStatus, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
 
 		title := firstNonEmpty(db.Name, db.ID)
 		b.registerDoc(&docRecord{
@@ -146,6 +146,7 @@ func (b *indexBuilder) buildDatabaseDocs() {
 			AIDrafts:        aiDrafts,
 			AIDraftText:     aiDraftText,
 			Marker:          marker,
+			DBStatus:        dbStatus,
 			MarkerTags:      markerTags,
 			BookmarkGroup:   bm.GroupName,
 			BookmarkNotes:   bm.Notes,
@@ -172,7 +173,7 @@ func (b *indexBuilder) buildObjectAndColumnDocs() {
 		candKeys := scopedEntityCandidateKeys(canon, obj.ID, db, srv, uniqueSrv, qName, obj.SchemaName, obj.Name, "")
 		humanNote, aiDrafts, aiDraftText, annUpdated := b.annLookup.collect("object", candKeys...)
 		bm, hasBM := b.bmLookup.find("object", obj.ID, canon)
-		marker, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
+		marker, _, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
 
 		b.registerDoc(&docRecord{
 			DocKey:            makeDocKey("object", obj.ID, canon),
@@ -229,7 +230,7 @@ func (b *indexBuilder) buildColumnDoc(
 	cHuman, cDrafts, cDraftText, cAnnUpdated := b.annLookup.collect("column", candKeys...)
 	// Columns use canonicalKey as target_id in catalog_bookmarks, with UUID fallback.
 	cBM, cHasBM := b.bmLookup.find("column", colCanon, col.ID)
-	cMarker, cMarkerTags, cMarkerText, cBMUpdated := resolveBookmarkData(cBM, cHasBM)
+	cMarker, _, cMarkerTags, cMarkerText, cBMUpdated := resolveBookmarkData(cBM, cHasBM)
 
 	nullTag := "NOT NULL"
 	if col.IsNullable {
@@ -291,7 +292,7 @@ func (b *indexBuilder) buildRoutineDocs(routines []storage.RoutineRecord) {
 		candKeys := scopedEntityCandidateKeys(canon, rt.ID, db, srv, b.uniqueServerName(srv), qName, rt.SchemaName, rt.Name, "")
 		humanNote, aiDrafts, aiDraftText, annUpdated := b.annLookup.collect("routine", candKeys...)
 		bm, hasBM := b.bmLookup.find("routine", rt.ID, canon)
-		marker, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
+		marker, _, markerTags, markerText, bmUpdated := resolveBookmarkData(bm, hasBM)
 
 		b.registerDoc(&docRecord{
 			DocKey:            makeDocKey("routine", rt.ID, canon),
@@ -578,15 +579,19 @@ func (l *logbookBookmarkLookup) find(kind string, candidateIDs ...string) (stora
 	return storage.CatalogBookmarkRecord{}, false
 }
 
-func resolveBookmarkData(bm storage.CatalogBookmarkRecord, ok bool) (marker string, tags []string, markerText string, updatedAt string) {
+func resolveBookmarkData(bm storage.CatalogBookmarkRecord, ok bool) (marker string, dbStatus string, tags []string, markerText string, updatedAt string) {
 	if !ok {
-		return "", nil, "", ""
+		return "", "", nil, "", ""
 	}
 	marker = extractMarker(bm.Tags)
+	dbStatus = extractDBStatus(bm.Tags)
 	tags = stripMarkerTags(bm.Tags)
 	var parts []string
 	if bilingual := markerBilingualTerms(marker); bilingual != "" {
 		parts = append(parts, bilingual)
+	}
+	if statusTerms := dbStatusBilingualTerms(dbStatus); statusTerms != "" {
+		parts = append(parts, statusTerms)
 	}
 	parts = append(parts, tags...)
 	if g := strings.TrimSpace(bm.GroupName); g != "" {
@@ -598,7 +603,7 @@ func resolveBookmarkData(bm storage.CatalogBookmarkRecord, ok bool) (marker stri
 	if n := strings.TrimSpace(bm.Notes); n != "" {
 		parts = append(parts, n)
 	}
-	return marker, tags, strings.Join(parts, " "), strings.TrimSpace(bm.UpdatedAt)
+	return marker, dbStatus, tags, strings.Join(parts, " "), strings.TrimSpace(bm.UpdatedAt)
 }
 
 func formatReadableEndpoint(kind, rawKey string, srvByID map[string]storage.ServerRecord) string {

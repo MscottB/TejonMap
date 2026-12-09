@@ -26,6 +26,13 @@ export function stripMarkerTags(tags?: string[]): string[] {
   })
 }
 
+export function stripSystemBookmarkTags(tags?: string[]): string[] {
+  return (tags ?? []).filter((raw) => {
+    const clean = raw.trim().toLowerCase()
+    return !clean.startsWith(MARKER_PREFIX) && !clean.startsWith('db_status:')
+  })
+}
+
 export function applyMarkerTag(tags: string[], next: MarkerType | ''): string[] {
   const base = stripMarkerTags(tags)
   if (!next) return base

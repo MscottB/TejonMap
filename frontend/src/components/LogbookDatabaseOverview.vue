@@ -12,9 +12,10 @@ import {
   Star,
   Table2,
 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import type {
+  CatalogBookmarkRecord,
   LogbookDatabaseDetail,
   LogbookDatabaseSummary,
   LogbookDocumentedColumnItem,
@@ -23,6 +24,13 @@ import type {
   LogbookOverview,
   SavedQueryRecord,
 } from '../types/api'
+import {
+  DATABASE_STATUSES,
+  dbStatusBadgeClass,
+  extractDatabaseStatus,
+  isDatabaseStatus,
+  type DatabaseStatus,
+} from '../utils/dbStatus'
 import { MARKER_TYPES, markerBadgeClass, type MarkerType } from '../utils/markers'
 
 const props = withDefaults(
@@ -31,11 +39,13 @@ const props = withDefaults(
     serverId?: string
     loading?: boolean
     selectedKey?: string
+    bookmarks?: CatalogBookmarkRecord[]
   }>(),
   {
     serverId: '',
     loading: false,
     selectedKey: '',
+    bookmarks: () => [],
   }
 )
 
@@ -53,10 +63,60 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const dbQuickFilter = ref('')
+const dbStatusFilter = ref<'all' | 'unclassified' | DatabaseStatus>('all')
+
+const bookmarkStatusByDbId = computed(() => {
+  const map = new Map<string, DatabaseStatus>()
+  for (const bm of props.bookmarks ?? []) {
+    if (bm.target_kind.toLowerCase() !== 'database') continue
+    const st = extractDatabaseStatus(bm.tags)
+    if (st) map.set(bm.target_id.toLowerCase(), st)
+  }
+  return map
+})
+
+function resolveDbStatus(dbId: string, serverStatus?: string): DatabaseStatus | '' {
+  const fromBookmark = bookmarkStatusByDbId.value.get(dbId.toLowerCase())
+  if (fromBookmark) return fromBookmark
+  if (isDatabaseStatus(serverStatus)) return serverStatus
+  return ''
+}
+
+function dbStatusLabel(status: DatabaseStatus): string {
+  return t(`logbook.dbStatus_${status}`)
+}
+
 const filteredDatabases = computed<LogbookDatabaseSummary[]>(() => {
   const dbs = props.overview?.databases ?? []
   if (!props.serverId) return dbs
   return dbs.filter((db) => db.server_id === props.serverId)
+})
+
+const visibleDatabases = computed<LogbookDatabaseSummary[]>(() => {
+  const needle = dbQuickFilter.value.trim().toLowerCase()
+  const statusFilter = dbStatusFilter.value
+  return filteredDatabases.value.filter((db) => {
+    if (needle) {
+      const hay = `${db.database_name} ${db.server_name}`.toLowerCase()
+      if (!hay.includes(needle)) return false
+    }
+    if (statusFilter !== 'all') {
+      const st = resolveDbStatus(db.database_id, db.db_status)
+      if (statusFilter === 'unclassified') {
+        if (st) return false
+      } else if (st !== statusFilter) {
+        return false
+      }
+    }
+    return true
+  })
+})
+
+const activeDbStatus = computed<DatabaseStatus | ''>(() => {
+  const db = activeDb.value
+  if (!db) return ''
+  return resolveDbStatus(db.database_id, db.db_status)
 })
 
 const activeDb = computed<LogbookDatabaseDetail | null>(() => {
@@ -107,7 +167,7 @@ function routineBadge(routineType: string): string {
 </script>
 
 <template>
-  <div class="space-y-4 text-xs">
+  <div class="flex flex-col gap-3 text-xs lg:h-full lg:min-h-0">
     <p
       v-if="loading && (!overview || overview.databases.length === 0)"
       class="rounded-xl border border-slate-200 bg-white p-6 text-center text-slate-500 shadow-sm"
@@ -124,16 +184,50 @@ function routineBadge(routineType: string): string {
     </p>
 
     <template v-else>
-      <section class="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
-        <div class="flex items-center justify-between gap-2">
+      <section class="shrink-0 space-y-2 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
             {{ t('logbook.overviewDbsTitle', { count: filteredDatabases.length }) }}
           </h3>
+          <div class="flex flex-1 flex-wrap items-center justify-end gap-1.5 sm:flex-none">
+            <input
+              v-model="dbQuickFilter"
+              type="text"
+              data-testid="overview-db-quick-filter"
+              :placeholder="t('logbook.overviewDbQuickFilterPlaceholder')"
+              :aria-label="t('logbook.overviewDbQuickFilterPlaceholder')"
+              class="w-40 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 placeholder:text-slate-400 focus:border-tejon-emerald focus:outline-none sm:w-44"
+            />
+            <select
+              v-model="dbStatusFilter"
+              data-testid="overview-db-status-filter"
+              :aria-label="t('logbook.overviewDbStatusFilterAria')"
+              class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+            >
+              <option value="all">{{ t('logbook.overviewDbStatusAll') }}</option>
+              <option value="unclassified">{{ t('logbook.overviewDbStatusUnclassified') }}</option>
+              <option v-for="st in DATABASE_STATUSES" :key="st" :value="st">
+                {{ dbStatusLabel(st) }}
+              </option>
+            </select>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <p
+          v-if="visibleDatabases.length === 0"
+          data-testid="overview-db-filtered-empty"
+          class="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-center text-[11px] text-slate-500"
+        >
+          {{ t('logbook.overviewFilteredEmpty') }}
+        </p>
+
+        <div
+          v-else
+          data-testid="overview-db-list-scroll"
+          class="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:max-h-48"
+        >
           <button
-            v-for="db in filteredDatabases"
+            v-for="db in visibleDatabases"
             :key="db.database_id"
             type="button"
             :data-testid="`overview-db-card-${db.database_id}`"
@@ -141,7 +235,10 @@ function routineBadge(routineType: string): string {
             :class="
               activeDb?.database_id === db.database_id
                 ? 'border-tejon-navy bg-slate-50 ring-1 ring-tejon-navy'
-                : 'border-slate-200 bg-white hover:border-tejon-emerald hover:bg-emerald-50/20'
+                : resolveDbStatus(db.database_id, db.db_status) === 'decommissioned' ||
+                    resolveDbStatus(db.database_id, db.db_status) === 'unused'
+                  ? 'border-slate-200 bg-slate-50/70 opacity-85 hover:border-tejon-emerald hover:opacity-100'
+                  : 'border-slate-200 bg-white hover:border-tejon-emerald hover:bg-emerald-50/20'
             "
             @click="emit('select-database', db.database_id)"
           >
@@ -156,13 +253,23 @@ function routineBadge(routineType: string): string {
                   <span v-if="db.server_engine" class="uppercase">· {{ db.server_engine }}</span>
                 </p>
               </div>
-              <span
-                v-if="db.marker"
-                class="shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold"
-                :class="markerBadgeClass((db.marker as MarkerType) || 'review')"
-              >
-                {{ markerLabel(db.marker) }}
-              </span>
+              <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                <span
+                  v-if="resolveDbStatus(db.database_id, db.db_status)"
+                  :data-testid="`overview-db-status-badge-${db.database_id}`"
+                  class="rounded border px-1.5 py-0.5 text-[9px] font-bold"
+                  :class="dbStatusBadgeClass(resolveDbStatus(db.database_id, db.db_status) as DatabaseStatus)"
+                >
+                  {{ dbStatusLabel(resolveDbStatus(db.database_id, db.db_status) as DatabaseStatus) }}
+                </span>
+                <span
+                  v-if="db.marker"
+                  class="rounded border px-1.5 py-0.5 text-[9px] font-bold"
+                  :class="markerBadgeClass((db.marker as MarkerType) || 'review')"
+                >
+                  {{ markerLabel(db.marker) }}
+                </span>
+              </div>
             </div>
 
             <div class="space-y-1">
@@ -212,15 +319,23 @@ function routineBadge(routineType: string): string {
       <section
         v-if="activeDb"
         data-testid="overview-active-database-sheet"
-        class="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        class="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:min-h-0 lg:flex-1"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+        <div class="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-slate-100 p-4 pb-3">
           <div class="space-y-0.5">
             <div class="flex flex-wrap items-center gap-2">
               <Database class="h-4 w-4 text-sky-600" aria-hidden="true" />
               <h3 class="text-sm font-bold text-tejon-navy">
                 {{ activeDb.server_name }} / {{ activeDb.database_name }}
               </h3>
+              <span
+                v-if="activeDbStatus"
+                data-testid="overview-active-db-status-badge"
+                class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                :class="dbStatusBadgeClass(activeDbStatus)"
+              >
+                {{ dbStatusLabel(activeDbStatus) }}
+              </span>
               <span
                 v-if="activeDb.marker"
                 class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
@@ -259,6 +374,11 @@ function routineBadge(routineType: string): string {
             </button>
           </div>
         </div>
+
+        <div
+          data-testid="overview-sheet-scroll"
+          class="space-y-4 overflow-y-auto p-4 pt-3 lg:min-h-0 lg:flex-1"
+        >
 
         <div class="space-y-2">
           <h4 class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
@@ -641,6 +761,7 @@ function routineBadge(routineType: string): string {
               <p class="truncate font-mono text-[10px] text-slate-500">{{ sq.sql_text }}</p>
             </button>
           </div>
+        </div>
         </div>
       </section>
     </template>

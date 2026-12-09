@@ -14,6 +14,7 @@ import type {
   SavedQueryRecord,
   ServerView,
 } from './models'
+import { dbStatusBilingualTerms, extractDatabaseStatus } from '../utils/dbStatus'
 import { extractMarkerType } from '../utils/markers'
 
 export interface MockLogbookState {
@@ -116,6 +117,14 @@ function findEntityMarker(state: MockLogbookState, kind: string, ...ids: string[
   return bm ? extractMarkerType(bm.tags) : ''
 }
 
+function findEntityDBStatus(state: MockLogbookState, kind: string, ...ids: string[]): string {
+  if (kind !== 'database') return ''
+  const bm = state.bookmarks.find(
+    (b) => b.target_kind.toLowerCase() === kind && ids.some((id) => id && b.target_id.toLowerCase() === id.toLowerCase())
+  )
+  return bm ? extractDatabaseStatus(bm.tags) : ''
+}
+
 function listEntityDeps(state: MockLogbookState, kind: string, key: string, incoming: boolean): LogbookDependencySummary[] {
   return state.dependencies
     .filter((d) =>
@@ -161,6 +170,7 @@ function makeMockHit(overrides: Partial<LogbookSearchHit>): LogbookSearchHit {
     human_note_preview: '',
     native_description: '',
     marker: '',
+    db_status: '',
     outgoing_dep_count: 0,
     incoming_dep_count: 0,
     updated_at: '',
@@ -183,9 +193,10 @@ function buildCatalogDoc(
   const human = anns.find((a) => a.source !== 'ai_draft')?.notes.trim() ?? ''
   const drafts = anns.filter((a) => a.source === 'ai_draft' && a.notes.trim())
   const marker = findEntityMarker(state, kind, entityId, key)
+  const dbStatus = findEntityDBStatus(state, kind, entityId, key)
   const outDeps = listEntityDeps(state, kind, key, false)
   const inDeps = listEntityDeps(state, kind, key, true)
-  const documented = Boolean(human || drafts.length || marker || outDeps.length || inDeps.length)
+  const documented = Boolean(human || drafts.length || marker || dbStatus || outDeps.length || inDeps.length)
   return {
     hit: makeMockHit({
       ...meta,
@@ -196,6 +207,7 @@ function buildCatalogDoc(
       has_ai_draft: drafts.length > 0,
       human_note_preview: human.slice(0, 240),
       marker,
+      db_status: dbStatus,
       outgoing_dep_count: outDeps.length,
       incoming_dep_count: inDeps.length,
       updated_at: anns[0]?.updated_at || meta.updated_at || '',
@@ -204,7 +216,7 @@ function buildCatalogDoc(
       human_note: human,
       ai_draft: drafts.map((d) => d.notes).join('\n'),
       dependency: [...outDeps, ...inDeps].map((d) => `${d.target_label} ${d.notes}`).join(' '),
-      marker,
+      marker: [marker, dbStatusBilingualTerms(dbStatus as Parameters<typeof dbStatusBilingualTerms>[0])].filter(Boolean).join(' '),
       name: meta.title ?? '',
     },
   }
@@ -355,6 +367,7 @@ function mockDbScore(s: LogbookDatabaseSummary): number {
     (s.human_note ? 3 : 0) +
     (s.has_ai_draft ? 2 : 0) +
     (s.marker ? 2 : 0) +
+    (s.db_status ? 2 : 0) +
     (s.outgoing_dep_count + s.incoming_dep_count) * 2 +
     s.saved_query_count * 2
   )
@@ -378,6 +391,7 @@ export function buildMockLogbookOverview(state: MockLogbookState, serverID: stri
         human_note: human,
         has_ai_draft: hasDraft,
         marker: findEntityMarker(state, 'database', db.id, key),
+        db_status: findEntityDBStatus(state, 'database', db.id, key),
         object_count: 0,
         routine_count: 0,
         documented_objects: 0,
@@ -412,6 +426,7 @@ export function buildMockLogbookOverview(state: MockLogbookState, serverID: stri
       human_note: active.human_note,
       ai_drafts: anns.filter((a) => a.source === 'ai_draft'),
       marker: active.marker,
+      db_status: active.db_status,
       total_objects: 0,
       total_routines: 0,
       documented_object_count: 0,

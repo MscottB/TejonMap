@@ -63,6 +63,7 @@ type SearchHit struct {
 	HumanNotePreview  string             `json:"human_note_preview"`
 	NativeDescription string             `json:"native_description"`
 	Marker            string             `json:"marker"`
+	DBStatus          string             `json:"db_status,omitempty"`
 	OutgoingDepCount  int                `json:"outgoing_dep_count"`
 	IncomingDepCount  int                `json:"incoming_dep_count"`
 	UpdatedAt         string             `json:"updated_at"`
@@ -117,6 +118,7 @@ type DatabaseSummary struct {
 	HumanNote          string `json:"human_note"`
 	HasAIDraft         bool   `json:"has_ai_draft"`
 	Marker             string `json:"marker"`
+	DBStatus           string `json:"db_status,omitempty"`
 	ObjectCount        int    `json:"object_count"`
 	RoutineCount       int    `json:"routine_count"`
 	DocumentedObjects  int    `json:"documented_objects"`
@@ -200,6 +202,7 @@ type DatabaseDetail struct {
 	HumanNote                string                     `json:"human_note"`
 	AIDrafts                 []storage.AnnotationRecord `json:"ai_drafts"`
 	Marker                   string                     `json:"marker"`
+	DBStatus                 string                     `json:"db_status,omitempty"`
 	TotalObjects             int                        `json:"total_objects"`
 	TotalRoutines            int                        `json:"total_routines"`
 	DocumentedObjectCount    int                        `json:"documented_object_count"`

@@ -8,6 +8,7 @@ import type {
   LogbookSearchHit,
   LogbookSearchResult,
 } from '../types/api'
+import { dbStatusBadgeClass, isDatabaseStatus, type DatabaseStatus } from '../utils/dbStatus'
 import { MARKER_TYPES, markerBadgeClass, type MarkerType } from '../utils/markers'
 
 const KIND_ORDER: readonly LogbookEntityKind[] = [
@@ -147,16 +148,23 @@ function hitStatusBadge(hit: LogbookSearchHit): { label: string; cls: string } {
     cls: 'border-slate-200 bg-slate-100 text-slate-600',
   }
 }
+function dbStatusLabel(status?: string): string {
+  const clean = (status ?? '').trim().toLowerCase()
+  if (isDatabaseStatus(clean)) {
+    return t(`logbook.dbStatus_${clean as DatabaseStatus}`)
+  }
+  return ''
+}
 </script>
 
 <template>
-  <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+  <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm lg:h-full lg:min-h-0">
     <p v-if="loading && !result" class="py-6 text-center text-slate-500">
       {{ t('logbook.resultsSearching') }}
     </p>
 
     <template v-else-if="result">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
         <div class="flex items-center gap-2">
           <Search class="h-4 w-4 text-tejon-emerald-dark" aria-hidden="true" />
           <span data-testid="logbook-results-count" class="font-bold text-tejon-navy">
@@ -207,7 +215,7 @@ function hitStatusBadge(hit: LogbookSearchHit): { label: string; cls: string } {
         v-if="result.relaxed_match"
         data-testid="logbook-results-relaxed-banner"
         role="status"
-        class="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-medium text-sky-900"
+        class="flex shrink-0 items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-medium text-sky-900"
       >
         <Info class="h-3.5 w-3.5 shrink-0 text-sky-700" aria-hidden="true" />
         <span>{{ t('logbook.resultsRelaxedBanner') }}</span>
@@ -222,7 +230,11 @@ function hitStatusBadge(hit: LogbookSearchHit): { label: string; cls: string } {
         <p class="text-[11px] text-slate-500">{{ t('logbook.resultsEmptyHint') }}</p>
       </div>
 
-      <div v-else class="space-y-2.5">
+      <div
+        v-else
+        data-testid="logbook-results-scroll"
+        class="max-h-[65vh] space-y-2.5 overflow-y-auto pr-1 lg:min-h-0 lg:max-h-none lg:flex-1"
+      >
         <article
           v-for="(hit, idx) in result.items"
           :key="`${hit.kind}|${hit.canonical_key}|${idx}`"
@@ -266,6 +278,14 @@ function hitStatusBadge(hit: LogbookSearchHit): { label: string; cls: string } {
                   :class="markerBadgeClass((hit.marker as MarkerType) || 'review')"
                 >
                   {{ markerText(hit.marker) }}
+                </span>
+                <span
+                  v-if="hit.kind === 'database' && isDatabaseStatus(hit.db_status)"
+                  :data-testid="`search-hit-db-status-${idx}`"
+                  class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                  :class="dbStatusBadgeClass(hit.db_status as DatabaseStatus)"
+                >
+                  {{ dbStatusLabel(hit.db_status) }}
                 </span>
               </div>
               <p class="truncate text-[11px] text-slate-500">{{ hit.breadcrumb }}</p>
@@ -330,7 +350,7 @@ function hitStatusBadge(hit: LogbookSearchHit): { label: string; cls: string } {
       <div
         v-if="showPagination"
         data-testid="logbook-results-pagination"
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600"
       >
         <span>
           {{ t('logbook.resultsPageSummary', { start: pageStart, end: pageEnd, total: result.total }) }}
