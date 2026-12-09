@@ -33,7 +33,26 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const menuSize = ref<{ width: number; height: number }>({ width: 260, height: 300 })
+const sectionQuery = ref('')
 let triggerElement: HTMLElement | null = null
+
+function normalizeText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+function sectionHasSearch(section: ContextMenuSection): boolean {
+  return Boolean(section.scrollable && section.items.length > 8)
+}
+
+function visibleItemsForSection(section: ContextMenuSection): ContextMenuAction[] {
+  if (!sectionHasSearch(section)) return section.items
+  const q = normalizeText(sectionQuery.value.trim())
+  if (!q) return section.items
+  return section.items.filter((item) => normalizeText(item.label).includes(q))
+}
 
 const clampedPosition = computed(() => {
   const margin = 8
@@ -81,10 +100,12 @@ watch(
       triggerElement = active && active !== document.body ? active : null
     }
     if (isOpen) {
+      sectionQuery.value = ''
       void nextTick(() => {
         measureAndFocusFirst()
       })
     } else if (wasOpen) {
+      sectionQuery.value = ''
       void nextTick(() => {
         restoreTriggerFocus()
       })
@@ -98,6 +119,15 @@ function handleKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     event.stopPropagation()
     emit('close')
+    return
+  }
+
+  const targetTag = (event.target as HTMLElement | null)?.tagName
+  if (targetTag === 'INPUT') {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      enabledButtons()[0]?.focus()
+    }
     return
   }
 
@@ -158,11 +188,11 @@ function triggerAction(item: ContextMenuAction): void {
     data-testid="map-context-menu"
     :aria-label="t('mapMenu.ariaLabel')"
     :style="clampedPosition"
-    class="fixed z-50 max-h-[calc(100vh-2rem)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
+    class="fixed isolate z-[100] max-h-[calc(100vh-2rem)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
     @keydown="handleKeydown"
     @contextmenu.prevent
   >
-    <div class="border-b border-slate-100 px-3 py-1.5">
+    <div class="border-b border-slate-100 bg-white px-3 py-1.5">
       <p class="truncate font-bold text-tejon-navy" :title="title">{{ title }}</p>
       <p v-if="subtitle" class="truncate text-[10px] font-medium uppercase tracking-wide text-slate-400">
         {{ subtitle }}
@@ -174,15 +204,33 @@ function triggerAction(item: ContextMenuAction): void {
         v-if="section.items.length > 0"
         :class="sIdx > 0 ? 'mt-1 border-t border-slate-100 pt-1' : 'pt-1'"
       >
-        <p
-          v-if="section.title"
-          class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
-        >
-          {{ section.title }}
-        </p>
-        <div :class="section.scrollable ? 'max-h-44 overflow-y-auto' : ''">
+        <div v-if="section.title" class="flex items-center justify-between gap-2 px-3 py-1">
+          <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            {{ section.title }}
+          </p>
+          <span v-if="sectionHasSearch(section)" class="text-[10px] font-medium text-slate-400">
+            {{ visibleItemsForSection(section).length }}/{{ section.items.length }}
+          </span>
+        </div>
+        <div v-if="sectionHasSearch(section)" class="px-2.5 pb-1.5">
+          <input
+            v-model="sectionQuery"
+            type="search"
+            data-testid="ctx-menu-search"
+            :placeholder="t('mapMenu.filterPlaceholder')"
+            class="w-full rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-tejon-emerald focus:bg-white focus:outline-none"
+            @pointerdown.stop
+          />
+        </div>
+        <div :class="section.scrollable ? 'max-h-60 overflow-y-auto' : ''">
+          <p
+            v-if="sectionHasSearch(section) && visibleItemsForSection(section).length === 0"
+            class="px-3 py-2 text-[11px] text-slate-400"
+          >
+            {{ t('mapMenu.filterEmpty') }}
+          </p>
           <button
-            v-for="item in section.items"
+            v-for="item in visibleItemsForSection(section)"
             :key="item.id"
             type="button"
             role="menuitem"

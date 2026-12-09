@@ -50,6 +50,7 @@ import type {
   ServerView,
   SmartContextRequest,
   SmartContextResult,
+  StartScanRequest,
   TargetAccessView,
   UnsubscribeFn,
   UpdateActionResult,
@@ -84,6 +85,9 @@ export interface TejonApi {
   verifySecurityAuditLog?(): Promise<SecurityAuditVerification>
   exportSecurityAuditLog?(format: 'csv' | 'json' | string, filter: SecurityAuditFilter): Promise<string>
   startScan(id: string, ephemeralPassword: string): Promise<string>
+  startScanWithOptions?(req: StartScanRequest): Promise<string>
+  pauseScan?(id: string): Promise<void>
+  resumeScan?(id: string): Promise<void>
   cancelScan(id: string): Promise<void>
 
   getAIConfig(): Promise<AIConfigView>
@@ -198,6 +202,9 @@ interface WailsServiceProxy {
   VerifySecurityAuditLog(): Promise<SecurityAuditVerification>
   ExportSecurityAuditLog(format: string, filter: SecurityAuditFilter): Promise<string>
   StartScan(id: string, ephemeralPassword: string): Promise<string>
+  StartScanWithOptions(req: StartScanRequest): Promise<string>
+  PauseScan(id: string): Promise<void>
+  ResumeScan(id: string): Promise<void>
   CancelScan(id: string): Promise<void>
   GetGraph(level: number, focusID: string, objectIDs: string[], filter: GraphFilter): Promise<GraphPayload>
   BindManualLink(req: BindManualLinkRequest): Promise<ManualLinkRecord>
@@ -336,6 +343,9 @@ function wailsApi(): TejonApi | null {
     verifySecurityAuditLog: () => svc.VerifySecurityAuditLog(),
     exportSecurityAuditLog: (format, filter) => svc.ExportSecurityAuditLog(format, filter),
     startScan: (id, ephemeralPassword) => svc.StartScan(id, ephemeralPassword),
+    startScanWithOptions: (req) => svc.StartScanWithOptions(req),
+    pauseScan: (id) => svc.PauseScan(id),
+    resumeScan: (id) => svc.ResumeScan(id),
     cancelScan: (id) => svc.CancelScan(id),
     getAIConfig: () => svc.GetAIConfig(),
     saveAIConfig: (cfg, apiKey) => svc.SaveAIConfig(cfg, apiKey),
@@ -457,6 +467,9 @@ export const api: Required<TejonApi> = {
   verifySecurityAuditLog: () => requireMethod('verifySecurityAuditLog')(),
   exportSecurityAuditLog: (format, filter) => requireMethod('exportSecurityAuditLog')(format, filter),
   startScan: (id, ephemeralPassword) => getApi().startScan(id, ephemeralPassword),
+  startScanWithOptions: (req) => requireMethod('startScanWithOptions')(req),
+  pauseScan: (id) => requireMethod('pauseScan')(id),
+  resumeScan: (id) => requireMethod('resumeScan')(id),
   cancelScan: (id) => getApi().cancelScan(id),
   getAIConfig: () => getApi().getAIConfig(),
   saveAIConfig: (cfg, apiKey) => getApi().saveAIConfig(cfg, apiKey),

@@ -315,8 +315,9 @@ type DatabaseSnapshot struct {
 	ConstraintsFailed bool
 	RoutinesFailed    bool
 	SecurityFailed    bool
-	LinksFailed       bool
-	PreserveSecurity  bool
+	LinksFailed          bool
+	PreserveSecurity     bool
+	DatabaseMetadataJSON string
 }
 
 // SearchDBObjectRow represents a database object search match with server and database context.

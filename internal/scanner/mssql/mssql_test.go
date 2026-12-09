@@ -1481,3 +1481,86 @@ func TestExecuteReadOnlyQueryColumnTypes(t *testing.T) {
 		t.Fatalf("mock unmet expectations: %v", err)
 	}
 }
+
+func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
+	if maxOpenConns != 1 {
+		t.Fatalf("expected maxOpenConns=1 for minimal DB impact, got %d", maxOpenConns)
+	}
+	for name, q := range allCatalogQueries() {
+		if strings.Contains(q, "\nFROM ") && !strings.Contains(q, "OPTION (MAXDOP 1)") {
+			t.Fatalf("expected FROM query %q to include OPTION (MAXDOP 1)", name)
+		}
+	}
+
+	// 1. Unchanged fingerprint skips all heavy catalog queries in a single session.
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("15.0.2000.5", "Standard", "tejonmap_ro"),
+	)
+	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+	)
+	mock.ExpectQuery(`MAX\(o\.modify_date\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"object_count", "max_modify_date"}).
+			AddRow(42, "2026-12-09T10:00:00"),
+	)
+
+	openCount := 0
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		openCount++
+		return db, nil
+	})
+	rep, snap, err := s.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.1"}, "CoreERP", scanner.ScanDatabaseOptions{
+		SkipIfUnchanged:     true,
+		PreviousFingerprint: "v1:42:2026-12-09T10:00:00",
+	})
+	if err != nil {
+		t.Fatalf("AuditAndScanDatabase unchanged: %v", err)
+	}
+	if openCount != 1 {
+		t.Fatalf("expected exactly 1 connection open, got %d", openCount)
+	}
+	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "v1:42:2026-12-09T10:00:00" {
+		t.Fatalf("unexpected unchanged result: status=%q snap=%+v", rep.Status, snap)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+
+	// 2. AMBER without AllowAmber aborts before fingerprint or catalog queries.
+	dbAmber, mockAmber, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New amber: %v", err)
+	}
+	defer dbAmber.Close()
+	mockAmber.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("15.0.2000.5", "Standard", "writer_login"),
+	)
+	mockAmber.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
+			AddRow(0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0),
+	)
+	sAmber := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return dbAmber, nil
+	})
+	repAmber, snapAmber, err := sAmber.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.1"}, "CoreERP", scanner.ScanDatabaseOptions{
+		AllowAmber: false,
+	})
+	if err != nil {
+		t.Fatalf("AuditAndScanDatabase amber: %v", err)
+	}
+	if repAmber.Status != storage.AuditAmber || snapAmber.Unchanged || len(snapAmber.Objects) != 0 {
+		t.Fatalf("expected AMBER short-circuit, got status=%q snap=%+v", repAmber.Status, snapAmber)
+	}
+	if err := mockAmber.ExpectationsWereMet(); err != nil {
+		t.Fatalf("amber unmet expectations: %v", err)
+	}
+}

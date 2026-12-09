@@ -22,10 +22,13 @@ import (
 const (
 	defaultQueryTimeout = 15 * time.Second
 	defaultAppName      = "TejonMap_RO"
-	maxOpenConns        = 2
+	maxOpenConns        = 1
 )
 
-var _ scanner.EngineScanner = (*Scanner)(nil)
+var (
+	_ scanner.EngineScanner                = (*Scanner)(nil)
+	_ scanner.SingleSessionDatabaseScanner = (*Scanner)(nil)
+)
 
 type dbOpener func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error)
 

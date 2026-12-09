@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.7.0
+
+### Español
+- Escaneo de carga mínima para producción (100% solo lectura): máximo 1 conexión simultánea, ejecución acotada a 1 núcleo (`MAXDOP 1` en SQL Server), sesión única por base de datos y consultas de catálogo optimizadas para reducir el impacto en instancias con decenas o cientos de bases.
+- Nuevas **Opciones de escaneo** por servidor: perfil **Ultra-ligero** (por defecto) o **Estándar**, selección puntual de bases de datos sin borrar el resto del catálogo, modo incremental para omitir bases sin cambios de esquema en SQL Server y PostgreSQL, y exclusión automática de bases de sistema (`master`, `model`, `msdb`, `tempdb`) con opción para incluirlas.
+- Controles de **Pausar** y **Reanudar** durante escaneos largos con contadores en vivo (bases, objetos, rutinas y bases sin cambios) y consolidación de advertencias repetidas para mantener visibles los errores reales.
+- Mejoras en el **Mapa de Arquitectura** para entornos masivos: buscador instantáneo dentro del menú de bases de datos, centrado automático confiable del cuadro de la base al entrar en Nivel 2, apertura más rápida y protección contra congelamiento de interfaz en diagramas grandes (incluyendo la opción `--disable-gpu` en Windows si el controlador gráfico del equipo presenta bloqueos).
+
+### English
+- Production-friendly low-impact catalog scanning (100% read-only): at most 1 concurrent connection, single-core query execution (`MAXDOP 1` on SQL Server), a single session per database, and optimized catalog queries designed for servers with dozens or hundreds of databases.
+- New per-server **Scan Options**: **Ultra-low** (default) or **Standard** load profile, selective database scanning without losing other cataloged databases, incremental mode to skip unchanged databases on both SQL Server and PostgreSQL, and automatic exclusion of SQL Server system databases (`master`, `model`, `msdb`, `tempdb`) with an opt-in toggle.
+- **Pause** and **Resume** controls during long scans with live counters (databases, objects, routines, and unchanged count) plus grouped repetitive warnings so real errors stay clearly visible.
+- **Architecture Map** improvements for large environments: instant search inside the database selector popover, reliable automatic centering of the database node when entering Level 2, faster opening, and UI anti-freeze protection on very large graphs (plus `--disable-gpu` support on Windows for problematic laptop GPU drivers).
+
 ## v2.6.2
 
 ### Español

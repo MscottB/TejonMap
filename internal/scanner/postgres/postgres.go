@@ -20,10 +20,13 @@ const (
 	defaultPGPort       = 5432
 	defaultQueryTimeout = 15 * time.Second
 	defaultAppName      = "TejonMap_RO"
-	maxPoolConns        = 2
+	maxPoolConns        = 1
 )
 
-var _ scanner.EngineScanner = (*Scanner)(nil)
+var (
+	_ scanner.EngineScanner                = (*Scanner)(nil)
+	_ scanner.SingleSessionDatabaseScanner = (*Scanner)(nil)
+)
 
 type pgxRows interface {
 	Next() bool

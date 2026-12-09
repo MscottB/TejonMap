@@ -10,6 +10,7 @@ import {
   type ScanProgressEvent,
   type ScanWarningEvent,
   type ServerView,
+  type StartScanRequest,
   type UnsubscribeFn,
 } from '../types/api'
 import { useContextBasketStore } from './contextBasket'
@@ -339,6 +340,37 @@ export const useServersStore = defineStore('servers', () => {
     }
   }
 
+  async function startScanWithOptions(req: StartScanRequest): Promise<string> {
+    error.value = null
+    const id = req.server_id
+    try {
+      const client = getApi()
+      const scanRunId =
+        typeof client.startScanWithOptions === 'function'
+          ? await client.startScanWithOptions(req)
+          : await client.startScan(id, req.ephemeral_password)
+      scanProgress.value = removeRecordKey(scanProgress.value, id)
+      lastScanDone.value = removeRecordKey(lastScanDone.value, id)
+      scanErrors.value = removeRecordKey(scanErrors.value, id)
+      scanWarnings.value = { ...scanWarnings.value, [id]: [] }
+      servers.value = servers.value.map((s) => (s.id === id ? { ...s, scanning: true } : s))
+      return scanRunId
+    } catch (err) {
+      void fetchServers()
+      throw err
+    }
+  }
+
+  async function pauseScan(id: string): Promise<void> {
+    error.value = null
+    await api.pauseScan(id)
+  }
+
+  async function resumeScan(id: string): Promise<void> {
+    error.value = null
+    await api.resumeScan(id)
+  }
+
   async function cancelScan(id: string): Promise<void> {
     error.value = null
     await api.cancelScan(id)
@@ -371,6 +403,9 @@ export const useServersStore = defineStore('servers', () => {
     grantAmberOverride,
     revokeAmberOverride,
     startScan,
+    startScanWithOptions,
+    pauseScan,
+    resumeScan,
     cancelScan,
   }
 })

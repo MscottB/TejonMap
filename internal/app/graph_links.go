@@ -56,7 +56,7 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
-		routines, err := st.ListRoutines(ctx, focusID)
+		routines, err := st.ListRoutinesMetadata(ctx, focusID)
 		if err != nil {
 			return graph.GraphPayload{}, err
 		}
