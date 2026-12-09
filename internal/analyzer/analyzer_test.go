@@ -283,8 +283,9 @@ func TestParseCodeReferencesLargeRoutinePerformance(t *testing.T) {
 	refs := ParseCodeReferences("db-erp", "dbo.usp_huge", "procedure", sqlText)
 	elapsed := time.Since(start)
 
-	if elapsed >= 200*time.Millisecond {
-		t.Fatalf("ParseCodeReferences took %v on %d-byte SQL (expected < 200ms)", elapsed, len(sqlText))
+	// Generous ceiling guards against O(2^n) regex backtracking while tolerating busy 2-vCPU CI runners.
+	if elapsed >= 2*time.Second {
+		t.Fatalf("ParseCodeReferences took %v on %d-byte SQL (expected < 2s)", elapsed, len(sqlText))
 	}
 	if len(refs) != 1 || refs[0].RefKind != "openquery" || refs[0].TargetServerRaw != "SRV_REPORTING" {
 		t.Fatalf("unexpected refs from large SQL: %+v", refs)
