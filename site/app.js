@@ -301,10 +301,10 @@ async function hydrateVersionMetadata() {
     const label =
       info.commit && info.version && !String(info.version).includes(info.commit)
         ? `${info.version}-${info.commit}`
-        : info.version || '2.6.1'
+        : info.version || '2.6.2'
 
     if (versionBadge) versionBadge.textContent = label
-    if (headerVer) headerVer.textContent = `v${info.version || '2.6.1'}`
+    if (headerVer) headerVer.textContent = `v${info.version || '2.6.2'}`
     if (footerMeta) footerMeta.textContent = info.builtAt ? `${label} · ${info.builtAt}` : label
 
     const repoUrl = info.repoUrl || inferRepoUrlFromLocation()

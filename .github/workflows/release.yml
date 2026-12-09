@@ -2,6 +2,7 @@ name: TejonMap Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -13,8 +14,93 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  check-version:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      publish: ${{ steps.meta.outputs.publish }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: "22"
+
+      - name: Determine release eligibility and target version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid VERSION file: '$VER' (expected X.Y.Z)." >&2
+            exit 1
+          fi
+          TAG="v${VER}"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            OVERRIDE="$(echo "$VERSION_OVERRIDE" | tr -d '[:space:]')"
+            TARGET="${OVERRIDE:-$VER}"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${TARGET}" >> "$GITHUB_OUTPUT"
+            echo "Manual workflow_dispatch build for version ${TARGET} (publish=false)."
+            exit 0
+          fi
+
+          if [[ "$REF_FULL" == refs/tags/v* ]]; then
+            if [[ "$REF_NAME" != "$TAG" ]]; then
+              echo "Release tag '${REF_NAME}' does not match VERSION '${VER}' (expected '${TAG}')." >&2
+              exit 1
+            fi
+            node scripts/extract-release-notes.mjs --validate-current
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${VER}" >> "$GITHUB_OUTPUT"
+            echo "Tag push ${TAG} verified; proceeding with release."
+            exit 0
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]]; then
+            echo "Tag ${TAG} already exists; skipping automatic release on main."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${VER}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          node scripts/extract-release-notes.mjs --validate-current
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "New VERSION ${VER} detected on main without tag ${TAG}; triggering automatic release."
+
   build-windows:
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
     timeout-minutes: 25
     runs-on: windows-latest
     permissions:
@@ -30,17 +116,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Git tag matches VERSION file
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          $fileVer = (Get-Content "VERSION" -Raw).Trim()
-          if ($env:TAG_NAME -ne "v$fileVer") {
-            throw "Release tag '$($env:TAG_NAME)' does not match VERSION '$fileVer' (expected 'v$fileVer')."
-          }
-
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -54,13 +129,22 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Download Go modules (with retry)
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            go mod download && exit 0
+            echo "go mod download attempt $i failed, retrying..."
+            sleep 5
+          done
+          exit 1
+
       - name: Validate and extract curated release notes (fail-fast)
         shell: pwsh
         env:
-          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          TARGET_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
-          $targetVer = if ($env:VERSION_OVERRIDE) { $env:VERSION_OVERRIDE.Trim() } else { (Get-Content "VERSION" -Raw).Trim() }
-          node scripts/extract-release-notes.mjs --version "$targetVer" --out dist/RELEASE_NOTES.md
+          node scripts/extract-release-notes.mjs --version "$env:TARGET_VERSION" --out dist/RELEASE_NOTES.md
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -71,13 +155,20 @@ jobs:
         run: |
           $env:CGO_ENABLED = "0"
           go vet -buildvcs=false . ./internal/...
-          go test -buildvcs=false -count=1 . ./internal/...
+          go test -buildvcs=false -count=1 -p 2 . ./internal/...
           npm.cmd --prefix frontend run lint
           npm.cmd --prefix frontend run build
           npm.cmd --prefix frontend test
 
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+      - name: Install Wails CLI (with retry)
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1 && exit 0
+            echo "go install wails attempt $i failed, retrying..."
+            sleep 5
+          done
+          exit 1
 
       - name: Verify Wails bindings parity
         shell: pwsh
@@ -86,20 +177,16 @@ jobs:
           wails generate module
           node frontend/scripts/check-wails-bindings.mjs
 
-      - name: Build TejonMap Windows executable and NSIS installer with Git version
+      - name: Build TejonMap Windows executable and NSIS installer with release version
         shell: pwsh
         env:
-          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          TARGET_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
           $env:PATH = "$env:USERPROFILE\go\bin;C:\Program Files (x86)\NSIS;$env:PATH"
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
           }
-          if ($env:VERSION_OVERRIDE) {
-            ./scripts/build.ps1 -SkipFrontend -Installer -VersionOverride $env:VERSION_OVERRIDE
-          } else {
-            ./scripts/build.ps1 -SkipFrontend -Installer
-          }
+          ./scripts/build.ps1 -SkipFrontend -Installer -VersionOverride $env:TARGET_VERSION
 
       - name: Authenticode code signing (disabled until certificate secret is configured)
         if: false
@@ -115,26 +202,14 @@ jobs:
         id: pkg
         shell: pwsh
         env:
-          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          TARGET_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
           $baseVer = (Get-Content "VERSION" -Raw).Trim()
           if ($baseVer -notmatch "^\d+\.\d+\.\d+$") {
             throw "Invalid VERSION file: $baseVer"
           }
-          $ver = if ($env:VERSION_OVERRIDE) { $env:VERSION_OVERRIDE.Trim() } else { "" }
-          if (-not $ver) {
-            $exactTag = ((git tag --points-at HEAD | Out-String).Trim() -split "`r?`n" | Select-Object -First 1).Trim()
-            if ($LASTEXITCODE -ne 0) { throw "git tag failed" }
-            $sha = (git rev-parse --short HEAD | Out-String).Trim()
-            if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "git rev-parse failed or returned empty SHA" }
-            if ($exactTag -match "^v(\d+\.\d+\.\d+)$") {
-              $ver = $Matches[1]
-            } elseif ($exactTag -match "^v?(\d+\.\d+\.\d+.*)$") {
-              $ver = $Matches[1]
-            } else {
-              $ver = "$baseVer-$sha"
-            }
-          } elseif ($ver -match "^v(\d+\.\d+\.\d+.*)$") {
+          $ver = $env:TARGET_VERSION.Trim()
+          if ($ver -match "^v(\d+\.\d+\.\d+.*)$") {
             $ver = $Matches[1]
           } elseif ($ver -notmatch "^\d+\.\d+\.\d+") {
             $ver = "$baseVer-$ver"
@@ -173,8 +248,8 @@ jobs:
 
   publish:
     timeout-minutes: 10
-    needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check-version, build-windows]
+    if: needs.check-version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -188,6 +263,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
+          tag_name: ${{ needs.check-version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.check-version.outputs.release_tag }}
           generate_release_notes: false
           body_path: dist/RELEASE_NOTES.md
           files: |

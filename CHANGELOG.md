@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.6.2
+
+### Español
+- Nuevo módulo dedicado **Accesos & Cuentas** para revisar quién tiene acceso a cada base de datos escaneada, filtrado por servidor, base de datos, nivel de acceso (Admin, Escritura, Ejecución SP, Solo lectura) y cuentas deshabilitadas.
+- Diagnóstico explícito de visibilidad y limitaciones de permisos por servidor, indicando el permiso mínimo de solo lectura sugerido cuando la visibilidad es parcial o restringida.
+- Registro cifrado de custodia y entrega de cuentas (persona/equipo/aplicación, área/sistema, ticket, fecha, propósito y notas), exportable a CSV y Markdown y compartible en paquetes `.tejonmap` sin contraseñas.
+- Mapeo por cuenta de procedimientos almacenados (SPs) y funciones asociadas (permiso directo, vía rol, por esquema, cláusula `EXECUTE AS` y permisos de rutinas en PostgreSQL), tablas/objetos y sesiones activas.
+- Publicación automática de nuevos releases oficiales para Windows al integrar cambios versionados y mejoras de estabilidad en la validación para Windows.
+
+### English
+- New dedicated **Access & Accounts** module to inspect who has access to each scanned database, filterable by server, database, access level (Admin, Write, SP Execute, Read-only), and disabled accounts.
+- Explicit per-server visibility and permission-limitation diagnostics with suggested least-privilege read-only grants whenever visibility is partial or restricted.
+- Encrypted account delivery & custody registry (assignee, area/system, ticket, date, purpose, and notes), exportable to CSV and Markdown and shareable via `.tejonmap` team bundles without passwords.
+- Per-account mapping of associated stored procedures (SPs) and functions (direct, role-inherited, schema-level, `EXECUTE AS`, and PostgreSQL routine permissions), tables/objects, and active sessions.
+- Automatic publishing of official Windows releases when versioned changes are integrated, plus improved Windows validation stability.
+
 ## v2.6.1
 
 ### Español
