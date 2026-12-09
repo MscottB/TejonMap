@@ -1,4 +1,4 @@
-; TejonMap Custom Branded Windows Installer (NSIS Modern UI 2)
+﻿; TejonMap Custom Branded Windows Installer (NSIS Modern UI 2)
 ; Per-user installation (%LOCALAPPDATA%\Programs\TejonMap) without UAC prompts.
 ; Supports Install, Update, Reinstall, Downgrade protection, offline WebView2 check,
 ; bilingual es/en UI, and safe cleanup of temporary update downloads.
@@ -103,8 +103,9 @@ Var UninstFinishText
 
 !define MUI_FINISHPAGE_TITLE "$FinishTitle"
 !define MUI_FINISHPAGE_TEXT "$FinishText"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\TejonMap.exe"
+!define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$RunAppText"
+!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchTejonMap"
 !insertmacro MUI_PAGE_FINISH
 
 ; Uninstaller pages
@@ -415,6 +416,11 @@ Function UpdatePrimaryBtnOnDir
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$InstBtnText"
 FunctionEnd
 
+Function LaunchTejonMap
+  SetOutPath "$INSTDIR"
+  ExecShell "open" "$INSTDIR\TejonMap.exe" "" SW_SHOWNORMAL
+FunctionEnd
+
 ; Wait up to ~15s for existing TejonMap.exe to unlock before replacing it
 Function WaitForAppExit
   ${IfNot} ${FileExists} "$INSTDIR\TejonMap.exe"
@@ -441,22 +447,24 @@ Function WaitForAppExit
 FunctionEnd
 
 Section "TejonMap" SecMain
+  SetShellVarContext current
   SetOutPath "$INSTDIR"
 
   Call WaitForAppExit
 
   File "/oname=TejonMap.exe" "${EXE_PATH}"
+  File "/oname=tejonmap.ico" "..\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-  ; Start Menu shortcut
+  ; Start Menu shortcut (use standalone .ico so explorer.exe never maps the PE executable just to render icons)
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\TejonMap.exe" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\tejonmap.ico" 0
 
   ; Desktop shortcut: create on fresh install, refresh only if already present on update
   ${If} $IsUpdate != "1"
-    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\TejonMap.exe" 0
+    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\tejonmap.ico" 0
   ${ElseIf} ${FileExists} "$DESKTOP\${APP_NAME}.lnk"
-    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\TejonMap.exe" 0
+    CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\TejonMap.exe" "" "$INSTDIR\tejonmap.ico" 0
   ${EndIf}
 
   ; Single per-user Uninstall registry entry updated in-place
@@ -466,7 +474,7 @@ Section "TejonMap" SecMain
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "Publisher" "${APP_PUBLISHER}"
-  WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayIcon" '"$INSTDIR\TejonMap.exe"'
+  WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayIcon" "$INSTDIR\tejonmap.ico"
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -513,9 +521,11 @@ Function un.WaitForAppExit
 FunctionEnd
 
 Section "Uninstall"
+  SetShellVarContext current
   Call un.WaitForAppExit
 
   Delete "$INSTDIR\TejonMap.exe"
+  Delete "$INSTDIR\tejonmap.ico"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"

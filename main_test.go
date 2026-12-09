@@ -91,3 +91,21 @@ func TestNewBindingsAppOptionsBindsServiceWithLifecycleExemptions(t *testing.T) 
 		t.Fatalf("expected bound service type %v, got %v", wantType, gotType)
 	}
 }
+
+func TestResolveWebviewUserDataDirUsesLocalCacheSubdir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+	t.Setenv("XDG_CACHE_HOME", tmp)
+
+	dir := resolveWebviewUserDataDir()
+	if dir == "" {
+		t.Fatal("expected non-empty WebView2 user data directory")
+	}
+	if !strings.HasSuffix(filepath.Clean(dir), filepath.Join("TejonMap", "WebView2")) {
+		t.Fatalf("expected path ending in TejonMap/WebView2, got %q", dir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected WebView2 user data dir %q to exist as directory, err=%v", dir, err)
+	}
+}

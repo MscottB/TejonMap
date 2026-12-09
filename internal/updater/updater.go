@@ -21,6 +21,7 @@ const (
 	DefaultRepoOwner        = "MscottB"
 	DefaultRepoName         = "TejonMap"
 	DefaultAPIBaseURL       = "https://api.github.com"
+	DefaultWebBaseURL       = "https://github.com"
 	MaxAPIResponseBytes     = 2 << 20   // 2 MiB
 	MaxChecksumsBytes       = 1 << 20   // 1 MiB
 	MaxInstallerBytes       = 150 << 20 // 150 MiB
@@ -87,6 +88,7 @@ type DownloadedInstaller struct {
 type Client struct {
 	HTTPClient *http.Client
 	APIBaseURL string
+	WebBaseURL string
 	RepoOwner  string
 	RepoName   string
 	TempDir    string
@@ -96,6 +98,7 @@ type Client struct {
 func NewClient() *Client {
 	return &Client{
 		APIBaseURL: DefaultAPIBaseURL,
+		WebBaseURL: DefaultWebBaseURL,
 		RepoOwner:  DefaultRepoOwner,
 		RepoName:   DefaultRepoName,
 	}
@@ -120,6 +123,13 @@ func (c *Client) apiBaseURL() string {
 		return strings.TrimRight(strings.TrimSpace(c.APIBaseURL), "/")
 	}
 	return DefaultAPIBaseURL
+}
+
+func (c *Client) webBaseURL() string {
+	if c != nil && strings.TrimSpace(c.WebBaseURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(c.WebBaseURL), "/")
+	}
+	return DefaultWebBaseURL
 }
 
 func (c *Client) tempBaseDir() string {
@@ -229,7 +239,28 @@ type githubAssetDTO struct {
 }
 
 // CheckLatest queries GitHub Releases for the latest stable release and compares it against currentVersion.
+// When the unauthenticated GitHub REST API fails (for example HTTP 403/429 rate-limit behind a shared corporate VPN IP),
+// it automatically falls back to the non-rate-limited official GitHub web redirect (github.com/<owner>/<repo>/releases/latest).
 func (c *Client) CheckLatest(ctx context.Context, currentVersion, locale string) (ReleaseInfo, error) {
+	info, apiErr := c.checkLatestViaAPI(ctx, currentVersion, locale)
+	if apiErr == nil {
+		return info, nil
+	}
+	if errors.Is(apiErr, context.Canceled) || errors.Is(apiErr, context.DeadlineExceeded) || errors.Is(apiErr, ErrUntrustedURL) {
+		return ReleaseInfo{}, apiErr
+	}
+
+	fallbackInfo, webErr := c.checkLatestViaWebRedirect(ctx, currentVersion)
+	if webErr == nil {
+		return fallbackInfo, nil
+	}
+	if errors.Is(webErr, ErrUntrustedURL) {
+		return ReleaseInfo{}, webErr
+	}
+	return ReleaseInfo{}, fmt.Errorf("%w (fallback web check failed: %v)", apiErr, webErr)
+}
+
+func (c *Client) checkLatestViaAPI(ctx context.Context, currentVersion, locale string) (ReleaseInfo, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/latest", c.apiBaseURL(), c.repoOwner(), c.repoName())
 	if err := ValidateAllowedURL(endpoint); err != nil {
 		return ReleaseInfo{}, err
@@ -307,6 +338,82 @@ func (c *Client) CheckLatest(ctx context.Context, currentVersion, locale string)
 	}
 
 	return info, nil
+}
+
+func (c *Client) checkLatestViaWebRedirect(ctx context.Context, currentVersion string) (ReleaseInfo, error) {
+	owner := c.repoOwner()
+	repo := c.repoName()
+	webBase := c.webBaseURL()
+	endpoint := fmt.Sprintf("%s/%s/%s/releases/latest", webBase, owner, repo)
+	if err := ValidateAllowedURL(endpoint); err != nil {
+		return ReleaseInfo{}, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ReleaseInfo{}, fmt.Errorf("build web release check request: %w", err)
+	}
+	req.Header.Set("User-Agent", "TejonMap/"+NormalizeVersion(currentVersion))
+
+	noRedirectClient := c.httpClient(defaultCheckTimeout)
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return ReleaseInfo{}, fmt.Errorf("check latest release via web redirect: %w", err)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode != http.StatusMovedPermanently &&
+		resp.StatusCode != http.StatusFound &&
+		resp.StatusCode != http.StatusSeeOther &&
+		resp.StatusCode != http.StatusTemporaryRedirect &&
+		resp.StatusCode != http.StatusPermanentRedirect {
+		return ReleaseInfo{}, fmt.Errorf("github releases web redirect returned HTTP %d", resp.StatusCode)
+	}
+
+	locRaw := strings.TrimSpace(resp.Header.Get("Location"))
+	if locRaw == "" {
+		return ReleaseInfo{}, errors.New("github releases web redirect missing Location header")
+	}
+	locParsed, err := req.URL.Parse(locRaw)
+	if err != nil {
+		return ReleaseInfo{}, fmt.Errorf("parse web redirect Location: %w", err)
+	}
+	locURL := locParsed.String()
+	if err := ValidateReleasePageURL(locURL, owner, repo); err != nil {
+		return ReleaseInfo{}, err
+	}
+
+	const tagMarker = "/releases/tag/"
+	idx := strings.Index(strings.ToLower(locParsed.Path), tagMarker)
+	if idx < 0 {
+		return ReleaseInfo{}, fmt.Errorf("unexpected release redirect path %q", locParsed.Path)
+	}
+	rawTag := strings.Trim(locParsed.Path[idx+len(tagMarker):], "/")
+	if slash := strings.IndexByte(rawTag, '/'); slash >= 0 {
+		rawTag = rawTag[:slash]
+	}
+	latestVer := NormalizeVersion(rawTag)
+	if latestVer == "" {
+		return ReleaseInfo{}, fmt.Errorf("could not parse version from release tag %q", rawTag)
+	}
+
+	installerName := fmt.Sprintf("TejonMap-%s%s", latestVer, ExpectedInstallerSuffix)
+	encodedTag := url.PathEscape(rawTag)
+	return ReleaseInfo{
+		CurrentVersion:  NormalizeVersion(currentVersion),
+		LatestVersion:   latestVer,
+		UpdateAvailable: IsNewerVersion(currentVersion, rawTag),
+		ReleaseURL:      locURL,
+		InstallerName:   installerName,
+		InstallerURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, installerName),
+		ChecksumsURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, ChecksumsAssetName),
+	}, nil
 }
 
 // ParseSHA256Sum finds the expected lowercase 64-hex SHA-256 digest for targetFilename

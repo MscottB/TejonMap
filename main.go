@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io"
@@ -8,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"tejonmap/internal/app"
 	"tejonmap/internal/scanner"
@@ -67,6 +70,21 @@ func fatalStartup(title, message string) {
 	safe := scanner.SanitizeSecrets(message)
 	showFatalErrorDialog(title, safe)
 	log.Fatalf("%s: %s", title, safe)
+}
+
+func resolveWebviewUserDataDir() string {
+	base, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	}
+	if base == "" {
+		return ""
+	}
+	dir := filepath.Join(base, "TejonMap", "WebView2")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
 }
 
 func disableWebviewGPU() bool {
@@ -136,6 +154,7 @@ func main() {
 	registry.Register(postgres.New())
 
 	svc := app.NewService(store, vault, registry)
+	var appCtx atomic.Pointer[context.Context]
 
 	err = wails.Run(&options.App{
 		Title:     "TejonMap",
@@ -147,18 +166,29 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 30, G: 43, B: 60, A: 255},
-		OnStartup:        svc.Startup,
-		OnShutdown:       svc.Shutdown,
+		OnStartup: func(ctx context.Context) {
+			appCtx.Store(&ctx)
+			svc.Startup(ctx)
+		},
+		OnShutdown: svc.Shutdown,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "com.tejonmap.desktop.singleinstance",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				if p := appCtx.Load(); p != nil && *p != nil {
+					wailsruntime.WindowUnminimise(*p)
+					wailsruntime.Show(*p)
+				}
+			},
 		},
 		Bind: []any{
 			svc,
 		},
 		Windows: &windows.Options{
-			Theme:                windows.Dark,
-			ResizeDebounceMS:     50,
-			WebviewGpuIsDisabled: disableWebviewGPU(),
+			Theme:                               windows.Dark,
+			ResizeDebounceMS:                    50,
+			WebviewUserDataPath:                 resolveWebviewUserDataDir(),
+			WebviewGpuIsDisabled:                disableWebviewGPU(),
+			WebviewDisableRendererCodeIntegrity: true,
 		},
 	})
 	if err != nil {

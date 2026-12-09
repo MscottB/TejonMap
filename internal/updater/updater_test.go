@@ -455,3 +455,123 @@ func assertBMP24(t *testing.T, path string, wantW, wantH int) {
 		t.Fatalf("%s format = %d-bit compression=%d, want 24-bit BI_RGB(0)", path, bpp, comp)
 	}
 }
+
+func TestCheckLatestFallsBackToWebRedirectOnAPI403AndVerifiesDownload(t *testing.T) {
+	installerBytes := []byte("MZ-fake-tejonmap-vpn-fallback-setup-binary")
+	sum := sha256.Sum256(installerBytes)
+	expectedHex := hex.EncodeToString(sum[:])
+	checksumsBody := expectedHex + "  TejonMap-2.8.1-windows-amd64-setup.exe\n"
+
+	client := NewClient()
+	client.TempDir = t.TempDir()
+	client.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "https://api.github.com/repos/MscottB/TejonMap/releases/latest":
+				return makeResponse(http.StatusForbidden, `{"message":"API rate limit exceeded"}`, map[string]string{
+					"X-RateLimit-Remaining": "0",
+				}), nil
+			case "https://github.com/MscottB/TejonMap/releases/latest":
+				return makeResponse(http.StatusFound, "", map[string]string{
+					"Location": "https://github.com/MscottB/TejonMap/releases/tag/v2.8.1",
+				}), nil
+			case "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/SHA256SUMS.txt":
+				return makeResponse(http.StatusOK, checksumsBody, nil), nil
+			case "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/TejonMap-2.8.1-windows-amd64-setup.exe":
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					Body:          io.NopCloser(bytes.NewReader(installerBytes)),
+					ContentLength: int64(len(installerBytes)),
+				}, nil
+			default:
+				return makeResponse(http.StatusNotFound, "not found", nil), nil
+			}
+		}),
+	}
+
+	rel, err := client.CheckLatest(context.Background(), "2.7.0", "es")
+	if err != nil {
+		t.Fatalf("CheckLatest should fall back to web redirect on HTTP 403, got error: %v", err)
+	}
+	if !rel.UpdateAvailable || rel.LatestVersion != "2.8.1" {
+		t.Fatalf("unexpected fallback ReleaseInfo: %+v", rel)
+	}
+	if rel.InstallerName != "TejonMap-2.8.1-windows-amd64-setup.exe" {
+		t.Fatalf("unexpected InstallerName: %q", rel.InstallerName)
+	}
+	if rel.ChecksumsURL != "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/SHA256SUMS.txt" {
+		t.Fatalf("unexpected ChecksumsURL: %q", rel.ChecksumsURL)
+	}
+
+	dl, err := client.DownloadAndVerify(context.Background(), rel, nil)
+	if err != nil {
+		t.Fatalf("DownloadAndVerify after web fallback failed: %v", err)
+	}
+	if dl.SHA256 != expectedHex {
+		t.Fatalf("got sha256=%q, want %q", dl.SHA256, expectedHex)
+	}
+}
+
+func TestCheckLatestWebFallbackRejectsUntrustedRedirect(t *testing.T) {
+	client := NewClient()
+	client.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "api.github.com" {
+				return makeResponse(http.StatusForbidden, "rate limited", nil), nil
+			}
+			return makeResponse(http.StatusFound, "", map[string]string{
+				"Location": "https://evil.example.com/releases/tag/v9.9.9",
+			}), nil
+		}),
+	}
+
+	_, err := client.CheckLatest(context.Background(), "2.7.0", "es")
+	if err == nil || !errors.Is(err, ErrUntrustedURL) {
+		t.Fatalf("expected ErrUntrustedURL on untrusted web fallback redirect, got %v", err)
+	}
+}
+
+func TestCheckLatestReturnsClearErrorWhenAPIAndFallbackFail(t *testing.T) {
+	client := NewClient()
+	client.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return makeResponse(http.StatusForbidden, "blocked by proxy", nil), nil
+		}),
+	}
+
+	_, err := client.CheckLatest(context.Background(), "2.7.0", "es")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "fallback web check failed") {
+		t.Fatalf("expected combined HTTP 403 + fallback error, got %v", err)
+	}
+}
+
+func TestNSISInstallerScriptHasUTF8BOMAndBuildScriptPassesInputCharset(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	nsiBytes, err := os.ReadFile(filepath.Join(repoRoot, "build", "windows", "installer", "tejonmap.nsi"))
+	if err != nil {
+		t.Fatalf("read tejonmap.nsi: %v", err)
+	}
+	if len(nsiBytes) < 3 || nsiBytes[0] != 0xEF || nsiBytes[1] != 0xBB || nsiBytes[2] != 0xBF {
+		t.Fatalf("tejonmap.nsi must start with UTF-8 BOM (EF BB BF) so NSIS renders Spanish accents without mojibake")
+	}
+	nsiText := string(nsiBytes[3:])
+	for _, want := range []string{
+		`tejonmap.ico`,
+		`ExecShell "open" "$INSTDIR\TejonMap.exe"`,
+		`SetShellVarContext current`,
+		`MUI_FINISHPAGE_RUN_FUNCTION "LaunchTejonMap"`,
+	} {
+		if !strings.Contains(nsiText, want) {
+			t.Errorf("tejonmap.nsi missing expected hardening directive %q", want)
+		}
+	}
+
+	buildPS1, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "build.ps1"))
+	if err != nil {
+		t.Fatalf("read scripts/build.ps1: %v", err)
+	}
+	if !strings.Contains(string(buildPS1), `"/INPUTCHARSET", "UTF8"`) {
+		t.Errorf("scripts/build.ps1 must pass /INPUTCHARSET UTF8 to makensis")
+	}
+}
