@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.8.1
+
+### Español
+- **Comprobación de actualizaciones compatible con VPN corporativa:** cuando la API pública de GitHub responde con error `HTTP 403` (límite compartido por IP en redes VPN), TejonMap ahora cambia automáticamente a una verificación oficial alternativa sin límite de API, manteniendo intacta la validación criptográfica SHA-256 antes de instalar.
+- **Tildes y símbolos corregidos en el instalador de Windows:** se corrigió la codificación de caracteres del asistente de instalación y actualización para mostrar correctamente acentos, eñes y flechas en español.
+- **Mayor estabilidad del instalador y del escritorio en Windows 10/11:** los accesos directos ahora usan un icono independiente para evitar bloqueos del Explorador de Windows, el lanzamiento final de la aplicación se realiza de forma desacoplada, la caché de WebView2 se aísla en `LocalAppData` con mejor compatibilidad con antivirus corporativos, los diálogos de archivos abren en una carpeta segura por defecto y volver a abrir TejonMap enfoca automáticamente la ventana ya abierta.
+
+### English
+- **VPN-friendly update checks:** when the unauthenticated GitHub API returns `HTTP 403` (shared-IP rate limit on corporate VPNs), TejonMap now automatically falls back to an official non-rate-limited release check while preserving full SHA-256 verification before launching the installer.
+- **Fixed accented characters and symbols in the Windows installer:** corrected installer character encoding so Spanish accents and UI symbols render cleanly during installation and updates.
+- **Windows 10/11 installer and desktop shell stability hardening:** shortcuts now reference a standalone icon file to avoid Windows Explorer stalls, post-install launch runs detached via Windows Shell, WebView2 cache is isolated in `LocalAppData` with improved enterprise antivirus compatibility, file dialogs default to a safe folder, and re-launching TejonMap focuses the existing window.
+
 ## v2.8.0
 
 ### Español

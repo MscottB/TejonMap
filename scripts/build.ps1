@@ -148,6 +148,7 @@ try {
             $installerOut = Join-Path $RepoRoot "build\bin\TejonMap-$gitVersion-windows-amd64-setup.exe"
             $nsisArgs = @(
                 "/V2",
+                "/INPUTCHARSET", "UTF8",
                 "/DAPP_VERSION=$gitVersion",
                 "/DWIN_VERSION=$winVersion.0",
                 "/DWIN_VERSION_SHORT=$winVersion",

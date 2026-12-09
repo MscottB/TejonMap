@@ -9,7 +9,7 @@ import (
 const (
 	// DefaultBaseVersion is the numeric SemVer base used when Git has no vX.Y.Z tag.
 	// Must stay synchronized with the root VERSION file.
-	DefaultBaseVersion = "2.8.0"
+	DefaultBaseVersion = "2.8.1"
 	// DefaultVersion is the fallback version string used when no Git metadata exists.
 	DefaultVersion = DefaultBaseVersion + "-dev"
 )

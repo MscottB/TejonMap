@@ -32,8 +32,14 @@ func EnsureRestrictedDir(path string) error {
 		return fmt.Errorf("get token user: %w", err)
 	}
 
+	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		return fmt.Errorf("create local system sid: %w", err)
+	}
+
 	var pinner runtime.Pinner
 	pinner.Pin(tokenUser.User.Sid)
+	pinner.Pin(systemSID)
 	defer pinner.Unpin()
 
 	entries := []windows.EXPLICIT_ACCESS{
@@ -45,6 +51,16 @@ func EnsureRestrictedDir(path string) error {
 				TrusteeForm:  windows.TRUSTEE_IS_SID,
 				TrusteeType:  windows.TRUSTEE_IS_USER,
 				TrusteeValue: windows.TrusteeValueFromSID(tokenUser.User.Sid),
+			},
+		},
+		{
+			AccessPermissions: windows.GENERIC_ALL,
+			AccessMode:        windows.SET_ACCESS,
+			Inheritance:       windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+			Trustee: windows.TRUSTEE{
+				TrusteeForm:  windows.TRUSTEE_IS_SID,
+				TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+				TrusteeValue: windows.TrusteeValueFromSID(systemSID),
 			},
 		},
 	}

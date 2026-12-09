@@ -244,7 +244,22 @@ func (s *Service) currentSelectedBundlePath() string {
 	return s.selectedBundlePath
 }
 
+func defaultDialogDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	docs := filepath.Join(home, "Documents")
+	if info, statErr := os.Stat(docs); statErr == nil && info.IsDir() {
+		return docs
+	}
+	return home
+}
+
 func (s *Service) promptOpenPath(opts runtime.OpenDialogOptions) (string, error) {
+	if strings.TrimSpace(opts.DefaultDirectory) == "" {
+		opts.DefaultDirectory = defaultDialogDir()
+	}
 	s.mu.Lock()
 	dialogFn := s.openDialog
 	ctx := s.ctx
@@ -260,6 +275,9 @@ func (s *Service) promptOpenPath(opts runtime.OpenDialogOptions) (string, error)
 }
 
 func (s *Service) promptSavePath(opts runtime.SaveDialogOptions) (string, error) {
+	if strings.TrimSpace(opts.DefaultDirectory) == "" {
+		opts.DefaultDirectory = defaultDialogDir()
+	}
 	s.mu.Lock()
 	dialogFn := s.saveDialog
 	ctx := s.ctx
