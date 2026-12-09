@@ -138,6 +138,12 @@ function handleDocumentKeydown(evt: KeyboardEvent): void {
   }
 }
 
+function handleWindowBlur(): void {
+  if (moreOpen.value) {
+    moreOpen.value = false
+  }
+}
+
 onMounted(() => {
   const el = navContainerRef.value
   if (el) {
@@ -154,6 +160,9 @@ onMounted(() => {
     document.addEventListener('mousedown', handleDocumentPointerDown)
     document.addEventListener('keydown', handleDocumentKeydown)
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', handleWindowBlur)
+  }
 })
 
 onUnmounted(() => {
@@ -162,6 +171,9 @@ onUnmounted(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('mousedown', handleDocumentPointerDown)
     document.removeEventListener('keydown', handleDocumentKeydown)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('blur', handleWindowBlur)
   }
 })
 

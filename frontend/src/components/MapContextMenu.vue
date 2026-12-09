@@ -166,11 +166,13 @@ function handleViewportChange(): void {
 onMounted(() => {
   window.addEventListener('pointerdown', handleOutsidePointer, true)
   window.addEventListener('resize', handleViewportChange)
+  window.addEventListener('blur', handleViewportChange)
 })
 
 onUnmounted(() => {
   window.removeEventListener('pointerdown', handleOutsidePointer, true)
   window.removeEventListener('resize', handleViewportChange)
+  window.removeEventListener('blur', handleViewportChange)
 })
 
 function triggerAction(item: ContextMenuAction): void {
