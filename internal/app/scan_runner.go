@@ -18,19 +18,117 @@ import (
 	"tejonmap/internal/storage"
 )
 
+const (
+	ScanLoadProfileUltraLow = "ultra_low"
+	ScanLoadProfileStandard = "standard"
+
+	ultraLowDBDelay    = 300 * time.Millisecond
+	ultraLowQueryDelay = 40 * time.Millisecond
+)
+
 type scanStats struct {
-	DatabasesTotal   int `json:"databases_total"`
-	DatabasesScanned int `json:"databases_scanned"`
-	DatabasesSkipped int `json:"databases_skipped"`
-	ObjectsCount     int `json:"objects_count"`
-	RoutinesCount    int `json:"routines_count"`
+	DatabasesTotal     int `json:"databases_total"`
+	DatabasesScanned   int `json:"databases_scanned"`
+	DatabasesUnchanged int `json:"databases_unchanged"`
+	DatabasesSkipped   int `json:"databases_skipped"`
+	ObjectsCount       int `json:"objects_count"`
+	RoutinesCount      int `json:"routines_count"`
 }
 
-// StartScan enforces the Pre-Flight Audit gate and launches a cancellable background scan.
+func normalizeScanLoadProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ScanLoadProfileStandard:
+		return ScanLoadProfileStandard
+	default:
+		return ScanLoadProfileUltraLow
+	}
+}
+
+func isSystemDatabaseName(engine storage.EngineKind, name string) bool {
+	if engine != storage.EngineMSSQL {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "master", "model", "msdb", "tempdb":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractMetadataString(rawJSON, key string) string {
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+		return ""
+	}
+	if v, ok := m[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func mergeMetadataJSON(existingJSON, freshJSON string, extra map[string]any) string {
+	merged := make(map[string]any)
+	if strings.TrimSpace(existingJSON) != "" {
+		_ = json.Unmarshal([]byte(existingJSON), &merged)
+	}
+	if strings.TrimSpace(freshJSON) != "" {
+		var fresh map[string]any
+		if err := json.Unmarshal([]byte(freshJSON), &fresh); err == nil {
+			for k, v := range fresh {
+				merged[k] = v
+			}
+		}
+	}
+	for k, v := range extra {
+		if s, ok := v.(string); ok && s == "" {
+			delete(merged, k)
+			continue
+		}
+		merged[k] = v
+	}
+	if len(merged) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return freshJSON
+	}
+	return string(b)
+}
+
+func formatDBSampleList(names []string, maxShow int) string {
+	if len(names) <= maxShow {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s +%d", strings.Join(names[:maxShow], ", "), len(names)-maxShow)
+}
+
+// StartScan enforces the Pre-Flight Audit gate and launches a cancellable low-impact background scan.
 func (s *Service) StartScan(id string, ephemeralPassword string) (string, error) {
+	return s.StartScanWithOptions(StartScanRequest{
+		ServerID:          id,
+		EphemeralPassword: ephemeralPassword,
+	})
+}
+
+// StartScanWithOptions enforces the Pre-Flight Audit gate and launches a configurable low-impact,
+// selective, or incremental background catalog scan.
+func (s *Service) StartScanWithOptions(req StartScanRequest) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
+	id := strings.TrimSpace(req.ServerID)
+	if id == "" {
+		return "", errors.New("server_id is required")
+	}
+	req.ServerID = id
+	req.LoadProfile = normalizeScanLoadProfile(req.LoadProfile)
+
 	ctx := s.baseContext()
 	targetStore := s.activeStore()
 	srv, err := targetStore.GetServer(ctx, id)
@@ -45,7 +143,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 
-	report, err := s.TestAndAuditServer(id, ephemeralPassword)
+	report, err := s.TestAndAuditServer(id, req.EphemeralPassword)
 	if err != nil {
 		return "", err
 	}
@@ -61,16 +159,18 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		return "", err
 	}
 
-	pw, err := s.resolveServerPassword(srv, ephemeralPassword)
+	pw, err := s.resolveServerPassword(srv, req.EphemeralPassword)
 	if err != nil {
 		return "", err
 	}
 	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
 	cfg.ROOverrideAllowed = effectiveROOverrideActive(srv, pol, now)
+	cfg.LowImpact = req.LoadProfile == ScanLoadProfileUltraLow
 
 	scanRunID := uuid.NewString()
 	scanCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	active := &activeScan{cancel: cancel, done: done}
 
 	s.mu.Lock()
 	if _, alreadyRunning := s.activeScans[id]; alreadyRunning {
@@ -78,7 +178,7 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 		cancel()
 		return "", errors.New(msg(loc, "scan.already_running", id))
 	}
-	s.activeScans[id] = &activeScan{cancel: cancel, done: done}
+	s.activeScans[id] = active
 	s.mu.Unlock()
 
 	if err := targetStore.CreateScanRun(context.Background(), storage.ScanRun{
@@ -107,13 +207,57 @@ func (s *Service) StartScan(id string, ephemeralPassword string) (string, error)
 			"audit_status":       string(srv.LastAuditStatus),
 			"ro_override_active": cfg.ROOverrideAllowed,
 			"ro_override_mode":   srv.ROOverrideMode,
+			"load_profile":       req.LoadProfile,
+			"include_system_dbs": req.IncludeSystemDBs,
+			"force_full_scan":    req.ForceFullScan,
+			"target_db_count":    len(req.TargetDatabases),
 		},
 	); err != nil {
 		log.Printf("scan[%s] server=%s: record scan_started failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 	}
 
-	go s.runScan(scanCtx, cancel, done, targetStore, scanRunID, srv, cfg, eng)
+	go s.runScan(scanCtx, cancel, done, active, targetStore, scanRunID, srv, cfg, eng, req)
 	return scanRunID, nil
+}
+
+// PauseScan pauses a running scan between queries/databases without losing cataloged progress.
+func (s *Service) PauseScan(id string) error {
+	s.mu.Lock()
+	active := s.activeScans[strings.TrimSpace(id)]
+	s.mu.Unlock()
+	if active == nil {
+		return errors.New(msg(s.currentLocale(), "scan.not_running", id))
+	}
+	if active.pause() {
+		evt := active.snapshotLastProgress()
+		evt.ServerID = strings.TrimSpace(id)
+		evt.Paused = true
+		evt.Message = msg(s.currentLocale(), "scan.paused", evt.Current, evt.Total)
+		active.setLastProgress(evt)
+		s.emitEvent("scan:progress", evt)
+	}
+	return nil
+}
+
+// ResumeScan resumes a paused scan.
+func (s *Service) ResumeScan(id string) error {
+	s.mu.Lock()
+	active := s.activeScans[strings.TrimSpace(id)]
+	s.mu.Unlock()
+	if active == nil {
+		return errors.New(msg(s.currentLocale(), "scan.not_running", id))
+	}
+	if active.resume() {
+		evt := active.snapshotLastProgress()
+		evt.ServerID = strings.TrimSpace(id)
+		evt.Paused = false
+		if evt.Database != "" && evt.Total > 0 {
+			evt.Message = msg(s.currentLocale(), "scan.phase_database", evt.Database, evt.Current, evt.Total)
+		}
+		active.setLastProgress(evt)
+		s.emitEvent("scan:progress", evt)
+	}
+	return nil
 }
 
 func (s *Service) validateAmberScanGate(
@@ -234,11 +378,13 @@ func (s *Service) runScan(
 	scanCtx context.Context,
 	cancel context.CancelFunc,
 	done chan struct{},
+	active *activeScan,
 	targetStore *storage.Store,
 	scanRunID string,
 	srv storage.ServerRecord,
 	cfg scanner.ServerConfig,
 	eng scanner.EngineScanner,
+	req StartScanRequest,
 ) {
 	defer close(done)
 	defer cancel()
@@ -253,6 +399,18 @@ func (s *Service) runScan(
 		anyDBPartialFailed bool
 		catalogMutated     bool
 	)
+
+	emitProgress := func(evt ScanProgressEvent) {
+		evt.ScanRunID = scanRunID
+		evt.ServerID = srv.ID
+		evt.LoadProfile = req.LoadProfile
+		evt.ObjectsSoFar = stats.ObjectsCount
+		evt.RoutinesSoFar = stats.RoutinesCount
+		evt.UnchangedCount = stats.DatabasesUnchanged
+		evt.SkippedCount = stats.DatabasesSkipped
+		active.setLastProgress(evt)
+		s.emitEvent("scan:progress", evt)
+	}
 
 	recordWarning := func(dbName, msg string, countsPartial bool) {
 		clean := scanner.SanitizeSecrets(msg)
@@ -309,14 +467,16 @@ func (s *Service) runScan(
 		s.consumeSingleScanAmberOverride(targetStore, scanRunID, srv, status)
 		s.clearActiveScan(srv.ID)
 		s.emitEvent("scan:done", ScanDoneEvent{
-			ScanRunID:    scanRunID,
-			ServerID:     srv.ID,
-			Status:       status,
-			Warnings:     warnings,
-			ErrorMessage: cleanErr,
-			DBCount:      stats.DatabasesScanned,
-			ObjectCount:  stats.ObjectsCount,
-			RoutineCount: stats.RoutinesCount,
+			ScanRunID:      scanRunID,
+			ServerID:       srv.ID,
+			Status:         status,
+			Warnings:       warnings,
+			ErrorMessage:   cleanErr,
+			DBCount:        stats.DatabasesScanned,
+			ObjectCount:    stats.ObjectsCount,
+			RoutineCount:   stats.RoutinesCount,
+			UnchangedCount: stats.DatabasesUnchanged,
+			SkippedCount:   stats.DatabasesSkipped,
 		})
 	}
 
@@ -344,12 +504,10 @@ func (s *Service) runScan(
 		}
 	}
 
-	s.emitEvent("scan:progress", ScanProgressEvent{
-		ScanRunID: scanRunID,
-		ServerID:  srv.ID,
-		Phase:     "server_meta",
-		Percent:   5,
-		Message:   msg(loc, "scan.phase_server_meta"),
+	emitProgress(ScanProgressEvent{
+		Phase:   "server_meta",
+		Percent: 5,
+		Message: msg(loc, "scan.phase_server_meta"),
 	})
 
 	meta, err := eng.ScanServerMeta(scanCtx, cfg)
@@ -376,18 +534,46 @@ func (s *Service) runScan(
 		finishRun("failed", err.Error())
 		return
 	}
-	existingByName := make(map[string]string, len(existingDBs))
+	existingByName := make(map[string]storage.DatabaseRecord, len(existingDBs))
+	existingMetaByDBID := make(map[string]string, len(existingDBs))
 	for _, db := range existingDBs {
-		existingByName[dbNameLookupKey(srv.Engine, db.Name)] = db.ID
+		existingByName[dbNameLookupKey(srv.Engine, db.Name)] = db
+		existingMetaByDBID[db.ID] = db.MetadataJSON
 	}
+
+	targetSet := make(map[string]bool, len(req.TargetDatabases))
+	for _, rawName := range req.TargetDatabases {
+		if k := dbNameLookupKey(srv.Engine, rawName); k != "" {
+			targetSet[k] = true
+		}
+	}
+	isSelective := len(targetSet) > 0
 
 	scannedAt = s.currentTime().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
 	accessibleDBs := make([]storage.DatabaseRecord, 0, len(meta.Databases))
+	skippedSystemNames := make([]string, 0, 4)
+
 	for _, info := range meta.Databases {
-		dbID := existingByName[dbNameLookupKey(srv.Engine, info.Name)]
+		lookupKey := dbNameLookupKey(srv.Engine, info.Name)
+		if !isSelective && !req.IncludeSystemDBs && isSystemDatabaseName(srv.Engine, info.Name) {
+			skippedSystemNames = append(skippedSystemNames, info.Name)
+			continue
+		}
+
+		prevRec, hasPrev := existingByName[lookupKey]
+		dbID := prevRec.ID
 		if dbID == "" {
 			dbID = stableDBID(srv.Engine, srv.ID, info.Name)
+		}
+		mergedMeta := info.MetadataJSON
+		if hasPrev {
+			prevFP := extractMetadataString(prevRec.MetadataJSON, "schema_fingerprint")
+			if prevFP != "" {
+				mergedMeta = mergeMetadataJSON("", info.MetadataJSON, map[string]any{
+					"schema_fingerprint": prevFP,
+				})
+			}
 		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
@@ -398,11 +584,11 @@ func (s *Service) runScan(
 			Owner:        info.Owner,
 			Collation:    info.Collation,
 			SizeMB:       info.SizeMB,
-			MetadataJSON: info.MetadataJSON,
+			MetadataJSON: mergedMeta,
 			LastSeenAt:   scannedAt,
 		}
 		dbRecords = append(dbRecords, rec)
-		if rec.Accessible {
+		if rec.Accessible && (!isSelective || targetSet[lookupKey]) {
 			accessibleDBs = append(accessibleDBs, rec)
 		}
 	}
@@ -427,7 +613,7 @@ func (s *Service) runScan(
 		LinksFailed:           meta.LinksFailed,
 		JobStepsFailed:        meta.JobStepsFailed,
 		SessionsFailed:        meta.SessionsFailed,
-		PruneMissingDatabases: true,
+		PruneMissingDatabases: !isSelective,
 	}); err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
 			finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -440,42 +626,101 @@ func (s *Service) runScan(
 
 	stats.DatabasesTotal = len(accessibleDBs)
 	total := len(accessibleDBs)
+
+	if total == 0 && len(skippedSystemNames) > 0 {
+		recordWarning("", msg(loc, "scan.only_system_dbs_skipped", len(skippedSystemNames), strings.Join(skippedSystemNames, ", ")), false)
+	}
+
+	dbDelay := time.Duration(0)
+	interQueryDelay := time.Duration(0)
+	if s.scanThrottleDelay != defaultScanThrottleDelay {
+		if total > 30 && s.scanThrottleDelay > 0 {
+			dbDelay = s.scanThrottleDelay
+		}
+	} else if req.LoadProfile == ScanLoadProfileUltraLow {
+		if total > 1 {
+			dbDelay = ultraLowDBDelay
+		}
+		interQueryDelay = ultraLowQueryDelay
+	} else if total > 30 && s.scanThrottleDelay > 0 {
+		dbDelay = s.scanThrottleDelay
+	}
+
+	singleSessionScanner, hasSingleSession := eng.(scanner.SingleSessionDatabaseScanner)
+
+	var (
+		missingViewDefDBs []string
+		missingConnectDBs []string
+		amberBlockedDBs   []string
+	)
+
 	for i, db := range accessibleDBs {
-		if scanCtx.Err() != nil {
+		if err := active.waitIfPaused(scanCtx); err != nil {
 			finishRun("cancelled", msg(loc, "scan.cancelled"))
 			return
 		}
-		if i > 0 && total > 30 && s.scanThrottleDelay > 0 {
+		if i > 0 && dbDelay > 0 {
 			select {
-			case <-time.After(s.scanThrottleDelay):
+			case <-time.After(dbDelay):
 			case <-scanCtx.Done():
+				finishRun("cancelled", msg(loc, "scan.cancelled"))
+				return
+			}
+			if err := active.waitIfPaused(scanCtx); err != nil {
 				finishRun("cancelled", msg(loc, "scan.cancelled"))
 				return
 			}
 		}
 
 		pct := 10 + ((i+1)*85)/maxInt(total, 1)
-		s.emitEvent("scan:progress", ScanProgressEvent{
-			ScanRunID: scanRunID,
-			ServerID:  srv.ID,
-			Phase:     "database",
-			Database:  db.Name,
-			Current:   i + 1,
-			Total:     total,
-			Percent:   pct,
-			Message:   msg(loc, "scan.phase_database", db.Name, i+1, total),
+		emitProgress(ScanProgressEvent{
+			Phase:    "database",
+			Database: db.Name,
+			Current:  i + 1,
+			Total:    total,
+			Percent:  pct,
+			Message:  msg(loc, "scan.phase_database", db.Name, i+1, total),
 		})
 
-		dbAudit, err := eng.AuditDatabase(scanCtx, cfg, db.Name)
-		if err != nil {
-			if errors.Is(scanCtx.Err(), context.Canceled) {
-				finishRun("cancelled", msg(loc, "scan.cancelled"))
-				return
+		allowAmber := effectiveROOverrideActive(srv, s.currentPolicy(), s.currentTime())
+		prevFP := extractMetadataString(existingMetaByDBID[db.ID], "schema_fingerprint")
+
+		var (
+			dbAudit scanner.AuditReport
+			snap    scanner.DatabaseSnapshot
+			scanErr error
+		)
+
+		if hasSingleSession {
+			dbAudit, snap, scanErr = singleSessionScanner.AuditAndScanDatabase(scanCtx, cfg, db.Name, scanner.ScanDatabaseOptions{
+				AllowAmber:          allowAmber,
+				SkipIfUnchanged:     !req.ForceFullScan,
+				PreviousFingerprint: prevFP,
+				InterQueryDelay:     interQueryDelay,
+				WaitIfPaused:        active.waitIfPaused,
+			})
+			if scanErr != nil {
+				if errors.Is(scanCtx.Err(), context.Canceled) {
+					finishRun("cancelled", msg(loc, "scan.cancelled"))
+					return
+				}
+				stats.DatabasesSkipped++
+				addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, scanErr))
+				continue
 			}
-			stats.DatabasesSkipped++
-			addWarning(db.Name, msg(loc, "scan.db_audit_error", db.Name, err))
-			continue
+		} else {
+			dbAudit, err = eng.AuditDatabase(scanCtx, cfg, db.Name)
+			if err != nil {
+				if errors.Is(scanCtx.Err(), context.Canceled) {
+					finishRun("cancelled", msg(loc, "scan.cancelled"))
+					return
+				}
+				stats.DatabasesSkipped++
+				addWarning(db.Name, msg(loc, "scan.db_audit_error", db.Name, err))
+				continue
+			}
 		}
+
 		hasMissingConnect := false
 		for _, iss := range dbAudit.Issues {
 			if iss.Code == "MISSING_DB_CONNECT" {
@@ -485,56 +730,84 @@ func (s *Service) runScan(
 		}
 		if hasMissingConnect {
 			stats.DatabasesSkipped++
-			addWarning(db.Name, msg(loc, "scan.db_missing_connect", db.Name))
+			missingConnectDBs = append(missingConnectDBs, db.Name)
 			continue
 		}
-		if dbAudit.Status == storage.AuditAmber && !effectiveROOverrideActive(srv, s.currentPolicy(), s.currentTime()) {
+		if dbAudit.Status == storage.AuditAmber && !allowAmber {
 			stats.DatabasesSkipped++
-			addWarning(db.Name, msg(loc, "scan.db_amber_blocked", db.Name))
+			amberBlockedDBs = append(amberBlockedDBs, db.Name)
 			continue
 		}
 		if dbAudit.Status == storage.AuditRed {
-			emitted := false
+			emittedOther := false
+			sawMissingViewDef := false
 			for _, iss := range dbAudit.Issues {
+				if iss.Code == "MISSING_VIEW_DEFINITION" {
+					sawMissingViewDef = true
+					continue
+				}
 				if iss.Severity == string(storage.AuditRed) || iss.Severity == string(storage.AuditAmber) {
 					addWarning(db.Name, msg(loc, "scan.partial_warning_issue", iss.Code, iss.Message))
-					emitted = true
+					emittedOther = true
 				}
 			}
-			if !emitted {
+			if sawMissingViewDef {
+				missingViewDefDBs = append(missingViewDefDBs, db.Name)
+			} else if !emittedOther {
 				addWarning(db.Name, msg(loc, "scan.db_partial_red", db.Name))
 			}
 		}
 
-		snap, err := eng.ScanDatabase(scanCtx, cfg, db.Name)
-		if err != nil {
-			if errors.Is(scanCtx.Err(), context.Canceled) {
-				finishRun("cancelled", msg(loc, "scan.cancelled"))
-				return
-			}
-			stats.DatabasesSkipped++
-			addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, err))
+		if hasSingleSession && snap.Unchanged {
+			stats.DatabasesUnchanged++
 			continue
 		}
+
+		if !hasSingleSession {
+			snap, err = eng.ScanDatabase(scanCtx, cfg, db.Name)
+			if err != nil {
+				if errors.Is(scanCtx.Err(), context.Canceled) {
+					finishRun("cancelled", msg(loc, "scan.cancelled"))
+					return
+				}
+				stats.DatabasesSkipped++
+				addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, err))
+				continue
+			}
+		}
+
 		for _, w := range snap.Warnings {
 			addWarning(db.Name, localizeScannerWarning(loc, w))
 		}
 
+		nextDBMeta := ""
+		if snap.SchemaFingerprint != "" &&
+			!snap.RoutinesFailed &&
+			!snap.SecurityFailed &&
+			!snap.ConstraintsFailed &&
+			!snap.LinksFailed &&
+			dbAudit.Status != storage.AuditRed {
+			nextDBMeta = mergeMetadataJSON(db.MetadataJSON, "", map[string]any{
+				"schema_fingerprint": snap.SchemaFingerprint,
+			})
+		}
+
 		if err := targetStore.ReplaceDatabaseSnapshot(scanCtx, db.ID, storage.DatabaseSnapshot{
-			ServerID:       srv.ID,
-			Objects:        snap.Objects,
-			Columns:        snap.Columns,
-			ForeignKeys:    snap.ForeignKeys,
-			Routines:       snap.Routines,
-			Principals:     snap.Principals,
-			Memberships:    snap.Memberships,
-			Permissions:    snap.Permissions,
-			ExternalLinks:  snap.ExternalLinks,
-			CodeReferences:    snap.CodeReferences,
-			ConstraintsFailed: snap.ConstraintsFailed,
-			RoutinesFailed:    snap.RoutinesFailed,
-			SecurityFailed:    snap.SecurityFailed,
-			LinksFailed:       snap.LinksFailed,
+			ServerID:             srv.ID,
+			Objects:              snap.Objects,
+			Columns:              snap.Columns,
+			ForeignKeys:          snap.ForeignKeys,
+			Routines:             snap.Routines,
+			Principals:           snap.Principals,
+			Memberships:          snap.Memberships,
+			Permissions:          snap.Permissions,
+			ExternalLinks:        snap.ExternalLinks,
+			CodeReferences:       snap.CodeReferences,
+			ConstraintsFailed:    snap.ConstraintsFailed,
+			RoutinesFailed:       snap.RoutinesFailed,
+			SecurityFailed:       snap.SecurityFailed,
+			LinksFailed:          snap.LinksFailed,
+			DatabaseMetadataJSON: nextDBMeta,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
 				finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -554,6 +827,28 @@ func (s *Service) runScan(
 		stats.RoutinesCount += len(snap.Routines)
 	}
 
+	if len(missingViewDefDBs) >= 3 {
+		addWarning("", msg(loc, "scan.grouped_missing_view_def", len(missingViewDefDBs), formatDBSampleList(missingViewDefDBs, 5)))
+	} else {
+		for _, dbName := range missingViewDefDBs {
+			addWarning(dbName, msg(loc, "scan.partial_warning_issue", "MISSING_VIEW_DEFINITION", "Missing VIEW DEFINITION permission in "+dbName))
+		}
+	}
+	if len(missingConnectDBs) >= 3 {
+		addWarning("", msg(loc, "scan.grouped_missing_connect", len(missingConnectDBs), formatDBSampleList(missingConnectDBs, 5)))
+	} else {
+		for _, dbName := range missingConnectDBs {
+			addWarning(dbName, msg(loc, "scan.db_missing_connect", dbName))
+		}
+	}
+	if len(amberBlockedDBs) >= 3 {
+		addWarning("", msg(loc, "scan.grouped_amber_blocked", len(amberBlockedDBs), formatDBSampleList(amberBlockedDBs, 5)))
+	} else {
+		for _, dbName := range amberBlockedDBs {
+			addWarning(dbName, msg(loc, "scan.db_amber_blocked", dbName))
+		}
+	}
+
 	if scanCtx.Err() != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
 			finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -563,7 +858,7 @@ func (s *Service) runScan(
 		return
 	}
 
-	if total > 0 && stats.DatabasesScanned == 0 {
+	if total > 0 && stats.DatabasesScanned == 0 && stats.DatabasesUnchanged == 0 {
 		finishRun("failed", msg(loc, "scan.no_db_scanned"))
 		return
 	}
@@ -581,14 +876,12 @@ func (s *Service) runScan(
 		doneMessage = msg(loc, "scan.completed_partial")
 	}
 
-	s.emitEvent("scan:progress", ScanProgressEvent{
-		ScanRunID: scanRunID,
-		ServerID:  srv.ID,
-		Phase:     "done",
-		Current:   total,
-		Total:     total,
-		Percent:   100,
-		Message:   doneMessage,
+	emitProgress(ScanProgressEvent{
+		Phase:   "done",
+		Current: total,
+		Total:   total,
+		Percent: 100,
+		Message: doneMessage,
 	})
 	finishRun(finalStatus, "")
 }

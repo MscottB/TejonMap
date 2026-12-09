@@ -101,6 +101,21 @@ WHERE NOT d.datistemplate
   AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
 ORDER BY d.datname`
 
+	queryDatabasesLowImpact = `SELECT
+	d.datname,
+	COALESCE(pg_catalog.pg_get_userbyid(d.datdba), '') AS owner,
+	COALESCE(d.datcollate, '') AS collation,
+	CAST(0.0 AS double precision) AS size_mb,
+	d.datistemplate,
+	d.datallowconn,
+	pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT') AS has_connect,
+	COALESCE(pg_catalog.pg_encoding_to_char(d.encoding), '') AS encoding
+FROM pg_catalog.pg_database d
+WHERE NOT d.datistemplate
+  AND d.datallowconn
+  AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
+ORDER BY d.datname`
+
 	queryRoles = `SELECT
 	r.oid,
 	r.rolname,
@@ -201,19 +216,19 @@ ORDER BY n.nspname, c.relname`
 	a.attname AS column_name,
 	pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
 	NOT a.attnotnull AS is_nullable,
-	EXISTS (
-		SELECT 1
-		FROM pg_catalog.pg_index i
-		WHERE i.indrelid = c.oid
-		  AND i.indisprimary
-		  AND a.attnum = ANY(i.indkey)
-	) AS is_pk,
+	(pk.attnum IS NOT NULL) AS is_pk,
 	COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') AS default_expr,
 	COALESCE(pg_catalog.col_description(c.oid, a.attnum), '') AS description,
 	a.atttypid AS type_oid
 FROM pg_catalog.pg_attribute a
 INNER JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN (
+	SELECT DISTINCT i.indrelid, pk_att.attnum
+	FROM pg_catalog.pg_index i
+	CROSS JOIN LATERAL unnest(i.indkey) AS pk_att(attnum)
+	WHERE i.indisprimary
+) pk ON pk.indrelid = c.oid AND pk.attnum = a.attnum
 LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 WHERE a.attnum > 0
   AND NOT a.attisdropped
@@ -231,19 +246,19 @@ ORDER BY n.nspname, c.relname, a.attnum`
 	a.attname AS column_name,
 	pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
 	NOT a.attnotnull AS is_nullable,
-	EXISTS (
-		SELECT 1
-		FROM pg_catalog.pg_index i
-		WHERE i.indrelid = c.oid
-		  AND i.indisprimary
-		  AND a.attnum = ANY(i.indkey)
-	) AS is_pk,
+	(pk.attnum IS NOT NULL) AS is_pk,
 	COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') AS default_expr,
 	COALESCE(pg_catalog.col_description(c.oid, a.attnum), '') AS description,
 	a.atttypid AS type_oid
 FROM pg_catalog.pg_attribute a
 INNER JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN (
+	SELECT DISTINCT i.indrelid, pk_att.attnum
+	FROM pg_catalog.pg_index i
+	CROSS JOIN LATERAL unnest(i.indkey) AS pk_att(attnum)
+	WHERE i.indisprimary
+) pk ON pk.indrelid = c.oid AND pk.attnum = a.attnum
 LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 WHERE a.attnum > 0
   AND NOT a.attisdropped
@@ -421,6 +436,50 @@ WHERE p.proacl IS NOT NULL
   AND n.nspname NOT LIKE 'pg_toast%'
   AND n.nspname NOT LIKE 'pg_temp_%'
 ORDER BY n.nspname, p.proname, a.grantee, a.privilege_type`
+
+	queryDBSchemaFingerprint = `SELECT
+	cls.obj_count,
+	cls.max_obj_oid,
+	cls.total_attrs,
+	cls.max_obj_xmin,
+	prc.proc_count,
+	prc.max_proc_xmin,
+	con.con_count
+FROM (
+	SELECT
+		COUNT(*) AS obj_count,
+		COALESCE(MAX(c.oid), 0) AS max_obj_oid,
+		COALESCE(SUM(c.relnatts), 0) AS total_attrs,
+		COALESCE(MAX(CAST(c.xmin::text AS bigint)), 0) AS max_obj_xmin
+	FROM pg_catalog.pg_class c
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+	  AND n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) cls
+CROSS JOIN (
+	SELECT
+		COUNT(*) AS proc_count,
+		COALESCE(MAX(CAST(p.xmin::text AS bigint)), 0) AS max_proc_xmin
+	FROM pg_catalog.pg_proc p
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+	WHERE n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) prc
+CROSS JOIN (
+	SELECT
+		COUNT(*) AS con_count
+	FROM pg_catalog.pg_constraint k
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = k.connamespace
+	WHERE n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) con`
 )
 
 func allCatalogQueries() map[string]string {
@@ -433,6 +492,7 @@ func allCatalogQueries() map[string]string {
 		"table_write_privs_legacy":  queryTableWritePrivilegesLegacy,
 		"table_write_privs":         queryTableWritePrivileges,
 		"databases":                 queryDatabases,
+		"databases_low_impact":      queryDatabasesLowImpact,
 		"roles":                     queryRoles,
 		"role_memberships":          queryRoleMemberships,
 		"database_acl":              queryDatabaseACL,
@@ -451,5 +511,6 @@ func allCatalogQueries() map[string]string {
 		"db_user_mappings":          queryDBUserMappings,
 		"db_table_permissions":      queryDBTablePermissions,
 		"db_routine_permissions":    queryDBRoutinePermissions,
+		"db_schema_fingerprint":     queryDBSchemaFingerprint,
 	}
 }

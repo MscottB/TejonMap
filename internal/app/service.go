@@ -44,8 +44,81 @@ type disclaimerSetting struct {
 }
 
 type activeScan struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel       context.CancelFunc
+	done         chan struct{}
+	pauseMu      sync.Mutex
+	paused       bool
+	resumeCh     chan struct{}
+	lastProgress ScanProgressEvent
+}
+
+func (a *activeScan) pause() bool {
+	if a == nil {
+		return false
+	}
+	a.pauseMu.Lock()
+	defer a.pauseMu.Unlock()
+	if a.paused {
+		return false
+	}
+	a.paused = true
+	a.resumeCh = make(chan struct{})
+	return true
+}
+
+func (a *activeScan) resume() bool {
+	if a == nil {
+		return false
+	}
+	a.pauseMu.Lock()
+	defer a.pauseMu.Unlock()
+	if !a.paused {
+		return false
+	}
+	a.paused = false
+	if a.resumeCh != nil {
+		close(a.resumeCh)
+		a.resumeCh = nil
+	}
+	return true
+}
+
+func (a *activeScan) waitIfPaused(ctx context.Context) error {
+	if a == nil {
+		return ctx.Err()
+	}
+	for {
+		a.pauseMu.Lock()
+		paused := a.paused
+		ch := a.resumeCh
+		a.pauseMu.Unlock()
+		if !paused || ch == nil {
+			return ctx.Err()
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (a *activeScan) setLastProgress(evt ScanProgressEvent) {
+	if a == nil {
+		return
+	}
+	a.pauseMu.Lock()
+	a.lastProgress = evt
+	a.pauseMu.Unlock()
+}
+
+func (a *activeScan) snapshotLastProgress() ScanProgressEvent {
+	if a == nil {
+		return ScanProgressEvent{}
+	}
+	a.pauseMu.Lock()
+	defer a.pauseMu.Unlock()
+	return a.lastProgress
 }
 
 // Service exposes TejonMap's local vault, server registry, scan orchestrator,

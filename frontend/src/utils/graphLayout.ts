@@ -312,7 +312,31 @@ export function layoutGraphWithDagre(
   const posById = new Map<string, { x: number; y: number }>()
   let maxConnectedBottom = 0
 
-  if (connectedNodes.length > 0) {
+  const useFastGridLayout = connectedNodes.length > 120 || layoutEdges.length > 350
+
+  if (connectedNodes.length > 0 && useFastGridLayout) {
+    // Fast O(V) structured grid prevents synchronous Dagre UI freezes on huge database graphs.
+    const hub =
+      connectedNodes.find((n) => n.type === 'database' || n.type === 'server') ?? connectedNodes[0]
+    const others = connectedNodes.filter((n) => n.id !== hub?.id)
+    if (hub) {
+      const hubDims = nodeDimensions(graphPayload.level, hub)
+      posById.set(hub.id, { x: 24, y: 24 })
+      maxConnectedBottom = Math.max(maxConnectedBottom, 24 + hubDims.height)
+    }
+    const cols = Math.min(6, Math.max(2, Math.ceil(Math.sqrt(others.length))))
+    const startX = hub ? 340 : 24
+    const colWidth = 284
+    const rowHeight = graphPayload.level === 3 ? 210 : 124
+    others.forEach((n, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const dims = nodeDimensions(graphPayload.level, n)
+      const y = 24 + row * rowHeight
+      posById.set(n.id, { x: startX + col * colWidth, y })
+      maxConnectedBottom = Math.max(maxConnectedBottom, y + dims.height)
+    })
+  } else if (connectedNodes.length > 0) {
     const g = new dagre.graphlib.Graph()
     g.setDefaultEdgeLabel(() => ({}))
     g.setGraph({

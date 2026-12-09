@@ -66,7 +66,7 @@ const selectedEdge = ref<GraphEdge | null>(null)
 const dbCatalogObjects = ref<DBObjectRecord[]>([])
 
 interface FlowViewportApi {
-  fitView?: (opts?: { padding?: number; duration?: number }) => Promise<boolean> | void
+  fitView?: (opts?: { padding?: number; maxZoom?: number; duration?: number }) => Promise<boolean> | void
   zoomIn?: () => Promise<boolean> | void
   zoomOut?: () => Promise<boolean> | void
   setCenter?: (x: number, y: number, opts?: { zoom?: number; duration?: number }) => Promise<boolean> | void
@@ -84,6 +84,8 @@ const knownServers = ref<ServerOption[]>([])
 
 let loadSeq = 0
 let catalogSeq = 0
+let pendingFitView = false
+let fitTimer: ReturnType<typeof setTimeout> | null = null
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
 
@@ -95,8 +97,63 @@ function callViewport(fn: (() => Promise<boolean> | void) | undefined): void {
   }
 }
 
-const onPaneReady = (instance: FlowViewportApi) => { flowInstance.value = instance }
-const safeFitView = () => callViewport(() => flowInstance.value?.fitView?.({ padding: 0.16, duration: 150 }))
+const onPaneReady = (instance: FlowViewportApi) => {
+  flowInstance.value = instance
+  if (pendingFitView) {
+    pendingFitView = false
+    safeFitView()
+  }
+}
+
+function safeFitView(): void {
+  const inst = flowInstance.value
+  if (!inst) return
+  if (flowNodes.value.length === 1) {
+    const only = flowNodes.value[0]
+    if (only && typeof inst.setCenter === 'function') {
+      callViewport(() =>
+        inst.setCenter?.(only.position.x + 116, only.position.y + 42, { zoom: 1, duration: 150 })
+      )
+      return
+    }
+    callViewport(() => inst.fitView?.({ padding: 0.35, maxZoom: 1, duration: 150 }))
+    return
+  }
+  callViewport(() => inst.fitView?.({ padding: 0.2, maxZoom: 1.15, duration: 150 }))
+}
+
+function onNodesInitialized(): void {
+  if (!pendingFitView) return
+  pendingFitView = false
+  if (fitTimer !== null) {
+    clearTimeout(fitTimer)
+    fitTimer = null
+  }
+  safeFitView()
+}
+
+function scheduleFitView(): void {
+  pendingFitView = true
+  if (fitTimer !== null) {
+    clearTimeout(fitTimer)
+    fitTimer = null
+  }
+  void nextTick(() => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => safeFitView())
+    } else {
+      safeFitView()
+    }
+    fitTimer = setTimeout(() => {
+      fitTimer = null
+      if (pendingFitView) {
+        pendingFitView = false
+        safeFitView()
+      }
+    }, 80)
+  })
+}
+
 const safeZoomIn = () => callViewport(() => flowInstance.value?.zoomIn?.())
 const safeZoomOut = () => callViewport(() => flowInstance.value?.zoomOut?.())
 
@@ -140,7 +197,7 @@ function applyLayout(refit = false): void {
   })
   flowNodes.value = laidOut.nodes
   flowEdges.value = laidOut.edges
-  if (refit) void nextTick(() => safeFitView())
+  if (refit) scheduleFitView()
 }
 
 function applyFocusOnly(): void {
@@ -299,6 +356,10 @@ onUnmounted(() => {
   if (mapNoticeTimer !== null) {
     clearTimeout(mapNoticeTimer)
     mapNoticeTimer = null
+  }
+  if (fitTimer !== null) {
+    clearTimeout(fitTimer)
+    fitTimer = null
   }
 })
 
@@ -713,8 +774,11 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
             v-model:nodes="flowNodes"
             v-model:edges="flowEdges"
             :fit-view-on-init="true"
+            :min-zoom="0.15"
+            :max-zoom="2"
             class="h-full w-full"
             @pane-ready="onPaneReady"
+            @nodes-initialized="onNodesInitialized"
             @node-click="onVueFlowNodeClick"
             @edge-click="onVueFlowEdgeClick"
             @pane-click="onVueFlowPaneClick"

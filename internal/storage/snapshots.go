@@ -145,6 +145,11 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 		if serverID == "" {
 			serverID = dbServerID
 		}
+		if snap.DatabaseMetadataJSON != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE databases SET metadata_json = ? WHERE id = ?`, snap.DatabaseMetadataJSON, dbID); err != nil {
+				return fmt.Errorf("update database metadata %s: %w", dbID, err)
+			}
+		}
 
 		prevConstraints := make(map[string]string)
 		if snap.ConstraintsFailed {

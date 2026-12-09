@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -66,6 +67,18 @@ func fatalStartup(title, message string) {
 	safe := scanner.SanitizeSecrets(message)
 	showFatalErrorDialog(title, safe)
 	log.Fatalf("%s: %s", title, safe)
+}
+
+func disableWebviewGPU() bool {
+	if strings.TrimSpace(os.Getenv("TEJONMAP_DISABLE_GPU")) == "1" {
+		return true
+	}
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(strings.TrimSpace(arg), "--disable-gpu") {
+			return true
+		}
+	}
+	return false
 }
 
 func newBindingsAppOptions(svc *app.Service) *options.App {
@@ -143,7 +156,9 @@ func main() {
 			svc,
 		},
 		Windows: &windows.Options{
-			Theme: windows.Dark,
+			Theme:                windows.Dark,
+			ResizeDebounceMS:     50,
+			WebviewGpuIsDisabled: disableWebviewGPU(),
 		},
 	})
 	if err != nil {

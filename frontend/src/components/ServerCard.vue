@@ -10,10 +10,12 @@ import {
   FileCode2,
   HelpCircle,
   Network,
+  Pause,
   Pencil,
   Play,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -60,6 +62,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'audit'): void
   (e: 'scan'): void
+  (e: 'open-scan-options'): void
+  (e: 'pause-scan'): void
+  (e: 'resume-scan'): void
   (e: 'cancel-scan'): void
   (e: 'edit'): void
   (e: 'delete'): void
@@ -343,29 +348,62 @@ function onDetailsToggle(event: Event): void {
             {{ t('servers.auditBtn') }}
           </button>
 
-          <button
-            v-if="!server.scanning"
-            type="button"
-            :data-testid="`scan-btn-${server.id}`"
-            :disabled="scanDisabled"
-            :title="server.last_audit_status === 'red' ? t('servers.scanPartialTitle') : undefined"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
-            @click="emit('scan')"
-          >
-            <Play class="h-3.5 w-3.5" />
-            {{ t('servers.scanBtn') }}
-          </button>
+          <template v-if="!server.scanning">
+            <button
+              type="button"
+              :data-testid="`scan-btn-${server.id}`"
+              :disabled="scanDisabled"
+              :title="server.last_audit_status === 'red' ? t('servers.scanPartialTitle') : undefined"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
+              @click="emit('scan')"
+            >
+              <Play class="h-3.5 w-3.5" />
+              {{ t('servers.scanBtn') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`scan-options-btn-${server.id}`"
+              :disabled="scanDisabled"
+              :title="t('servers.scanOptsBtnTitle')"
+              :aria-label="t('servers.scanOptsBtnTitle')"
+              class="rounded-lg border border-tejon-emerald-dark/40 bg-emerald-50/70 p-1.5 text-tejon-emerald-dark transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
+              @click="emit('open-scan-options')"
+            >
+              <SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </template>
 
-          <button
-            v-else
-            type="button"
-            :data-testid="`cancel-btn-${server.id}`"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
-            @click="emit('cancel-scan')"
-          >
-            <Square class="h-3.5 w-3.5" />
-            {{ t('common.cancel') }}
-          </button>
+          <template v-else>
+            <button
+              v-if="!scanProgress?.paused"
+              type="button"
+              :data-testid="`pause-btn-${server.id}`"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+              @click="emit('pause-scan')"
+            >
+              <Pause class="h-3.5 w-3.5" />
+              {{ t('servers.pauseBtn') }}
+            </button>
+            <button
+              v-else
+              type="button"
+              :data-testid="`resume-btn-${server.id}`"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#07663E]"
+              @click="emit('resume-scan')"
+            >
+              <Play class="h-3.5 w-3.5" />
+              {{ t('servers.resumeBtn') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`cancel-btn-${server.id}`"
+              class="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700"
+              @click="emit('cancel-scan')"
+            >
+              <Square class="h-3.5 w-3.5" />
+              {{ t('common.cancel') }}
+            </button>
+          </template>
 
           <button
             type="button"

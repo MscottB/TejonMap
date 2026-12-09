@@ -262,16 +262,32 @@ type ImportBundleResult struct {
 	SwitchedWorkspace bool                 `json:"switched_workspace"`
 }
 
+// StartScanRequest configures a low-impact, selective, or incremental catalog scan.
+type StartScanRequest struct {
+	ServerID          string   `json:"server_id"`
+	EphemeralPassword string   `json:"ephemeral_password"`
+	LoadProfile       string   `json:"load_profile,omitempty"`
+	IncludeSystemDBs  bool     `json:"include_system_dbs,omitempty"`
+	TargetDatabases   []string `json:"target_databases,omitempty"`
+	ForceFullScan     bool     `json:"force_full_scan,omitempty"`
+}
+
 // ScanProgressEvent is emitted on "scan:progress" while a server scan runs.
 type ScanProgressEvent struct {
-	ScanRunID string `json:"scan_run_id"`
-	ServerID  string `json:"server_id"`
-	Phase     string `json:"phase"`
-	Database  string `json:"database,omitempty"`
-	Current   int    `json:"current"`
-	Total     int    `json:"total"`
-	Percent   int    `json:"percent"`
-	Message   string `json:"message"`
+	ScanRunID      string `json:"scan_run_id"`
+	ServerID       string `json:"server_id"`
+	Phase          string `json:"phase"`
+	Database       string `json:"database,omitempty"`
+	Current        int    `json:"current"`
+	Total          int    `json:"total"`
+	Percent        int    `json:"percent"`
+	Message        string `json:"message"`
+	Paused         bool   `json:"paused,omitempty"`
+	LoadProfile    string `json:"load_profile,omitempty"`
+	ObjectsSoFar   int    `json:"objects_so_far,omitempty"`
+	RoutinesSoFar  int    `json:"routines_so_far,omitempty"`
+	UnchangedCount int    `json:"unchanged_count,omitempty"`
+	SkippedCount   int    `json:"skipped_count,omitempty"`
 }
 
 // ScanWarningEvent is emitted on "scan:warning" for non-fatal per-DB audit or scan issues.
@@ -284,14 +300,16 @@ type ScanWarningEvent struct {
 
 // ScanDoneEvent is emitted on "scan:done" when a scan completes, is cancelled, or fails.
 type ScanDoneEvent struct {
-	ScanRunID    string   `json:"scan_run_id"`
-	ServerID     string   `json:"server_id"`
-	Status       string   `json:"status"`
-	Warnings     []string `json:"warnings,omitempty"`
-	ErrorMessage string   `json:"error_message,omitempty"`
-	DBCount      int      `json:"db_count"`
-	ObjectCount  int      `json:"object_count"`
-	RoutineCount int      `json:"routine_count"`
+	ScanRunID      string   `json:"scan_run_id"`
+	ServerID       string   `json:"server_id"`
+	Status         string   `json:"status"`
+	Warnings       []string `json:"warnings,omitempty"`
+	ErrorMessage   string   `json:"error_message,omitempty"`
+	DBCount        int      `json:"db_count"`
+	ObjectCount    int      `json:"object_count"`
+	RoutineCount   int      `json:"routine_count"`
+	UnchangedCount int      `json:"unchanged_count,omitempty"`
+	SkippedCount   int      `json:"skipped_count,omitempty"`
 }
 
 // DatabaseCatalogView summarizes a database's objects and routines for Context Builder browsing.

@@ -10,6 +10,7 @@ import {
 } from 'lucide-vue-next'
 import AmberOverrideModal from '../components/AmberOverrideModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ScanOptionsModal from '../components/ScanOptionsModal.vue'
 import SecurityAuditLogModal from '../components/SecurityAuditLogModal.vue'
 import ServerCard from '../components/ServerCard.vue'
 import ServerFormModal from '../components/ServerFormModal.vue'
@@ -23,6 +24,7 @@ import {
   type GrantAmberOverrideRequest,
   type SaveServerRequest,
   type ServerView,
+  type StartScanRequest,
 } from '../types/api'
 import { extractMarkerType, type MarkerType } from '../utils/markers'
 
@@ -51,6 +53,7 @@ const amberConfirmTarget = ref<ServerView | null>(null)
 const amberConfirmSaving = ref(false)
 const amberConfirmError = ref<string | null>(null)
 const showAuditLogModal = ref(false)
+const scanOptionsTarget = ref<ServerView | null>(null)
 
 const ephemeralPasswords = reactive<Record<string, string>>({})
 const serverErrors = reactive<Record<string, string>>({})
@@ -302,6 +305,42 @@ async function handleScan(srv: ServerView): Promise<void> {
   try {
     await store.startScan(srv.id, ephemeralPasswords[srv.id] ?? '')
     delete ephemeralPasswords[srv.id]
+  } catch (err) {
+    serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function openScanOptions(srv: ServerView): void {
+  delete serverErrors[srv.id]
+  scanOptionsTarget.value = srv
+}
+
+async function handleStartScanWithOptions(req: StartScanRequest): Promise<void> {
+  const srvId = req.server_id
+  scanOptionsTarget.value = null
+  delete serverErrors[srvId]
+  delete serverNotices[srvId]
+  try {
+    await store.startScanWithOptions(req)
+    delete ephemeralPasswords[srvId]
+  } catch (err) {
+    serverErrors[srvId] = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handlePauseScan(srv: ServerView): Promise<void> {
+  delete serverErrors[srv.id]
+  try {
+    await store.pauseScan(srv.id)
+  } catch (err) {
+    serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleResumeScan(srv: ServerView): Promise<void> {
+  delete serverErrors[srv.id]
+  try {
+    await store.resumeScan(srv.id)
   } catch (err) {
     serverErrors[srv.id] = err instanceof Error ? err.message : String(err)
   }
@@ -603,6 +642,9 @@ function addServerToBasket(srv: ServerView): void {
         :script-expanded="Boolean(scriptExpandedMap[srv.id])"
         @audit="handleAudit(srv)"
         @scan="handleScan(srv)"
+        @open-scan-options="openScanOptions(srv)"
+        @pause-scan="handlePauseScan(srv)"
+        @resume-scan="handleResumeScan(srv)"
         @cancel-scan="handleCancelScan(srv)"
         @edit="openEditModal(srv)"
         @delete="requestDelete(srv)"
@@ -667,6 +709,14 @@ function addServerToBasket(srv: ServerView): void {
       @close="cancelAmberOverride"
       @submit="handleGrantAmberOverride"
       @request-script="handleRequestAmberScript"
+    />
+
+    <ScanOptionsModal
+      :open="Boolean(scanOptionsTarget)"
+      :server="scanOptionsTarget"
+      :ephemeral-password="scanOptionsTarget ? ephemeralPasswords[scanOptionsTarget.id] ?? '' : ''"
+      @close="scanOptionsTarget = null"
+      @start="handleStartScanWithOptions"
     />
 
     <SecurityAuditLogModal

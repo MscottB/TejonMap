@@ -42,11 +42,17 @@ const (
 	CAST(CASE WHEN d.state_desc = 'ONLINE' AND ISNULL(HAS_DBACCESS(d.name), 0) = 1 THEN 1 ELSE 0 END AS BIT) AS accessible,
 	ISNULL(SUSER_SNAME(d.owner_sid), '') AS owner,
 	ISNULL(d.collation_name, '') AS collation,
-	ISNULL((SELECT SUM(CAST(mf.size AS FLOAT)) * 8.0 / 1024.0 FROM sys.master_files mf WHERE mf.database_id = d.database_id), 0) AS size_mb,
+	ISNULL(mf.size_mb, 0) AS size_mb,
 	CAST(ISNULL(d.compatibility_level, 0) AS INT) AS compatibility_level,
 	ISNULL(d.recovery_model_desc, '') AS recovery_model_desc
 FROM sys.databases d
-ORDER BY d.name`
+LEFT JOIN (
+	SELECT database_id, SUM(CAST(size AS FLOAT)) * 8.0 / 1024.0 AS size_mb
+	FROM sys.master_files
+	GROUP BY database_id
+) mf ON mf.database_id = d.database_id
+ORDER BY d.name
+OPTION (MAXDOP 1)`
 
 	queryServerPrincipals = sessionGuardrailsPrefix + `SELECT
 	sp.principal_id,
@@ -56,12 +62,14 @@ ORDER BY d.name`
 	CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin
 FROM sys.server_principals sp
 WHERE sp.type IN ('S', 'U', 'G', 'R')
-ORDER BY sp.principal_id`
+ORDER BY sp.principal_id
+OPTION (MAXDOP 1)`
 
 	queryServerRoleMembers = sessionGuardrailsPrefix + `SELECT
 	srm.member_principal_id,
 	srm.role_principal_id
-FROM sys.server_role_members srm`
+FROM sys.server_role_members srm
+OPTION (MAXDOP 1)`
 
 	queryServerPermissions = sessionGuardrailsPrefix + `SELECT
 	sp.grantee_principal_id,
@@ -73,7 +81,8 @@ FROM sys.server_role_members srm`
 	END AS object_name,
 	ISNULL(sp.permission_name, '') AS permission_name,
 	ISNULL(sp.state_desc, '') AS state_desc
-FROM sys.server_permissions sp`
+FROM sys.server_permissions sp
+OPTION (MAXDOP 1)`
 
 	queryLinkedServers = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS name,
@@ -85,7 +94,8 @@ FROM sys.server_permissions sp`
 	CAST(ISNULL(s.is_rpc_out_enabled, 0) AS BIT) AS is_rpc_out_enabled
 FROM sys.servers s
 WHERE s.is_linked = 1 OR s.server_id > 0
-ORDER BY s.name`
+ORDER BY s.name
+OPTION (MAXDOP 1)`
 
 	querySessions = sessionGuardrailsPrefix + `SELECT
 	ISNULL(DB_NAME(p.dbid), '') AS database_name,
@@ -106,7 +116,8 @@ LEFT JOIN (
 	GROUP BY spid
 ) p ON p.spid = s.session_id
 WHERE s.is_user_process = 1
-GROUP BY DB_NAME(p.dbid), s.login_name, s.host_name, c.client_net_address, s.program_name`
+GROUP BY DB_NAME(p.dbid), s.login_name, s.host_name, c.client_net_address, s.program_name
+OPTION (MAXDOP 1)`
 
 	queryAgentJobSteps = sessionGuardrailsPrefix + `SELECT
 	CAST(j.job_id AS NVARCHAR(64)) AS job_id,
@@ -119,7 +130,16 @@ GROUP BY DB_NAME(p.dbid), s.login_name, s.host_name, c.client_net_address, s.pro
 	ISNULL(s.command, '') AS command
 FROM msdb.dbo.sysjobsteps s
 INNER JOIN msdb.dbo.sysjobs j ON j.job_id = s.job_id
-ORDER BY j.name, s.step_id`
+ORDER BY j.name, s.step_id
+OPTION (MAXDOP 1)`
+
+	queryDBSchemaFingerprint = sessionGuardrailsPrefix + `SELECT
+	COUNT(*) AS object_count,
+	ISNULL(CONVERT(VARCHAR(30), MAX(o.modify_date), 126), '') AS max_modify_date
+FROM sys.objects o
+WHERE o.is_ms_shipped = 0
+  AND o.type IN ('U', 'V', 'SN', 'P', 'FN', 'IF', 'TF', 'TR')
+OPTION (MAXDOP 1)`
 
 	queryDBObjects = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -138,7 +158,8 @@ LEFT JOIN (
 LEFT JOIN sys.sql_modules sm ON sm.object_id = o.object_id
 LEFT JOIN sys.extended_properties ep ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
 WHERE o.type IN ('U', 'V', 'SN') AND o.is_ms_shipped = 0
-ORDER BY s.name, o.name`
+ORDER BY s.name, o.name
+OPTION (MAXDOP 1)`
 
 	queryDBColumns = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -150,22 +171,24 @@ ORDER BY s.name, o.name`
 	CAST(ISNULL(c.precision, 0) AS INT) AS precision,
 	CAST(ISNULL(c.scale, 0) AS INT) AS scale,
 	CAST(ISNULL(c.is_nullable, 1) AS BIT) AS is_nullable,
-	CAST(CASE WHEN EXISTS (
-		SELECT 1
-		FROM sys.index_columns ic
-		INNER JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
-		WHERE ic.object_id = c.object_id AND ic.column_id = c.column_id AND i.is_primary_key = 1
-	) THEN 1 ELSE 0 END AS BIT) AS is_pk,
+	CAST(CASE WHEN pk.column_id IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS is_pk,
 	ISNULL(dc.definition, '') AS default_expr,
 	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description
 FROM sys.columns c
 INNER JOIN sys.objects o ON o.object_id = c.object_id
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 LEFT JOIN sys.types t ON t.user_type_id = c.user_type_id
+LEFT JOIN (
+	SELECT DISTINCT ic.object_id, ic.column_id
+	FROM sys.index_columns ic
+	INNER JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+	WHERE i.is_primary_key = 1
+) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id
 LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
 LEFT JOIN sys.extended_properties ep ON ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.class = 1 AND ep.name = N'MS_Description'
 WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
-ORDER BY s.name, o.name, c.column_id`
+ORDER BY s.name, o.name, c.column_id
+OPTION (MAXDOP 1)`
 
 	queryDBCheckConstraints = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -177,7 +200,8 @@ FROM sys.check_constraints cc
 INNER JOIN sys.objects o ON o.object_id = cc.parent_object_id
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.is_ms_shipped = 0
-ORDER BY s.name, o.name, cc.name`
+ORDER BY s.name, o.name, cc.name
+OPTION (MAXDOP 1)`
 
 	queryDBForeignKeys = sessionGuardrailsPrefix + `SELECT
 	ISNULL(fk.name, '') AS constraint_name,
@@ -198,7 +222,8 @@ INNER JOIN sys.columns dc ON dc.object_id = fkc.referenced_object_id AND dc.colu
 WHERE fk.is_ms_shipped = 0
   AND so.is_ms_shipped = 0
   AND dto.is_ms_shipped = 0
-ORDER BY fk.name, fkc.constraint_column_id`
+ORDER BY fk.name, fkc.constraint_column_id
+OPTION (MAXDOP 1)`
 
 	queryDBRoutines = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -211,7 +236,8 @@ INNER JOIN sys.objects o ON o.object_id = sm.object_id
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 LEFT JOIN sys.extended_properties ep ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
 WHERE o.type IN ('P', 'FN', 'IF', 'TF', 'TR') AND o.is_ms_shipped = 0
-ORDER BY s.name, o.name`
+ORDER BY s.name, o.name
+OPTION (MAXDOP 1)`
 
 	queryDBParameters = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -227,7 +253,8 @@ INNER JOIN sys.objects o ON o.object_id = p.object_id
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 LEFT JOIN sys.types t ON t.user_type_id = p.user_type_id
 WHERE o.type IN ('P', 'FN', 'IF', 'TF') AND o.is_ms_shipped = 0
-ORDER BY s.name, o.name, p.parameter_id`
+ORDER BY s.name, o.name, p.parameter_id
+OPTION (MAXDOP 1)`
 
 	queryDBSynonyms = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
@@ -236,7 +263,8 @@ ORDER BY s.name, o.name, p.parameter_id`
 FROM sys.synonyms syn
 INNER JOIN sys.schemas s ON s.schema_id = syn.schema_id
 WHERE syn.is_ms_shipped = 0
-ORDER BY s.name, syn.name`
+ORDER BY s.name, syn.name
+OPTION (MAXDOP 1)`
 
 	queryDBPrincipals = sessionGuardrailsPrefix + `SELECT
 	dp.principal_id,
@@ -244,12 +272,14 @@ ORDER BY s.name, syn.name`
 	ISNULL(dp.type_desc, '') AS type_desc
 FROM sys.database_principals dp
 WHERE dp.type IN ('S', 'U', 'G', 'R', 'A', 'E', 'X')
-ORDER BY dp.principal_id`
+ORDER BY dp.principal_id
+OPTION (MAXDOP 1)`
 
 	queryDBRoleMembers = sessionGuardrailsPrefix + `SELECT
 	drm.member_principal_id,
 	drm.role_principal_id
-FROM sys.database_role_members drm`
+FROM sys.database_role_members drm
+OPTION (MAXDOP 1)`
 
 	queryDBPermissions = sessionGuardrailsPrefix + `SELECT
 	dp.grantee_principal_id,
@@ -267,7 +297,8 @@ FROM sys.database_role_members drm`
 	END AS object_name,
 	ISNULL(dp.permission_name, '') AS permission_name,
 	ISNULL(dp.state_desc, '') AS state_desc
-FROM sys.database_permissions dp`
+FROM sys.database_permissions dp
+OPTION (MAXDOP 1)`
 )
 
 func allCatalogQueries() map[string]string {
@@ -282,6 +313,7 @@ func allCatalogQueries() map[string]string {
 		"linked_servers":       queryLinkedServers,
 		"sessions":             querySessions,
 		"agent_job_steps":      queryAgentJobSteps,
+		"db_schema_fingerprint": queryDBSchemaFingerprint,
 		"db_objects":           queryDBObjects,
 		"db_columns":           queryDBColumns,
 		"db_check_constraints": queryDBCheckConstraints,

@@ -1687,3 +1687,76 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 		t.Fatalf("expected routine permissions skip warning, got %+v", snapWarn.Warnings)
 	}
 }
+
+func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
+	if maxPoolConns != 1 {
+		t.Fatalf("expected maxPoolConns=1 for minimal DB impact, got %d", maxPoolConns)
+	}
+
+	ctx := context.Background()
+
+	// 1. LowImpact ListDatabases uses queryDatabasesLowImpact (no pg_database_size).
+	var sawDBSize bool
+	scList := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool {
+						if strings.Contains(s, "pg_database_size") {
+							sawDBSize = true
+						}
+						return strings.Contains(s, "FROM pg_catalog.pg_database")
+					},
+					rows: [][]any{{"erp", "pg", "en_US.UTF-8", float64(0), false, true, true, "UTF8"}},
+				},
+			},
+		}, nil
+	})
+	dbs, err := scList.ListDatabases(ctx, scanner.ServerConfig{Host: "10.0.0.2", Username: "ro", LowImpact: true})
+	if err != nil || len(dbs) != 1 || sawDBSize {
+		t.Fatalf("expected low-impact DB list without pg_database_size, dbs=%+v sawDBSize=%v err=%v", dbs, sawDBSize, err)
+	}
+
+	// 2. Single-session AuditAndScanDatabase skips heavy catalog queries when fingerprint matches.
+	openCount := 0
+	scSingle := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		openCount++
+		return &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"15.4", 150004, "PostgreSQL 15.4", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_namespace") },
+					rows:  [][]any{{"public", false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "max_obj_xmin") },
+					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3)}},
+				},
+			},
+		}, nil
+	})
+	rep, snap, err := scSingle.AuditAndScanDatabase(ctx, scanner.ServerConfig{ID: "pg-1", Host: "10.0.0.2", Username: "tejonmap_ro"}, "erp", scanner.ScanDatabaseOptions{
+		SkipIfUnchanged:     true,
+		PreviousFingerprint: "pgv1:12:16500:80:9001:5:9002:3",
+	})
+	if err != nil {
+		t.Fatalf("AuditAndScanDatabase unchanged: %v", err)
+	}
+	if openCount != 1 {
+		t.Fatalf("expected exactly 1 runner open, got %d", openCount)
+	}
+	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "pgv1:12:16500:80:9001:5:9002:3" {
+		t.Fatalf("unexpected unchanged PG result: status=%q snap=%+v", rep.Status, snap)
+	}
+}

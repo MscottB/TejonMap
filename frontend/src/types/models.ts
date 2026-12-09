@@ -172,6 +172,17 @@ export interface AuditReport {
   recommended_ro_script: string
 }
 
+export type ScanLoadProfile = 'ultra_low' | 'standard'
+
+export interface StartScanRequest {
+  server_id: string
+  ephemeral_password: string
+  load_profile?: ScanLoadProfile
+  include_system_dbs?: boolean
+  target_databases?: string[]
+  force_full_scan?: boolean
+}
+
 export interface ScanProgressEvent {
   scan_run_id: string
   server_id: string
@@ -181,6 +192,12 @@ export interface ScanProgressEvent {
   total: number
   percent: number
   message: string
+  paused?: boolean
+  load_profile?: string
+  objects_so_far?: number
+  routines_so_far?: number
+  unchanged_count?: number
+  skipped_count?: number
 }
 
 export interface ScanWarningEvent {
@@ -199,6 +216,8 @@ export interface ScanDoneEvent {
   db_count: number
   object_count: number
   routine_count: number
+  unchanged_count?: number
+  skipped_count?: number
 }
 
 export interface AIProviderConfig {

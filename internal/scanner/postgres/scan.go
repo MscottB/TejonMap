@@ -27,22 +27,146 @@ func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, db
 	if err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
+	return s.scanDatabaseWithRunner(ctx, ro, cfg, targetDB, verInfo.versionNum, scanner.ScanDatabaseOptions{})
+}
 
+// AuditAndScanDatabase audits per-DB privileges and scans the database catalog over a single
+// PostgreSQL read-only session to halve logins, TLS handshakes, and version queries.
+func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string, opts scanner.ScanDatabaseOptions) (scanner.AuditReport, scanner.DatabaseSnapshot, error) {
+	targetDB := effectiveDBName(dbName)
+	ro, err := s.openRunner(ctx, cfg, targetDB)
+	if err != nil {
+		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
+	}
+	defer ro.Close()
+
+	verInfo, err := s.readServerVersion(ctx, ro)
+	if err != nil {
+		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
+	}
+
+	report := scanner.AuditReport{
+		EngineVersion:      verInfo.version,
+		EngineMajorVersion: verInfo.major,
+		EngineEdition:      verInfo.edition,
+	}
+	dbIssues, dbWarnings, err := s.auditDBPrivileges(ctx, ro, targetDB, verInfo.versionNum)
+	if err != nil {
+		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
+	}
+	report.Issues = append(report.Issues, dbIssues...)
+	report.Warnings = append(report.Warnings, dbWarnings...)
+	report.Status = computeAuditStatus(report.Issues)
+	report.AuditedAt = s.utcNow().Format(time.RFC3339)
+
+	scriptCfg := cfg
+	scriptCfg.DefaultDB = targetDB
+	report.RecommendedROScript = s.GenerateReadOnlyScript(scriptCfg, report)
+
+	for _, iss := range report.Issues {
+		if iss.Code == "MISSING_DB_CONNECT" {
+			return report, scanner.DatabaseSnapshot{}, nil
+		}
+	}
+	if report.Status == storage.AuditAmber && !opts.AllowAmber {
+		return report, scanner.DatabaseSnapshot{}, nil
+	}
+
+	if err := waitBeforeStep(ctx, opts, false); err != nil {
+		return report, scanner.DatabaseSnapshot{}, err
+	}
+
+	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro)
+	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
+		return report, scanner.DatabaseSnapshot{
+			Unchanged:         true,
+			SchemaFingerprint: fp,
+		}, nil
+	}
+
+	snap, err := s.scanDatabaseWithRunner(ctx, ro, cfg, targetDB, verInfo.versionNum, opts)
+	if err != nil {
+		return report, scanner.DatabaseSnapshot{}, err
+	}
+	if fpErr == nil && fp != "" {
+		snap.SchemaFingerprint = fp
+	}
+	return report, snap, nil
+}
+
+func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro queryRunner) (string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	var (
+		objCount    int64
+		maxObjOID   int64
+		totalAttrs  int64
+		maxObjXmin  int64
+		procCount   int64
+		maxProcXmin int64
+		conCount    int64
+	)
+	if err := ro.QueryRow(qCtx, queryDBSchemaFingerprint).Scan(
+		&objCount,
+		&maxObjOID,
+		&totalAttrs,
+		&maxObjXmin,
+		&procCount,
+		&maxProcXmin,
+		&conCount,
+	); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("pgv1:%d:%d:%d:%d:%d:%d:%d", objCount, maxObjOID, totalAttrs, maxObjXmin, procCount, maxProcXmin, conCount), nil
+}
+
+func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool) error {
+	if opts.WaitIfPaused != nil {
+		if err := opts.WaitIfPaused(ctx); err != nil {
+			return err
+		}
+	}
+	if delay && opts.InterQueryDelay > 0 {
+		select {
+		case <-time.After(opts.InterQueryDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cfg scanner.ServerConfig, targetDB string, versionNum int, opts scanner.ScanDatabaseOptions) (scanner.DatabaseSnapshot, error) {
 	var snap scanner.DatabaseSnapshot
 	serverKey := effectiveServerKey(cfg)
 	seenAt := s.utcNow().Format(time.RFC3339)
 
-	objIDs, err := s.scanDBObjects(ctx, ro, verInfo.versionNum, serverKey, targetDB, seenAt, &snap)
+	if err := waitBeforeStep(ctx, opts, false); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	objIDs, err := s.scanDBObjects(ctx, ro, versionNum, serverKey, targetDB, seenAt, &snap)
 	if err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := s.scanDBColumnsChecksEnums(ctx, ro, verInfo.versionNum, serverKey, targetDB, objIDs, &snap); err != nil {
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBColumnsChecksEnums(ctx, ro, versionNum, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := s.scanDBRoutines(ctx, ro, verInfo.versionNum, serverKey, targetDB, seenAt, &snap); err != nil {
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBRoutines(ctx, ro, versionNum, serverKey, targetDB, seenAt, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBTriggers(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
@@ -52,12 +176,18 @@ func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, db
 		snap.RoutinesFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
 	}
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
 	if err := s.scanDBForeignServers(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
 		if ctx.Err() != nil {
 			return scanner.DatabaseSnapshot{}, ctx.Err()
 		}
 		snap.LinksFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign servers in %q skipped: %v", targetDB, err))
+	}
+	if err := waitBeforeStep(ctx, opts, true); err != nil {
+		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBSecurity(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
 		if ctx.Err() != nil {

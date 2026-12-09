@@ -19,14 +19,18 @@ func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) (
 		return nil, err
 	}
 	defer ro.Close()
-	return s.listDatabasesWithRunner(ctx, ro)
+	return s.listDatabasesWithRunner(ctx, ro, cfg.LowImpact)
 }
 
-func (s *Scanner) listDatabasesWithRunner(ctx context.Context, ro queryRunner) ([]scanner.DatabaseInfo, error) {
+func (s *Scanner) listDatabasesWithRunner(ctx context.Context, ro queryRunner, lowImpact bool) ([]scanner.DatabaseInfo, error) {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
-	rows, err := ro.Query(qCtx, queryDatabases)
+	q := queryDatabases
+	if lowImpact {
+		q = queryDatabasesLowImpact
+	}
+	rows, err := ro.Query(qCtx, q)
 	if err != nil {
 		return nil, fmt.Errorf("list postgres databases: %w", err)
 	}
@@ -76,7 +80,7 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	var meta scanner.ServerMeta
 	serverKey := effectiveServerKey(cfg)
 
-	dbs, err := s.listDatabasesWithRunner(ctx, ro)
+	dbs, err := s.listDatabasesWithRunner(ctx, ro, cfg.LowImpact)
 	if err != nil {
 		return scanner.ServerMeta{}, err
 	}

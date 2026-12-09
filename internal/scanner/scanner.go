@@ -24,6 +24,7 @@ type ServerConfig struct {
 	TLSMode           storage.TLSMode
 	TrustServerCert   bool
 	ROOverrideAllowed bool
+	LowImpact         bool
 	Timeout           time.Duration
 }
 
@@ -113,6 +114,24 @@ type DatabaseSnapshot struct {
 	SecurityFailed    bool
 	LinksFailed       bool
 	PreserveSecurity  bool
+	Unchanged         bool
+	SchemaFingerprint string
+}
+
+// ScanDatabaseOptions tunes single-session database audit+scan pacing, pause/resume,
+// and incremental schema fingerprint checks.
+type ScanDatabaseOptions struct {
+	AllowAmber          bool
+	SkipIfUnchanged     bool
+	PreviousFingerprint string
+	InterQueryDelay     time.Duration
+	WaitIfPaused        func(ctx context.Context) error
+}
+
+// SingleSessionDatabaseScanner combines per-DB audit, optional schema fingerprint check,
+// and catalog extraction over a single read-only session to cut logins and TLS handshakes in half.
+type SingleSessionDatabaseScanner interface {
+	AuditAndScanDatabase(ctx context.Context, cfg ServerConfig, dbName string, opts ScanDatabaseOptions) (AuditReport, DatabaseSnapshot, error)
 }
 
 // EngineScanner defines the database-agnostic catalog scanning contract implemented by each engine driver.

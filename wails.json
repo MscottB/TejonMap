@@ -10,7 +10,7 @@
   "info": {
     "companyName": "Pergamio",
     "productName": "TejonMap",
-    "productVersion": "2.6.2",
+    "productVersion": "2.7.0",
     "copyright": "Copyright (c) 2026 Pergamio. All rights reserved.",
     "comments": "Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL"
   }
