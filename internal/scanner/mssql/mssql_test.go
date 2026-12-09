@@ -1564,3 +1564,65 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 		t.Fatalf("amber unmet expectations: %v", err)
 	}
 }
+
+func TestBuildDSNDefaultDialTimeoutAndPauseClosesIdleConnections(t *testing.T) {
+	dsn, err := BuildDSN(scanner.ServerConfig{
+		Host:     "sql-timeout.corp.local",
+		AuthMode: storage.AuthSQL,
+		Username: "tejonmap_ro",
+		Password: "pw",
+	})
+	if err != nil {
+		t.Fatalf("BuildDSN: %v", err)
+	}
+	if !strings.Contains(dsn, "dial timeout=15") {
+		t.Fatalf("expected default dial timeout=15 in DSN %q", dsn)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("15.0.2000.5", "Standard", "tejonmap_ro"),
+	)
+	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+	)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+	var idleBeforePause, idleWhilePaused int
+	hookCalled := false
+	_, _, err = s.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.1"}, "CoreERP", scanner.ScanDatabaseOptions{
+		WaitIfPausedWithHook: func(ctx context.Context, onPaused func()) error {
+			hookCalled = true
+			idleBeforePause = db.Stats().Idle
+			if onPaused != nil {
+				onPaused()
+			}
+			idleWhilePaused = db.Stats().Idle
+			return context.Canceled
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after pause hook, got %v", err)
+	}
+	if !hookCalled {
+		t.Fatal("expected WaitIfPausedWithHook to be called")
+	}
+	if idleBeforePause != 1 {
+		t.Fatalf("expected 1 idle MSSQL connection before onPaused, got %d", idleBeforePause)
+	}
+	if idleWhilePaused != 0 {
+		t.Fatalf("expected 0 idle MSSQL connections while paused, got %d", idleWhilePaused)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

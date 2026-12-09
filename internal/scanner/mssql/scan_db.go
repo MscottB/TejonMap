@@ -61,7 +61,7 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		return report, scanner.DatabaseSnapshot{}, nil
 	}
 
-	if err := waitBeforeStep(ctx, opts, false); err != nil {
+	if err := waitBeforeStep(ctx, opts, false, ro.CloseIdle); err != nil {
 		return report, scanner.DatabaseSnapshot{}, err
 	}
 
@@ -96,17 +96,28 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadO
 	return fmt.Sprintf("v1:%d:%s", objCount, strings.TrimSpace(maxModify)), nil
 }
 
-func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool) error {
+func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {
+	if opts.WaitIfPausedWithHook != nil {
+		return opts.WaitIfPausedWithHook(ctx, closeIdle)
+	}
 	if opts.WaitIfPaused != nil {
-		if err := opts.WaitIfPaused(ctx); err != nil {
-			return err
-		}
+		return opts.WaitIfPaused(ctx)
+	}
+	return nil
+}
+
+func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool, closeIdle func()) error {
+	if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+		return err
 	}
 	if delay && opts.InterQueryDelay > 0 {
 		select {
 		case <-time.After(opts.InterQueryDelay):
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+		if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
@@ -117,32 +128,32 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 	serverKey := effectiveServerKey(cfg)
 	now := s.utcNow().Format(time.RFC3339)
 
-	if err := waitBeforeStep(ctx, opts, false); err != nil {
+	if err := waitBeforeStep(ctx, opts, false, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	objIDs, err := s.scanDBObjects(ctx, ro, serverKey, targetDB, now, &snap)
 	if err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBColumnsAndChecks(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBRoutinesAndParams(ctx, ro, serverKey, targetDB, now, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBSynonyms(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
@@ -153,7 +164,7 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("synonyms skipped: %v", err))
 	}
 
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, ro.CloseIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	dbPrincipalMap := make(map[int]string)

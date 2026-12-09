@@ -262,7 +262,7 @@ async function handleSave(): Promise<void> {
     aria-modal="true"
     aria-labelledby="ai-settings-modal-title"
     data-testid="ai-settings-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
   >
     <form
       class="flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl"

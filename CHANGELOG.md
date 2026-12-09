@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.8.2
+
+### Español
+- **Cierre inmediato de conexiones a bases de datos inactivas:** TejonMap ahora cierra de inmediato cualquier sesión abierta al pausar un escaneo, al suspender el equipo o al detener/truncar consultas y pruebas de conexión, garantizando que no queden sesiones abiertas contra SQL Server ni PostgreSQL cuando no se está leyendo activamente.
+- **Tiempos límite acotados ante cortes de red o VPN:** todas las conexiones, cancelaciones y cierres de sesión en SQL Server y PostgreSQL usan ahora tiempos máximos estrictos para evitar esperas prolongadas si cae la VPN o el servidor deja de responder.
+- **Mayor estabilidad en notebooks con Windows 10 y 11:** se activa el renderizado estable por defecto y se simplifican los fondos de ventanas modales para evitar bloqueos de la barra de tareas, el Explorador de Windows o la interfaz en equipos portátiles (con o sin VPN).
+
+### English
+- **Immediate disconnect for idle database sessions:** TejonMap now drops open database sessions immediately when pausing a scan, when Windows suspends/sleeps, or when cancelling/truncating queries and connection tests, ensuring zero lingering connections to SQL Server or PostgreSQL while idle.
+- **Bounded connection and cleanup timeouts on VPN or network drops:** all SQL Server and PostgreSQL dials, cancellations, and session rollbacks/closes now enforce strict timeouts so dropped VPN links never leave stalled sessions.
+- **Improved Windows 10 and 11 laptop stability:** enables stable software rendering by default and removes heavy modal backdrop blur to prevent taskbar, Explorer, or UI freezes on laptops (with or without VPN).
+
 ## v2.8.1
 
 ### Español

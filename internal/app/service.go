@@ -84,6 +84,10 @@ func (a *activeScan) resume() bool {
 }
 
 func (a *activeScan) waitIfPaused(ctx context.Context) error {
+	return a.waitIfPausedWithHook(ctx, nil)
+}
+
+func (a *activeScan) waitIfPausedWithHook(ctx context.Context, onPaused func()) error {
 	if a == nil {
 		return ctx.Err()
 	}
@@ -94,6 +98,9 @@ func (a *activeScan) waitIfPaused(ctx context.Context) error {
 		a.pauseMu.Unlock()
 		if !paused || ch == nil {
 			return ctx.Err()
+		}
+		if onPaused != nil {
+			onPaused()
 		}
 		select {
 		case <-ch:
@@ -221,6 +228,21 @@ type activeScanSnapshot struct {
 	serverID string
 	cancel   context.CancelFunc
 	done     chan struct{}
+}
+
+func (s *Service) trackActiveCancel(prefix string, cancel context.CancelFunc) func() {
+	key := prefix + "-" + uuid.NewString()
+	s.mu.Lock()
+	if s.activeQueries == nil {
+		s.activeQueries = make(map[string]context.CancelFunc)
+	}
+	s.activeQueries[key] = cancel
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.activeQueries, key)
+		s.mu.Unlock()
+	}
 }
 
 func (s *Service) snapshotAndCancelActiveWork() []activeScanSnapshot {
@@ -871,7 +893,11 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 		return scanner.AuditReport{}, err
 	}
 	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
-	report, err := eng.TestAndAudit(ctx, cfg)
+	auditCtx, cancel := context.WithTimeout(ctx, defaultAuditTimeout)
+	defer cancel()
+	untrack := s.trackActiveCancel("audit", cancel)
+	defer untrack()
+	report, err := eng.TestAndAudit(auditCtx, cfg)
 	if err != nil {
 		s.invalidateAdHocAuditCache(srv.ID)
 		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
@@ -990,7 +1016,11 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 		ROOverrideAllowed: false,
 		Timeout:           defaultAuditTimeout,
 	}
-	report, err := eng.TestAndAudit(s.baseContext(), cfg)
+	auditCtx, cancel := context.WithTimeout(s.baseContext(), defaultAuditTimeout)
+	defer cancel()
+	untrack := s.trackActiveCancel("audit", cancel)
+	defer untrack()
+	report, err := eng.TestAndAudit(auditCtx, cfg)
 	if err != nil {
 		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
 	}

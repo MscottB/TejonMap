@@ -39,8 +39,11 @@ func (s *Scanner) StreamReadOnlyQuery(
 	}
 	defer ro.Close()
 
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	guardedSQL := sessionGuardrailsPrefix + strings.TrimSpace(sqlText)
-	rows, txCleanup, err := ro.QueryInRollbackTx(ctx, guardedSQL)
+	rows, txCleanup, err := ro.QueryInRollbackTx(streamCtx, guardedSQL)
 	if err != nil {
 		return "", 0, err
 	}
@@ -49,10 +52,12 @@ func (s *Scanner) StreamReadOnlyQuery(
 
 	cols, err := rows.Columns()
 	if err != nil {
+		cancel()
 		return "", 0, err
 	}
 	if onColumns != nil {
 		if err := onColumns(cols); err != nil {
+			cancel()
 			return targetDB, 0, err
 		}
 	}
@@ -66,9 +71,11 @@ func (s *Scanner) StreamReadOnlyQuery(
 	var count int64
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
+			cancel()
 			return targetDB, count, err
 		}
 		if err := rows.Scan(scanPtrs...); err != nil {
+			cancel()
 			return targetDB, count, err
 		}
 		rowVals := make([]any, len(cols))
@@ -77,6 +84,7 @@ func (s *Scanner) StreamReadOnlyQuery(
 		}
 		if onRow != nil {
 			if err := onRow(rowVals); err != nil {
+				cancel()
 				return targetDB, count, err
 			}
 		}
@@ -157,9 +165,12 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 	for rows.Next() {
 		if len(outRows) >= limit {
 			truncated = true
+			// Cancel before rows.Close/txCleanup so go-mssqldb aborts remaining TDS packets instead of draining.
+			cancel()
 			break
 		}
 		if err := rows.Scan(scanPtrs...); err != nil {
+			cancel()
 			return scanner.ReadOnlyQueryResult{}, err
 		}
 		rowVals := make([]any, len(cols))
@@ -168,8 +179,10 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 		}
 		outRows = append(outRows, rowVals)
 	}
-	if err := rows.Err(); err != nil {
-		return scanner.ReadOnlyQueryResult{}, err
+	if !truncated {
+		if err := rows.Err(); err != nil {
+			return scanner.ReadOnlyQueryResult{}, err
+		}
 	}
 
 	return scanner.ReadOnlyQueryResult{

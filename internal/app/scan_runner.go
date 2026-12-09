@@ -693,11 +693,12 @@ func (s *Service) runScan(
 
 		if hasSingleSession {
 			dbAudit, snap, scanErr = singleSessionScanner.AuditAndScanDatabase(scanCtx, cfg, db.Name, scanner.ScanDatabaseOptions{
-				AllowAmber:          allowAmber,
-				SkipIfUnchanged:     !req.ForceFullScan,
-				PreviousFingerprint: prevFP,
-				InterQueryDelay:     interQueryDelay,
-				WaitIfPaused:        active.waitIfPaused,
+				AllowAmber:           allowAmber,
+				SkipIfUnchanged:      !req.ForceFullScan,
+				PreviousFingerprint:  prevFP,
+				InterQueryDelay:      interQueryDelay,
+				WaitIfPaused:         active.waitIfPaused,
+				WaitIfPausedWithHook: active.waitIfPausedWithHook,
 			})
 			if scanErr != nil {
 				if errors.Is(scanCtx.Err(), context.Canceled) {

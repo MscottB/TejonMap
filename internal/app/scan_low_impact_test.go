@@ -335,3 +335,93 @@ func TestWarningConsolidationGroupsRepeatedViewDefAndKeepsErrors(t *testing.T) {
 		t.Fatalf("unexpected consolidated warnings: %#v", done.Warnings)
 	}
 }
+
+func TestPauseScanInvokesOnPausedHookBeforeBlocking(t *testing.T) {
+	active := &activeScan{}
+	if !active.pause() {
+		t.Fatal("expected pause() to transition to paused state")
+	}
+
+	hookRan := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- active.waitIfPausedWithHook(context.Background(), func() {
+			close(hookRan)
+		})
+	}()
+
+	select {
+	case <-hookRan:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected onPaused hook to run immediately before blocking")
+	}
+
+	select {
+	case err := <-done:
+		t.Fatalf("expected waitIfPausedWithHook to remain blocked while paused, returned %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if !active.resume() {
+		t.Fatal("expected resume() to unblock waitIfPausedWithHook")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected nil error after resume, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for waitIfPausedWithHook to unblock after resume")
+	}
+}
+
+type blockingAuditScanner struct {
+	fakeScanner
+	started chan struct{}
+}
+
+func (b *blockingAuditScanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (scanner.AuditReport, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return scanner.AuditReport{}, ctx.Err()
+}
+
+func TestShutdownCancelsInFlightTestAndAuditServer(t *testing.T) {
+	fake := &blockingAuditScanner{
+		fakeScanner: fakeScanner{engine: storage.EngineMSSQL},
+		started:     make(chan struct{}, 1),
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SQL-HANG", Engine: storage.EngineMSSQL, Host: "10.0.0.99", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, testErr := h.svc.TestAndAuditServer(srv.ID, "")
+		errCh <- testErr
+	}()
+
+	select {
+	case <-fake.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for TestAndAudit to start")
+	}
+
+	h.svc.Shutdown(context.Background())
+
+	select {
+	case testErr := <-errCh:
+		if testErr == nil || !strings.Contains(strings.ToLower(testErr.Error()), "canceled") {
+			t.Fatalf("expected context canceled error on Shutdown, got %v", testErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("TestAndAuditServer did not abort on Shutdown")
+	}
+}

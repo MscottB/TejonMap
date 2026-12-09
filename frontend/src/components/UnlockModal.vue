@@ -152,7 +152,7 @@ function handleSubmit(): void {
     aria-modal="true"
     aria-labelledby="unlock-modal-title"
     data-testid="unlock-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
   >
     <form
       class="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl"

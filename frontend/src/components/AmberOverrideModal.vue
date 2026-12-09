@@ -157,7 +157,7 @@ function handleSubmit(): void {
     aria-modal="true"
     aria-labelledby="amber-override-modal-title"
     data-testid="amber-override-confirm-modal"
-    class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4"
     @click.self="!loading && emit('close')"
   >
     <div

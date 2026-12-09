@@ -259,6 +259,15 @@ func (r *ReadOnlyDB) Close() error {
 	return r.db.Close()
 }
 
+// CloseIdle drops any idle pooled SQL connections immediately without closing the handle.
+func (r *ReadOnlyDB) CloseIdle() {
+	if r == nil || r.db == nil {
+		return
+	}
+	r.db.SetMaxIdleConns(0)
+	r.db.SetMaxIdleConns(1)
+}
+
 // ValidateReadOnlyQuery verifies that sqlText contains only an optional sequence of
 // allowlisted read-only session pragmas followed by a single SELECT/WITH/SHOW query
 // free of bare mutating or administrative keywords in strict common mode.

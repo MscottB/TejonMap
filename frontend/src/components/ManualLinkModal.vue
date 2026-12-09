@@ -100,7 +100,7 @@ function handleSubmit(): void {
     aria-modal="true"
     aria-labelledby="manual-link-modal-title"
     data-testid="manual-link-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
   >
     <form
       class="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl"

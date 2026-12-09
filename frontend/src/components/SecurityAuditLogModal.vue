@@ -253,7 +253,7 @@ const pageRange = computed(() => {
     aria-modal="true"
     aria-labelledby="security-audit-modal-title"
     data-testid="security-audit-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
     @click.self="!exporting && emit('close')"
   >
     <div

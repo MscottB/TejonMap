@@ -42,7 +42,7 @@ function onLocaleChange(code: string): void {
     aria-modal="true"
     aria-labelledby="disclaimer-title"
     data-testid="disclaimer-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
   >
     <div class="w-full max-w-xl rounded-xl border border-slate-200 bg-white shadow-2xl">
       <div class="flex items-center justify-between gap-3 rounded-t-xl border-b border-slate-200 bg-tejon-navy px-6 py-4 text-white">
