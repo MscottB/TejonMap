@@ -179,7 +179,7 @@ watch(
     aria-modal="true"
     aria-labelledby="query-runner-modal-title"
     data-testid="query-runner-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
     @click.self="!executing && !streamingExport && emit('close')"
   >
     <div

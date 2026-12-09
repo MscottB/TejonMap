@@ -553,7 +553,7 @@ onUnmounted(() => {
       aria-modal="true"
       :aria-label="t('helpCenter.lightboxAria')"
       data-testid="help-lightbox"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
       @click.self="closeLightbox"
     >
       <div class="max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-white/15 bg-slate-900 shadow-2xl">

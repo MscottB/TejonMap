@@ -72,7 +72,8 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		return report, scanner.DatabaseSnapshot{}, nil
 	}
 
-	if err := waitBeforeStep(ctx, opts, false); err != nil {
+	closeIdle := func() { closeIdleRunner(ro) }
+	if err := waitBeforeStep(ctx, opts, false, closeIdle); err != nil {
 		return report, scanner.DatabaseSnapshot{}, err
 	}
 
@@ -120,17 +121,34 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro queryRunner) (
 	return fmt.Sprintf("pgv1:%d:%d:%d:%d:%d:%d:%d", objCount, maxObjOID, totalAttrs, maxObjXmin, procCount, maxProcXmin, conCount), nil
 }
 
-func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool) error {
+func closeIdleRunner(ro queryRunner) {
+	if c, ok := ro.(interface{ CloseIdle() }); ok {
+		c.CloseIdle()
+	}
+}
+
+func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {
+	if opts.WaitIfPausedWithHook != nil {
+		return opts.WaitIfPausedWithHook(ctx, closeIdle)
+	}
 	if opts.WaitIfPaused != nil {
-		if err := opts.WaitIfPaused(ctx); err != nil {
-			return err
-		}
+		return opts.WaitIfPaused(ctx)
+	}
+	return nil
+}
+
+func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool, closeIdle func()) error {
+	if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+		return err
 	}
 	if delay && opts.InterQueryDelay > 0 {
 		select {
 		case <-time.After(opts.InterQueryDelay):
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+		if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
@@ -140,33 +158,34 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 	var snap scanner.DatabaseSnapshot
 	serverKey := effectiveServerKey(cfg)
 	seenAt := s.utcNow().Format(time.RFC3339)
+	closeIdle := func() { closeIdleRunner(ro) }
 
-	if err := waitBeforeStep(ctx, opts, false); err != nil {
+	if err := waitBeforeStep(ctx, opts, false, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	objIDs, err := s.scanDBObjects(ctx, ro, versionNum, serverKey, targetDB, seenAt, &snap)
 	if err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBColumnsChecksEnums(ctx, ro, versionNum, serverKey, targetDB, objIDs, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBRoutines(ctx, ro, versionNum, serverKey, targetDB, seenAt, &snap); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBTriggers(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
@@ -176,7 +195,7 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 		snap.RoutinesFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBForeignServers(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
@@ -186,7 +205,7 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 		snap.LinksFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign servers in %q skipped: %v", targetDB, err))
 	}
-	if err := waitBeforeStep(ctx, opts, true); err != nil {
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
 		return scanner.DatabaseSnapshot{}, err
 	}
 	if err := s.scanDBSecurity(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {

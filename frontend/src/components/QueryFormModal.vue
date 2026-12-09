@@ -166,7 +166,7 @@ function handleSubmit(runAfter: boolean): void {
     aria-modal="true"
     aria-labelledby="query-form-modal-title"
     data-testid="query-form-modal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
     @click.self="!saving && emit('close')"
   >
     <div

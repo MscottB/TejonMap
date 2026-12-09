@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	defaultQueryTimeout = 15 * time.Second
-	defaultAppName      = "TejonMap_RO"
-	maxOpenConns        = 1
+	defaultQueryTimeout    = 15 * time.Second
+	defaultConnMaxIdleTime = 5 * time.Second
+	defaultConnMaxLifetime = 2 * time.Minute
+	defaultAppName         = "TejonMap_RO"
+	maxOpenConns           = 1
 )
 
 var (
@@ -100,6 +102,9 @@ func defaultOpenDB(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
 	}
 
 	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(maxOpenConns)
+	db.SetConnMaxIdleTime(defaultConnMaxIdleTime)
+	db.SetConnMaxLifetime(defaultConnMaxLifetime)
 	return db, nil
 }
 
@@ -189,13 +194,14 @@ func BuildDSN(cfg scanner.ServerConfig) (string, error) {
 		return "", fmt.Errorf("unsupported mssql tls_mode %q", cfg.TLSMode)
 	}
 
+	dialSecs := int(defaultQueryTimeout.Seconds())
 	if cfg.Timeout > 0 {
-		secs := int(cfg.Timeout.Seconds())
-		if secs < 1 {
-			secs = 1
+		dialSecs = int(cfg.Timeout.Seconds())
+		if dialSecs < 1 {
+			dialSecs = 1
 		}
-		parts = append(parts, fmt.Sprintf("dial timeout=%d", secs))
 	}
+	parts = append(parts, fmt.Sprintf("dial timeout=%d", dialSecs))
 
 	return strings.Join(parts, ";"), nil
 }

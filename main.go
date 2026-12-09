@@ -96,7 +96,16 @@ func disableWebviewGPU() bool {
 			return true
 		}
 	}
-	return false
+	if strings.TrimSpace(os.Getenv("TEJONMAP_ENABLE_GPU")) == "1" {
+		return false
+	}
+	for _, arg := range os.Args[1:] {
+		if strings.EqualFold(strings.TrimSpace(arg), "--enable-gpu") {
+			return false
+		}
+	}
+	// Software rendering avoids Windows 10/11 laptop iGPU/DWM taskbar freezes in WebView2.
+	return true
 }
 
 func newBindingsAppOptions(svc *app.Service) *options.App {
@@ -189,6 +198,11 @@ func main() {
 			WebviewUserDataPath:                 resolveWebviewUserDataDir(),
 			WebviewGpuIsDisabled:                disableWebviewGPU(),
 			WebviewDisableRendererCodeIntegrity: true,
+			OnSuspend: func() {
+				_ = svc.CancelScan("")
+				_ = svc.CancelReadOnlyQuery("")
+				_ = svc.CancelQueryExport("")
+			},
 		},
 	})
 	if err != nil {

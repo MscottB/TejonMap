@@ -121,11 +121,12 @@ type DatabaseSnapshot struct {
 // ScanDatabaseOptions tunes single-session database audit+scan pacing, pause/resume,
 // and incremental schema fingerprint checks.
 type ScanDatabaseOptions struct {
-	AllowAmber          bool
-	SkipIfUnchanged     bool
-	PreviousFingerprint string
-	InterQueryDelay     time.Duration
-	WaitIfPaused        func(ctx context.Context) error
+	AllowAmber           bool
+	SkipIfUnchanged      bool
+	PreviousFingerprint  string
+	InterQueryDelay      time.Duration
+	WaitIfPaused         func(ctx context.Context) error
+	WaitIfPausedWithHook func(ctx context.Context, onPaused func()) error
 }
 
 // SingleSessionDatabaseScanner combines per-DB audit, optional schema fingerprint check,

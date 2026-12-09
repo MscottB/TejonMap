@@ -109,3 +109,32 @@ func TestResolveWebviewUserDataDirUsesLocalCacheSubdir(t *testing.T) {
 		t.Fatalf("expected WebView2 user data dir %q to exist as directory, err=%v", dir, err)
 	}
 }
+
+func TestDisableWebviewGPUDefaultsTrueAndHonorsOverrides(t *testing.T) {
+	origArgs := os.Args
+	t.Cleanup(func() { os.Args = origArgs })
+	os.Args = []string{"TejonMap.exe"}
+
+	t.Setenv("TEJONMAP_DISABLE_GPU", "")
+	t.Setenv("TEJONMAP_ENABLE_GPU", "")
+	if !disableWebviewGPU() {
+		t.Fatal("expected disableWebviewGPU() to default to true for Windows stability")
+	}
+
+	t.Setenv("TEJONMAP_ENABLE_GPU", "1")
+	if disableWebviewGPU() {
+		t.Fatal("expected TEJONMAP_ENABLE_GPU=1 to opt into GPU acceleration")
+	}
+
+	t.Setenv("TEJONMAP_DISABLE_GPU", "1")
+	if !disableWebviewGPU() {
+		t.Fatal("expected TEJONMAP_DISABLE_GPU=1 to override TEJONMAP_ENABLE_GPU=1")
+	}
+
+	t.Setenv("TEJONMAP_DISABLE_GPU", "")
+	t.Setenv("TEJONMAP_ENABLE_GPU", "")
+	os.Args = []string{"TejonMap.exe", "--enable-gpu"}
+	if disableWebviewGPU() {
+		t.Fatal("expected --enable-gpu flag to opt into GPU acceleration")
+	}
+}

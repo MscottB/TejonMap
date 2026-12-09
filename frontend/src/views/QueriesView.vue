@@ -684,7 +684,7 @@ async function confirmDelete(): Promise<void> {
       aria-modal="true"
       aria-labelledby="query-import-modal-title"
       data-testid="query-import-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
       @click.self="!importing && (showImportModal = false)"
     >
       <div ref="importModalRef" tabindex="-1" class="w-full max-w-lg space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
@@ -745,7 +745,7 @@ async function confirmDelete(): Promise<void> {
       aria-modal="true"
       aria-labelledby="query-delete-modal-title"
       data-testid="query-delete-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
       @click.self="!deleting && (deleteTarget = null)"
     >
       <div ref="deleteModalRef" tabindex="-1" class="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">

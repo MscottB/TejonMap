@@ -135,13 +135,19 @@ type pgxReadOnlyConn interface {
 func openPGReadOnlyTxQuery(ctx context.Context, conn pgxReadOnlyConn, sqlText string) (adHocRows, func(), error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		_ = conn.Close(context.Background())
+		cCtx, cancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cancel()
 		return nil, nil, err
 	}
 	rows, err := tx.Query(ctx, sqlText)
 	if err != nil {
-		_ = tx.Rollback(context.Background())
-		_ = conn.Close(context.Background())
+		rbCtx, rbCancel := cleanupContext()
+		_ = tx.Rollback(rbCtx)
+		rbCancel()
+		cCtx, cCancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cCancel()
 		return nil, nil, err
 	}
 	var typeMap *pgtype.Map
@@ -152,8 +158,12 @@ func openPGReadOnlyTxQuery(ctx context.Context, conn pgxReadOnlyConn, sqlText st
 	cleanup := func() {
 		once.Do(func() {
 			rows.Close()
-			_ = tx.Rollback(context.Background())
-			_ = conn.Close(context.Background())
+			rbCtx, rbCancel := cleanupContext()
+			_ = tx.Rollback(rbCtx)
+			rbCancel()
+			cCtx, cCancel := cleanupContext()
+			_ = conn.Close(cCtx)
+			cCancel()
 		})
 	}
 	return pgxAdHocRows{rows: rows, typeMap: typeMap}, cleanup, nil
@@ -309,7 +319,10 @@ func (s *Scanner) streamReadOnlyQueryWithOpener(
 		targetDB = effectiveDBName(cfg.DefaultDB)
 	}
 
-	rows, cleanup, err := opener(ctx, cfg, targetDB, strings.TrimSpace(sqlText))
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	rows, cleanup, err := opener(streamCtx, cfg, targetDB, strings.TrimSpace(sqlText))
 	if err != nil {
 		return "", 0, err
 	}
@@ -318,6 +331,7 @@ func (s *Scanner) streamReadOnlyQueryWithOpener(
 	cols := rows.Columns()
 	if onColumns != nil {
 		if err := onColumns(cols); err != nil {
+			cancel()
 			return targetDB, 0, err
 		}
 	}
@@ -325,10 +339,12 @@ func (s *Scanner) streamReadOnlyQueryWithOpener(
 	var count int64
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
+			cancel()
 			return targetDB, count, err
 		}
 		vals, err := rows.Values()
 		if err != nil {
+			cancel()
 			return targetDB, count, err
 		}
 		rowVals := make([]any, len(cols))
@@ -339,6 +355,7 @@ func (s *Scanner) streamReadOnlyQueryWithOpener(
 		}
 		if onRow != nil {
 			if err := onRow(rowVals); err != nil {
+				cancel()
 				return targetDB, count, err
 			}
 		}

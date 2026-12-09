@@ -19,9 +19,14 @@ import (
 const (
 	defaultPGPort       = 5432
 	defaultQueryTimeout = 15 * time.Second
+	cleanupTimeout      = 3 * time.Second
 	defaultAppName      = "TejonMap_RO"
 	maxPoolConns        = 1
 )
+
+func cleanupContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), cleanupTimeout)
+}
 
 var (
 	_ scanner.EngineScanner                = (*Scanner)(nil)
@@ -126,13 +131,14 @@ func BuildConnConfig(cfg scanner.ServerConfig, dbOverride string) (*pgx.ConnConf
 		"password=" + quoteLibpqValue(cfg.Password),
 		"sslmode=" + sslMode,
 	}
+	connSecs := int(defaultQueryTimeout.Seconds())
 	if cfg.Timeout > 0 {
-		secs := int(cfg.Timeout.Seconds())
-		if secs < 1 {
-			secs = 1
+		connSecs = int(cfg.Timeout.Seconds())
+		if connSecs < 1 {
+			connSecs = 1
 		}
-		parts = append(parts, fmt.Sprintf("connect_timeout=%d", secs))
 	}
+	parts = append(parts, fmt.Sprintf("connect_timeout=%d", connSecs))
 
 	connCfg, err := pgx.ParseConfig(strings.Join(parts, " "))
 	if err != nil {
@@ -226,6 +232,15 @@ func (r *readOnlyRunner) Close() {
 	}
 }
 
+func (r *readOnlyRunner) CloseIdle() {
+	if r == nil || r.inner == nil {
+		return
+	}
+	if c, ok := r.inner.(interface{ CloseIdle() }); ok {
+		c.CloseIdle()
+	}
+}
+
 type errRow struct {
 	err error
 }
@@ -264,7 +279,9 @@ func (p *pgxRunner) acquire(ctx context.Context) (*pgx.Conn, error) {
 		if !conn.IsClosed() {
 			return conn, nil
 		}
-		_ = conn.Close(context.Background())
+		cCtx, cancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cancel()
 	}
 
 	conn, err := pgx.ConnectConfig(ctx, p.connCfg)
@@ -286,7 +303,9 @@ func (p *pgxRunner) release(conn *pgx.Conn, broken bool) {
 			return
 		}
 		p.mu.Unlock()
-		_ = conn.Close(context.Background())
+		cCtx, cancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cancel()
 	}
 	<-p.sem
 }
@@ -306,8 +325,10 @@ func (p *pgxRunner) Query(ctx context.Context, sqlText string, args ...any) (pgx
 	}
 	rows, err := tx.Query(ctx, sqlText, args...)
 	if err != nil {
-		_ = tx.Rollback(context.Background())
-		p.release(conn, conn.IsClosed())
+		rbCtx, cancel := cleanupContext()
+		rbErr := tx.Rollback(rbCtx)
+		cancel()
+		p.release(conn, conn.IsClosed() || (rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed)))
 		return nil, err
 	}
 	return &txRows{pool: p, conn: conn, tx: tx, rows: rows}, nil
@@ -320,6 +341,18 @@ func (p *pgxRunner) QueryRow(ctx context.Context, sqlText string, args ...any) p
 	return &txRow{pool: p, ctx: ctx, sql: sqlText, args: args}
 }
 
+func (p *pgxRunner) CloseIdle() {
+	p.mu.Lock()
+	idle := p.idle
+	p.idle = nil
+	p.mu.Unlock()
+	for _, conn := range idle {
+		cCtx, cancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cancel()
+	}
+}
+
 func (p *pgxRunner) Close() {
 	p.mu.Lock()
 	p.closed = true
@@ -327,7 +360,9 @@ func (p *pgxRunner) Close() {
 	p.idle = nil
 	p.mu.Unlock()
 	for _, conn := range idle {
-		_ = conn.Close(context.Background())
+		cCtx, cancel := cleanupContext()
+		_ = conn.Close(cCtx)
+		cancel()
 	}
 }
 
@@ -345,7 +380,9 @@ func (r *txRows) Err() error             { return r.rows.Err() }
 func (r *txRows) Close() {
 	r.once.Do(func() {
 		r.rows.Close()
-		rbErr := r.tx.Rollback(context.Background())
+		rbCtx, cancel := cleanupContext()
+		rbErr := r.tx.Rollback(rbCtx)
+		cancel()
 		r.pool.release(r.conn, rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed))
 	})
 }
@@ -368,7 +405,9 @@ func (r *txRow) Scan(dest ...any) error {
 		return err
 	}
 	scanErr := tx.QueryRow(r.ctx, r.sql, r.args...).Scan(dest...)
-	rbErr := tx.Rollback(context.Background())
+	rbCtx, cancel := cleanupContext()
+	rbErr := tx.Rollback(rbCtx)
+	cancel()
 	r.pool.release(conn, rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed))
 	return scanErr
 }

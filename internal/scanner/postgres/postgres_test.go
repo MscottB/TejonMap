@@ -1760,3 +1760,82 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 		t.Fatalf("unexpected unchanged PG result: status=%q snap=%+v", rep.Status, snap)
 	}
 }
+
+type closeIdleTrackingRunner struct {
+	*mockRunner
+	closeIdleCalls int
+}
+
+func (r *closeIdleTrackingRunner) CloseIdle() {
+	r.closeIdleCalls++
+}
+
+func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
+	cc, err := BuildConnConfig(scanner.ServerConfig{
+		Host:      "pg-timeout.corp.local",
+		DefaultDB: "erp",
+		Username:  "tejonmap_ro",
+		Password:  "secret",
+		TLSMode:   storage.TLSDisable,
+	}, "")
+	if err != nil {
+		t.Fatalf("BuildConnConfig: %v", err)
+	}
+	if cc.ConnectTimeout != defaultQueryTimeout {
+		t.Fatalf("expected default ConnectTimeout=%v, got %v", defaultQueryTimeout, cc.ConnectTimeout)
+	}
+	if _, hasIdleTx := cc.RuntimeParams["idle_in_transaction_session_timeout"]; hasIdleTx {
+		t.Fatal("must not set PG 9.6+ idle_in_transaction_session_timeout in startup RuntimeParams for PG 9.5 compatibility")
+	}
+
+	tracker := &closeIdleTrackingRunner{
+		mockRunner: &mockRunner{
+			expectations: []queryExpectation{
+				{
+					match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+					rows:  [][]any{{"15.4", 150004, "PostgreSQL 15.4", "tejonmap_ro"}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+					rows:  [][]any{{false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_namespace") },
+					rows:  [][]any{{"public", false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+					rows:  [][]any{{false, false, false, false}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "max_obj_xmin") },
+					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3)}},
+				},
+			},
+		},
+	}
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return tracker, nil
+	})
+	var callsAtPause int
+	_, snap, err := sc.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "pg-1", Host: "10.0.0.2", Username: "tejonmap_ro"}, "erp", scanner.ScanDatabaseOptions{
+		SkipIfUnchanged:     true,
+		PreviousFingerprint: "pgv1:12:16500:80:9001:5:9002:3",
+		WaitIfPausedWithHook: func(ctx context.Context, onPaused func()) error {
+			if onPaused != nil {
+				onPaused()
+			}
+			callsAtPause = tracker.closeIdleCalls
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("AuditAndScanDatabase: %v", err)
+	}
+	if callsAtPause != 1 {
+		t.Fatalf("expected CloseIdle to be invoked once when paused, got %d", callsAtPause)
+	}
+	if !snap.Unchanged {
+		t.Fatalf("expected unchanged snapshot, got %+v", snap)
+	}
+}
