@@ -156,6 +156,7 @@ func (idx *Index) buildDatabaseSummary(db storage.DatabaseRecord, b *dbDocsBucke
 		sum.HumanNote = b.dbDoc.HumanNote
 		sum.HasAIDraft = b.dbDoc.HasAIDraft
 		sum.Marker = b.dbDoc.Marker
+		sum.DBStatus = b.dbDoc.DBStatus
 		sum.OutgoingDepCount = len(b.dbDoc.OutgoingDeps)
 		sum.IncomingDepCount = len(b.dbDoc.IncomingDeps)
 		sum.UpdatedAt = maxTimestamp(sum.UpdatedAt, b.dbDoc.UpdatedAt)
@@ -211,6 +212,7 @@ func buildDatabaseDetail(
 		HumanNote:                sum.HumanNote,
 		AIDrafts:                 make([]storage.AnnotationRecord, 0),
 		Marker:                   sum.Marker,
+		DBStatus:                 sum.DBStatus,
 		TotalObjects:             sum.ObjectCount,
 		TotalRoutines:            sum.RoutineCount,
 		DocumentedObjectCount:    sum.DocumentedObjects,
@@ -431,6 +433,9 @@ func databaseKnowledgeScore(s DatabaseSummary) int {
 		score += 2
 	}
 	if s.Marker != "" {
+		score += 2
+	}
+	if s.DBStatus != "" {
 		score += 2
 	}
 	score += (s.OutgoingDepCount + s.IncomingDepCount) * 2

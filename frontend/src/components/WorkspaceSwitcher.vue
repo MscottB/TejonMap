@@ -63,25 +63,52 @@ function confirmDelete(): void {
 <template>
   <div
     data-testid="workspace-switcher"
-    class="rounded-lg border border-white/10 bg-slate-900/50 p-2.5 text-xs text-slate-200"
+    class="rounded-lg border border-white/10 bg-slate-900/50 p-2 text-xs text-slate-200"
   >
-    <div class="mb-1.5 flex items-center justify-between gap-1.5">
+    <div class="mb-1 flex items-center justify-between gap-1.5">
       <label
         for="workspace-select"
-        class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+        class="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400"
       >
-        <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-        <span>{{ t('workspace.sectionLabel') }}</span>
+        <FolderGit2 class="h-3 w-3 shrink-0 text-tejon-emerald" />
+        <span class="truncate">{{ t('workspace.sectionLabel') }}</span>
       </label>
-      <button
-        type="button"
-        data-testid="workspace-import-shortcut"
-        :title="t('workspace.importNewTitle')"
-        class="inline-flex h-5 w-5 items-center justify-center rounded border border-white/15 bg-white/5 text-slate-300 transition hover:bg-white/15 hover:text-white"
-        @click="emit('open-import')"
-      >
-        <Plus class="h-3 w-3" />
-      </button>
+      <div class="flex shrink-0 items-center gap-1">
+        <span v-if="currentWorkspace" class="text-[10px] text-slate-400">
+          {{ currentWorkspace.server_count }}s·{{ currentWorkspace.annotation_count }}n
+        </span>
+        <template v-if="isNonDefault && !editing">
+          <button
+            type="button"
+            data-testid="workspace-rename-btn"
+            :disabled="controlsDisabled"
+            :title="t('workspace.renameBtn')"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+            @click="startRename"
+          >
+            <Pencil class="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            data-testid="workspace-delete-btn"
+            :disabled="controlsDisabled"
+            :title="t('workspace.deleteBtn')"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-rose-300 hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-50"
+            @click="showDeleteConfirm = true"
+          >
+            <Trash2 class="h-3 w-3" />
+          </button>
+        </template>
+        <button
+          type="button"
+          data-testid="workspace-import-shortcut"
+          :title="t('workspace.importNewTitle')"
+          class="inline-flex h-5 w-5 items-center justify-center rounded border border-white/15 bg-white/5 text-slate-300 transition hover:bg-white/15 hover:text-white"
+          @click="emit('open-import')"
+        >
+          <Plus class="h-3 w-3" />
+        </button>
+      </div>
     </div>
 
     <select
@@ -90,7 +117,7 @@ function confirmDelete(): void {
       :value="activeWorkspaceId"
       :disabled="controlsDisabled || workspaces.length <= 1"
       :title="scanning ? t('workspace.busyTooltip') : undefined"
-      class="w-full rounded-md border border-white/15 bg-slate-900 px-2 py-1.5 text-xs font-medium text-white focus:border-tejon-emerald focus:outline-none disabled:cursor-not-allowed disabled:opacity-65"
+      class="w-full rounded-md border border-white/15 bg-slate-900 px-2 py-1 text-xs font-medium text-white focus:border-tejon-emerald focus:outline-none disabled:cursor-not-allowed disabled:opacity-65"
       @change="emit('switch', ($event.target as HTMLSelectElement).value)"
     >
       <option
@@ -103,38 +130,7 @@ function confirmDelete(): void {
       </option>
     </select>
 
-    <div
-      v-if="currentWorkspace"
-      class="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-400"
-    >
-      <span class="truncate">
-        {{ currentWorkspace.server_count }} srv · {{ currentWorkspace.annotation_count }} notas
-      </span>
-      <div v-if="isNonDefault && !editing" class="flex items-center gap-1">
-        <button
-          type="button"
-          data-testid="workspace-rename-btn"
-          :disabled="controlsDisabled"
-          :title="t('workspace.renameBtn')"
-          class="rounded p-1 text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
-          @click="startRename"
-        >
-          <Pencil class="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          data-testid="workspace-delete-btn"
-          :disabled="controlsDisabled"
-          :title="t('workspace.deleteBtn')"
-          class="rounded p-1 text-rose-300 hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-50"
-          @click="showDeleteConfirm = true"
-        >
-          <Trash2 class="h-3 w-3" />
-        </button>
-      </div>
-    </div>
-
-    <form v-if="editing" class="mt-2 space-y-1.5" @submit.prevent="submitRename">
+    <form v-if="editing" class="mt-1.5 space-y-1.5" @submit.prevent="submitRename">
       <input
         v-model="editName"
         data-testid="workspace-rename-input"

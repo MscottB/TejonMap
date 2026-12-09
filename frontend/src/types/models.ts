@@ -845,6 +845,7 @@ export interface LogbookSearchHit {
   human_note_preview: string
   native_description: string
   marker: string
+  db_status?: string
   outgoing_dep_count: number
   incoming_dep_count: number
   updated_at: string
@@ -895,6 +896,7 @@ export interface LogbookDatabaseSummary {
   human_note: string
   has_ai_draft: boolean
   marker: string
+  db_status?: string
   object_count: number
   routine_count: number
   documented_objects: number
@@ -973,6 +975,7 @@ export interface LogbookDatabaseDetail {
   human_note: string
   ai_drafts: AnnotationRecord[]
   marker: string
+  db_status?: string
   total_objects: number
   total_routines: number
   documented_object_count: number

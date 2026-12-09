@@ -24,6 +24,11 @@ import {
   type LogbookTreeExternalFilters,
 } from '../utils/logbook'
 import {
+  dbStatusBadgeClass,
+  extractDatabaseStatus,
+  type DatabaseStatus,
+} from '../utils/dbStatus'
+import {
   extractMarkerType,
   MARKER_TYPES,
   markerBadgeClass,
@@ -91,6 +96,22 @@ const markerByTarget = computed(() => {
   }
   return map
 })
+
+const dbStatusByDbId = computed(() => {
+  const map = new Map<string, DatabaseStatus>()
+  for (const bm of props.bookmarks) {
+    if (bm.target_kind.toLowerCase() !== 'database') continue
+    const status = extractDatabaseStatus(bm.tags)
+    if (!status) continue
+    map.set(bm.target_id.toLowerCase(), status)
+  }
+  return map
+})
+
+function nodeDbStatus(dbId: string): DatabaseStatus | '' {
+  if (!dbId) return ''
+  return dbStatusByDbId.value.get(dbId.toLowerCase()) ?? ''
+}
 
 function hasNote(kind: string, key: string): boolean {
   return hasHumanOrDraftNote(props.annotations, kind, key)
@@ -195,8 +216,8 @@ function routineShortBadge(routineType: string): string {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
-    <h3 class="text-sm font-bold text-tejon-navy">{{ t('logbook.treeTitle') }}</h3>
+  <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm lg:h-full lg:min-h-0">
+    <h3 class="shrink-0 text-sm font-bold text-tejon-navy">{{ t('logbook.treeTitle') }}</h3>
 
     <template v-if="!hideLocalFilters">
       <input
@@ -252,7 +273,11 @@ function routineShortBadge(routineType: string): string {
       {{ t('logbook.emptyTree') }}
     </p>
 
-    <div v-else class="max-h-[68vh] space-y-1 overflow-y-auto pr-1">
+    <div
+      v-else
+      data-testid="logbook-tree-scroll"
+      class="max-h-[65vh] space-y-1 overflow-y-auto pr-1 lg:min-h-0 lg:max-h-none lg:flex-1"
+    >
       <div v-for="srv in visibleServers" :key="srv.id" class="space-y-0.5">
         <div class="flex items-center gap-1">
           <button
@@ -324,6 +349,14 @@ function routineShortBadge(routineType: string): string {
                   <span class="truncate">{{ db.name }}</span>
                 </span>
                 <span class="flex shrink-0 items-center gap-1">
+                  <span
+                    v-if="nodeDbStatus(db.id)"
+                    :data-testid="`logbook-tree-db-status-${db.id}`"
+                    class="rounded border px-1 py-0 text-[9px] font-bold"
+                    :class="dbStatusBadgeClass(nodeDbStatus(db.id) as DatabaseStatus)"
+                  >
+                    {{ t(`logbook.dbStatus_${nodeDbStatus(db.id) as DatabaseStatus}`) }}
+                  </span>
                   <span
                     v-if="nodeMarker('database', db.id)"
                     class="h-2 w-2 rounded-full"

@@ -59,6 +59,7 @@ type docRecord struct {
 	AIDraftText       string
 	NativeDescription string
 	Marker            string
+	DBStatus          string
 	MarkerTags        []string
 	BookmarkGroup     string
 	BookmarkNotes     string
@@ -84,7 +85,7 @@ func isDocumentedDoc(d *docRecord) bool {
 	if d == nil {
 		return false
 	}
-	return d.HasHumanNote || d.HasAIDraft || d.HasDeclaredDep || d.Marker != "" || d.Kind == "saved_query"
+	return d.HasHumanNote || d.HasAIDraft || d.HasDeclaredDep || d.Marker != "" || d.DBStatus != "" || d.Kind == "saved_query"
 }
 
 func extractMarker(tags []string) string {
@@ -102,6 +103,21 @@ func extractMarker(tags []string) string {
 	return ""
 }
 
+func extractDBStatus(tags []string) string {
+	for _, raw := range tags {
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		if !strings.HasPrefix(clean, "db_status:") {
+			continue
+		}
+		status := strings.TrimPrefix(clean, "db_status:")
+		switch status {
+		case "active", "testing", "backup", "unused", "deprecated", "decommissioned":
+			return status
+		}
+	}
+	return ""
+}
+
 func stripMarkerTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
@@ -112,12 +128,32 @@ func stripMarkerTags(tags []string) []string {
 		if clean == "" {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(clean), "marker:") {
+		lower := strings.ToLower(clean)
+		if strings.HasPrefix(lower, "marker:") || strings.HasPrefix(lower, "db_status:") {
 			continue
 		}
 		out = append(out, clean)
 	}
 	return out
+}
+
+func dbStatusBilingualTerms(status string) string {
+	switch status {
+	case "active":
+		return "active activa produccion operativa"
+	case "testing":
+		return "testing pruebas qa desa desarrollo"
+	case "backup":
+		return "backup respaldo copia"
+	case "unused":
+		return "unused sin uso inactiva no se usa"
+	case "deprecated":
+		return "deprecated obsoleta retiro"
+	case "decommissioned":
+		return "decommissioned dada de baja no sirve baja retirada"
+	default:
+		return ""
+	}
 }
 
 func markerBilingualTerms(marker string) string {

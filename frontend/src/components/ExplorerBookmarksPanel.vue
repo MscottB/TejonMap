@@ -3,9 +3,14 @@ import { Code2, Play, Star, Table2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import {
+  dbStatusBadgeClass,
+  extractDatabaseStatus,
+  type DatabaseStatus,
+} from '../utils/dbStatus'
+import {
   extractMarkerType,
   markerBadgeClass,
-  stripMarkerTags,
+  stripSystemBookmarkTags,
   type MarkerType,
 } from '../utils/markers'
 import type { CatalogBookmarkRecord } from '../types/api'
@@ -114,11 +119,18 @@ const filtered = computed(() => {
             >
               {{ markerLabel(extractMarkerType(item.tags) as MarkerType) }}
             </span>
+            <span
+              v-if="extractDatabaseStatus(item.tags)"
+              class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+              :class="dbStatusBadgeClass(extractDatabaseStatus(item.tags) as DatabaseStatus)"
+            >
+              {{ t(`logbook.dbStatus_${extractDatabaseStatus(item.tags) as DatabaseStatus}`) }}
+            </span>
             <span v-if="item.group_name" class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-800">
               {{ item.group_name }}
             </span>
             <span
-              v-for="tag in stripMarkerTags(item.tags)"
+              v-for="tag in stripSystemBookmarkTags(item.tags)"
               :key="tag"
               class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
             >

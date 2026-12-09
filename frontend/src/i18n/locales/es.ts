@@ -39,6 +39,8 @@ export const es = {
   'nav.protectVault': 'Proteger bóveda',
   'nav.help': 'Ayuda',
   'nav.about': 'Acerca de',
+  'nav.moreModules': 'Más ({count})',
+  'nav.moreModulesAria': 'Mostrar módulos adicionales',
   'nav.languageLabel': 'Idioma',
   'nav.shieldTitle': 'Escudo Solo Lectura: ACTIVO',
   'nav.shieldDescBefore': 'Escrituras,',

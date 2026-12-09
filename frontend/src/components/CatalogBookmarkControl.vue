@@ -3,13 +3,14 @@ import { Bookmark, Star, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { getApi, type CatalogBookmarkRecord } from '../types/api'
+import { applyDatabaseStatusTag, extractDatabaseStatus } from '../utils/dbStatus'
 import {
   applyMarkerTag,
   extractMarkerType,
   MARKER_TYPES,
   markerDotClass,
   markerPillClass,
-  stripMarkerTags,
+  stripSystemBookmarkTags,
   type MarkerType,
 } from '../utils/markers'
 
@@ -44,7 +45,7 @@ function syncFromProp(b: CatalogBookmarkRecord | null | undefined): void {
   isFavorite.value = Boolean(b?.is_favorite)
   markerTier.value = extractMarkerType(b?.tags)
   groupName.value = b?.group_name ?? ''
-  tagsText.value = stripMarkerTags(b?.tags).join(', ')
+  tagsText.value = stripSystemBookmarkTags(b?.tags).join(', ')
   recommendedAccount.value = b?.recommended_account ?? ''
   notes.value = b?.notes ?? ''
   notice.value = null
@@ -61,7 +62,7 @@ watch(
 )
 
 const hasBookmark = computed(() => Boolean(props.bookmark?.id))
-const visibleTags = computed(() => stripMarkerTags(props.bookmark?.tags))
+const visibleTags = computed(() => stripSystemBookmarkTags(props.bookmark?.tags))
 
 function parseTags(raw: string): string[] {
   return raw
@@ -92,7 +93,10 @@ async function saveRecord(overrideFav?: boolean, overrideMarker?: MarkerType | '
       database_id: props.databaseId ?? props.bookmark?.database_id ?? '',
       label: props.label,
       group_name: groupName.value.trim(),
-      tags: applyMarkerTag(parseTags(tagsText.value), nextMarker),
+      tags: applyDatabaseStatusTag(
+        applyMarkerTag(parseTags(tagsText.value), nextMarker),
+        extractDatabaseStatus(props.bookmark?.tags)
+      ),
       is_favorite: nextFav,
       recommended_account: recommendedAccount.value.trim(),
       notes: notes.value.trim(),

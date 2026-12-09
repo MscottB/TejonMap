@@ -40,6 +40,8 @@ export const en: Record<MessageKey, string> = {
   'nav.protectVault': 'Protect vault',
   'nav.help': 'Help',
   'nav.about': 'About',
+  'nav.moreModules': 'More ({count})',
+  'nav.moreModulesAria': 'Show additional modules',
   'nav.languageLabel': 'Language',
   'nav.shieldTitle': 'Read-Only Shield: ACTIVE',
   'nav.shieldDescBefore': 'Writes,',
