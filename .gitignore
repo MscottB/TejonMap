@@ -10,6 +10,7 @@ frontend/dist/*
 *.db-shm
 build/windows/*
 !build/windows/installer/
+!build/windows/info.json
 frontend/wailsjs/
 frontend/package.json.md5
 /dist/

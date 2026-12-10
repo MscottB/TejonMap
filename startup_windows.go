@@ -3,8 +3,10 @@
 package main
 
 import (
+	"fmt"
 	"unsafe"
 
+	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 )
 
@@ -17,6 +19,16 @@ const (
 	mbOK        = 0x00000000
 	mbIconError = 0x00000010
 )
+
+// osDiagnostics reports the Windows build and installed WebView2 runtime for the startup log line.
+func osDiagnostics() string {
+	v := windows.RtlGetVersion()
+	wv, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
+	if err != nil || wv == "" {
+		wv = "unknown"
+	}
+	return fmt.Sprintf("windows=%d.%d.%d webview2=%s", v.MajorVersion, v.MinorVersion, v.BuildNumber, wv)
+}
 
 func showFatalErrorDialog(title, message string) {
 	if err := procMessageBoxW.Find(); err != nil {

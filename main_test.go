@@ -19,6 +19,26 @@ func (failingStderrWriter) Write([]byte) (int, error) {
 	return 0, errors.New("invalid stderr handle")
 }
 
+func TestWailsLogSanitizesAndTruncates(t *testing.T) {
+	var buf bytes.Buffer
+	origOut, origFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() { log.SetOutput(origOut); log.SetFlags(origFlags) })
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+
+	wailsLog{}.Error("frontend error: password=hunter2secret " + strings.Repeat("x", 5000))
+	got := buf.String()
+	if !strings.HasPrefix(got, "[wails error] frontend error:") {
+		t.Fatalf("expected level-tagged line, got %q", got[:60])
+	}
+	if strings.Contains(got, "hunter2secret") {
+		t.Fatalf("expected secret to be sanitized, got %q", got[:120])
+	}
+	if len(got) > maxWailsLogMessage+100 {
+		t.Fatalf("expected message truncated near %d bytes, got %d", maxWailsLogMessage, len(got))
+	}
+}
+
 func TestInitDiagnosticLogContinuesWhenFallbackFails(t *testing.T) {
 	var fileBuf bytes.Buffer
 	w := newDiagnosticLogWriter(&fileBuf, failingStderrWriter{})

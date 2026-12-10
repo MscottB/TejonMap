@@ -114,8 +114,9 @@ try {
             $wailsArgs += "-s"
         }
 
-        # Force Wails to regenerate icon.ico and info.json from build/appicon.png and wails.json.
-        foreach ($staleFile in @("build\windows\icon.ico", "build\windows\info.json")) {
+        # Force Wails to regenerate icon.ico from build/appicon.png. info.json is tracked on purpose:
+        # Wails' default template omits FileVersion and product_version, so .NET-based tools read the version as empty.
+        foreach ($staleFile in @("build\windows\icon.ico")) {
             $stalePath = Join-Path $RepoRoot $staleFile
             if (Test-Path $stalePath) {
                 Remove-Item $stalePath -Force

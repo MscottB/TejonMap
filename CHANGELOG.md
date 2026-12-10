@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.9.2
+
+### Español
+- **Registro de diagnóstico más útil:** cada arranque anota la versión de TejonMap, el modo de renderizado y las versiones de Windows y WebView2, junto con los errores de la interfaz y los eventos de suspensión y reanudación del equipo, para facilitar el soporte.
+- **Versión visible en las propiedades del ejecutable:** Windows y las herramientas de inventario ahora muestran correctamente la versión y el fabricante de TejonMap.
+- **Notas de versiones anteriores corregidas:** las medidas de 2.8.1 a 2.8.3 ante bloqueos de la barra de tareas se describen ahora como experimentales, porque aún no se ha confirmado que resuelvan el problema.
+
+### English
+- **More useful diagnostic log:** each launch records the TejonMap version, render mode, and Windows and WebView2 versions, along with interface errors and system suspend/resume events, to make support easier.
+- **Version visible in the executable's properties:** Windows and inventory tools now correctly show TejonMap's version and publisher.
+- **Corrected earlier release notes:** the 2.8.1–2.8.3 measures for taskbar lockups are now described as experimental, since they have not yet been confirmed to resolve the issue.
+
 ## v2.9.1
 
 ### Español
@@ -25,34 +37,34 @@
 ## v2.8.3
 
 ### Español
-- **Prevención de bloqueos de la barra de tareas en Windows 11:** se bloquea el arrastre nativo innecesario del visor, el desplazamiento automático con el botón central del mouse y el zoom táctil por pellizco en paneles táctiles de notebooks, además de cerrar automáticamente los menús flotantes al cambiar de ventana para evitar que el foco o el puntero queden atrapados en Windows 11.
+- **Medida experimental ante bloqueos de la barra de tareas en Windows 11:** se bloquea el arrastre nativo innecesario del visor, el desplazamiento automático con el botón central del mouse y el zoom táctil por pellizco en paneles táctiles de notebooks, y se cierran automáticamente los menús flotantes al cambiar de ventana. Es una mitigación preventiva: aún no se ha confirmado que resuelva el bloqueo, cuya causa sigue en investigación.
 
 ### English
-- **Windows 11 taskbar input-capture lockup prevention:** blocks unnecessary native browser drag-and-drop sessions, middle-click autoscroll capture, and laptop touchpad pinch-zoom gestures, and automatically dismisses floating menus when switching windows so mouse input never gets trapped on Windows 11.
+- **Experimental measure for Windows 11 taskbar lockups:** blocks unnecessary native browser drag-and-drop sessions, middle-click autoscroll capture, and laptop touchpad pinch-zoom gestures, and automatically dismisses floating menus when switching windows. This is a preventive mitigation: it has not yet been confirmed to resolve the lockup, whose cause is still under investigation.
 
 ## v2.8.2
 
 ### Español
 - **Cierre inmediato de conexiones a bases de datos inactivas:** TejonMap ahora cierra de inmediato cualquier sesión abierta al pausar un escaneo, al suspender el equipo o al detener/truncar consultas y pruebas de conexión, garantizando que no queden sesiones abiertas contra SQL Server ni PostgreSQL cuando no se está leyendo activamente.
 - **Tiempos límite acotados ante cortes de red o VPN:** todas las conexiones, cancelaciones y cierres de sesión en SQL Server y PostgreSQL usan ahora tiempos máximos estrictos para evitar esperas prolongadas si cae la VPN o el servidor deja de responder.
-- **Mayor estabilidad en notebooks con Windows 10 y 11:** se activa el renderizado estable por defecto y se simplifican los fondos de ventanas modales para evitar bloqueos de la barra de tareas, el Explorador de Windows o la interfaz en equipos portátiles (con o sin VPN).
+- **Medida experimental de estabilidad en notebooks con Windows 10 y 11:** se activa el renderizado por software por defecto y se simplifican los fondos de ventanas modales como mitigación preventiva ante bloqueos de la barra de tareas o del Explorador de Windows en equipos portátiles (con o sin VPN). Aún no se ha confirmado que resuelva esos bloqueos.
 
 ### English
 - **Immediate disconnect for idle database sessions:** TejonMap now drops open database sessions immediately when pausing a scan, when Windows suspends/sleeps, or when cancelling/truncating queries and connection tests, ensuring zero lingering connections to SQL Server or PostgreSQL while idle.
 - **Bounded connection and cleanup timeouts on VPN or network drops:** all SQL Server and PostgreSQL dials, cancellations, and session rollbacks/closes now enforce strict timeouts so dropped VPN links never leave stalled sessions.
-- **Improved Windows 10 and 11 laptop stability:** enables stable software rendering by default and removes heavy modal backdrop blur to prevent taskbar, Explorer, or UI freezes on laptops (with or without VPN).
+- **Experimental Windows 10 and 11 laptop stability measure:** enables software rendering by default and removes heavy modal backdrop blur as a preventive mitigation for taskbar or Explorer freezes on laptops (with or without VPN). It has not yet been confirmed to resolve those freezes.
 
 ## v2.8.1
 
 ### Español
 - **Comprobación de actualizaciones compatible con VPN corporativa:** cuando la API pública de GitHub responde con error `HTTP 403` (límite compartido por IP en redes VPN), TejonMap ahora cambia automáticamente a una verificación oficial alternativa sin límite de API, manteniendo intacta la validación criptográfica SHA-256 antes de instalar.
 - **Tildes y símbolos corregidos en el instalador de Windows:** se corrigió la codificación de caracteres del asistente de instalación y actualización para mostrar correctamente acentos, eñes y flechas en español.
-- **Mayor estabilidad del instalador y del escritorio en Windows 10/11:** los accesos directos ahora usan un icono independiente para evitar bloqueos del Explorador de Windows, el lanzamiento final de la aplicación se realiza de forma desacoplada, la caché de WebView2 se aísla en `LocalAppData` con mejor compatibilidad con antivirus corporativos, los diálogos de archivos abren en una carpeta segura por defecto y volver a abrir TejonMap enfoca automáticamente la ventana ya abierta.
+- **Ajustes del instalador y del escritorio en Windows 10/11:** los accesos directos ahora usan un icono independiente como medida preventiva (no confirmada) ante bloqueos del Explorador de Windows, el lanzamiento final de la aplicación se realiza de forma desacoplada, la caché de WebView2 se aísla en `LocalAppData` con mejor compatibilidad con antivirus corporativos, los diálogos de archivos abren en una carpeta segura por defecto y volver a abrir TejonMap enfoca automáticamente la ventana ya abierta.
 
 ### English
 - **VPN-friendly update checks:** when the unauthenticated GitHub API returns `HTTP 403` (shared-IP rate limit on corporate VPNs), TejonMap now automatically falls back to an official non-rate-limited release check while preserving full SHA-256 verification before launching the installer.
 - **Fixed accented characters and symbols in the Windows installer:** corrected installer character encoding so Spanish accents and UI symbols render cleanly during installation and updates.
-- **Windows 10/11 installer and desktop shell stability hardening:** shortcuts now reference a standalone icon file to avoid Windows Explorer stalls, post-install launch runs detached via Windows Shell, WebView2 cache is isolated in `LocalAppData` with improved enterprise antivirus compatibility, file dialogs default to a safe folder, and re-launching TejonMap focuses the existing window.
+- **Windows 10/11 installer and desktop shell adjustments:** shortcuts now reference a standalone icon file as a preventive (unconfirmed) measure against Windows Explorer stalls, post-install launch runs detached via Windows Shell, WebView2 cache is isolated in `LocalAppData` with improved enterprise antivirus compatibility, file dialogs default to a safe folder, and re-launching TejonMap focuses the existing window.
 
 ## v2.8.0
 

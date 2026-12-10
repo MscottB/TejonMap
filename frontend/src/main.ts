@@ -4,11 +4,13 @@ import App from './App.vue'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import './style.css'
+import { installErrorReporter } from './utils/errorReporter'
 import { installWebViewInputGuards } from './utils/webviewGuard'
 
 const app = createApp(App)
 const pinia = createPinia()
 app.use(pinia)
+installErrorReporter(app)
 
 async function bootstrap(): Promise<void> {
   if (typeof window !== 'undefined') {

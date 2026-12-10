@@ -18,6 +18,7 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"tejonmap/internal/app"
+	"tejonmap/internal/buildinfo"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/scanner/mssql"
 	"tejonmap/internal/scanner/postgres"
@@ -64,6 +65,30 @@ func initDiagnosticLog(appDir string) (*os.File, error) {
 	log.SetOutput(newDiagnosticLogWriter(f, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	return f, nil
+}
+
+const maxWailsLogMessage = 2000
+
+// wailsLog routes Wails runtime logs, including frontend window.runtime.LogError reports,
+// into the sanitized diagnostic log instead of the invisible GUI-process stdout.
+type wailsLog struct{}
+
+func (wailsLog) write(level, message string) {
+	if len(message) > maxWailsLogMessage {
+		message = message[:maxWailsLogMessage] + "…"
+	}
+	log.Printf("[wails %s] %s", level, scanner.SanitizeSecrets(message))
+}
+
+func (l wailsLog) Print(message string)   { l.write("print", message) }
+func (l wailsLog) Trace(message string)   { l.write("trace", message) }
+func (l wailsLog) Debug(message string)   { l.write("debug", message) }
+func (l wailsLog) Info(message string)    { l.write("info", message) }
+func (l wailsLog) Warning(message string) { l.write("warning", message) }
+func (l wailsLog) Error(message string)   { l.write("error", message) }
+func (l wailsLog) Fatal(message string) {
+	l.write("fatal", message)
+	os.Exit(1)
 }
 
 func fatalStartup(title, message string) {
@@ -143,6 +168,11 @@ func main() {
 		}()
 	}
 
+	gpuDisabled := disableWebviewGPU()
+	// One line per launch so a field report can be tied to an exact build, render mode and runtime.
+	log.Printf("startup: version=%s gpu_disabled=%t %s",
+		buildinfo.FormatDisplay(buildinfo.Current()), gpuDisabled, osDiagnostics())
+
 	vault, err := secrets.NewVault(appDir, secrets.NewOSKeyring(), secrets.NewWindowsDPAPI())
 	if err != nil {
 		fatalStartup("TejonMap Startup Error", fmt.Sprintf("initialize secrets vault: %v", err))
@@ -175,6 +205,7 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 30, G: 43, B: 60, A: 255},
+		Logger:           wailsLog{},
 		OnStartup: func(ctx context.Context) {
 			appCtx.Store(&ctx)
 			svc.Startup(ctx)
@@ -197,12 +228,16 @@ func main() {
 			DisablePinchZoom:                    true,
 			ResizeDebounceMS:                    50,
 			WebviewUserDataPath:                 resolveWebviewUserDataDir(),
-			WebviewGpuIsDisabled:                disableWebviewGPU(),
+			WebviewGpuIsDisabled:                gpuDisabled,
 			WebviewDisableRendererCodeIntegrity: true,
 			OnSuspend: func() {
+				log.Print("power: suspend")
 				_ = svc.CancelScan("")
 				_ = svc.CancelReadOnlyQuery("")
 				_ = svc.CancelQueryExport("")
+			},
+			OnResume: func() {
+				log.Print("power: resume")
 			},
 		},
 	})
