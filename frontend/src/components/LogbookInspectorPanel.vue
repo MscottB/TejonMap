@@ -291,7 +291,7 @@ function openSavedQueryInQueries(): void {
       v-show="localTab === 'edit'"
       data-testid="inspector-panel-edit"
       role="tabpanel"
-      class="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1"
+      class="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
     >
       <div
         v-if="selectedSavedQuery && !selected"
@@ -692,7 +692,7 @@ function openSavedQueryInQueries(): void {
       v-show="localTab === 'ask'"
       data-testid="inspector-panel-ask"
       role="tabpanel"
-      class="space-y-2.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1"
+      class="space-y-2.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
     >
       <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-700">
         {{ t('logbook.askContextBadge', { scope: askContextLabel }) }}
