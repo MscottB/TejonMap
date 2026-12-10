@@ -1674,4 +1674,26 @@ describe('LogbookView', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="overview-active-database-sheet"]').text()).toContain('Analytics')
   })
+
+  it('aligns the left mode tablist inside logbook-left-pane symmetrically with the right inspector pane', async () => {
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => []),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async (): Promise<LogbookOverview> => ({ databases: [], active_database: null })),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    const leftPane = wrapper.get('[data-testid="logbook-left-pane"]')
+    const rightPane = wrapper.get('[data-testid="logbook-right-pane"]')
+    expect(leftPane.find('[data-testid="logbook-mode-overview"]').exists()).toBe(true)
+    expect(rightPane.find('[data-testid="inspector-tab-edit"]').exists()).toBe(true)
+    expect(leftPane.classes()).toContain('lg:h-[calc(100vh-11.5rem)]')
+    expect(rightPane.classes()).toContain('lg:h-[calc(100vh-11.5rem)]')
+  })
 })

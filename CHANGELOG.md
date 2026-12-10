@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.9.1
+
+### Español
+- **Alineación de pestañas y paneles en Bitácora:** se alinearon a la misma altura las barras de pestañas izquierda (**Resumen por BD**, **Búsqueda / Índice**, **Árbol del catálogo**) y derecha (**Ficha y Edición**, **Preguntar a la IA**), así como el borde superior y derecho de sus tarjetas de contenido.
+
+### English
+- **Catalog Logbook tab and panel alignment:** aligned the left tab bar (**DB Overview**, **Search / Index**, **Catalog Tree**) and right tab bar (**Details & Edit**, **Ask AI**) to the exact same vertical baseline, along with the top and right edges of their content cards.
+
 ## v2.9.0
 
 ### Español

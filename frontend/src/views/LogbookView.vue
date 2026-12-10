@@ -652,83 +652,89 @@ async function confirmDeleteDependency(): Promise<void> {
       @reset-filters="resetAllFilters"
     />
 
-    <div role="tablist" :aria-label="t('logbook.modeSwitcherAria')" class="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm">
-      <button
-        v-for="m in ([['overview', 'logbook.modeOverview'], ['search', 'logbook.modeSearch'], ['tree', 'logbook.modeTree']] as const)"
-        :key="m[0]"
-        type="button"
-        role="tab"
-        :data-testid="`logbook-mode-${m[0]}`"
-        :aria-selected="activeMode === m[0]"
-        class="rounded-lg px-3 py-1.5 font-semibold transition"
-        :class="activeMode === m[0] ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
-        @click="switchMode(m[0])"
-      >{{ t(m[1]) }}</button>
-    </div>
-
     <div data-testid="logbook-split-grid" class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
       <div
         data-testid="logbook-left-pane"
-        class="flex flex-col lg:col-span-7 lg:h-[calc(100vh-13.5rem)] lg:min-h-[440px] lg:min-w-0"
+        class="flex flex-col gap-3 lg:col-span-7 lg:h-[calc(100vh-11.5rem)] lg:min-h-[440px] lg:min-w-0"
       >
-        <LogbookDatabaseOverview
-          v-if="activeMode === 'overview'"
-          :overview="overview"
-          :server-id="filters.serverId"
-          :loading="overviewLoading"
-          :selected-key="selectedCompoundKey"
-          :bookmarks="bookmarks"
-          @select-database="handleSelectOverviewDatabase"
-          @select-database-node="selectOverviewDbNode"
-          @explore-in-tree="handleOverviewExploreInTree"
-          @view-undocumented="handleOverviewViewUndocumented"
-          @select-object="(obj, db) => void handleSelectNode(buildObjectNodeFromOverview(obj, db))"
-          @select-column="(col, obj, db) => void handleSelectNode(buildColumnNodeFromOverview(col, obj, db))"
-          @select-routine="(rt, db) => void handleSelectNode(buildRoutineNodeFromOverview(rt, db))"
-          @select-saved-query="applySelectedSavedQuery"
-          @navigate-key="navigateToCanonicalTarget($event.kind, $event.key)"
-        />
-        <LogbookSearchResults
-          v-else-if="activeMode === 'search'"
-          :result="searchResult"
-          :loading="searchLoading"
-          :active-kind="filterKindSingle"
-          :selected-key="selectedCompoundKey"
-          :limit="SEARCH_PAGE_LIMIT"
-          :offset="filters.offset"
-          @select-hit="handleSearchSelectHit"
-          @open-in-tree="async (hit) => { const n = buildSelectionFromSearchHit(hit); if (n) await openNodeInTree(n) }"
-          @select-kind-facet="applyImmediateFilter(() => { filters.kinds = $event ? [$event] : [] })"
-          @page-change="runSearch($event)"
-        />
-        <LogbookTreePanel
-          v-else
-          :servers="treeServers"
-          :databases-by-server="treeDatabasesByServer"
-          :catalog-by-db="catalogByDb"
-          :columns-by-obj="columnsByObj"
-          :annotations="annotations"
-          :dependencies="dependencies"
-          :bookmarks="bookmarks"
-          :expanded-servers="expandedServers"
-          :expanded-dbs="expandedDbs"
-          :expanded-objs="expandedObjs"
-          :loading-dbs="loadingDbs"
-          :loading-objs="loadingObjs"
-          :selected-key="selectedCompoundKey"
-          :loading="loading"
-          :hide-local-filters="true"
-          :external-filters="treeExternalFilters"
-          @select="handleSelectNode"
-          @toggle-server="toggleServer"
-          @toggle-db="toggleDb"
-          @toggle-object="toggleObject"
-        />
+        <div
+          role="tablist"
+          :aria-label="t('logbook.modeSwitcherAria')"
+          class="flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+        >
+          <button
+            v-for="m in ([['overview', 'logbook.modeOverview'], ['search', 'logbook.modeSearch'], ['tree', 'logbook.modeTree']] as const)"
+            :key="m[0]"
+            type="button"
+            role="tab"
+            :data-testid="`logbook-mode-${m[0]}`"
+            :aria-selected="activeMode === m[0]"
+            class="flex-1 rounded-lg px-3 py-1.5 text-center font-semibold transition"
+            :class="activeMode === m[0] ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+            @click="switchMode(m[0])"
+          >{{ t(m[1]) }}</button>
+        </div>
+
+        <div class="flex min-h-0 flex-1 flex-col">
+          <LogbookDatabaseOverview
+            v-if="activeMode === 'overview'"
+            :overview="overview"
+            :server-id="filters.serverId"
+            :loading="overviewLoading"
+            :selected-key="selectedCompoundKey"
+            :bookmarks="bookmarks"
+            @select-database="handleSelectOverviewDatabase"
+            @select-database-node="selectOverviewDbNode"
+            @explore-in-tree="handleOverviewExploreInTree"
+            @view-undocumented="handleOverviewViewUndocumented"
+            @select-object="(obj, db) => void handleSelectNode(buildObjectNodeFromOverview(obj, db))"
+            @select-column="(col, obj, db) => void handleSelectNode(buildColumnNodeFromOverview(col, obj, db))"
+            @select-routine="(rt, db) => void handleSelectNode(buildRoutineNodeFromOverview(rt, db))"
+            @select-saved-query="applySelectedSavedQuery"
+            @navigate-key="navigateToCanonicalTarget($event.kind, $event.key)"
+          />
+          <LogbookSearchResults
+            v-else-if="activeMode === 'search'"
+            :result="searchResult"
+            :loading="searchLoading"
+            :active-kind="filterKindSingle"
+            :selected-key="selectedCompoundKey"
+            :limit="SEARCH_PAGE_LIMIT"
+            :offset="filters.offset"
+            @select-hit="handleSearchSelectHit"
+            @open-in-tree="async (hit) => { const n = buildSelectionFromSearchHit(hit); if (n) await openNodeInTree(n) }"
+            @select-kind-facet="applyImmediateFilter(() => { filters.kinds = $event ? [$event] : [] })"
+            @page-change="runSearch($event)"
+          />
+          <LogbookTreePanel
+            v-else
+            :servers="treeServers"
+            :databases-by-server="treeDatabasesByServer"
+            :catalog-by-db="catalogByDb"
+            :columns-by-obj="columnsByObj"
+            :annotations="annotations"
+            :dependencies="dependencies"
+            :bookmarks="bookmarks"
+            :expanded-servers="expandedServers"
+            :expanded-dbs="expandedDbs"
+            :expanded-objs="expandedObjs"
+            :loading-dbs="loadingDbs"
+            :loading-objs="loadingObjs"
+            :selected-key="selectedCompoundKey"
+            :loading="loading"
+            :hide-local-filters="true"
+            :external-filters="treeExternalFilters"
+            @select="handleSelectNode"
+            @toggle-server="toggleServer"
+            @toggle-db="toggleDb"
+            @toggle-object="toggleObject"
+          />
+        </div>
       </div>
 
       <div
         data-testid="logbook-right-pane"
-        class="flex flex-col lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-13.5rem)] lg:min-h-[440px] lg:min-w-0"
+        class="flex flex-col lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-11.5rem)] lg:min-h-[440px] lg:min-w-0"
       >
         <LogbookInspectorPanel
           :selected="selectedNode"
