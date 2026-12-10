@@ -7,6 +7,7 @@ import type { ContextPresetRecord } from '../types/api'
 defineProps<{
   presets: ContextPresetRecord[]
   saving: boolean
+  basketCount: number
 }>()
 
 const emit = defineEmits<{
@@ -37,13 +38,16 @@ function submitSave(): void {
       <input
         v-model="presetName"
         data-testid="preset-name-input"
+        :aria-label="t('context.presetPlaceholder')"
         :placeholder="t('context.presetPlaceholder')"
         class="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+        @keyup.enter="basketCount > 0 && !saving && submitSave()"
       />
       <button
         type="button"
         data-testid="save-preset-btn"
-        :disabled="saving || !presetName.trim()"
+        :disabled="saving || !presetName.trim() || basketCount === 0"
+        :title="basketCount === 0 ? t('context.presetNeedsSelection') : undefined"
         class="rounded bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
         @click="submitSave"
       >
@@ -51,7 +55,11 @@ function submitSave(): void {
       </button>
     </div>
 
-    <div v-if="presets.length > 0" class="space-y-1.5">
+    <p v-if="presets.length === 0" data-testid="presets-empty" class="text-slate-500">
+      {{ t('context.presetsEmpty') }}
+    </p>
+
+    <div v-else class="max-h-56 space-y-1.5 overflow-y-auto">
       <div
         v-for="p in presets"
         :key="p.id"
@@ -60,6 +68,7 @@ function submitSave(): void {
         <button
           type="button"
           :data-testid="`apply-preset-${p.id}`"
+          :title="t('context.presetApplyTitle')"
           class="text-left font-medium text-tejon-navy hover:text-tejon-emerald"
           @click="emit('apply', p)"
         >

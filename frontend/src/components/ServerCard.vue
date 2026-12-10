@@ -587,8 +587,9 @@ function onDetailsToggle(event: Event): void {
             <strong>{{ t('servers.amberReasonLabel') }}</strong> {{ server.ro_override_reason }}
           </p>
 
+          <!-- Per-database findings can be hundreds; the full list stays in the audit detail below. -->
           <p v-if="amberApprovedCodes.length > 0" class="break-words font-mono text-[10px] text-amber-900">
-            <strong>{{ t('servers.amberCodesLabel') }}</strong> {{ amberApprovedCodes.join(' · ') }}
+            <strong>{{ t('servers.amberCodesLabel') }}</strong> {{ amberApprovedCodes.slice(0, 8).join(' · ') }}{{ amberApprovedCodes.length > 8 ? ` +${amberApprovedCodes.length - 8}` : '' }}
           </p>
 
           <p class="font-semibold text-red-900">
@@ -685,7 +686,7 @@ function onDetailsToggle(event: Event): void {
           <TriangleAlert class="h-3.5 w-3.5 text-amber-600" />
           {{ t('servers.statusWarningsTitle', { count: report.warnings.length }) }}
         </p>
-        <ul class="mt-1 list-disc space-y-0.5 pl-5 text-[11px]">
+        <ul class="mt-1 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5 text-[11px]">
           <li v-for="(warn, idx) in report.warnings" :key="`warn-${idx}`">
             {{ warn }}
           </li>

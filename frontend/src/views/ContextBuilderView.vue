@@ -34,7 +34,14 @@ import { CONTEXT_BUDGET_TIERS } from '../utils/contextPrompts'
 const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+
+// Above this many items, emptying or replacing the basket asks first; a smaller one is quick to rebuild.
+const DISCARD_CONFIRM_MIN = 5
+// The <pre> shows this many characters until "show all"; Copy/Save always use the full text.
+const PREVIEW_RENDER_CHARS = 20000
+// shortcut: names are resolved one call per id, so cap it; a batch "labels by id" endpoint would lift the cap.
+const LABEL_LOOKUP_CAP = 100
 
 const enforceHostRedaction = computed(() => appStore.enterprisePolicy.enforce_host_redaction)
 const remoteAIBlocked = computed(
@@ -58,6 +65,9 @@ const deletePresetError = ref<string | null>(null)
 
 const quickQuery = ref('')
 const quickResults = ref<SearchResults | null>(null)
+const expanding = ref(false)
+const showFullPreview = ref(false)
+const pendingDiscard = ref<{ count: number; run: () => void } | null>(null)
 
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
@@ -70,6 +80,7 @@ const {
   selectedTemplate,
   tokenBudgetLimit,
   tokenBudget,
+  contextSize,
   formattedPreviewContent,
   isPreviewStale,
   refreshPreview,
@@ -89,6 +100,71 @@ const privacyBarText = computed(() => {
   const state = s.hosts_anonymized ? t('context.stateOn') : t('context.stateOff')
   return t('context.privacyBarLive', { rows, secrets, state })
 })
+
+const selectionSummary = computed(() => {
+  const parts: string[] = []
+  if (basket.serverIds.length) parts.push(t('context.chipsServers', { count: basket.serverIds.length }))
+  if (basket.databaseIds.length) parts.push(t('context.chipsDatabases', { count: basket.databaseIds.length }))
+  if (basket.objectIds.length) parts.push(t('context.chipsObjects', { count: basket.objectIds.length }))
+  if (basket.routineIds.length) parts.push(t('context.chipsRoutines', { count: basket.routineIds.length }))
+  if (basket.linkIds.length) parts.push(t('context.chipsLinks', { count: basket.linkIds.length }))
+  if (basket.savedQueryIds.length) parts.push(`${t('context.savedQueriesGroup')} (${basket.savedQueryIds.length})`)
+  return parts.join(' · ')
+})
+
+const overBudget = computed(() => contextSize.value.tokens > tokenBudgetLimit.value)
+
+const visiblePreview = computed(() =>
+  showFullPreview.value
+    ? formattedPreviewContent.value
+    : formattedPreviewContent.value.slice(0, PREVIEW_RENDER_CHARS)
+)
+
+function fmt(n: number): string {
+  return n.toLocaleString(locale.value)
+}
+
+function confirmDiscard(count: number, run: () => void): void {
+  if (count <= DISCARD_CONFIRM_MIN) run()
+  else pendingDiscard.value = { count, run }
+}
+
+function runPendingDiscard(): void {
+  const pending = pendingDiscard.value
+  pendingDiscard.value = null
+  pending?.run()
+}
+
+// FK/routine expansion and saved presets only carry ids; without this their chips show raw ids.
+async function resolveMissingLabels(): Promise<void> {
+  const client = getApi()
+  const qualified = (r: { schema_name: string; name: string }) =>
+    r.schema_name ? `${r.schema_name}.${r.name}` : r.name
+  const found: Record<string, string> = {}
+  const lookup = (ids: string[], fetchName: (id: string) => Promise<string | undefined>) =>
+    ids
+      .filter((id) => !basket.labels[id])
+      .slice(0, LABEL_LOOKUP_CAP)
+      .map(async (id) => {
+        try {
+          const name = await fetchName(id)
+          if (name) found[id] = name
+        } catch {
+          // Cosmetic only: the chip keeps showing the id.
+        }
+      })
+  await Promise.all([
+    ...lookup(basket.objectIds, async (id) => {
+      const detail = await client.getObjectDetail?.(id)
+      return detail ? qualified(detail.object) : undefined
+    }),
+    ...lookup(basket.routineIds, async (id) => {
+      const rt = await client.getRoutineDetail?.(id)
+      return rt ? qualified(rt) : undefined
+    }),
+  ])
+  if (Object.keys(found).length > 0) basket.labels = { ...basket.labels, ...found }
+}
 
 const targetAiHost = computed(() => {
   const raw = aiConfig.value?.base_url?.trim() ?? ''
@@ -182,32 +258,56 @@ watch(
   { deep: true }
 )
 
+// A status left on screen next to a newer error reads as "it worked".
+watch(error, (msg) => {
+  if (msg) statusNotice.value = null
+})
+
+watch(preview, () => {
+  showFullPreview.value = false
+})
+
 function handleApplySmartContext(res: SmartContextResult, mode: 'replace' | 'merge'): void {
-  basket.applySmartSelection(res, mode)
-  statusNotice.value = t('smartContext.appliedNotice', { count: res.items.length })
+  confirmDiscard(mode === 'replace' ? basket.totalCount : 0, () => {
+    basket.applySmartSelection(res, mode)
+    statusNotice.value = t('smartContext.appliedNotice', { count: res.items.length })
+  })
 }
 
 async function handleExpandFK(): Promise<void> {
   if (basket.objectIds.length === 0) return
   error.value = null
+  expanding.value = true
   try {
-    const ids = await api.expandOneHopFK(basket.objectIds)
-    basket.addObjects(ids)
-    statusNotice.value = t('context.fkExpandedNotice', { count: basket.objectIds.length })
+    const before = basket.objectIds.length
+    basket.addObjects(await api.expandOneHopFK(basket.objectIds))
+    statusNotice.value =
+      basket.objectIds.length > before
+        ? t('context.fkExpandedNotice', { count: basket.objectIds.length })
+        : t('context.expandNothingNotice')
+    await resolveMissingLabels()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
   }
 }
 
 async function handleExpandRoutines(): Promise<void> {
   if (basket.objectIds.length === 0) return
   error.value = null
+  expanding.value = true
   try {
-    const ids = await api.expandReferencingRoutines(basket.objectIds)
-    basket.addRoutines(ids)
-    statusNotice.value = t('context.routinesExpandedNotice', { count: ids.length })
+    const before = basket.routineIds.length
+    basket.addRoutines(await api.expandReferencingRoutines(basket.objectIds))
+    const added = basket.routineIds.length - before
+    statusNotice.value =
+      added > 0 ? t('context.routinesExpandedNotice', { count: added }) : t('context.expandNothingNotice')
+    await resolveMissingLabels()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
   }
 }
 
@@ -215,6 +315,7 @@ async function expandDatabaseInBasket(dbId: string): Promise<void> {
   const client = getApi()
   if (typeof client.listDatabaseCatalog !== 'function') return
   error.value = null
+  expanding.value = true
   try {
     const c = await client.listDatabaseCatalog(dbId)
     const objLabels: Record<string, string> = {}
@@ -235,6 +336,8 @@ async function expandDatabaseInBasket(dbId: string): Promise<void> {
     })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
   }
 }
 
@@ -314,10 +417,17 @@ async function confirmDeletePreset(): Promise<void> {
 }
 
 function handleApplyPreset(preset: ContextPresetRecord): void {
-  basket.applyPreset(preset)
-  if (enforceHostRedaction.value) {
-    basket.redactHosts = true
-  }
+  confirmDiscard(basket.totalCount, () => {
+    if (!basket.applyPreset(preset)) {
+      error.value = t('context.presetCorruptError', { name: preset.name })
+      return
+    }
+    if (enforceHostRedaction.value) {
+      basket.redactHosts = true
+    }
+    statusNotice.value = t('context.presetAppliedNotice', { name: preset.name, count: basket.totalCount })
+    void resolveMissingLabels()
+  })
 }
 
 async function runQuickSearch(): Promise<void> {
@@ -376,15 +486,97 @@ async function runQuickSearch(): Promise<void> {
       }}
     </div>
 
-    <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
-      {{ error }}
-    </p>
-    <p v-if="statusNotice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-800">
-      {{ statusNotice }}
-    </p>
+    <!-- Sticky: selection, size and the result of the last action stay visible while the long left column scrolls. -->
+    <div
+      data-testid="context-summary"
+      class="sticky top-0 z-20 space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <p class="min-w-0 text-slate-700">
+          <span class="font-bold text-tejon-navy">{{ t('context.summaryLabel') }}</span>
+          {{ selectionSummary || t('context.summaryEmpty') }}
+        </p>
+        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+          <span
+            data-testid="token-estimate"
+            class="text-slate-600"
+            :class="{ 'opacity-60': previewLoading || previewFailed }"
+          >
+            {{ t('context.tokenEstimate', { tokens: fmt(contextSize.tokens), chars: fmt(contextSize.chars) }) }}
+          </span>
+          <label for="context-budget-select" class="font-medium text-slate-600">{{ t('context.tokenBudgetLabel') }}:</label>
+          <select
+            id="context-budget-select"
+            v-model.number="tokenBudgetLimit"
+            data-testid="token-budget-select"
+            class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+          >
+            <option v-for="tier in CONTEXT_BUDGET_TIERS" :key="tier" :value="tier">
+              {{ tier / 1000 }}k
+            </option>
+          </select>
+          <div class="h-2 w-24 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">
+            <div
+              data-testid="token-budget-bar"
+              class="h-full transition-all"
+              :class="{
+                'bg-tejon-emerald': tokenBudget.level === 'safe',
+                'bg-amber-500': tokenBudget.level === 'caution',
+                'bg-red-600': tokenBudget.level === 'high',
+              }"
+              :style="{ width: `${tokenBudget.percent}%` }"
+            />
+          </div>
+          <span class="font-semibold" :class="overBudget ? 'text-red-700' : 'text-slate-600'">
+            {{
+              overBudget
+                ? t('context.tokenBudgetOver')
+                : tokenBudget.level === 'high'
+                  ? t('context.tokenBudgetHigh')
+                  : tokenBudget.level === 'caution'
+                    ? t('context.tokenBudgetCaution')
+                    : t('context.tokenBudgetSafe')
+            }}
+          </span>
+        </div>
+      </div>
+
+      <p
+        v-if="overBudget"
+        role="status"
+        data-testid="context-over-budget"
+        class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-red-800"
+      >
+        {{ t('context.overBudgetWarning', { tokens: fmt(contextSize.tokens), limit: `${tokenBudgetLimit / 1000}k` }) }}
+      </p>
+
+      <div
+        v-if="error"
+        role="alert"
+        data-testid="context-error"
+        class="flex items-start justify-between gap-2 rounded-lg bg-red-50 px-3 py-1.5 text-red-700"
+      >
+        <p class="max-h-32 min-w-0 overflow-y-auto whitespace-pre-wrap break-words">{{ error }}</p>
+        <button type="button" :aria-label="t('context.dismissNotice')" class="shrink-0 font-bold hover:text-red-900" @click="error = null">×</button>
+      </div>
+      <div
+        v-if="statusNotice"
+        role="status"
+        data-testid="context-status-notice"
+        class="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-800"
+      >
+        <p class="min-w-0 break-words">{{ statusNotice }}</p>
+        <button type="button" :aria-label="t('context.dismissNotice')" class="shrink-0 font-bold hover:text-emerald-950" @click="statusNotice = null">×</button>
+      </div>
+    </div>
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
       <div class="space-y-4 lg:col-span-5">
+        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
+          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">1</span>
+          {{ t('context.step1Title') }}
+        </p>
+
         <SmartContextPanel @apply="handleApplySmartContext" />
 
         <ContextCatalogBrowser
@@ -392,14 +584,26 @@ async function runQuickSearch(): Promise<void> {
           @important-added="(count) => { statusNotice = t('context.importantAddedNotice', { count }) }"
         />
 
+        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
+          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">2</span>
+          {{ t('context.step2Title') }}
+        </p>
+
         <ContextBasketCard
           v-model:quick-query="quickQuery"
           :quick-results="quickResults"
+          :busy="expanding"
+          @clear="confirmDiscard(basket.totalCount, basket.clearBasket)"
           @quick-search="runQuickSearch"
           @expand-db="expandDatabaseInBasket"
           @expand-fk="handleExpandFK"
           @expand-routines="handleExpandRoutines"
         />
+
+        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
+          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">3</span>
+          {{ t('context.step3Title') }}
+        </p>
 
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
           <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.optionsTitle') }}</h3>
@@ -478,6 +682,7 @@ async function runQuickSearch(): Promise<void> {
         <ContextPresetsCard
           :presets="presets"
           :saving="savingPreset"
+          :basket-count="basket.totalCount"
           @save="handleSavePreset"
           @apply="handleApplyPreset"
           @delete="requestDeletePreset"
@@ -485,58 +690,22 @@ async function runQuickSearch(): Promise<void> {
       </div>
 
       <div class="space-y-4 lg:col-span-7">
+        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
+          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">4</span>
+          {{ t('context.step4Title') }}
+        </p>
+
         <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div class="space-y-1.5">
-              <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
-              <p data-testid="token-estimate" class="text-xs text-slate-600">
-                {{
-                  t('context.tokenEstimate', {
-                    tokens: preview?.estimated_tokens ?? 0,
-                    chars: preview?.char_count ?? 0,
-                  })
-                }}
-              </p>
-              <div class="flex flex-wrap items-center gap-2 text-[11px]">
-                <span class="font-medium text-slate-600">{{ t('context.tokenBudgetLabel') }}:</span>
-                <select
-                  v-model.number="tokenBudgetLimit"
-                  data-testid="token-budget-select"
-                  class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
-                >
-                  <option v-for="tier in CONTEXT_BUDGET_TIERS" :key="tier" :value="tier">
-                    {{ tier / 1000 }}k
-                  </option>
-                </select>
-                <div class="h-2 w-24 overflow-hidden rounded-full bg-slate-200">
-                  <div
-                    data-testid="token-budget-bar"
-                    class="h-full transition-all"
-                    :class="{
-                      'bg-tejon-emerald': tokenBudget.level === 'safe',
-                      'bg-amber-500': tokenBudget.level === 'caution',
-                      'bg-red-600': tokenBudget.level === 'high',
-                    }"
-                    :style="{ width: `${tokenBudget.percent}%` }"
-                  />
-                </div>
-                <span class="font-semibold text-slate-600">
-                  {{
-                    tokenBudget.level === 'high'
-                      ? t('context.tokenBudgetHigh')
-                      : tokenBudget.level === 'caution'
-                        ? t('context.tokenBudgetCaution')
-                        : t('context.tokenBudgetSafe')
-                  }}
-                </span>
-              </div>
-            </div>
+            <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
 
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 data-testid="copy-context-btn"
-                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E]"
+                :disabled="basket.totalCount === 0"
+                :title="basket.totalCount === 0 ? t('context.actionNeedsSelection') : undefined"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
                 @click="handleCopyContext"
               >
                 <Copy class="h-3.5 w-3.5" />
@@ -545,7 +714,9 @@ async function runQuickSearch(): Promise<void> {
               <button
                 type="button"
                 data-testid="save-context-file-btn"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                :disabled="basket.totalCount === 0"
+                :title="basket.totalCount === 0 ? t('context.actionNeedsSelection') : undefined"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
                 @click="handleSaveFile"
               >
                 <Download class="h-3.5 w-3.5" />
@@ -558,7 +729,9 @@ async function runQuickSearch(): Promise<void> {
             <button
               type="button"
               data-testid="copy-inference-prompt-btn"
-              class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100"
+              :disabled="basket.totalCount === 0"
+              :title="basket.totalCount === 0 ? t('context.actionNeedsSelection') : undefined"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-45"
               @click="handleCopyInferencePrompt"
             >
               <Copy class="h-3.5 w-3.5" />
@@ -645,10 +818,39 @@ async function runQuickSearch(): Promise<void> {
           <pre
             data-testid="context-preview-code"
             class="mt-3 max-h-[460px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
-          >{{ previewLoading ? t('context.generatingPreview') : formattedPreviewContent }}</pre>
+          >{{ previewLoading ? t('context.generatingPreview') : visiblePreview }}</pre>
+          <p
+            v-if="!previewLoading && visiblePreview.length < formattedPreviewContent.length"
+            data-testid="context-preview-truncated"
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
+          >
+            <span>
+              {{ t('context.previewTruncated', { shown: fmt(visiblePreview.length), total: fmt(formattedPreviewContent.length) }) }}
+            </span>
+            <button
+              type="button"
+              class="font-semibold text-tejon-emerald-dark hover:underline"
+              @click="showFullPreview = true"
+            >
+              {{ t('context.previewShowAll') }}
+            </button>
+          </p>
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="Boolean(pendingDiscard)"
+      :title="t('context.discardTitle')"
+      :message="pendingDiscard ? t('context.discardBody', { count: pendingDiscard.count }) : ''"
+      :confirm-label="t('context.discardConfirmBtn')"
+      variant="danger"
+      test-id="discard-basket-confirm-modal"
+      confirm-test-id="confirm-discard-basket-btn"
+      cancel-test-id="cancel-discard-basket-btn"
+      @confirm="runPendingDiscard"
+      @cancel="pendingDiscard = null"
+    />
 
     <ConfirmDialog
       :open="Boolean(deletePresetTarget)"

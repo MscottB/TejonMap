@@ -524,7 +524,7 @@ function submit(): void {
             <summary class="cursor-pointer font-semibold text-slate-600 hover:text-slate-900">
               {{ t('auditSummary.rawDetailsToggle', { count: testResult.issues.length }) }}
             </summary>
-            <ul class="mt-1.5 space-y-1">
+            <ul class="mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-1">
               <li
                 v-for="(iss, idx) in testResult.issues"
                 :key="`draft-iss-${idx}`"

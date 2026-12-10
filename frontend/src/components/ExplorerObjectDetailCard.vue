@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { BookOpen, Database, FileCode2, Link2, Sparkles } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { formatDependencyTargetLabel } from '../utils/logbook'
 import type {
@@ -10,7 +12,11 @@ import type {
   ServerView,
 } from '../types/api'
 
-defineProps<{
+const PAGE_SIZE = 100
+// Below this a filter box is clutter; above it scanning by eye stops working.
+const COLUMN_FILTER_MIN = 12
+
+const props = defineProps<{
   detail: ObjectDetail
   qualifiedObjectName: string
   bookmark: CatalogBookmarkRecord | null
@@ -27,6 +33,29 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const columnFilter = ref('')
+const columnLimit = ref(PAGE_SIZE)
+
+const filteredColumns = computed(() => {
+  const q = columnFilter.value.trim().toLowerCase()
+  if (!q) return props.detail.columns
+  return props.detail.columns.filter((col) =>
+    `${col.name} ${col.data_type || ''} ${col.description || ''}`.toLowerCase().includes(q)
+  )
+})
+
+watch(columnFilter, () => {
+  columnLimit.value = PAGE_SIZE
+})
+
+// Keyed on the object id so a background catalog refresh of the same table keeps the filter.
+watch(
+  () => props.detail.object.id,
+  () => {
+    columnFilter.value = ''
+    columnLimit.value = PAGE_SIZE
+  }
+)
 </script>
 
 <template>
@@ -121,7 +150,26 @@ const { t } = useI18n()
       </ul>
     </div>
 
-    <div class="mt-4 overflow-x-auto">
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+      <h4 class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+        {{ t('explorer.columns', { count: detail.columns.length }) }}
+      </h4>
+      <input
+        v-if="detail.columns.length > COLUMN_FILTER_MIN"
+        v-model="columnFilter"
+        type="text"
+        data-testid="explorer-detail-column-filter"
+        :placeholder="t('mapInspector.filterColumnsPlaceholder')"
+        :aria-label="t('mapInspector.filterColumnsPlaceholder')"
+        class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+      />
+    </div>
+
+    <p v-if="filteredColumns.length === 0 && detail.columns.length > 0" class="mt-2 text-xs text-slate-500">
+      {{ t('mapInspector.noColumnsFiltered') }}
+    </p>
+
+    <div v-else class="mt-2 overflow-x-auto">
       <table class="w-full border-collapse text-left text-xs">
         <thead>
           <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
@@ -133,7 +181,7 @@ const { t } = useI18n()
         </thead>
         <tbody>
           <tr
-            v-for="col in detail.columns"
+            v-for="col in filteredColumns.slice(0, columnLimit)"
             :key="col.id"
             class="border-b border-slate-100 align-top"
           >
@@ -158,5 +206,12 @@ const { t } = useI18n()
         </tbody>
       </table>
     </div>
+    <ExplorerShowMoreButton
+      class="mt-2"
+      :shown="columnLimit"
+      :total="filteredColumns.length"
+      test-id="explorer-detail-columns-more"
+      @more="columnLimit += PAGE_SIZE"
+    />
   </div>
 </template>

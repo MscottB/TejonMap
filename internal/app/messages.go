@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"tejonmap/internal/scanner"
 )
 
 const defaultLocale = "es"
@@ -93,7 +95,8 @@ var backendMessages = map[string]map[string]string{
 		"ai.err_bad_response":          "El proveedor devolvió una respuesta inesperada.",
 		"ai.hint_bad_response":         "Verifica que el endpoint sea compatible con OpenAI, Anthropic o Azure OpenAI.",
 		"ai.context_too_large":         "La selección supera el límite máximo de contexto para envío a IA (%d tokens estimados). Reduce el número de tablas o rutinas seleccionadas.",
-		"query.blocked_write":             "Consulta bloqueada por el Escudo Solo Lectura: solo se permiten SELECT, WITH o SHOW.",
+		"query.blocked_write":             "Bloqueada por el Escudo Solo Lectura de TejonMap, no por los permisos de la credencial. Motivo: %s. Solo se permite una consulta de lectura (SELECT, WITH o SHOW; en SQL Server también DECLARE y SET de variables @). Los nombres con acentos o ñ deben ir entre comillas dobles o corchetes.",
+		"query.server_error":              "La consulta pasó el Escudo de TejonMap, pero el servidor de base de datos devolvió un error (permisos de la credencial, sintaxis o tiempo de espera): %s",
 		"query.blocked_unaudited":         "Debes auditar el servidor antes de ejecutar o exportar consultas en vivo.",
 		"query.blocked_amber":             "Las consultas solo lectura en vivo y sus exportaciones están bloqueadas en servidores con semáforo ÁMBAR, incluso con la excepción de catálogo activa. Usa una cuenta de solo lectura dedicada (VERDE).",
 		"query.blocked_target_amber":      "Consultas solo lectura bloqueadas para la base %q: la auditoría en vivo detectó permisos elevados (ÁMBAR). Usa una cuenta sin permisos de escritura o administración en esa base.",
@@ -197,7 +200,8 @@ var backendMessages = map[string]map[string]string{
 		"ai.err_bad_response":          "AI provider returned an unexpected response.",
 		"ai.hint_bad_response":         "Verify the endpoint speaks OpenAI, Anthropic, or Azure OpenAI format.",
 		"ai.context_too_large":         "Selected context exceeds the maximum AI payload limit (%d estimated tokens). Select fewer tables or routines.",
-		"query.blocked_write":             "Query blocked by Read-Only Shield: only SELECT, WITH, or SHOW statements are allowed.",
+		"query.blocked_write":             "Blocked by TejonMap's Read-Only Shield, not by the credential's permissions. Reason: %s. Only a single read statement (SELECT, WITH, or SHOW; on SQL Server also DECLARE and SET of @variables) is allowed. Names with accents or other non-ASCII letters must be double-quoted or bracketed.",
+		"query.server_error":              "The query passed TejonMap's Shield, but the database server returned an error (credential permissions, syntax, or timeout): %s",
 		"query.blocked_unaudited":         "Audit the server before running or exporting live read-only queries.",
 		"query.blocked_amber":             "Ad-hoc read-only queries and exports are blocked on AMBER servers even when the catalog override is enabled. Switch to a dedicated read-only account (GREEN).",
 		"query.blocked_target_amber":      "Ad-hoc read-only queries blocked for database %q: live target audit detected elevated permissions (AMBER). Use an account without write or admin permissions on that database.",
@@ -311,6 +315,18 @@ func localizeScannerWarning(locale, raw string) string {
 		}
 		return "Opcional: se omitieron los jobs programados de SQL Server Agent en msdb (la cuenta de solo lectura no tiene SELECT en msdb.dbo.sysjobs; tus SPs, tablas y vistas sí se escanean completos)."
 	}
+	if strings.HasPrefix(lower, "routine execution stats skipped:") {
+		if isEN {
+			return "Optional: procedure execution counts were skipped (the account cannot read sys.dm_exec_procedure_stats; grant VIEW SERVER STATE to see how often each procedure runs)."
+		}
+		return "Opcional: se omitieron los conteos de ejecución de procedimientos (la cuenta no puede leer sys.dm_exec_procedure_stats; otorga VIEW SERVER STATE para ver cada cuánto corre cada procedimiento)."
+	}
+	if strings.HasPrefix(lower, "msdb sql agent job history skipped:") {
+		if isEN {
+			return "Optional: SQL Server Agent job history was skipped (the account lacks SELECT on msdb.dbo.sysjobhistory), so job runs and failures are not shown."
+		}
+		return "Opcional: se omitió el historial de jobs de SQL Server Agent (la cuenta no tiene SELECT en msdb.dbo.sysjobhistory), por lo que no se muestran sus ejecuciones ni fallos."
+	}
 	if isEN {
 		return trimmed
 	}
@@ -366,4 +382,39 @@ func localizeScannerWarning(locale, raw string) string {
 		}
 	}
 	return trimmed
+}
+
+// blockedQueryError says who rejected a query (TejonMap's shield, not the server) and why.
+func blockedQueryError(locale string, err error) error {
+	detail := strings.TrimPrefix(err.Error(), scanner.ErrWriteQueryBlocked.Error()+": ")
+	return fmt.Errorf("%s (%w)", msg(locale, "query.blocked_write", guardReason(locale, detail)), err)
+}
+
+var guardReasonsES = []struct{ prefix, suffix, format string }{
+	{"forbidden MSSQL keyword ", "", "la palabra %s no está permitida"},
+	{"forbidden keyword ", "", "la palabra %s no está permitida"},
+	{"forbidden function ", "", "la función %s no está permitida"},
+	{"system function ", " is not on the read-only allow list", "la función de sistema %s no está en la lista permitida"},
+	{"statement must start with SELECT, WITH, or SHOW (got ", ")", "la consulta debe empezar con SELECT, WITH o SHOW y empieza con %s"},
+	{"row-locking clause ", "", "la cláusula de bloqueo de filas %s no está permitida"},
+}
+
+func guardReason(locale, detail string) string {
+	if NormalizeLocale(locale) == "en" {
+		return detail
+	}
+	switch detail {
+	case "disallowed multi-statement or pragma":
+		return "no se permiten varias sentencias separadas por punto y coma"
+	case "variable declarations must be followed by a SELECT":
+		return "después de declarar variables debe venir un SELECT"
+	case "non-ASCII characters are only allowed inside string literals, quoted identifiers and comments":
+		return "hay letras con acento o caracteres especiales fuera de comillas"
+	}
+	for _, r := range guardReasonsES {
+		if strings.HasPrefix(detail, r.prefix) && strings.HasSuffix(detail, r.suffix) {
+			return fmt.Sprintf(r.format, strings.TrimSuffix(strings.TrimPrefix(detail, r.prefix), r.suffix))
+		}
+	}
+	return detail
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { VueFlow, type Edge, type Node } from '@vue-flow/core'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import { Database, Layers, RefreshCw, Server } from 'lucide-vue-next'
+import { Database, Layers, RefreshCw, Server, SlidersHorizontal } from 'lucide-vue-next'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapCanvasToolbar from '../components/MapCanvasToolbar.vue'
@@ -73,6 +73,10 @@ const erCardDensity = ref<ErCardDensity>('standard')
 const showPrincipals = ref(false)
 const hideSystemPrincipals = ref(true)
 const hideIsolatedNodes = ref(false)
+// Remembered so the canvas keeps the extra room between sessions.
+const FILTERS_HIDDEN_KEY = 'tejonmap.map.filtersHidden'
+const showGlobalFilters = ref(window.localStorage.getItem(FILTERS_HIDDEN_KEY) !== '1')
+watch(showGlobalFilters, (shown) => window.localStorage.setItem(FILTERS_HIDDEN_KEY, shown ? '0' : '1'))
 const selectedNode = ref<GraphNode | null>(null)
 const selectedEdge = ref<GraphEdge | null>(null)
 const dbCatalogObjects = ref<DBObjectRecord[]>([])
@@ -709,11 +713,11 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
 </script>
 
 <template>
-  <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-3">
+  <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-2">
     <header class="flex flex-wrap items-center justify-between gap-3">
-      <div>
+      <div class="min-w-[14rem] flex-1">
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('map.title') }}</h2>
-        <p class="text-xs text-slate-600">{{ t('map.subtitle') }}</p>
+        <p class="truncate text-xs text-slate-600" :title="t('map.subtitle')">{{ t('map.subtitle') }}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button
@@ -729,6 +733,23 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           <Database v-else-if="lv === 2" class="h-3.5 w-3.5" />
           <Layers v-else class="h-3.5 w-3.5" />
           {{ t(`map.level${lv}Btn`) }}
+        </button>
+        <button
+          type="button"
+          data-testid="map-toggle-filters-btn"
+          :aria-pressed="showGlobalFilters"
+          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+          :class="showGlobalFilters ? 'border-tejon-navy bg-slate-100 text-tejon-navy' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
+          @click="showGlobalFilters = !showGlobalFilters"
+        >
+          <SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ t('map.toggleFiltersBtn') }}
+          <span
+            v-if="!showGlobalFilters && filter.engines.length + filter.provenances.length > 0"
+            class="rounded-full bg-tejon-emerald-dark px-1.5 text-[10px] font-bold text-white"
+          >
+            {{ filter.engines.length + filter.provenances.length }}
+          </span>
         </button>
         <button
           type="button"
@@ -755,6 +776,8 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
     />
 
     <MapFilterBar
+      v-if="level !== 1 || showGlobalFilters"
+      :hide-global-filters="!showGlobalFilters"
       :level="level"
       :filter="filter"
       :show-principals="showPrincipals"

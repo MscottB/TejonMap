@@ -156,11 +156,12 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 		sysadmin, serveradmin, securityadmin, dbcreator, bulkadmin int
 		viewServerState, viewAnyDef, controlServer                 int
 		alterAnyLogin, alterAnyDB, impersonateAnyLogin             int
+		extraElevated                                              string
 	)
 	if err := ro.QueryRowContext(qCtx, queryServerAudit).Scan(
 		&sysadmin, &serveradmin, &securityadmin, &dbcreator, &bulkadmin,
 		&viewServerState, &viewAnyDef, &controlServer,
-		&alterAnyLogin, &alterAnyDB, &impersonateAnyLogin,
+		&alterAnyLogin, &alterAnyDB, &impersonateAnyLogin, &extraElevated,
 	); err != nil {
 		return nil, nil, fmt.Errorf("audit mssql server privileges: %w", err)
 	}
@@ -201,6 +202,26 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro *scanner.ReadOnl
 				Message:  fmt.Sprintf("Login holds %s permission", perm.name),
 				Detail:   fmt.Sprintf("TejonMap recommends a dedicated read-only login without %s permission.", perm.name),
 			})
+		}
+	}
+	// sysadmin / CONTROL SERVER imply every entry below; they are already reported above.
+	if sysadmin != 1 && controlServer != 1 {
+		for _, name := range strings.Split(extraElevated, ",") {
+			if name = strings.TrimSpace(name); name == "" {
+				continue
+			}
+			issue := scanner.AuditIssue{
+				Code:     "EXCESSIVE_SERVER_PERMISSION",
+				Severity: string(storage.AuditAmber),
+				Message:  fmt.Sprintf("Login holds %s permission", name),
+				Detail:   fmt.Sprintf("TejonMap recommends a dedicated read-only login without %s permission.", name),
+			}
+			if name == strings.ToLower(name) {
+				issue.Code = "EXCESSIVE_SERVER_ROLE"
+				issue.Message = fmt.Sprintf("Login belongs to privileged server role %q", name)
+				issue.Detail = "TejonMap recommends a dedicated read-only login without server-admin roles."
+			}
+			issues = append(issues, issue)
 		}
 	}
 

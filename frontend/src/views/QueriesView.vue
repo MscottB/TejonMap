@@ -23,7 +23,8 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
-import { api, type SavedQueryRecord, type ServerView } from '../types/api'
+import { api, type CatalogBookmarkRecord, type SavedQueryRecord, type ServerView } from '../types/api'
+import { dbOptionText, groupMarkedFirst, indexDbBookmarks, isMarkedDb, type DbBookmarks } from '../utils/dbPickerMarks'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
@@ -37,6 +38,7 @@ let loadedCatalogVersion = 0
 
 const servers = ref<ServerView[]>([])
 const queries = ref<SavedQueryRecord[]>([])
+const dbBookmarks = ref<DbBookmarks>(new Map())
 const loading = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
@@ -44,8 +46,13 @@ const notice = ref<string | null>(null)
 const searchQuery = ref('')
 const selectedGroup = ref('')
 const selectedServerFilter = ref('')
+const selectedEngineFilter = ref('')
+const selectedDatabaseFilter = ref('')
 const selectedTag = ref('')
 const onlyFavorites = ref(false)
+const sortMode = ref<'default' | 'title' | 'updated' | 'server'>('default')
+const GROUP_PILL_CAP = 12
+const showAllGroupPills = ref(false)
 
 const viewMode = ref<'table' | 'cards'>('table')
 const groupByFolder = ref(true)
@@ -111,11 +118,43 @@ const availableTags = computed(() => {
   return Array.from(set).sort((a, b) => a.localeCompare(b))
 })
 
+const serverById = computed(() => new Map(servers.value.map((s) => [s.id, s])))
+
+const availableEngines = computed(() => Array.from(new Set(servers.value.map((s) => s.engine))).sort())
+
+const availableDatabases = computed(() => {
+  const set = new Set<string>()
+  for (const q of queries.value) {
+    if (selectedServerFilter.value && q.server_id !== selectedServerFilter.value) continue
+    if (q.database_name) set.add(q.database_name)
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+})
+
+// The filter lists database names; the catalog marks hang from the database id of the queries using them.
+const bookmarkByDbName = computed(() => {
+  const map = new Map<string, CatalogBookmarkRecord>()
+  for (const q of queries.value) {
+    if (selectedServerFilter.value && q.server_id !== selectedServerFilter.value) continue
+    const bm = dbBookmarks.value.get((q.database_id || '').toLowerCase())
+    // Same name on two servers: a marked one wins over an unmarked one.
+    if (bm && !isMarkedDb(map.get(q.database_name))) map.set(q.database_name, bm)
+  }
+  return map
+})
+
+const databaseFilterGroups = computed(() =>
+  groupMarkedFirst(availableDatabases.value, (name) => bookmarkByDbName.value.get(name))
+)
+
 const filteredQueries = computed(() => {
   const needle = searchQuery.value.trim().toLowerCase()
   return queries.value.filter((q) => {
+    const srv = serverById.value.get(q.server_id)
     if (onlyFavorites.value && !q.is_favorite) return false
     if (selectedServerFilter.value && q.server_id !== selectedServerFilter.value) return false
+    if (selectedEngineFilter.value && srv?.engine !== selectedEngineFilter.value) return false
+    if (selectedDatabaseFilter.value && q.database_name !== selectedDatabaseFilter.value) return false
     if (selectedGroup.value && q.group_name.trim() !== selectedGroup.value) return false
     if (selectedTag.value && !(q.tags ?? []).some((tg) => tg.toLowerCase() === selectedTag.value.toLowerCase())) {
       return false
@@ -127,9 +166,29 @@ const filteredQueries = computed(() => {
       q.sql_text.toLowerCase().includes(needle) ||
       q.database_name.toLowerCase().includes(needle) ||
       q.group_name.toLowerCase().includes(needle) ||
+      (srv?.name ?? '').toLowerCase().includes(needle) ||
+      (srv?.engine ?? '').includes(needle) ||
       (q.tags ?? []).some((tg) => tg.toLowerCase().includes(needle))
     )
   })
+})
+
+const sortedQueries = computed(() => {
+  const list = [...filteredQueries.value]
+  const srvName = (q: SavedQueryRecord): string => serverById.value.get(q.server_id)?.name ?? q.server_id
+  if (sortMode.value === 'title') list.sort((a, b) => a.title.localeCompare(b.title))
+  else if (sortMode.value === 'updated') list.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  else if (sortMode.value === 'server') list.sort((a, b) => srvName(a).localeCompare(srvName(b)) || a.title.localeCompare(b.title))
+  if (groupByFolder.value) {
+    // Folders are built per page: keep each one contiguous across pages (stable sort keeps the chosen order inside it).
+    list.sort((a, b) => {
+      const ga = a.group_name.trim()
+      const gb = b.group_name.trim()
+      if (!ga !== !gb) return ga ? -1 : 1
+      return ga.localeCompare(gb)
+    })
+  }
+  return list
 })
 
 const hasActiveFilters = computed(
@@ -137,6 +196,8 @@ const hasActiveFilters = computed(
     Boolean(searchQuery.value.trim()) ||
     Boolean(selectedGroup.value) ||
     Boolean(selectedServerFilter.value) ||
+    Boolean(selectedEngineFilter.value) ||
+    Boolean(selectedDatabaseFilter.value) ||
     Boolean(selectedTag.value) ||
     onlyFavorites.value
 )
@@ -145,8 +206,15 @@ const runnerServer = computed(() =>
   runnerQuery.value ? servers.value.find((s) => s.id === runnerQuery.value?.server_id) ?? null : null
 )
 
-watch([searchQuery, selectedGroup, selectedServerFilter, selectedTag, onlyFavorites, pageSize], () => {
-  page.value = 1
+watch(
+  [searchQuery, selectedGroup, selectedServerFilter, selectedEngineFilter, selectedDatabaseFilter, selectedTag, onlyFavorites, sortMode, groupByFolder, pageSize],
+  () => {
+    page.value = 1
+  }
+)
+
+watch(availableDatabases, (list) => {
+  if (selectedDatabaseFilter.value && !list.includes(selectedDatabaseFilter.value)) selectedDatabaseFilter.value = ''
 })
 
 watch(
@@ -161,6 +229,8 @@ function clearFilters(): void {
   searchQuery.value = ''
   selectedGroup.value = ''
   selectedServerFilter.value = ''
+  selectedEngineFilter.value = ''
+  selectedDatabaseFilter.value = ''
   selectedTag.value = ''
   onlyFavorites.value = false
 }
@@ -245,7 +315,16 @@ function applyPendingSavedQueryIfPresent(): void {
   openRunnerModal(found, false)
 }
 
+async function loadDbBookmarks(): Promise<void> {
+  try {
+    dbBookmarks.value = indexDbBookmarks((await api.listCatalogBookmarks('database', '', '', false, '')) ?? [])
+  } catch {
+    // Marks only decorate the database pickers; they keep working without them.
+  }
+}
+
 async function fetchInitial(): Promise<void> {
+  void loadDbBookmarks()
   loading.value = true
   error.value = null
   try {
@@ -280,10 +359,13 @@ onMounted(() => {
 
 onActivated(() => {
   isViewActive.value = true
-  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+  // A failed first load would otherwise never be retried while the catalog version stays the same.
+  if ((!initialLoaded.value && !loading.value) || serversStore.catalogVersion !== loadedCatalogVersion) {
     loadedCatalogVersion = serversStore.catalogVersion
     void fetchInitial()
   } else {
+    // Marks are edited in other tabs (Bitácora) without bumping the catalog version.
+    void loadDbBookmarks()
     applyPendingServerFilterIfPresent()
     applyPendingDraftIfPresent()
     if (!loading.value) {
@@ -467,19 +549,19 @@ async function confirmDelete(): Promise<void> {
     <header class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('queries.title') }}</h2>
-        <p class="text-xs text-slate-600">{{ t('queries.subtitle') }}</p>
+        <p class="max-w-2xl text-xs text-slate-600">{{ t('queries.subtitle') }}</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-900">
-          <ShieldCheck class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+        <span class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-900">
+          <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
           {{ t('queries.privacyBanner') }}
         </span>
         <button
           type="button"
           data-testid="query-import-lib-btn"
           class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          @click="showImportModal = true"
+          @click="error = null; showImportModal = true"
         >
           <Upload class="h-3.5 w-3.5" />
           {{ t('queries.importBtn') }}
@@ -536,6 +618,21 @@ async function confirmDelete(): Promise<void> {
           <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }}</option>
         </select>
 
+        <select v-if="availableEngines.length > 1" v-model="selectedEngineFilter" data-testid="query-engine-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="">{{ t('queries.allEngines') }}</option>
+          <option v-for="eng in availableEngines" :key="eng" :value="eng">{{ eng }}</option>
+        </select>
+
+        <select v-if="availableDatabases.length > 1" v-model="selectedDatabaseFilter" data-testid="query-database-filter" class="max-w-[18rem] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="">{{ t('queries.allDatabases') }}</option>
+          <optgroup v-for="grp in databaseFilterGroups" :key="grp.label" :label="grp.label">
+            <option v-for="db in grp.items" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db)) }}</option>
+          </optgroup>
+          <template v-if="databaseFilterGroups.length === 0">
+            <option v-for="db in availableDatabases" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db)) }}</option>
+          </template>
+        </select>
+
         <select v-model="selectedGroup" data-testid="query-group-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allGroups') }}</option>
           <option v-for="grp in existingGroups" :key="grp" :value="grp">{{ grp }}</option>
@@ -544,6 +641,13 @@ async function confirmDelete(): Promise<void> {
         <select v-if="availableTags.length > 0" v-model="selectedTag" data-testid="query-tag-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allTags') }}</option>
           <option v-for="tg in availableTags" :key="tg" :value="tg">#{{ tg }}</option>
+        </select>
+
+        <select v-model="sortMode" data-testid="query-sort-select" :aria-label="t('queries.sortAria')" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <option value="default">{{ t('queries.sortDefault') }}</option>
+          <option value="title">{{ t('queries.sortTitle') }}</option>
+          <option value="updated">{{ t('queries.sortUpdated') }}</option>
+          <option value="server">{{ t('queries.sortServer') }}</option>
         </select>
 
         <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50">
@@ -608,7 +712,7 @@ async function confirmDelete(): Promise<void> {
             {{ t('queries.allGroupsPill', { count: queries.length }) }}
           </button>
           <button
-            v-for="grp in groupCounts"
+            v-for="grp in showAllGroupPills ? groupCounts : groupCounts.slice(0, GROUP_PILL_CAP)"
             :key="grp.name"
             type="button"
             :data-testid="`query-pill-${grp.name}`"
@@ -617,6 +721,15 @@ async function confirmDelete(): Promise<void> {
             @click="selectedGroup = selectedGroup === grp.name ? '' : grp.name"
           >
             {{ grp.name }} ({{ grp.count }})
+          </button>
+          <button
+            v-if="groupCounts.length > GROUP_PILL_CAP"
+            type="button"
+            data-testid="query-pills-toggle"
+            class="rounded-full px-2 py-0.5 text-[11px] font-semibold text-tejon-emerald-dark hover:underline"
+            @click="showAllGroupPills = !showAllGroupPills"
+          >
+            {{ showAllGroupPills ? t('queries.showFewerGroups') : t('queries.showMoreGroups', { count: groupCounts.length - GROUP_PILL_CAP }) }}
           </button>
         </div>
 
@@ -630,7 +743,8 @@ async function confirmDelete(): Promise<void> {
     </div>
 
     <QueryLibraryList
-      :queries="filteredQueries"
+      v-if="initialLoaded"
+      :queries="sortedQueries"
       :servers="servers"
       :view-mode="viewMode"
       :group-by-folder="groupByFolder"
@@ -646,8 +760,8 @@ async function confirmDelete(): Promise<void> {
       @toggle-favorite="handleToggleFavorite"
       @add-basket="handleAddToBasket"
       @copy-sql="handleCopySQL($event.sql_text)"
-      @export-one="handleExportJSON([$event.id], 'consulta-ro.json')"
-      @request-delete="deleteTarget = $event"
+      @export-one="handleExportJSON([$event.id], 'consulta-sql.json')"
+      @request-delete="error = null; deleteTarget = $event"
       @toggle-group="toggleGroupExpanded"
       @update:page="page = $event"
       @update:page-size="pageSize = $event"
@@ -660,6 +774,7 @@ async function confirmDelete(): Promise<void> {
       :servers="servers"
       :existing-groups="existingGroups"
       :existing-tags="availableTags"
+      :db-bookmarks="dbBookmarks"
       :saving="savingForm"
       :error="formError"
       :ad-hoc-disabled="adHocDisabled"
@@ -671,6 +786,7 @@ async function confirmDelete(): Promise<void> {
       :open="showRunnerModal"
       :query="runnerQuery"
       :server="runnerServer"
+      :db-bookmarks="dbBookmarks"
       :auto-run="runnerAutoRun"
       @close="showRunnerModal = false"
       @edit="openEditModal"
@@ -722,6 +838,8 @@ async function confirmDelete(): Promise<void> {
           :placeholder="t('queries.importPlaceholder')"
           class="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-xs focus:border-tejon-emerald focus:outline-none"
         />
+        <!-- The page-level alert sits behind this overlay; repeat it here so a rejected import is readable. -->
+        <p v-if="error" role="alert" data-testid="query-import-error" class="whitespace-pre-wrap break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{{ error }}</p>
         <div class="flex justify-end gap-2">
           <button type="button" :disabled="importing" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="showImportModal = false">
             {{ t('common.cancel') }}
@@ -751,6 +869,7 @@ async function confirmDelete(): Promise<void> {
       <div ref="deleteModalRef" tabindex="-1" class="w-full max-w-md space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
         <h3 id="query-delete-modal-title" class="text-sm font-bold text-tejon-navy">{{ t('queries.deleteConfirmTitle') }}</h3>
         <p class="text-xs text-slate-600">{{ t('queries.deleteConfirmBody', { title: deleteTarget.title }) }}</p>
+        <p v-if="error" role="alert" class="break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{{ error }}</p>
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" :disabled="deleting" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50" @click="deleteTarget = null">
             {{ t('common.cancel') }}

@@ -187,6 +187,13 @@ describe('AccessGovernanceView', () => {
     await wrapper.find('[data-testid="access-db-select"]').setValue('')
 
     // 4. Save custody record and verify table row updates immediately.
+    // Permissions are the default tab: one row per object with its permissions as chips.
+    expect(wrapper.find('[data-testid="access-summary"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-count"]').text()).toContain('2')
+    await wrapper.find('[data-testid="access-type-filter"]').setValue('role')
+    expect(wrapper.find('[data-testid="access-row-p-ventas"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="access-type-filter"]').setValue('all')
+    await wrapper.find('[data-testid="access-tab-custody"]').trigger('click')
     await wrapper.find('[data-testid="custody-assigned-to"]').setValue('Equipo Facturación')
     await wrapper.find('[data-testid="custody-owner-area"]').setValue('Finanzas')
     await wrapper.find('[data-testid="custody-ticket-ref"]').setValue('INC-441')

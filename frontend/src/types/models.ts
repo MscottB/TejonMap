@@ -1172,3 +1172,60 @@ export interface PrincipalAccessDetail {
 }
 
 export type UnsubscribeFn = () => void
+
+export interface ActivityStat {
+  id: string
+  server_id: string
+  kind: 'routine' | 'job' | string
+  database_name: string
+  schema_name: string
+  name: string
+  enabled: boolean
+  run_count: number
+  fail_count: number
+  window_seconds: number
+  last_run_at: string
+  last_status: string
+  last_failed_at: string
+  last_error: string
+  captured_at: string
+}
+
+export interface ServerActivity {
+  stats: ActivityStat[]
+  routine_captured_at: string
+  job_captured_at: string
+}
+
+export interface LineageJob {
+  name: string
+  step_name: string
+  via: string
+  activity: ActivityStat | null
+}
+
+export interface LineageRoutine {
+  routine_id: string
+  database_id: string
+  database_name: string
+  schema_name: string
+  name: string
+  routine_type: string
+  reads: string[]
+  writes: string[]
+  external: string[]
+  called_by: string[]
+  jobs: LineageJob[]
+  activity: ActivityStat | null
+}
+
+export interface ObjectLineage {
+  object_id: string
+  database_name: string
+  schema_name: string
+  name: string
+  writers: LineageRoutine[]
+  readers: LineageRoutine[]
+  routine_stats_captured: boolean
+  job_stats_captured: boolean
+}

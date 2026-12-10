@@ -19,7 +19,16 @@ const (
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER'), 0) AS has_control_server,
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN'), 0) AS has_alter_any_login,
 	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE'), 0) AS has_alter_any_database,
-	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'IMPERSONATE ANY LOGIN'), 0) AS has_impersonate_any_login`
+	ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'IMPERSONATE ANY LOGIN'), 0) AS has_impersonate_any_login,
+	CAST(
+		CASE WHEN ISNULL(IS_SRVROLEMEMBER('processadmin'), 0) = 1 THEN 'processadmin,' ELSE '' END +
+		CASE WHEN ISNULL(IS_SRVROLEMEMBER('setupadmin'), 0) = 1 THEN 'setupadmin,' ELSE '' END +
+		CASE WHEN ISNULL(IS_SRVROLEMEMBER('diskadmin'), 0) = 1 THEN 'diskadmin,' ELSE '' END +
+		CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER SETTINGS'), 0) = 1 THEN 'ALTER SETTINGS,' ELSE '' END +
+		CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'SHUTDOWN'), 0) = 1 THEN 'SHUTDOWN,' ELSE '' END +
+		CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LINKED SERVER'), 0) = 1 THEN 'ALTER ANY LINKED SERVER,' ELSE '' END +
+		CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY CONNECTION'), 0) = 1 THEN 'ALTER ANY CONNECTION,' ELSE '' END
+	AS NVARCHAR(400)) AS extra_elevated`
 
 	queryDatabaseAudit = sessionGuardrailsPrefix + `SELECT
 	ISNULL(IS_MEMBER('db_owner'), 0) AS is_db_owner,
@@ -131,6 +140,61 @@ OPTION (MAXDOP 1)`
 FROM msdb.dbo.sysjobsteps s
 INNER JOIN msdb.dbo.sysjobs j ON j.job_id = s.job_id
 ORDER BY j.name, s.step_id
+OPTION (MAXDOP 1)`
+
+	// Counts cover only the time each plan has been cached (reset on restart or eviction).
+	queryRoutineExecStats = sessionGuardrailsPrefix + `SELECT TOP (5000)
+	ISNULL(DB_NAME(ps.database_id), '') AS database_name,
+	ISNULL(OBJECT_SCHEMA_NAME(ps.object_id, ps.database_id), '') AS schema_name,
+	ISNULL(OBJECT_NAME(ps.object_id, ps.database_id), '') AS routine_name,
+	CAST(SUM(ps.execution_count) AS BIGINT) AS run_count,
+	CAST(DATEDIFF(SECOND, MIN(ps.cached_time), GETDATE()) AS BIGINT) AS window_seconds,
+	ISNULL(CONVERT(VARCHAR(19), MAX(ps.last_execution_time), 120), '') AS last_run_at
+FROM sys.dm_exec_procedure_stats ps
+WHERE ps.database_id > 4 AND ps.database_id < 32767
+GROUP BY ps.database_id, ps.object_id
+ORDER BY SUM(ps.execution_count) DESC
+OPTION (MAXDOP 1)`
+
+	// step_id = 0 rows are whole-job outcomes; run_status 0 = failed. History is whatever Agent retains.
+	queryAgentJobHistory = sessionGuardrailsPrefix + `SELECT
+	CAST(j.job_id AS NVARCHAR(64)) AS job_id,
+	ISNULL(j.name, '') AS job_name,
+	CAST(ISNULL(j.enabled, 0) AS BIT) AS enabled,
+	CAST(ISNULL(h.run_count, 0) AS BIGINT) AS run_count,
+	CAST(ISNULL(h.fail_count, 0) AS BIGINT) AS fail_count,
+	CAST(ISNULL(h.window_seconds, 0) AS BIGINT) AS window_seconds,
+	ISNULL(h.last_run_at, '') AS last_run_at,
+	ISNULL(h.last_failed_at, '') AS last_failed_at,
+	CAST(ISNULL(ls.run_status, -1) AS INT) AS last_status,
+	ISNULL(lf.step_name, '') AS failed_step,
+	ISNULL(LEFT(lf.message, 600), '') AS last_error
+FROM msdb.dbo.sysjobs j
+LEFT JOIN (
+	SELECT x.job_id,
+		COUNT(*) AS run_count,
+		SUM(CASE WHEN x.run_status = 0 THEN 1 ELSE 0 END) AS fail_count,
+		DATEDIFF(SECOND, MIN(x.run_at), GETDATE()) AS window_seconds,
+		CONVERT(VARCHAR(19), MAX(x.run_at), 120) AS last_run_at,
+		CONVERT(VARCHAR(19), MAX(CASE WHEN x.run_status = 0 THEN x.run_at END), 120) AS last_failed_at
+	FROM (
+		SELECT jh.job_id, jh.run_status,
+			DATEADD(SECOND, (jh.run_time / 10000) * 3600 + ((jh.run_time / 100) % 100) * 60 + (jh.run_time % 100),
+				CONVERT(DATETIME, CAST(jh.run_date AS CHAR(8)), 112)) AS run_at
+		FROM msdb.dbo.sysjobhistory jh
+		WHERE jh.step_id = 0 AND jh.run_date > 0
+	) x
+	GROUP BY x.job_id
+) h ON h.job_id = j.job_id
+OUTER APPLY (
+	SELECT TOP (1) jh.run_status FROM msdb.dbo.sysjobhistory jh
+	WHERE jh.job_id = j.job_id AND jh.step_id = 0 ORDER BY jh.instance_id DESC
+) ls
+OUTER APPLY (
+	SELECT TOP (1) jh.step_name, jh.message FROM msdb.dbo.sysjobhistory jh
+	WHERE jh.job_id = j.job_id AND jh.step_id > 0 AND jh.run_status = 0 ORDER BY jh.instance_id DESC
+) lf
+ORDER BY j.name
 OPTION (MAXDOP 1)`
 
 	queryDBSchemaFingerprint = sessionGuardrailsPrefix + `SELECT
@@ -313,6 +377,8 @@ func allCatalogQueries() map[string]string {
 		"linked_servers":       queryLinkedServers,
 		"sessions":             querySessions,
 		"agent_job_steps":      queryAgentJobSteps,
+		"routine_exec_stats":   queryRoutineExecStats,
+		"agent_job_history":    queryAgentJobHistory,
 		"db_schema_fingerprint": queryDBSchemaFingerprint,
 		"db_objects":           queryDBObjects,
 		"db_columns":           queryDBColumns,

@@ -72,6 +72,21 @@ const sections = computed<QueryGroupSection[]>(() => {
     }))
 })
 
+// Sections only hold the current page; the header needs the folder's size across all pages.
+const groupTotals = computed(() => {
+  const totals = new Map<string, number>()
+  for (const q of props.queries) {
+    const key = q.group_name.trim() || '__ungrouped__'
+    totals.set(key, (totals.get(key) ?? 0) + 1)
+  }
+  return totals
+})
+
+function groupCountLabel(section: QueryGroupSection): string {
+  const total = groupTotals.value.get(section.key) ?? section.items.length
+  return section.items.length < total ? `${section.items.length} / ${total}` : String(total)
+}
+
 function serverNameFor(serverId: string): string {
   return props.servers.find((s) => s.id === serverId)?.name || serverId
 }
@@ -125,14 +140,26 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
+// The popup is position:fixed at the spot where its trigger was: once anything scrolls or the window resizes it would float away.
+function onViewportChange(event: Event): void {
+  if (!openMenuId.value) return
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-query-menu-popup="true"]')) return
+  closeMenu()
+}
+
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeydown)
+  window.addEventListener('scroll', onViewportChange, true)
+  window.addEventListener('resize', onViewportChange)
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', onDocumentClick)
   document.removeEventListener('keydown', onDocumentKeydown)
+  window.removeEventListener('scroll', onViewportChange, true)
+  window.removeEventListener('resize', onViewportChange)
 })
 </script>
 
@@ -161,12 +188,12 @@ onUnmounted(() => {
           <span>{{ section.label }}</span>
         </span>
         <span class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] text-slate-700">
-          {{ section.items.length }}
+          {{ groupCountLabel(section) }}
         </span>
       </button>
 
       <template v-if="!groupByFolder || isGroupExpanded(section.key)">
-        <div v-if="viewMode === 'table'" class="overflow-x-auto overflow-y-visible">
+        <div v-if="viewMode === 'table'" class="overflow-x-auto">
           <table class="min-w-full border-collapse text-left text-xs">
             <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <tr class="border-b border-slate-200">

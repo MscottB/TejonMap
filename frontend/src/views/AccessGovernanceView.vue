@@ -28,6 +28,11 @@ import {
 
 type KpiFilter = 'all' | 'admin' | 'write' | 'execute' | 'read' | 'undocumented' | 'disabled'
 type DetailTab = 'custody' | 'routines' | 'objects'
+type TypeFilter = 'all' | 'login' | 'user' | 'role'
+type ObjectMode = 'all' | 'write' | 'deny'
+// Render caps: a server can expose thousands of principals and a role like PUBLIC thousands of grants.
+const ACCOUNT_PAGE = 200
+const DETAIL_PAGE = 100
 
 const { t } = useI18n()
 const serversStore = useServersStore()
@@ -37,6 +42,8 @@ const selectedDbName = ref('')
 const searchQuery = ref('')
 const hideSystem = ref(true)
 const kpiFilter = ref<KpiFilter>('all')
+const typeFilter = ref<TypeFilter>('all')
+const accountLimit = ref(ACCOUNT_PAGE)
 
 const loadingReport = ref(false)
 const reportError = ref<string | null>(null)
@@ -46,9 +53,12 @@ const selectedPrincipalId = ref('')
 const loadingDetail = ref(false)
 const detailError = ref<string | null>(null)
 const detail = ref<PrincipalAccessDetail | null>(null)
-const activeDetailTab = ref<DetailTab>('custody')
+const activeDetailTab = ref<DetailTab>('objects')
 const routineFilter = ref('')
 const objectFilter = ref('')
+const objectMode = ref<ObjectMode>('all')
+const routineLimit = ref(DETAIL_PAGE)
+const objectLimit = ref(DETAIL_PAGE)
 
 const savingCustody = ref(false)
 const custodyMessage = ref<string | null>(null)
@@ -147,8 +157,18 @@ async function selectAccount(acc: AccessAccountSummary): Promise<void> {
   selectedPrincipalId.value = acc.principal.id
   routineFilter.value = ''
   objectFilter.value = ''
+  objectMode.value = 'all'
+  routineLimit.value = DETAIL_PAGE
+  objectLimit.value = DETAIL_PAGE
   syncFormFromAccount(acc)
   await loadDetail(acc.principal.id)
+}
+
+// SQL Server logins / Windows groups and PostgreSQL LOGIN_ROLE sign in; *_ROLE only groups permissions.
+function principalKind(type: string): Exclude<TypeFilter, 'all'> {
+  const up = type.toUpperCase()
+  if (up.includes('LOGIN') || up === 'WINDOWS_GROUP') return 'login'
+  return up.includes('ROLE') ? 'role' : 'user'
 }
 
 const filteredAccounts = computed<AccessAccountSummary[]>(() => {
@@ -158,6 +178,7 @@ const filteredAccounts = computed<AccessAccountSummary[]>(() => {
 
   return list.filter((acc) => {
     if (hideSystem.value && acc.is_system && !q) return false
+    if (typeFilter.value !== 'all' && principalKind(acc.principal.principal_type) !== typeFilter.value) return false
 
     if (dbNeedle) {
       const matchesOwnDB = (acc.database_name || '').toLowerCase() === dbNeedle
@@ -207,6 +228,8 @@ const filteredAccounts = computed<AccessAccountSummary[]>(() => {
   })
 })
 
+const visibleAccounts = computed(() => filteredAccounts.value.slice(0, accountLimit.value))
+
 const filteredRoutines = computed(() => {
   const list = detail.value?.routines ?? []
   const q = routineFilter.value.trim().toLowerCase()
@@ -231,6 +254,64 @@ const filteredObjects = computed(() => {
       .toLowerCase()
       .includes(q)
   })
+})
+
+interface ObjectGroup {
+  key: string
+  database_name: string
+  object_name: string
+  object_type: string
+  scope_type: string
+  via_role: string
+  hasWrite: boolean
+  hasDeny: boolean
+  perms: { name: string; deny: boolean; write: boolean }[]
+}
+
+// One row per object with its permissions as chips, instead of one row per permission.
+const objectGroups = computed<ObjectGroup[]>(() => {
+  const groups = new Map<string, ObjectGroup>()
+  for (const o of filteredObjects.value) {
+    const key = `${o.database_id}|${o.scope_type}|${o.object_name}|${o.via_role ?? ''}`
+    let g = groups.get(key)
+    if (!g) {
+      g = {
+        key,
+        database_name: o.database_name,
+        object_name: o.object_name,
+        object_type: o.object_type,
+        scope_type: o.scope_type,
+        via_role: o.via_role ?? '',
+        hasWrite: false,
+        hasDeny: false,
+        perms: [],
+      }
+      groups.set(key, g)
+    }
+    const deny = o.state === 'DENY'
+    g.perms.push({ name: o.permission_name, deny, write: o.is_write && !deny })
+    if (deny) g.hasDeny = true
+    else if (o.is_write) g.hasWrite = true
+  }
+  return [...groups.values()]
+})
+
+const shownObjectGroups = computed(() =>
+  objectGroups.value.filter((g) =>
+    objectMode.value === 'write' ? g.hasWrite : objectMode.value === 'deny' ? g.hasDeny : true
+  )
+)
+
+// Admins and members of fixed roles reach data without explicit grants, so empty lists need explaining.
+const accessNotice = computed<string | null>(() => {
+  const d = detail.value
+  if (!d) return null
+  if (d.account.principal.name.toLowerCase() === 'public') return t('access.publicNotice')
+  if (d.account.access_level === 'admin') return t('access.implicitAdmin')
+  if (d.account.access_level !== 'none' && d.objects.length === 0 && d.routines.length === 0) {
+    return t('access.implicitRoles', { roles: d.account.inherited_roles.join(', ') || '—' })
+  }
+  return null
 })
 
 async function handleSaveCustody(clearAll = false): Promise<void> {
@@ -367,7 +448,12 @@ function assocLabel(kind: string, viaRole?: string): string {
 watch(selectedServerId, () => {
   selectedDbName.value = ''
   kpiFilter.value = 'all'
+  typeFilter.value = 'all'
   void loadReport()
+})
+
+watch([searchQuery, kpiFilter, typeFilter, selectedDbName, hideSystem, report], () => {
+  accountLimit.value = ACCOUNT_PAGE
 })
 
 onMounted(async () => {
@@ -383,7 +469,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="mx-auto max-w-[1440px] space-y-5 p-6">
+  <section class="space-y-5">
     <header class="flex flex-wrap items-start justify-between gap-4">
       <div class="space-y-1">
         <div class="flex items-center gap-2">
@@ -590,14 +676,30 @@ onMounted(async () => {
           />
         </div>
 
-        <label class="inline-flex items-center gap-2 text-xs text-slate-600">
-          <input
-            v-model="hideSystem"
-            type="checkbox"
-            class="h-3.5 w-3.5 rounded border-slate-300 text-tejon-emerald"
-          />
-          <span>{{ t('access.hideSystem', { count: report.summary.system_principals }) }}</span>
-        </label>
+        <div class="flex flex-wrap items-center gap-3">
+          <select
+            v-model="typeFilter"
+            data-testid="access-type-filter"
+            :aria-label="t('access.typeFilterLabel')"
+            class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+          >
+            <option value="all">{{ t('access.typeAll') }}</option>
+            <option value="login">{{ t('access.typeLogin') }}</option>
+            <option value="user">{{ t('access.typeUser') }}</option>
+            <option value="role">{{ t('access.typeRole') }}</option>
+          </select>
+          <label class="inline-flex items-center gap-2 text-xs text-slate-600">
+            <input
+              v-model="hideSystem"
+              type="checkbox"
+              class="h-3.5 w-3.5 rounded border-slate-300 text-tejon-emerald"
+            />
+            <span>{{ t('access.hideSystem', { count: report.summary.system_principals }) }}</span>
+          </label>
+          <span data-testid="access-count" class="text-xs tabular-nums text-slate-500" aria-live="polite">
+            {{ t('access.showingCount', { shown: visibleAccounts.length, total: filteredAccounts.length }) }}
+          </span>
+        </div>
       </div>
 
       <!-- Master-Detail Split -->
@@ -622,16 +724,20 @@ onMounted(async () => {
                   </td>
                 </tr>
                 <tr
-                  v-for="acc in filteredAccounts"
+                  v-for="acc in visibleAccounts"
                   :key="acc.principal.id"
                   :data-testid="`access-row-${acc.principal.id}`"
-                  class="cursor-pointer transition-colors"
+                  tabindex="0"
+                  :aria-current="selectedPrincipalId === acc.principal.id ? 'true' : undefined"
+                  class="cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tejon-emerald"
                   :class="
                     selectedPrincipalId === acc.principal.id
                       ? 'bg-emerald-50/80'
                       : 'hover:bg-slate-50'
                   "
                   @click="selectAccount(acc)"
+                  @keydown.enter.self="selectAccount(acc)"
+                  @keydown.space.self.prevent="selectAccount(acc)"
                 >
                   <td class="px-3 py-2.5 align-top">
                     <div class="font-mono font-semibold text-tejon-navy">{{ acc.principal.name }}</div>
@@ -660,7 +766,7 @@ onMounted(async () => {
                     </div>
                     <span
                       v-else
-                      class="inline-block rounded-full border border-dashed border-slate-300 px-2 py-0.5 text-[10px] text-slate-500"
+                      class="inline-block whitespace-nowrap rounded-full border border-dashed border-slate-300 px-2 py-0.5 text-[10px] text-slate-500"
                     >
                       {{ t('access.unassignedBadge') }}
                     </span>
@@ -668,28 +774,37 @@ onMounted(async () => {
 
                   <td class="px-3 py-2.5 align-top">
                     <span
-                      class="inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                      class="inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold"
                       :class="levelBadgeClass(acc.access_level)"
                     >
                       {{ levelLabel(acc.access_level) }}
                     </span>
                   </td>
 
-                  <td class="px-3 py-2.5 align-top text-[11px] text-slate-600">
+                  <td class="max-w-[11rem] break-words px-3 py-2.5 align-top text-[11px] text-slate-600">
                     <span v-if="acc.databases.length > 0">
                       {{ acc.databases.slice(0, 3).join(', ') }}<span v-if="acc.databases.length > 3"> +{{ acc.databases.length - 3 }}</span>
                     </span>
                     <span v-else class="text-slate-400">—</span>
                   </td>
 
-                  <td class="px-3 py-2.5 align-top text-right font-mono text-[11px] text-slate-700">
+                  <td class="whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-[11px] text-slate-700">
                     <span :title="t('access.tabRoutines', { count: acc.routine_count })">{{ acc.routine_count }} SP</span>
                     <span class="mx-1 text-slate-300">/</span>
-                    <span>{{ acc.object_count }}</span>
+                    <span :title="t('access.tabObjects', { count: acc.object_count })">{{ acc.object_count }} obj</span>
                   </td>
                 </tr>
               </tbody>
             </table>
+            <button
+              v-if="filteredAccounts.length > visibleAccounts.length"
+              type="button"
+              data-testid="access-show-more"
+              class="w-full border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-tejon-navy hover:bg-slate-100"
+              @click="accountLimit += ACCOUNT_PAGE"
+            >
+              {{ t('access.showMore', { count: Math.min(ACCOUNT_PAGE, filteredAccounts.length - visibleAccounts.length) }) }}
+            </button>
           </div>
         </div>
 
@@ -729,18 +844,35 @@ onMounted(async () => {
                   · {{ t('access.colRoles') }}: {{ detail.account.inherited_roles.join(', ') }}
                 </span>
               </p>
+              <p data-testid="access-summary" class="mt-1.5 text-xs font-medium text-slate-700">
+                {{
+                  t('access.summaryLine', {
+                    dbs: detail.database_access.filter((d) => d.access_level !== 'none').length,
+                    routines: detail.routines.length,
+                    perms: detail.objects.length,
+                    write: detail.objects.filter((o) => o.is_write && o.state !== 'DENY').length,
+                  })
+                }}
+              </p>
+              <p
+                v-if="accessNotice"
+                data-testid="access-notice"
+                class="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-950"
+              >
+                {{ accessNotice }}
+              </p>
             </div>
 
             <!-- Detail Tabs -->
             <div class="flex flex-wrap gap-1 border-b border-slate-200 pb-2">
               <button
                 type="button"
-                data-testid="access-tab-custody"
+                data-testid="access-tab-objects"
                 class="rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors"
-                :class="activeDetailTab === 'custody' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
-                @click="activeDetailTab = 'custody'"
+                :class="activeDetailTab === 'objects' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
+                @click="activeDetailTab = 'objects'"
               >
-                {{ t('access.tabCustody') }}
+                {{ t('access.tabObjects', { count: detail.objects.length }) }}
               </button>
               <button
                 type="button"
@@ -753,12 +885,12 @@ onMounted(async () => {
               </button>
               <button
                 type="button"
-                data-testid="access-tab-objects"
+                data-testid="access-tab-custody"
                 class="rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors"
-                :class="activeDetailTab === 'objects' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
-                @click="activeDetailTab = 'objects'"
+                :class="activeDetailTab === 'custody' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
+                @click="activeDetailTab = 'custody'"
               >
-                {{ t('access.tabObjects', { count: detail.objects.length }) }}
+                {{ t('access.tabCustody') }}
               </button>
             </div>
 
@@ -890,7 +1022,7 @@ onMounted(async () => {
               </p>
               <div v-else class="max-h-[400px] space-y-2 overflow-auto pr-1">
                 <div
-                  v-for="(rt, idx) in filteredRoutines"
+                  v-for="(rt, idx) in filteredRoutines.slice(0, routineLimit)"
                   :key="`${rt.database_id}-${rt.schema_name}.${rt.routine_name}-${rt.permission_name}-${idx}`"
                   class="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs"
                 >
@@ -914,6 +1046,14 @@ onMounted(async () => {
                     </span>
                   </div>
                 </div>
+                <button
+                  v-if="filteredRoutines.length > routineLimit"
+                  type="button"
+                  class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-100"
+                  @click="routineLimit += DETAIL_PAGE"
+                >
+                  {{ t('access.showMore', { count: Math.min(DETAIL_PAGE, filteredRoutines.length - routineLimit) }) }}
+                </button>
               </div>
             </div>
 
@@ -973,39 +1113,69 @@ onMounted(async () => {
                   :placeholder="t('access.objectsFilterPlaceholder')"
                   class="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
                 />
-                <p v-if="filteredObjects.length === 0" class="text-[11px] text-slate-500">
+                <div class="flex flex-wrap gap-1.5" role="group" :aria-label="t('access.objectsTitle')">
+                  <button
+                    v-for="mode in [
+                      { id: 'all' as ObjectMode, label: t('access.objModeAll', { count: objectGroups.length }) },
+                      { id: 'write' as ObjectMode, label: t('access.objModeWrite', { count: objectGroups.filter((g) => g.hasWrite).length }) },
+                      { id: 'deny' as ObjectMode, label: t('access.objModeDeny', { count: objectGroups.filter((g) => g.hasDeny).length }) },
+                    ]"
+                    :key="mode.id"
+                    type="button"
+                    :data-testid="`access-objmode-${mode.id}`"
+                    :aria-pressed="objectMode === mode.id"
+                    class="rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors"
+                    :class="objectMode === mode.id ? 'border-tejon-navy bg-tejon-navy text-white' : 'border-slate-300 text-slate-600 hover:bg-slate-100'"
+                    @click="objectMode = mode.id"
+                  >
+                    {{ mode.label }}
+                  </button>
+                </div>
+                <p v-if="shownObjectGroups.length === 0" class="text-[11px] text-slate-500">
                   {{ t('access.noObjects') }}
                 </p>
                 <div v-else class="space-y-1.5">
                   <div
-                    v-for="(obj, idx) in filteredObjects"
-                    :key="`${obj.database_id}-${obj.object_name}-${obj.permission_name}-${idx}`"
+                    v-for="g in shownObjectGroups.slice(0, objectLimit)"
+                    :key="g.key"
+                    data-testid="access-object-group"
                     class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5"
                   >
                     <div class="min-w-0">
-                      <div class="truncate font-mono font-medium text-slate-800">
-                        {{ obj.object_name || obj.scope_type }}
+                      <div class="break-all font-mono font-medium text-slate-800">
+                        {{ g.object_name || g.scope_type }}
                       </div>
                       <div class="text-[10px] text-slate-500">
-                        {{ obj.database_name || t('access.serverScope') }} · {{ obj.object_type }}
-                        <span v-if="obj.via_role"> · {{ t('access.assocRole', { role: obj.via_role }) }}</span>
+                        {{ g.database_name || t('access.serverScope') }} · {{ g.object_type }}
+                        <span v-if="g.via_role"> · {{ t('access.assocRole', { role: g.via_role }) }}</span>
                       </div>
                     </div>
-                    <div class="flex items-center gap-1">
+                    <div class="flex flex-wrap items-center justify-end gap-1">
                       <span
-                        v-if="obj.is_write"
-                        class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
-                      >
-                        {{ t('access.writeBadge') }}
-                      </span>
-                      <span
+                        v-for="perm in g.perms"
+                        :key="`${perm.name}-${perm.deny}`"
                         class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        :class="obj.state === 'DENY' ? 'bg-rose-100 text-rose-900' : 'bg-emerald-100 text-emerald-900'"
+                        :class="
+                          perm.deny
+                            ? 'bg-rose-100 text-rose-900'
+                            : perm.write
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-emerald-100 text-emerald-900'
+                        "
+                        :title="perm.write ? t('access.writeBadge') : undefined"
                       >
-                        {{ obj.state }} {{ obj.permission_name }}
+                        {{ perm.deny ? `DENY ${perm.name}` : perm.name }}
                       </span>
                     </div>
                   </div>
+                  <button
+                    v-if="shownObjectGroups.length > objectLimit"
+                    type="button"
+                    class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-100"
+                    @click="objectLimit += DETAIL_PAGE"
+                  >
+                    {{ t('access.showMore', { count: Math.min(DETAIL_PAGE, shownObjectGroups.length - objectLimit) }) }}
+                  </button>
                 </div>
               </div>
 

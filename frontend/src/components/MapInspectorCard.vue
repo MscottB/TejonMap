@@ -637,7 +637,7 @@ function querySelectedTable(): void {
           class="flex w-full items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50 px-2 py-1 text-left transition hover:border-slate-300 hover:bg-slate-100"
           @click="emit('select-edge', edge)"
         >
-          <span class="truncate text-[11px] text-slate-700">{{ edge.label || edge.id }}</span>
+          <span class="min-w-0 break-words text-[11px] text-slate-700">{{ edge.label || edge.id }}</span>
           <span
             class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
             :class="provenanceBadgeClass(edge.provenance)"

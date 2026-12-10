@@ -14,6 +14,7 @@ const props = defineProps<{
   showPrincipals: boolean
   hideSystemPrincipals: boolean
   hideIsolatedNodes: boolean
+  hideGlobalFilters?: boolean
   hiddenPrincipalCount: number
   hasPayloadNodes: boolean
   erSearchQuery: string
@@ -133,8 +134,8 @@ function addFilteredQuickTables(): void {
 </script>
 
 <template>
-  <div class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm">
+  <div class="space-y-2">
+    <div v-if="!hideGlobalFilters" data-testid="map-global-filters" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm">
       <div class="flex flex-wrap items-center gap-3">
         <span class="font-semibold text-slate-700">{{ t('map.enginesLabel') }}</span>
         <label

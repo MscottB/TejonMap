@@ -29,6 +29,12 @@ import {
 import { extractMarkerType, type MarkerType } from '../utils/markers'
 
 type StatusFilter = 'all' | 'green' | 'amber' | 'red' | 'none'
+type SortMode = 'name' | 'attention' | 'stale'
+
+// Cards are heavy (audit panel + script), so the list is paged instead of rendering hundreds at once.
+const PAGE_SIZE = 25
+// Amber blocks scanning until approved, so it goes first; green needs nothing.
+const ATTENTION_RANK: Record<string, number> = { amber: 0, red: 1, '': 2, green: 3 }
 
 const appStore = useAppStore()
 const store = useServersStore()
@@ -43,7 +49,10 @@ const globalError = ref<string | null>(null)
 const globalNotice = ref<string | null>(null)
 
 const statusFilter = ref<StatusFilter>('all')
+const engineFilter = ref<'all' | ServerView['engine']>('all')
+const sortMode = ref<SortMode>('name')
 const searchQuery = ref('')
+const visibleLimit = ref(PAGE_SIZE)
 
 const deleteTarget = ref<ServerView | null>(null)
 const deletingServer = ref(false)
@@ -174,15 +183,51 @@ const filteredServers = computed(() => {
         ? !srv.last_audit_status
         : srv.last_audit_status === statusFilter.value)
     if (!matchesStatus) return false
+    if (engineFilter.value !== 'all' && srv.engine !== engineFilter.value) return false
     if (!needle) return true
     return (
       srv.name.toLowerCase().includes(needle) ||
       srv.host.toLowerCase().includes(needle) ||
-      srv.engine.toLowerCase().includes(needle) ||
+      srv.instance_name.toLowerCase().includes(needle) ||
       srv.username.toLowerCase().includes(needle) ||
       srv.default_db.toLowerCase().includes(needle)
     )
   })
+})
+
+const sortedServers = computed(() => {
+  const byName = (a: ServerView, b: ServerView) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+  const scanTime = (srv: ServerView) => Date.parse(srv.last_scanned_at) || 0
+  return [...filteredServers.value].sort((a, b) => {
+    if (sortMode.value === 'attention') {
+      const diff =
+        (ATTENTION_RANK[a.last_audit_status] ?? 2) - (ATTENTION_RANK[b.last_audit_status] ?? 2)
+      if (diff !== 0) return diff
+    } else if (sortMode.value === 'stale') {
+      const diff = scanTime(a) - scanTime(b)
+      if (diff !== 0) return diff
+    }
+    return byName(a, b)
+  })
+})
+
+const visibleServers = computed(() => sortedServers.value.slice(0, visibleLimit.value))
+const hiddenCount = computed(() => sortedServers.value.length - visibleServers.value.length)
+
+const countSummary = computed(() => {
+  const params = {
+    shown: visibleServers.value.length,
+    matched: sortedServers.value.length,
+    total: store.servers.length,
+  }
+  return params.matched === params.total
+    ? t('servers.countSummary', params)
+    : t('servers.countSummaryFiltered', params)
+})
+
+watch([statusFilter, engineFilter, sortMode, searchQuery], () => {
+  visibleLimit.value = PAGE_SIZE
 })
 
 const expandableServers = computed(() =>
@@ -206,7 +251,16 @@ function toggleExpandAll(): void {
 
 function clearFilters(): void {
   statusFilter.value = 'all'
+  engineFilter.value = 'all'
   searchQuery.value = ''
+}
+
+// A new server can sort onto a later page or be excluded by the filters; search for it so it is on screen.
+function revealServer(srv: ServerView): void {
+  const idx = sortedServers.value.findIndex((s) => s.id === srv.id)
+  if (idx >= 0 && idx < visibleLimit.value) return
+  clearFilters()
+  searchQuery.value = srv.name
 }
 
 function formatAuditStatusLabel(status: AuditStatus): string {
@@ -238,6 +292,7 @@ async function handleSaveServer(req: SaveServerRequest): Promise<void> {
       delete ephemeralPasswords[saved.id]
     }
     showFormModal.value = false
+    if (!req.id) revealServer(saved)
   } catch (err) {
     formError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -537,12 +592,13 @@ function addServerToBasket(srv: ServerView): void {
       data-testid="servers-toolbar"
       class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"
     >
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div role="group" :aria-label="t('servers.filterStatusAria')" class="flex flex-wrap items-center gap-1.5">
         <button
           v-for="pill in filterPills"
           :key="pill.id"
           type="button"
           :data-testid="`servers-filter-${pill.id}`"
+          :aria-pressed="statusFilter === pill.id"
           class="rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
           :class="
             statusFilter === pill.id
@@ -558,14 +614,38 @@ function addServerToBasket(srv: ServerView): void {
       <div class="flex flex-wrap items-center gap-2">
         <div class="relative">
           <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <!-- type="search" gives a native clear button and Esc-to-clear -->
           <input
             v-model="searchQuery"
-            type="text"
+            type="search"
             data-testid="servers-search-input"
             :placeholder="t('servers.searchPlaceholder')"
-            class="w-56 rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none sm:w-64"
+            :aria-label="t('servers.searchPlaceholder')"
+            class="w-56 rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none sm:w-72"
           />
         </div>
+
+        <select
+          v-model="engineFilter"
+          data-testid="servers-engine-filter"
+          :aria-label="t('servers.filterEngineAria')"
+          class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="all">{{ t('servers.engineAll') }}</option>
+          <option value="mssql">{{ t('servers.engineMssql') }}</option>
+          <option value="postgres">{{ t('serverForm.enginePostgres') }}</option>
+        </select>
+
+        <select
+          v-model="sortMode"
+          data-testid="servers-sort-select"
+          :aria-label="t('servers.sortAria')"
+          class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="name">{{ t('servers.sortName') }}</option>
+          <option value="attention">{{ t('servers.sortAttention') }}</option>
+          <option value="stale">{{ t('servers.sortStale') }}</option>
+        </select>
 
         <button
           v-if="expandableServers.length > 0"
@@ -580,6 +660,10 @@ function addServerToBasket(srv: ServerView): void {
           {{ allExpanded ? t('servers.collapseAllDetails') : t('servers.expandAllDetails') }}
         </button>
       </div>
+
+      <p data-testid="servers-count-summary" role="status" class="w-full text-[11px] text-slate-500">
+        {{ countSummary }}
+      </p>
     </div>
 
     <div
@@ -618,7 +702,7 @@ function addServerToBasket(srv: ServerView): void {
 
     <div class="space-y-3.5">
       <ServerCard
-        v-for="srv in filteredServers"
+        v-for="srv in visibleServers"
         :key="srv.id"
         :server="srv"
         :report="store.auditReports[srv.id] ?? null"
@@ -663,6 +747,17 @@ function addServerToBasket(srv: ServerView): void {
         @update:ephemeral-password="(val) => { ephemeralPasswords[srv.id] = val }"
         @update:expanded="(val) => { expandedMap[srv.id] = val }"
       />
+
+      <div v-if="hiddenCount > 0" class="text-center">
+        <button
+          type="button"
+          data-testid="servers-show-more-btn"
+          class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-tejon-navy shadow-sm hover:bg-slate-50"
+          @click="visibleLimit += PAGE_SIZE"
+        >
+          {{ t('servers.showMore', { count: Math.min(PAGE_SIZE, hiddenCount), remaining: hiddenCount }) }}
+        </button>
+      </div>
     </div>
 
     <ServerFormModal

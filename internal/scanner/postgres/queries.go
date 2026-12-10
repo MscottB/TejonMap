@@ -26,6 +26,20 @@ WHERE r.rolname = current_user`
 FROM pg_catalog.pg_roles r
 WHERE r.rolname = current_user`
 
+	// Predefined roles that act beyond reading catalog metadata. CASE keeps pg_has_role
+	// from being evaluated for role names an older server does not have.
+	queryServerPrivilegedRoles = `SELECT
+	COALESCE(pg_catalog.string_agg(v.rolname, ',' ORDER BY v.rolname), '') AS privileged_roles
+FROM (VALUES
+	('pg_signal_backend'), ('pg_read_server_files'), ('pg_write_server_files'),
+	('pg_execute_server_program'), ('pg_write_all_data'), ('pg_checkpoint'),
+	('pg_maintain'), ('pg_create_subscription')
+) AS v(rolname)
+WHERE CASE
+	WHEN pg_catalog.to_regrole(v.rolname) IS NULL THEN false
+	ELSE pg_catalog.pg_has_role(current_user, v.rolname, 'USAGE')
+END`
+
 	queryDatabaseAudit = `SELECT
 	pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE') AS can_create_db,
 	pg_catalog.has_database_privilege(current_user, current_database(), 'CONNECT') AS can_connect_db`
@@ -421,6 +435,7 @@ WHERE c.relacl IS NOT NULL
   AND n.nspname NOT LIKE 'pg_temp_%'
 ORDER BY n.nspname, c.relname, a.grantee, a.privilege_type`
 
+	// A NULL proacl means the built-in default (owner + PUBLIC may EXECUTE), so it is expanded too.
 	queryDBRoutinePermissions = `SELECT DISTINCT
 	n.nspname AS schema_name,
 	p.proname AS routine_name,
@@ -429,9 +444,8 @@ ORDER BY n.nspname, c.relname, a.grantee, a.privilege_type`
 	a.is_grantable
 FROM pg_catalog.pg_proc p
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
-WHERE p.proacl IS NOT NULL
-  AND n.nspname <> 'pg_catalog'
+CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+WHERE n.nspname <> 'pg_catalog'
   AND n.nspname <> 'information_schema'
   AND n.nspname NOT LIKE 'pg_toast%'
   AND n.nspname NOT LIKE 'pg_temp_%'

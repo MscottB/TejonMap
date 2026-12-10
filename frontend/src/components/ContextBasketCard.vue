@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { GitBranch, Plus, Search, Sparkles } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Check, GitBranch, Plus, Search, Sparkles } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import type { SearchResults } from '../types/api'
 
-defineProps<{
+const props = defineProps<{
   quickQuery: string
   quickResults: SearchResults | null
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -15,10 +17,127 @@ const emit = defineEmits<{
   (e: 'expand-db', dbId: string): void
   (e: 'expand-fk'): void
   (e: 'expand-routines'): void
+  (e: 'clear'): void
 }>()
 
 const basket = useContextBasketStore()
 const { t } = useI18n()
+
+// A whole-database basket holds thousands of ids; render a slice per group and grow it on demand.
+const CHIP_CAP = 60
+const CHIP_STEP = 300
+const chipFilter = ref('')
+const chipLimits = ref<Record<string, number>>({})
+
+const groups = computed(() => {
+  const needle = chipFilter.value.trim().toLowerCase()
+  return [
+    {
+      key: 'servers',
+      item: 'server',
+      title: t('context.chipsServers', { count: basket.serverIds.length }),
+      ids: basket.serverIds,
+      chip: 'bg-slate-200 text-tejon-navy',
+      x: 'text-slate-600',
+      remove: basket.removeServer,
+      clear: () => {
+        basket.serverIds = []
+      },
+    },
+    {
+      key: 'databases',
+      item: 'database',
+      title: t('context.chipsDatabases', { count: basket.databaseIds.length }),
+      ids: basket.databaseIds,
+      chip: 'bg-emerald-50 text-emerald-900',
+      x: 'text-emerald-800',
+      remove: basket.removeDatabase,
+      clear: () => {
+        basket.databaseIds = []
+      },
+    },
+    {
+      key: 'objects',
+      item: 'object',
+      title: t('context.chipsObjects', { count: basket.objectIds.length }),
+      ids: basket.objectIds,
+      chip: 'bg-slate-100 text-tejon-navy',
+      x: 'text-slate-600',
+      remove: basket.removeObject,
+      clear: () => {
+        basket.objectIds = []
+      },
+    },
+    {
+      key: 'routines',
+      item: 'routine',
+      title: t('context.chipsRoutines', { count: basket.routineIds.length }),
+      ids: basket.routineIds,
+      chip: 'bg-indigo-50 text-indigo-800',
+      x: 'text-indigo-700',
+      remove: basket.removeRoutine,
+      clear: () => {
+        basket.routineIds = []
+      },
+    },
+    {
+      key: 'links',
+      item: 'link',
+      title: t('context.chipsLinks', { count: basket.linkIds.length }),
+      ids: basket.linkIds,
+      chip: 'bg-amber-50 text-amber-900',
+      x: 'text-amber-800',
+      remove: basket.removeLink,
+      clear: () => {
+        basket.linkIds = []
+      },
+    },
+    {
+      key: 'queries',
+      item: 'saved-query',
+      title: `${t('context.savedQueriesGroup')} (${basket.savedQueryIds.length})`,
+      ids: basket.savedQueryIds,
+      chip: 'bg-teal-50 text-teal-900',
+      x: 'text-teal-800',
+      remove: basket.removeSavedQuery,
+      clear: () => {
+        basket.savedQueryIds = []
+      },
+    },
+  ]
+    .filter((g) => g.ids.length > 0)
+    .map((g) => {
+      const matches = needle
+        ? g.ids.filter((id) => basket.labelFor(id).toLowerCase().includes(needle))
+        : g.ids
+      return { ...g, matches, visible: matches.slice(0, chipLimits.value[g.key] ?? CHIP_CAP) }
+    })
+})
+
+const quickHits = computed(() => {
+  const res = props.quickResults
+  if (!res) return []
+  const where = (h: { server_name: string; database_name: string }) =>
+    [h.server_name, h.database_name].filter(Boolean).join(' / ')
+  const name = (h: { schema_name: string; name: string }) =>
+    h.schema_name ? `${h.schema_name}.${h.name}` : h.name
+  return [
+    ...(res.objects ?? []).map((o) => ({
+      key: `o:${o.id}`,
+      text: `${t('context.quickTablePrefix')} ${name(o)}`,
+      where: where(o),
+      added: basket.objectIds.includes(o.id),
+      add: () => basket.addObject(o.id, name(o)),
+    })),
+    ...(res.routines ?? []).map((r) => ({
+      key: `r:${r.id}`,
+      text: `${t('context.quickRoutinePrefix')} ${name(r)}`,
+      where: where(r),
+      added: basket.routineIds.includes(r.id),
+      add: () => basket.addRoutine(r.id, name(r)),
+    })),
+  ]
+})
 </script>
 
 <template>
@@ -30,8 +149,9 @@ const { t } = useI18n()
       <button
         v-if="basket.totalCount > 0"
         type="button"
+        data-testid="clear-basket-btn"
         class="text-xs text-slate-600 hover:text-red-700"
-        @click="basket.clearBasket()"
+        @click="emit('clear')"
       >
         {{ t('context.clearBasket') }}
       </button>
@@ -58,169 +178,107 @@ const { t } = useI18n()
       </button>
     </div>
 
-    <div v-if="quickResults" class="space-y-1 rounded-lg border border-slate-100 bg-slate-50 p-2 text-xs">
+    <div
+      v-if="quickResults"
+      data-testid="basket-quick-results"
+      class="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-slate-100 bg-slate-50 p-2 text-xs"
+    >
+      <p v-if="quickHits.length === 0" class="px-2 py-1 text-slate-500">
+        {{ t('context.quickNoResults') }}
+      </p>
       <button
-        v-for="obj in quickResults.objects"
-        :key="obj.id"
+        v-for="hit in quickHits.slice(0, CHIP_CAP)"
+        :key="hit.key"
         type="button"
-        class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
-        @click="basket.addObject(obj.id, obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name)"
+        :aria-pressed="hit.added"
+        class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left hover:bg-emerald-50"
+        @click="hit.add()"
       >
-        <span>{{ t('context.quickTablePrefix') }} {{ obj.schema_name ? `${obj.schema_name}.` : '' }}{{ obj.name }}</span>
-        <Plus class="h-3.5 w-3.5 text-tejon-emerald-dark" aria-hidden="true" />
+        <span class="min-w-0">
+          <span class="block truncate">{{ hit.text }}</span>
+          <span v-if="hit.where" class="block truncate text-[10px] text-slate-500">{{ hit.where }}</span>
+        </span>
+        <Check v-if="hit.added" class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
+        <Plus v-else class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
       </button>
-      <button
-        v-for="rt in quickResults.routines"
-        :key="rt.id"
-        type="button"
-        class="flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-emerald-50"
-        @click="basket.addRoutine(rt.id, rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name)"
-      >
-        <span>{{ t('context.quickRoutinePrefix') }} {{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}</span>
-        <Plus class="h-3.5 w-3.5 text-tejon-emerald-dark" aria-hidden="true" />
-      </button>
+      <p v-if="quickHits.length > CHIP_CAP" class="px-2 py-1 text-[11px] text-slate-500">
+        {{ t('context.quickCapNotice', { shown: CHIP_CAP, total: quickHits.length }) }}
+      </p>
     </div>
 
-    <div class="space-y-2 text-xs">
-      <div v-if="basket.serverIds.length > 0" data-testid="basket-chips-servers" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.chipsServers', { count: basket.serverIds.length }) }}</p>
-        <div class="flex flex-wrap gap-1.5">
-          <span
-            v-for="id in basket.serverIds"
-            :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 font-medium text-tejon-navy"
-          >
-            {{ basket.labelFor(id) }}
-            <button
-              type="button"
-              :data-testid="`remove-server-${id}`"
-              :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-slate-600 hover:text-red-700"
-              @click="basket.removeServer(id)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-      </div>
+    <p
+      v-if="basket.totalCount === 0"
+      data-testid="basket-empty"
+      class="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500"
+    >
+      {{ t('context.basketEmpty') }}
+    </p>
 
-      <div v-if="basket.databaseIds.length > 0" data-testid="basket-chips-databases" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.chipsDatabases', { count: basket.databaseIds.length }) }}</p>
+    <input
+      v-if="basket.totalCount > 10"
+      v-model="chipFilter"
+      type="text"
+      data-testid="basket-chip-filter"
+      :aria-label="t('context.basketFilterPlaceholder')"
+      :placeholder="t('context.basketFilterPlaceholder')"
+      class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+    />
+
+    <div class="space-y-2 text-xs">
+      <div v-for="g in groups" :key="g.key" :data-testid="`basket-chips-${g.key}`" class="space-y-1">
+        <p class="flex items-center justify-between gap-2 font-semibold text-slate-600">
+          <span>{{ g.title }}</span>
+          <button
+            v-if="g.ids.length > 1"
+            type="button"
+            :data-testid="`clear-group-${g.key}`"
+            :aria-label="t('context.clearGroupAria', { label: g.title })"
+            class="font-normal text-slate-500 hover:text-red-700"
+            @click="g.clear()"
+          >
+            {{ t('context.clearGroup') }}
+          </button>
+        </p>
         <div class="flex flex-wrap gap-1.5">
           <span
-            v-for="id in basket.databaseIds"
+            v-for="id in g.visible"
             :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-900"
+            class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium"
+            :class="g.chip"
           >
             {{ basket.labelFor(id) }}
             <button
+              v-if="g.key === 'databases'"
               type="button"
               :data-testid="`expand-db-${id}`"
+              :disabled="busy"
               :title="t('context.expandDbTooltip')"
               :aria-label="t('context.expandDbAria', { label: basket.labelFor(id) })"
-              class="ml-0.5 rounded px-1 font-bold text-emerald-800 hover:bg-emerald-200"
+              class="ml-0.5 rounded px-1 font-bold text-emerald-800 hover:bg-emerald-200 disabled:opacity-45"
               @click="emit('expand-db', id)"
             >
               +
             </button>
             <button
               type="button"
-              :data-testid="`remove-database-${id}`"
+              :data-testid="`remove-${g.item}-${id}`"
               :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-emerald-800 hover:text-red-700"
-              @click="basket.removeDatabase(id)"
+              class="hover:text-red-700"
+              :class="g.x"
+              @click="g.remove(id)"
             >
               ×
             </button>
           </span>
-        </div>
-      </div>
-
-      <div v-if="basket.objectIds.length > 0" data-testid="basket-chips-objects" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.chipsObjects', { count: basket.objectIds.length }) }}</p>
-        <div class="flex flex-wrap gap-1.5">
-          <span
-            v-for="id in basket.objectIds"
-            :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-tejon-navy"
+          <button
+            v-if="g.matches.length > g.visible.length"
+            type="button"
+            :data-testid="`show-more-${g.key}`"
+            class="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-semibold text-slate-600 hover:bg-slate-50"
+            @click="chipLimits[g.key] = g.visible.length + CHIP_STEP"
           >
-            {{ basket.labelFor(id) }}
-            <button
-              type="button"
-              :data-testid="`remove-object-${id}`"
-              :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-slate-600 hover:text-red-700"
-              @click="basket.removeObject(id)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-      </div>
-
-      <div v-if="basket.routineIds.length > 0" data-testid="basket-chips-routines" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.chipsRoutines', { count: basket.routineIds.length }) }}</p>
-        <div class="flex flex-wrap gap-1.5">
-          <span
-            v-for="id in basket.routineIds"
-            :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800"
-          >
-            {{ basket.labelFor(id) }}
-            <button
-              type="button"
-              :data-testid="`remove-routine-${id}`"
-              :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-indigo-700 hover:text-red-700"
-              @click="basket.removeRoutine(id)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-      </div>
-
-      <div v-if="basket.linkIds.length > 0" data-testid="basket-chips-links" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.chipsLinks', { count: basket.linkIds.length }) }}</p>
-        <div class="flex flex-wrap gap-1.5">
-          <span
-            v-for="id in basket.linkIds"
-            :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-900"
-          >
-            {{ basket.labelFor(id) }}
-            <button
-              type="button"
-              :data-testid="`remove-link-${id}`"
-              :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-amber-800 hover:text-red-700"
-              @click="basket.removeLink(id)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-      </div>
-
-      <div v-if="basket.savedQueryIds.length > 0" data-testid="basket-chips-queries" class="space-y-1">
-        <p class="font-semibold text-slate-600">{{ t('context.savedQueriesGroup') }} ({{ basket.savedQueryIds.length }})</p>
-        <div class="flex flex-wrap gap-1.5">
-          <span
-            v-for="id in basket.savedQueryIds"
-            :key="id"
-            class="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 font-medium text-teal-900"
-          >
-            {{ basket.labelFor(id) }}
-            <button
-              type="button"
-              :data-testid="`remove-saved-query-${id}`"
-              :aria-label="t('context.removeItemAria', { label: basket.labelFor(id) })"
-              class="text-teal-800 hover:text-red-700"
-              @click="basket.removeSavedQuery(id)"
-            >
-              ×
-            </button>
-          </span>
+            {{ t('context.chipsShowMore', { count: g.matches.length - g.visible.length }) }}
+          </button>
         </div>
       </div>
     </div>
@@ -229,7 +287,8 @@ const { t } = useI18n()
       <button
         type="button"
         data-testid="expand-fk-btn"
-        :disabled="basket.objectIds.length === 0"
+        :disabled="busy || basket.objectIds.length === 0"
+        :title="basket.objectIds.length === 0 ? t('context.expandNeedsTables') : undefined"
         class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-45"
         @click="emit('expand-fk')"
       >
@@ -239,7 +298,8 @@ const { t } = useI18n()
       <button
         type="button"
         data-testid="expand-routines-btn"
-        :disabled="basket.objectIds.length === 0"
+        :disabled="busy || basket.objectIds.length === 0"
+        :title="basket.objectIds.length === 0 ? t('context.expandNeedsTables') : undefined"
         class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-tejon-navy bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-45"
         @click="emit('expand-routines')"
       >

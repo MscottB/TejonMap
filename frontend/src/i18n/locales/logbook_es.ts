@@ -268,4 +268,20 @@ export const logbookEs = {
   'logbook.overviewDbStatusAll': 'Todos los estados',
   'logbook.overviewDbStatusUnclassified': 'Sin clasificar',
   'logbook.overviewFilteredEmpty': 'Ninguna base coincide con el filtro rápido.',
+
+  // Catalog tree order, application label and quicker descriptions
+  'logbook.treeSortLabel': 'Orden',
+  'logbook.treeSortMarked': 'Favoritas y marcadas primero',
+  'logbook.treeSortAlpha': 'Alfabético',
+  'logbook.appLabelLabel': 'Aplicación / etiqueta',
+  'logbook.appLabelPlaceholder': 'Ej.: Facturación. Enter para guardar',
+  'logbook.descSavedInline': 'Guardado',
+  'logbook.descUnsavedHint': 'Cambios sin guardar · Ctrl+Enter guarda',
+  'logbook.saveDescShortcut': 'Guardar (Ctrl+Enter)',
+  'logbook.discardDescBtn': 'Descartar cambios',
+  'logbook.describeColumnsBtn': 'Describir columnas',
+  'logbook.describeColumnsDone': 'Volver a la lista de columnas',
+  'logbook.columnNotesTitle': 'Descripciones de columnas ({count})',
+  'logbook.columnNotesHint': 'Escribe y pulsa Enter para guardar y pasar a la siguiente columna. Esc deshace el cambio.',
+  'logbook.columnNotePlaceholder': 'Para qué sirve esta columna...',
 } as const

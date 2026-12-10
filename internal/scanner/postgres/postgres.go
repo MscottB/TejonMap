@@ -148,6 +148,8 @@ func BuildConnConfig(cfg scanner.ServerConfig, dbOverride string) (*pgx.ConnConf
 		connCfg.RuntimeParams = make(map[string]string)
 	}
 	connCfg.RuntimeParams["default_transaction_read_only"] = "on"
+	// The read-only firewall parses '...' without backslash escapes; pin the server to the same rule.
+	connCfg.RuntimeParams["standard_conforming_strings"] = "on"
 	connCfg.RuntimeParams["statement_timeout"] = "15000"
 	connCfg.RuntimeParams["lock_timeout"] = "2000"
 	connCfg.RuntimeParams["application_name"] = defaultAppName
@@ -374,7 +376,15 @@ type txRows struct {
 	once sync.Once
 }
 
-func (r *txRows) Next() bool             { return r.rows.Next() }
+// Next frees the runner's single connection once rows are exhausted, so a caller that still
+// holds a deferred Close can run its next query instead of waiting for a timeout.
+func (r *txRows) Next() bool {
+	if r.rows.Next() {
+		return true
+	}
+	r.Close()
+	return false
+}
 func (r *txRows) Scan(dest ...any) error { return r.rows.Scan(dest...) }
 func (r *txRows) Err() error             { return r.rows.Err() }
 func (r *txRows) Close() {

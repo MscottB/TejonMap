@@ -6,6 +6,7 @@ import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
+import { dbOptionText, groupMarkedFirst, type DbBookmarks } from '../utils/dbPickerMarks'
 import {
   api,
   type DatabaseRecord,
@@ -20,6 +21,7 @@ const props = defineProps<{
   servers: ServerView[]
   existingGroups: string[]
   existingTags: string[]
+  dbBookmarks?: DbBookmarks
   saving: boolean
   error: string | null
   adHocDisabled?: boolean
@@ -39,6 +41,11 @@ const effectiveAdHocDisabled = computed(
 const modalRef = ref<HTMLElement | null>(null)
 const databases = ref<DatabaseRecord[]>([])
 let dbSeq = 0
+
+function dbBookmark(db: DatabaseRecord) {
+  return props.dbBookmarks?.get(db.id.toLowerCase())
+}
+const databaseGroups = computed(() => groupMarkedFirst(databases.value, dbBookmark))
 
 useModalA11y({
   open: () => props.open,
@@ -190,10 +197,6 @@ function handleSubmit(runAfter: boolean): void {
       </div>
 
       <form class="flex-1 space-y-3 overflow-y-auto p-5 text-xs" @submit.prevent="handleSubmit(false)">
-        <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-          {{ error }}
-        </p>
-
         <div class="flex items-center gap-2">
           <button
             type="button"
@@ -228,6 +231,7 @@ function handleSubmit(runAfter: boolean): void {
               required
               data-testid="query-server-select"
               class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+              @change="onDbChange('')"
             >
               <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }} ({{ srv.engine }})</option>
             </select>
@@ -242,14 +246,26 @@ function handleSubmit(runAfter: boolean): void {
               @change="onDbChange(($event.target as HTMLSelectElement).value)"
             >
               <option value="">{{ t('queries.databasePlaceholder') }}</option>
-              <option
-                v-for="db in databases"
-                :key="db.id"
-                :value="db.id"
-                :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
-              >
-                {{ db.name }}
-              </option>
+              <optgroup v-for="grp in databaseGroups" :key="grp.label" :label="grp.label">
+                <option
+                  v-for="db in grp.items"
+                  :key="db.id"
+                  :value="db.id"
+                  :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
+                >
+                  {{ dbOptionText(db.name, dbBookmark(db)) }}
+                </option>
+              </optgroup>
+              <template v-if="databaseGroups.length === 0">
+                <option
+                  v-for="db in databases"
+                  :key="db.id"
+                  :value="db.id"
+                  :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
+                >
+                  {{ dbOptionText(db.name, dbBookmark(db)) }}
+                </option>
+              </template>
             </select>
           </div>
           <div>
@@ -319,8 +335,8 @@ function handleSubmit(runAfter: boolean): void {
 
         <div>
           <div class="flex items-center justify-between gap-2">
-            <label for="query-sql-input" class="font-semibold text-slate-700">{{ t('queries.sqlLabel') }}</label>
-            <span class="text-[11px] text-slate-500">{{ t('queries.sqlEditorHint') }}</span>
+            <label for="query-sql-input" class="shrink-0 font-semibold text-slate-700">{{ t('queries.sqlLabel') }}</label>
+            <span class="text-right text-[11px] text-slate-500">{{ t('queries.sqlEditorHint') }}</span>
           </div>
           <textarea
             id="query-sql-input"
@@ -332,6 +348,9 @@ function handleSubmit(runAfter: boolean): void {
             class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-tejon-emerald focus:outline-none"
           />
         </div>
+
+        <!-- Next to the SQL and the Save buttons: at the top it scrolled out of view on short windows. -->
+        <p v-if="error" role="alert" data-testid="query-form-error" class="whitespace-pre-wrap break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">{{ error }}</p>
 
         <div class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
           <button

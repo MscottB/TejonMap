@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode"
@@ -88,6 +89,7 @@ var mssqlForbiddenStatements = map[string]struct{}{
 	"DISABLE":        {},
 	"REVERT":         {},
 	"SETUSER":        {},
+	"CONVERSATION":   {},
 	"OPENQUERY":      {},
 	"OPENROWSET":     {},
 	"OPENDATASOURCE": {},
@@ -140,13 +142,57 @@ var forbiddenFunctions = map[string]struct{}{
 	"PG_STAT_RESET":           {},
 	"NEXTVAL":                 {},
 	"SETVAL":                  {},
+	"TS_STAT":                 {},
+	"TS_REWRITE":              {},
+	"CONNECTBY":               {},
+	"XPATH_TABLE":             {},
+	"GIN_CLEAN_PENDING_LIST":  {},
+}
+
+// Prefixes cover families that run SQL passed as text or touch state outside the transaction.
+var forbiddenFunctionPrefixes = []string{
+	"PG_ADVISORY_", "PG_TRY_ADVISORY_", "DBLINK", "QUERY_TO_XML", "CROSSTAB", "BRIN_SUMMARIZE", "BRIN_DESUMMARIZE",
 }
 
 func isForbiddenFunction(upperTok string) bool {
 	if _, bad := forbiddenFunctions[upperTok]; bad {
 		return true
 	}
-	return strings.HasPrefix(upperTok, "PG_ADVISORY_") || strings.HasPrefix(upperTok, "PG_TRY_ADVISORY_")
+	for _, p := range forbiddenFunctionPrefixes {
+		if strings.HasPrefix(upperTok, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// PostgreSQL system functions are default-deny: many act outside the READ ONLY
+// transaction (replication slots, WAL, stats resets, server files), so a deny
+// list can never be complete. Only known read-only helpers may be called.
+var pgSystemFunctionCall = regexp.MustCompile(`\b(PG_[A-Z0-9_$]*)\s*\(`)
+
+var allowedPGSystemFunctions = map[string]struct{}{
+	"PG_HAS_ROLE": {}, "PG_ENCODING_TO_CHAR": {}, "PG_CHAR_TO_ENCODING": {}, "PG_BACKEND_PID": {},
+	"PG_DATABASE_SIZE": {}, "PG_TABLE_SIZE": {}, "PG_INDEXES_SIZE": {}, "PG_RELATION_SIZE": {},
+	"PG_TOTAL_RELATION_SIZE": {}, "PG_TABLESPACE_SIZE": {}, "PG_SIZE_PRETTY": {}, "PG_SIZE_BYTES": {},
+	"PG_COLUMN_SIZE": {}, "PG_TYPEOF": {}, "PG_TABLE_IS_VISIBLE": {}, "PG_FUNCTION_IS_VISIBLE": {},
+	"PG_TYPE_IS_VISIBLE": {}, "PG_IS_IN_RECOVERY": {}, "PG_POSTMASTER_START_TIME": {}, "PG_CONF_LOAD_TIME": {},
+	"PG_CURRENT_WAL_LSN": {}, "PG_LAST_WAL_REPLAY_LSN": {}, "PG_DESCRIBE_OBJECT": {}, "PG_IDENTIFY_OBJECT": {},
+	"PG_RELATION_IS_UPDATABLE": {}, "PG_COLUMN_IS_UPDATABLE": {}, "PG_OPTIONS_TO_TABLE": {},
+	"PG_TABLESPACE_LOCATION": {}, "PG_TABLESPACE_DATABASES": {}, "PG_COLLATION_FOR": {},
+}
+
+func isAllowedPGSystemFunction(upperName string) bool {
+	if _, ok := allowedPGSystemFunctions[upperName]; ok {
+		return true
+	}
+	// pg_get_* and pg_stat_get_* are catalog/statistics readers.
+	return strings.HasPrefix(upperName, "PG_GET_") || strings.HasPrefix(upperName, "PG_STAT_GET_")
+}
+
+// isUnicodeLineBreak reports NEL / LS / PS, which a server parser may treat as end of line.
+func isUnicodeLineBreak(s string) bool {
+	return strings.HasPrefix(s, "\u0085") || strings.HasPrefix(s, " ") || strings.HasPrefix(s, " ")
 }
 
 // ReadOnlyRow wraps *sql.Row or a pre-execution firewall error so QueryRowContext
@@ -277,10 +323,25 @@ func ValidateReadOnlyQuery(sqlText string) error {
 
 // ValidateReadOnlyQueryForEngine verifies sqlText using dialect-specific quoting and
 // identifier rules for engine (mssql, postgres, or strict common mode when empty).
+// T-SQL local variables (DECLARE @v ..., SET @v = ...) only touch session memory, so SQL Server
+// queries may use them. The verb is swapped for a neutral token before the keyword checks; any
+// other DECLARE/SET (cursors, session options) keeps its keyword and stays blocked.
+const localVarToken = "TEJONLOCALVAR"
+
+var mssqlLocalVarStmt = regexp.MustCompile(`(?i)\b(?:DECLARE|SET)(\s+@[A-Za-z_#])`)
+
 func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) error {
 	neutralized, err := stripCommentsAndNeutralizeLiterals(sqlText, engine)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrWriteQueryBlocked, err)
+	}
+	allowLocalVars := engine == storage.EngineMSSQL
+	if allowLocalVars {
+		neutralized = mssqlLocalVarStmt.ReplaceAllString(neutralized, localVarToken+"$1")
+	}
+	isLocalVarStmt := func(stmt string) bool {
+		toks := tokenizeSQLWords(stmt)
+		return allowLocalVars && len(toks) > 0 && toks[0] == localVarToken && startsWithWord(stmt)
 	}
 
 	rawStmts := strings.Split(neutralized, ";")
@@ -291,12 +352,17 @@ func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) e
 		return fmt.Errorf("%w: empty query", ErrWriteQueryBlocked)
 	}
 
+	var checked []string // statements that run user SQL and must pass every keyword check
 	for i, raw := range rawStmts {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return fmt.Errorf("%w: empty statement at position %d", ErrWriteQueryBlocked, i)
 		}
 		if i < len(rawStmts)-1 {
+			if isLocalVarStmt(trimmed) {
+				checked = append(checked, trimmed)
+				continue
+			}
 			norm := normalizeSQLWhitespace(trimmed)
 			if _, ok := allowlistedPragmas[norm]; !ok {
 				return fmt.Errorf("%w: disallowed multi-statement or pragma", ErrWriteQueryBlocked)
@@ -309,16 +375,50 @@ func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) e
 	if len(tokens) == 0 {
 		return fmt.Errorf("%w: empty main statement", ErrWriteQueryBlocked)
 	}
-	if _, ok := allowedStartTokens[tokens[0]]; !ok {
-		return fmt.Errorf("%w: statement must start with SELECT, WITH, or SHOW (got %s)", ErrWriteQueryBlocked, tokens[0])
+	if isLocalVarStmt(mainStmt) {
+		// DECLARE ... SELECT ... written without semicolons: the batch must still read something.
+		hasSelect := false
+		for _, tok := range tokens {
+			hasSelect = hasSelect || tok == "SELECT"
+		}
+		if !hasSelect {
+			return fmt.Errorf("%w: variable declarations must be followed by a SELECT", ErrWriteQueryBlocked)
+		}
+	} else {
+		if _, ok := allowedStartTokens[tokens[0]]; !ok {
+			return fmt.Errorf("%w: statement must start with SELECT, WITH, or SHOW (got %s)", ErrWriteQueryBlocked, tokens[0])
+		}
+		// Ensure no leading punctuation (e.g., '(') wraps a non-standard expression before the start keyword.
+		if !startsWithWord(mainStmt) {
+			return fmt.Errorf("%w: statement must start directly with SELECT, WITH, or SHOW", ErrWriteQueryBlocked)
+		}
 	}
-	// Ensure no leading punctuation (e.g., '(') wraps a non-standard expression before the start keyword.
-	if !startsWithWord(mainStmt) {
-		return fmt.Errorf("%w: statement must start directly with SELECT, WITH, or SHOW", ErrWriteQueryBlocked)
-	}
+	checked = append(checked, mainStmt)
 
+	for _, stmt := range checked {
+		if err := checkReadOnlyStatement(engine, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
+	tokens := tokenizeSQLWords(stmt)
 	enforceMSSQL := engine == storage.EngineMSSQL || engine == ""
+	enforcePG := engine == storage.EnginePostgres || engine == ""
+	if enforcePG {
+		for _, m := range pgSystemFunctionCall.FindAllStringSubmatch(strings.ToUpper(stmt), -1) {
+			if !isAllowedPGSystemFunction(m[1]) {
+				return fmt.Errorf("%w: system function %s is not on the read-only allow list", ErrWriteQueryBlocked, m[1])
+			}
+		}
+	}
 	for i, tok := range tokens {
+		// Row-locking clauses; FOR UPDATE variants are already caught by the UPDATE keyword.
+		if enforcePG && tok == "FOR" && i+1 < len(tokens) && (tokens[i+1] == "SHARE" || tokens[i+1] == "KEY") {
+			return fmt.Errorf("%w: row-locking clause FOR %s", ErrWriteQueryBlocked, tokens[i+1])
+		}
 		if _, bad := forbiddenStatements[tok]; bad {
 			return fmt.Errorf("%w: forbidden keyword %s", ErrWriteQueryBlocked, tok)
 		}
@@ -358,7 +458,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 		// Line comment -- ...
 		if ch == '-' && i+1 < n && s[i+1] == '-' {
 			i += 2
-			for i < n && s[i] != '\n' && s[i] != '\r' {
+			for i < n && s[i] != '\n' && s[i] != '\r' && !isUnicodeLineBreak(s[i:]) {
 				i++
 			}
 			b.WriteByte(' ')
@@ -467,7 +567,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("semicolon inside bracketed identifier is not allowed in strict mode")
 			}
 			upperIdent := strings.ToUpper(ident)
-			if isForbiddenFunction(upperIdent) {
+			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -500,7 +600,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("unterminated quoted identifier")
 			}
 			upperIdent := strings.ToUpper(identBuf.String())
-			if isForbiddenFunction(upperIdent) {
+			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -510,6 +610,11 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			continue
 		}
 
+		// Servers accept non-ASCII letters in bare identifiers and dollar-quote tags, which this
+		// byte scanner cannot delimit; outside quotes they would let code hide from the checks.
+		if ch >= 0x80 {
+			return "", errors.New("non-ASCII characters are only allowed inside string literals, quoted identifiers and comments")
+		}
 		b.WriteByte(ch)
 		i++
 	}

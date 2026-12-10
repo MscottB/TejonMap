@@ -1,6 +1,9 @@
 import { t } from '../i18n'
 import type {
   AccessGovernanceReport,
+  LineageRoutine,
+  ObjectLineage,
+  ServerActivity,
   AIConfigView,
   AIConnectionTestResult,
   AIProviderConfig,
@@ -175,6 +178,9 @@ export interface TejonApi {
   cancelUpdateDownload?(): Promise<void>
   openReleasePage?(rawURL: string): Promise<void>
   getServerAccessGovernance?(serverID: string): Promise<AccessGovernanceReport>
+  getServerActivity?(serverID: string): Promise<ServerActivity>
+  getObjectLineage?(objectID: string): Promise<ObjectLineage>
+  getRoutineLineage?(routineID: string): Promise<LineageRoutine>
   getPrincipalAccessDetail?(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   savePrincipalCustody?(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
 
@@ -289,6 +295,9 @@ interface WailsServiceProxy {
   CancelUpdateDownload(): Promise<void>
   OpenReleasePage(rawURL: string): Promise<void>
   GetServerAccessGovernance(serverID: string): Promise<AccessGovernanceReport>
+  GetServerActivity(serverID: string): Promise<ServerActivity>
+  GetObjectLineage(objectID: string): Promise<ObjectLineage>
+  GetRoutineLineage(routineID: string): Promise<LineageRoutine>
   GetPrincipalAccessDetail(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   SavePrincipalCustody(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
 }
@@ -416,6 +425,9 @@ function wailsApi(): TejonApi | null {
     cancelUpdateDownload: () => svc.CancelUpdateDownload(),
     openReleasePage: (rawURL) => svc.OpenReleasePage(rawURL),
     getServerAccessGovernance: (serverID) => svc.GetServerAccessGovernance(serverID),
+    getServerActivity: (serverID) => svc.GetServerActivity(serverID),
+    getObjectLineage: (objectID) => svc.GetObjectLineage(objectID),
+    getRoutineLineage: (routineID) => svc.GetRoutineLineage(routineID),
     getPrincipalAccessDetail: (serverID, principalID) => svc.GetPrincipalAccessDetail(serverID, principalID),
     savePrincipalCustody: (req) => svc.SavePrincipalCustody(req),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
@@ -544,6 +556,9 @@ export const api: Required<TejonApi> = {
   cancelUpdateDownload: () => requireMethod('cancelUpdateDownload')(),
   openReleasePage: (rawURL) => requireMethod('openReleasePage')(rawURL),
   getServerAccessGovernance: (serverID) => requireMethod('getServerAccessGovernance')(serverID),
+  getServerActivity: (serverID) => requireMethod('getServerActivity')(serverID),
+  getObjectLineage: (objectID) => requireMethod('getObjectLineage')(objectID),
+  getRoutineLineage: (routineID) => requireMethod('getRoutineLineage')(routineID),
   getPrincipalAccessDetail: (serverID, principalID) =>
     requireMethod('getPrincipalAccessDetail')(serverID, principalID),
   savePrincipalCustody: (req) => requireMethod('savePrincipalCustody')(req),

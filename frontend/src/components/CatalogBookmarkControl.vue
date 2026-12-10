@@ -5,7 +5,9 @@ import { useI18n } from '../i18n'
 import { getApi, type CatalogBookmarkRecord } from '../types/api'
 import { applyDatabaseStatusTag, extractDatabaseStatus } from '../utils/dbStatus'
 import {
+  applyAppLabel,
   applyMarkerTag,
+  extractAppLabel,
   extractMarkerType,
   MARKER_TYPES,
   markerDotClass,
@@ -93,9 +95,13 @@ async function saveRecord(overrideFav?: boolean, overrideMarker?: MarkerType | '
       database_id: props.databaseId ?? props.bookmark?.database_id ?? '',
       label: props.label,
       group_name: groupName.value.trim(),
-      tags: applyDatabaseStatusTag(
-        applyMarkerTag(parseTags(tagsText.value), nextMarker),
-        extractDatabaseStatus(props.bookmark?.tags)
+      // tagsText hides system tags, so db status and the app label are re-attached from the stored bookmark.
+      tags: applyAppLabel(
+        applyDatabaseStatusTag(
+          applyMarkerTag(parseTags(tagsText.value), nextMarker),
+          extractDatabaseStatus(props.bookmark?.tags)
+        ),
+        extractAppLabel(props.bookmark?.tags)
       ),
       is_favorite: nextFav,
       recommended_account: recommendedAccount.value.trim(),

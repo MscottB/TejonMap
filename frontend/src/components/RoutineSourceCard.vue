@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookOpen, Play, ShieldCheck, Sparkles } from 'lucide-vue-next'
+import { BookOpen, Check, Copy, Play, ShieldCheck, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { formatPrincipalType } from '../utils/principals'
@@ -69,6 +69,21 @@ const highlightedSqlTokens = computed<SqlToken[]>(() => {
   }
   return tokens
 })
+
+const lineCount = computed(() => (props.routine.definition ?? '').split('\n').length)
+const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1).join('\n'))
+const extRefCount = computed(() => highlightedSqlTokens.value.filter((tok) => tok.highlight).length)
+
+const copied = ref(false)
+async function copySql() {
+  try {
+    await navigator.clipboard.writeText(props.routine.definition ?? '')
+    copied.value = true
+    setTimeout(() => (copied.value = false), 1500)
+  } catch {
+    copied.value = false
+  }
+}
 
 const recommendedAccount = computed(() => {
   if (props.bookmark?.recommended_account) return props.bookmark.recommended_account
@@ -204,11 +219,33 @@ watch(
       </p>
     </div>
 
-    <pre v-else class="max-h-80 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"><code><span
-      v-for="(tok, idx) in highlightedSqlTokens"
-      :key="idx"
-      :data-testid="tok.highlight ? 'sp-ext-ref-highlight' : undefined"
-      :class="tok.highlight ? 'rounded bg-amber-400/25 px-1 font-semibold text-amber-200 underline decoration-amber-400' : ''"
-    >{{ tok.text }}</span></code></pre>
+    <div v-else class="overflow-hidden rounded-lg bg-slate-950">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-1.5 text-[11px] text-slate-300">
+        <span data-testid="routine-source-meta">
+          {{ t('routine.sourceMeta', { lines: lineCount }) }}
+          <span v-if="extRefCount > 0" class="ml-2 rounded bg-amber-400/25 px-1.5 py-0.5 font-semibold text-amber-200">
+            {{ t('routine.extRefsLegend', { count: extRefCount }) }}
+          </span>
+        </span>
+        <button
+          type="button"
+          data-testid="routine-copy-sql-btn"
+          class="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 font-semibold text-slate-200 hover:bg-slate-800"
+          @click="copySql"
+        >
+          <component :is="copied ? Check : Copy" class="h-3 w-3" aria-hidden="true" />
+          <span aria-live="polite">{{ copied ? t('common.copied') : t('routine.copySqlBtn') }}</span>
+        </button>
+      </div>
+      <div class="flex max-h-[60vh] overflow-auto text-xs leading-relaxed">
+        <pre aria-hidden="true" class="sticky left-0 select-none bg-slate-950 px-3 py-4 text-right text-slate-400">{{ lineNumbers }}</pre>
+        <pre class="flex-1 py-4 pr-4 text-slate-100"><code><span
+          v-for="(tok, idx) in highlightedSqlTokens"
+          :key="idx"
+          :data-testid="tok.highlight ? 'sp-ext-ref-highlight' : undefined"
+          :class="tok.highlight ? 'rounded bg-amber-400/25 px-1 font-semibold text-amber-200 underline decoration-amber-400' : ''"
+        >{{ tok.text }}</span></code></pre>
+      </div>
+    </div>
   </div>
 </template>

@@ -6,6 +6,7 @@ type TranslateFn = ReturnType<typeof useI18n>['t']
 import { api, type ExportResult } from '../types/api'
 import {
   computeTokenBudget,
+  estimateTokens,
   formatContextWithTemplate,
   getPromptTemplatePrefix,
   type PromptTemplateId,
@@ -27,12 +28,18 @@ export function useContextPreview(
   let inFlightPreview: Promise<void> | null = null
   let previewRequestSeq = 0
 
-  const tokenBudget = computed(() =>
-    computeTokenBudget(preview.value?.estimated_tokens ?? 0, tokenBudgetLimit.value)
-  )
-
   const formattedPreviewContent = computed(() =>
     formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
+  )
+
+  // Measured on what Copy actually sends (prompt template included), not on the backend's raw export.
+  const contextSize = computed(() => {
+    const chars = formattedPreviewContent.value.length
+    return { chars, tokens: estimateTokens(chars) }
+  })
+
+  const tokenBudget = computed(() =>
+    computeTokenBudget(contextSize.value.tokens, tokenBudgetLimit.value)
   )
 
   function currentPreviewSignature(): string {
@@ -144,6 +151,7 @@ export function useContextPreview(
     selectedTemplate,
     tokenBudgetLimit,
     tokenBudget,
+    contextSize,
     formattedPreviewContent,
     lastPreviewSignature,
     currentPreviewSignature,

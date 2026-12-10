@@ -72,6 +72,7 @@ const selectedNode = ref<LogbookNodeSelection | null>(null)
 const selectedSavedQuery = ref<SavedQueryRecord | null>(null)
 const descDraft = ref('')
 const savedDescText = ref('')
+const descSaved = ref(false)
 const savingDesc = ref(false)
 const savingDep = ref(false)
 const deleteDepTarget = ref<CatalogDependencyRecord | null>(null)
@@ -111,7 +112,7 @@ function selectNode(node: LogbookNodeSelection, preserveUnsaved = false): void {
   selectedNode.value = node
   savedDescText.value = freshSaved
   if (!hadUnsaved) descDraft.value = freshSaved
-  if (!preserveUnsaved) notice.value = null
+  if (!preserveUnsaved) { notice.value = null; descSaved.value = false }
 }
 
 function selectOverviewDbNode(dbDetail: LogbookDatabaseDetail): void {
@@ -553,15 +554,27 @@ function handleBookmarkDeleted(targetKind: string, targetId: string): void {
   void refreshAfterMutation()
 }
 
+async function upsertHumanNote(kind: string, key: string, notes: string): Promise<AnnotationRecord> {
+  const saved = await api.upsertAnnotation({ target_kind: kind, target_key: key, notes: notes.trim(), source: 'human' })
+  annotations.value = [saved, ...annotations.value.filter((a) => !(a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() && a.target_key.toLowerCase() === saved.target_key.toLowerCase() && a.source !== 'ai_draft'))]
+  void serversStore.refreshNotes()
+  return saved
+}
+
 async function saveDescription(): Promise<void> {
   const cur = selectedNode.value
   if (!cur || savingDesc.value) return
   await runMutation(savingDesc, async () => {
-    const saved = await api.upsertAnnotation({ target_kind: cur.kind, target_key: cur.canonicalKey, notes: descDraft.value.trim(), source: 'human' })
-    annotations.value = [saved, ...annotations.value.filter((a) => !(a.target_kind.toLowerCase() === saved.target_kind.toLowerCase() && a.target_key.toLowerCase() === saved.target_key.toLowerCase() && a.source !== 'ai_draft'))]
-    savedDescText.value = saved.notes; descDraft.value = saved.notes; void serversStore.refreshNotes()
+    const saved = await upsertHumanNote(cur.kind, cur.canonicalKey, descDraft.value)
+    savedDescText.value = saved.notes; descDraft.value = saved.notes; descSaved.value = true
     return t('logbook.descSavedNotice')
   })
+}
+
+// Inline column notes: no banner and no busy flag, so several columns can be saved back to back.
+async function saveColumnDescription(payload: { target_key: string; notes: string }): Promise<void> {
+  error.value = null
+  try { await upsertHumanNote('column', payload.target_key, payload.notes); void refreshAfterMutation() } catch (err) { setErr(err) }
 }
 
 async function acceptDraft(draft: AnnotationRecord): Promise<void> {
@@ -605,7 +618,7 @@ async function confirmDeleteDependency(): Promise<void> {
 </script>
 
 <template>
-  <section class="space-y-3">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]">
     <header>
       <div class="flex items-center gap-2">
         <BookOpen class="h-5 w-5 text-tejon-emerald-dark" aria-hidden="true" />
@@ -652,10 +665,13 @@ async function confirmDeleteDependency(): Promise<void> {
       @reset-filters="resetAllFilters"
     />
 
-    <div data-testid="logbook-split-grid" class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+    <div
+      data-testid="logbook-split-grid"
+      class="grid grid-cols-1 gap-4 lg:min-h-[440px] lg:flex-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]"
+    >
       <div
         data-testid="logbook-left-pane"
-        class="flex flex-col gap-3 lg:col-span-7 lg:h-[calc(100vh-11.5rem)] lg:min-h-[440px] lg:min-w-0"
+        class="flex flex-col gap-3 lg:col-span-7 lg:h-full lg:min-h-0 lg:min-w-0"
       >
         <div
           role="tablist"
@@ -734,7 +750,7 @@ async function confirmDeleteDependency(): Promise<void> {
 
       <div
         data-testid="logbook-right-pane"
-        class="flex flex-col lg:col-span-5 lg:sticky lg:top-4 lg:h-[calc(100vh-11.5rem)] lg:min-h-[440px] lg:min-w-0"
+        class="flex flex-col lg:col-span-5 lg:h-full lg:min-h-0 lg:min-w-0"
       >
         <LogbookInspectorPanel
           :selected="selectedNode"
@@ -748,12 +764,14 @@ async function confirmDeleteDependency(): Promise<void> {
           :selected-object-columns="selectedObjectColumns"
           :loading-object-columns="Boolean(selectedNode?.objectId && loadingObjs[selectedNode.objectId])"
           :desc-draft="descDraft"
+          :desc-saved="descSaved"
           :saving-desc="savingDesc"
           :saving-dep="savingDep"
           :active-tab="inspectorTab"
-          @update:desc-draft="descDraft = $event"
+          @update:desc-draft="descDraft = $event; descSaved = false"
           @update:active-tab="inspectorTab = $event"
           @save-desc="saveDescription"
+          @save-column-desc="saveColumnDescription"
           @accept-draft="acceptDraft"
           @discard-draft="discardDraft"
           @add-dep="handleAddDependency"

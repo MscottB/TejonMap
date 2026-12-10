@@ -87,6 +87,8 @@ type ServerMeta struct {
 	Permissions           []storage.PermissionRecord
 	ExternalLinks         []storage.ExternalLinkRecord
 	Sessions              []storage.SessionSnapshotRecord
+	Activity              []storage.ActivityStatRecord
+	ActivityKinds         []string
 	Warnings              []string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool

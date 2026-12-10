@@ -873,6 +873,9 @@ describe('Task 11: ExplorerView', () => {
     await wrapper.find('[data-testid="quick-catalog-rt-rt-close-order"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="sp-ext-ref-highlight"]').exists()).toBe(true)
+    const highlights = wrapper.findAll('[data-testid="sp-ext-ref-highlight"]').length
+    expect(wrapper.find('[data-testid="routine-source-meta"]').text()).toContain(String(highlights))
+    expect(wrapper.find('[data-testid="routine-copy-sql-btn"]').exists()).toBe(true)
   })
 
   it('hides system principals by default, localizes types, and shows permission results in wide right panel', async () => {
@@ -1056,5 +1059,126 @@ describe('Task 11: ExplorerView', () => {
         routineId: 'rt-close-order',
       })
     )
+  })
+
+  it('filters quick catalog and bookmarks panel by a specific marker type and clears the filter', async () => {
+    const base = makeObjectDetail()
+    const bookmark = (targetId: string, tags: string[], isFavorite: boolean) => ({
+      id: `bm-${targetId}`,
+      target_kind: 'object',
+      target_id: targetId,
+      server_id: 'srv-1',
+      database_id: 'db-1',
+      label: targetId,
+      group_name: '',
+      tags,
+      is_favorite: isFavorite,
+      recommended_account: '',
+      notes: '',
+      created_at: '',
+      updated_at: '',
+    })
+    setApiOverride(
+      createMockApi({
+        listDatabaseCatalog: vi.fn().mockResolvedValue({
+          database: base.database,
+          objects: [base.object, { ...base.object, id: 'obj-other', name: 'OtherLogs' }],
+          routines: [],
+        }),
+        listCatalogBookmarks: vi.fn().mockResolvedValue([
+          bookmark('obj-orders', ['marker:important'], true),
+          bookmark('obj-other', ['marker:critical'], false),
+        ]),
+      })
+    )
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    const orders = () => wrapper.find('[data-testid="quick-catalog-obj-obj-orders"]').exists()
+    const other = () => wrapper.find('[data-testid="quick-catalog-obj-obj-other"]').exists()
+
+    const critical = wrapper.find('[data-testid="quick-catalog-marker-critical"]')
+    expect(critical.text()).toContain('Crítico (1)')
+    expect(critical.attributes('aria-pressed')).toBe('false')
+    // Marker types nobody uses in this database are not offered
+    expect(wrapper.find('[data-testid="quick-catalog-marker-review"]').exists()).toBe(false)
+
+    await critical.trigger('click')
+    expect(critical.attributes('aria-pressed')).toBe('true')
+    expect([orders(), other()]).toEqual([false, true])
+
+    await wrapper.find('[data-testid="quick-catalog-marker-favorite"]').trigger('click')
+    expect([orders(), other()]).toEqual([true, false])
+
+    await wrapper.find('[data-testid="quick-catalog-marker-clear"]').trigger('click')
+    expect([orders(), other()]).toEqual([true, true])
+
+    // Same chips in the bookmarks panel, without the redundant "only marked" one
+    expect(wrapper.find('[data-testid="bookmarks-marked-only"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="bookmarks-marker-critical"]').trigger('click')
+    expect(wrapper.find('[data-testid="bookmark-hit-obj-other"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bookmark-hit-obj-orders"]').exists()).toBe(false)
+  })
+
+  it('caps large catalogs and column lists with show-more and narrows by schema, type and text', async () => {
+    const base = makeObjectDetail()
+    const objects = Array.from({ length: 250 }, (_, i) => ({
+      ...base.object,
+      id: `obj-${i}`,
+      name: `T${String(i).padStart(3, '0')}`,
+      schema_name: i < 200 ? 'dbo' : 'sales',
+      object_type: i >= 240 ? 'view' : 'table',
+    }))
+    const columns = Array.from({ length: 150 }, (_, i) => ({
+      ...base.columns[0],
+      id: `col-${i}`,
+      name: `Col${String(i).padStart(3, '0')}`,
+      is_pk: false,
+    }))
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({ database: base.database, objects, routines: [] })
+    setApiOverride(
+      createMockApi({
+        listDatabaseCatalog,
+        getObjectDetail: vi.fn().mockResolvedValue({ ...base, columns }),
+        findReferencingRoutines: vi.fn().mockResolvedValue([]),
+      })
+    )
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    const rows = () => wrapper.findAll('[data-testid^="quick-catalog-obj-obj-"]')
+    expect(rows()).toHaveLength(100)
+    expect(wrapper.text()).toContain('Mostrando 100 de 250')
+    await wrapper.find('[data-testid="quick-catalog-obj-more"]').trigger('click')
+    expect(rows()).toHaveLength(200)
+
+    await wrapper.find('[data-testid="quick-catalog-schema-filter"]').setValue('sales')
+    expect(rows()).toHaveLength(50)
+    await wrapper.find('[data-testid="quick-catalog-type-filter"]').setValue('view')
+    expect(rows()).toHaveLength(10)
+    await wrapper.find('[data-testid="quick-catalog-filter-input"]').setValue('no-such-table')
+    expect(wrapper.find('[data-testid="quick-catalog-no-hits"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="quick-catalog-clear-filters"]').trigger('click')
+    expect(rows()).toHaveLength(100)
+
+    await wrapper.find('[data-testid="quick-catalog-schema-filter"]').setValue('sales')
+    await wrapper.find('[data-testid="quick-catalog-obj-obj-200"]').trigger('click')
+    await flushPromises()
+    const columnRows = () => wrapper.findAll('tbody tr')
+    expect(columnRows()).toHaveLength(100)
+    await wrapper.find('[data-testid="explorer-detail-columns-more"]').trigger('click')
+    expect(columnRows()).toHaveLength(150)
+    await wrapper.find('[data-testid="explorer-detail-column-filter"]').setValue('Col14')
+    expect(columnRows()).toHaveLength(10)
+
+    // Going back keeps the catalog position: same schema filter, no reload
+    await wrapper.find('[data-testid="explorer-back-to-catalog-btn"]').trigger('click')
+    await flushPromises()
+    const schemaSelect = wrapper.find('[data-testid="quick-catalog-schema-filter"]')
+    expect((schemaSelect.element as HTMLSelectElement).value).toBe('sales')
+    expect(rows()).toHaveLength(50)
+    expect(listDatabaseCatalog).toHaveBeenCalledTimes(1)
   })
 })

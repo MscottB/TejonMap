@@ -710,6 +710,53 @@ export function createCaptureDemoApi(): TejonApi {
         },
       ]
     },
+    async getObjectLineage(objectID: string) {
+      const job = {
+        id: 'act-job-1', server_id: 'demo', kind: 'job', database_name: '', schema_name: '', name: 'Carga nocturna Sabana',
+        enabled: true, run_count: 30, fail_count: 3, window_seconds: 30 * 86400, last_run_at: '2026-12-10 03:00',
+        last_status: 'failed', last_failed_at: '2026-12-10 03:04', last_error: 'Paso 2: Timeout expired. The timeout period elapsed.', captured_at: '2026-12-10T12:00:00Z',
+      }
+      const rt = (id: string, name: string, extra: Record<string, unknown>) => ({
+        routine_id: id, database_id: 'db-demo', database_name: 'FinanzasDB', schema_name: 'dbo', name, routine_type: 'PROCEDURE',
+        reads: [], writes: [], external: [], called_by: [], jobs: [], activity: null, ...extra,
+      })
+      return {
+        object_id: objectID, database_name: 'FinanzasDB', schema_name: 'dbo', name: 'Sabana',
+        routine_stats_captured: true, job_stats_captured: true,
+        writers: [
+          rt('rtn-cerrar-mes', 'usp_CargaSabana', {
+            reads: ['dbo.Clientes', 'dbo.Facturas', 'dbo.Pagos'], external: ['CRM.dbo.Contactos'], called_by: ['dbo.usp_ProcesoNocturno'],
+            jobs: [{ name: job.name, step_name: 'Paso 2', via: 'dbo.usp_ProcesoNocturno', activity: job }],
+            activity: { ...job, id: 'act-rt-1', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_CargaSabana', fail_count: 0, last_status: '', last_error: '', last_failed_at: '' },
+          }),
+          rt('rtn-ajuste', 'usp_AjusteSabana', { reads: ['dbo.Ajustes'] }),
+        ],
+        readers: [
+          rt('rtn-reporte', 'usp_ReporteGerencial', { writes: ['dbo.ReporteMensual'] }),
+          rt('rtn-export', 'usp_ExportaBI', { database_name: 'ReportingDWH', writes: ['dwh.FactVentas'] }),
+        ],
+      }
+    },
+    async getRoutineLineage(routineID: string) {
+      return {
+        routine_id: routineID, database_id: 'db-demo', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_CargaSabana', routine_type: 'PROCEDURE',
+        reads: ['dbo.Clientes', 'dbo.Facturas'], writes: ['dbo.Sabana'], external: [], called_by: ['dbo.usp_ProcesoNocturno'], jobs: [], activity: null,
+      }
+    },
+    async getServerActivity(serverID: string) {
+      const base = { server_id: serverID, database_name: '', schema_name: '', enabled: true, last_failed_at: '', last_error: '', captured_at: '2026-12-10T12:00:00Z' }
+      return {
+        routine_captured_at: '2026-12-10T12:00:00Z',
+        job_captured_at: '2026-12-10T12:00:00Z',
+        stats: [
+          { ...base, id: 'a1', kind: 'job', name: 'Carga nocturna Sabana', run_count: 30, fail_count: 3, window_seconds: 30 * 86400, last_run_at: '2026-12-10 03:00', last_status: 'failed', last_failed_at: '2026-12-10 03:04', last_error: 'Paso 2: Timeout expired. The timeout period elapsed.' },
+          { ...base, id: 'a2', kind: 'job', name: 'Respaldo diferencial', run_count: 120, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 06:00', last_status: 'succeeded' },
+          { ...base, id: 'a3', kind: 'job', name: 'Limpieza histórica', enabled: false, run_count: 0, fail_count: 0, window_seconds: 0, last_run_at: '', last_status: '' },
+          { ...base, id: 'a4', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_CargaSabana', run_count: 30, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 03:00', last_status: '' },
+          { ...base, id: 'a5', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_ConsultaSaldo', run_count: 86400, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 11:59', last_status: '' },
+        ],
+      }
+    },
     async listPrincipals(_serverID: string, query: string) {
       const q = query.trim().toLowerCase()
       return DEMO_PRINCIPALS.filter((p) => !q || p.name.toLowerCase().includes(q))

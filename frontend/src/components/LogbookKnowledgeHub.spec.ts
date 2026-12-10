@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogbookDatabaseOverview from './LogbookDatabaseOverview.vue'
 import LogbookInspectorPanel from './LogbookInspectorPanel.vue'
@@ -11,7 +11,10 @@ import { useAppStore } from '../stores/app'
 import {
   resetApiOverride,
   setApiOverride,
+  type AnnotationRecord,
+  type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
+  type ColumnRecord,
   type DatabaseRecord,
   type LogbookOverview,
   type LogbookSearchHit,
@@ -21,7 +24,7 @@ import {
   type TejonApi,
 } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
-import { buildSelectionFromSearchHit, buildServerNode } from '../utils/logbook'
+import { buildSelectionFromSearchHit, buildServerNode, type LogbookNodeSelection } from '../utils/logbook'
 
 function makeServer(id = 'srv-1', name = 'Prod SQL 01'): ServerView {
   return {
@@ -1361,6 +1364,284 @@ describe('Logbook Knowledge Hub components & helpers', () => {
       await wrapper.get('[data-testid="db-status-btn-decommissioned"]').trigger('click')
       await flushPromises()
       expect(upsertSpy.mock.calls[1]?.[0]?.tags).toEqual(['marker:important', 'legacy'])
+    })
+  })
+
+  describe('Catalog tree order, application label and quicker descriptions', () => {
+    const SORT_KEY = 'tejonmap.logbook.treeSort'
+    type TreeProps = InstanceType<typeof LogbookTreePanel>['$props']
+
+    function treeProps(over: Partial<TreeProps> = {}): TreeProps {
+      return {
+        servers: [makeServer()],
+        databasesByServer: {},
+        catalogByDb: {},
+        columnsByObj: {},
+        annotations: [],
+        dependencies: [],
+        bookmarks: [],
+        expandedServers: { 'srv-1': true },
+        expandedDbs: {},
+        expandedObjs: {},
+        loadingDbs: {},
+        loadingObjs: {},
+        selectedKey: '',
+        loading: false,
+        hideLocalFilters: true,
+        ...over,
+      }
+    }
+
+    function makeBookmark(targetKind: string, targetId: string, tags: string[], isFavorite = false): CatalogBookmarkRecord {
+      return {
+        id: `bm-${targetId}`,
+        target_kind: targetKind,
+        target_id: targetId,
+        server_id: 'srv-1',
+        database_id: targetKind === 'database' ? targetId : '',
+        label: targetId,
+        group_name: 'Finanzas',
+        tags,
+        is_favorite: isFavorite,
+        recommended_account: 'tejon_ro',
+        notes: 'No borrar todavía',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      }
+    }
+
+    const dbSelection: LogbookNodeSelection = {
+      kind: 'database',
+      canonicalKey: 'srv-1/CoreERP',
+      label: 'Prod SQL 01 / CoreERP',
+      serverId: 'srv-1',
+      serverName: 'Prod SQL 01',
+      databaseId: 'db-1',
+      databaseName: 'CoreERP',
+      objectId: '',
+      schemaName: '',
+      objectName: '',
+      columnName: '',
+    }
+
+    const DB_NODES = '[data-testid^="logbook-node-database-"]'
+    const dbIds = (nodes: DOMWrapper<Element>[]) => nodes.map((n) => n.attributes('data-testid')?.slice(-4))
+
+    it('lists favorites and markers first by default, keeps deprecated last, and remembers the alphabetical choice', async () => {
+      window.localStorage.removeItem(SORT_KEY)
+      const names = ['Alfa', 'Beta', 'Clientes', 'Delta', 'Erp', 'Fiscal']
+      const props = treeProps({
+        databasesByServer: { 'srv-1': names.map((name) => makeDatabase(`db-${name[0]!.toLowerCase()}`, 'srv-1', name)) },
+        bookmarks: [
+          makeBookmark('database', 'db-b', ['marker:deprecated'], true),
+          makeBookmark('database', 'db-c', ['app:CRM']),
+          makeBookmark('database', 'db-d', [], true),
+          makeBookmark('database', 'DB-E', ['marker:critical'], true),
+          makeBookmark('database', 'db-f', ['marker:review']),
+          // Same id under another kind must not reorder databases.
+          makeBookmark('object', 'db-a', ['marker:critical'], true),
+        ],
+      })
+
+      const wrapper = mount(LogbookTreePanel, { props })
+      expect(wrapper.get<HTMLSelectElement>('[data-testid="logbook-tree-sort"]').element.value).toBe('marked')
+      expect(dbIds(wrapper.findAll(DB_NODES))).toEqual(['db-e', 'db-d', 'db-f', 'db-a', 'db-c', 'db-b'])
+
+      await wrapper.get('[data-testid="logbook-tree-sort"]').setValue('alpha')
+      expect(dbIds(wrapper.findAll(DB_NODES))).toEqual(['db-a', 'db-b', 'db-c', 'db-d', 'db-e', 'db-f'])
+      expect(window.localStorage.getItem(SORT_KEY)).toBe('alpha')
+      wrapper.unmount()
+
+      const remounted = mount(LogbookTreePanel, { props })
+      expect(dbIds(remounted.findAll(DB_NODES))).toEqual(['db-a', 'db-b', 'db-c', 'db-d', 'db-e', 'db-f'])
+      window.localStorage.removeItem(SORT_KEY)
+    })
+
+    it('shows the application label in parentheses and matches it from the tree filter', async () => {
+      const wrapper = mount(LogbookTreePanel, {
+        props: treeProps({
+          databasesByServer: { 'srv-1': [makeDatabase('db-1', 'srv-1', 'CoreERP'), makeDatabase('db-2', 'srv-1', 'Nomina')] },
+          bookmarks: [makeBookmark('database', 'db-1', ['marker:review', 'app:Facturación'])],
+        }),
+      })
+
+      expect(wrapper.get('[data-testid="logbook-node-database-db-1"]').text()).toContain('CoreERP (Facturación)')
+      expect(wrapper.get('[data-testid="logbook-node-database-db-2"]').text()).not.toContain('(')
+
+      await wrapper.setProps({
+        externalFilters: { searchText: 'factur', withoutDescOnly: false, withDepsOnly: false, markerFilter: 'all' },
+      })
+      expect(wrapper.find('[data-testid="logbook-node-database-db-1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="logbook-node-database-db-2"]').exists()).toBe(false)
+    })
+
+    it('saves, keeps and clears the application label without losing favorite, marker, status or custom tags', async () => {
+      const base = createFallbackMockApi()
+      const upsertSpy = vi.fn(async (req: CatalogBookmarkRecord) => ({ ...req, id: req.id || 'bm-new' }))
+      setApiOverride({ ...base, upsertCatalogBookmark: upsertSpy } as TejonApi)
+      const existing = makeBookmark('database', 'db-1', ['db_status:active', 'marker:important', 'legacy'], true)
+      const labelled = [...existing.tags, 'app:Facturación']
+      const inspectorProps = {
+        selected: dbSelection,
+        servers: [makeServer()],
+        databasesByServer: { 'srv-1': [makeDatabase()] },
+        annotations: [],
+        dependencies: [],
+        descDraft: '',
+        savingDesc: false,
+        savingDep: false,
+      }
+
+      const wrapper = mount(LogbookInspectorPanel, { props: { ...inspectorProps, bookmarks: [existing] } })
+      const input = wrapper.get<HTMLInputElement>('[data-testid="logbook-app-label-input"]')
+      expect(input.element.value).toBe('')
+      expect(input.attributes('maxlength')).toBe('60')
+
+      await input.setValue('  Facturación  ')
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(upsertSpy.mock.calls[0]?.[0]).toMatchObject({
+        id: 'bm-db-1',
+        target_kind: 'database',
+        target_id: 'db-1',
+        tags: labelled,
+        is_favorite: true,
+        group_name: 'Finanzas',
+        recommended_account: 'tejon_ro',
+        notes: 'No borrar todavía',
+      })
+      expect(wrapper.find('[data-testid="logbook-app-label-saved"]').exists()).toBe(true)
+      expect(wrapper.emitted('bookmark-saved')).toHaveLength(1)
+
+      await wrapper.setProps({ bookmarks: [{ ...existing, tags: labelled }] })
+      expect(wrapper.get('[data-testid="inspector-app-label"]').text()).toBe('(Facturación)')
+      expect(input.element.value).toBe('Facturación')
+
+      // The generic bookmark control rebuilds tags from its visible text: the label must survive.
+      await wrapper.get('[data-testid="marker-tier-critical"]').trigger('click')
+      await flushPromises()
+      expect(upsertSpy.mock.calls[1]?.[0]?.tags).toEqual(['db_status:active', 'marker:critical', 'legacy', 'app:Facturación'])
+
+      await input.setValue('')
+      await input.trigger('blur')
+      await flushPromises()
+      expect(upsertSpy.mock.calls[2]?.[0]?.tags).toEqual(existing.tags)
+      expect(upsertSpy.mock.calls[2]?.[0]?.is_favorite).toBe(true)
+
+      // A node without bookmark gets one created just for the label.
+      const fresh = mount(LogbookInspectorPanel, { props: { ...inspectorProps, bookmarks: [] } })
+      await fresh.get('[data-testid="logbook-app-label-input"]').setValue('CRM')
+      await fresh.get('[data-testid="logbook-app-label-input"]').trigger('blur')
+      await flushPromises()
+      expect(upsertSpy.mock.calls[3]?.[0]).toMatchObject({
+        id: '',
+        target_kind: 'database',
+        target_id: 'db-1',
+        tags: ['app:CRM'],
+        is_favorite: false,
+      })
+    })
+
+    it('saves descriptions with Ctrl+Enter, shows unsaved/saved state, and edits several column notes in a row', async () => {
+      const makeColumn = (id: string, name: string): ColumnRecord => ({
+        id,
+        object_id: 'obj-orders',
+        ordinal_pos: 1,
+        name,
+        data_type: 'int',
+        is_nullable: false,
+        is_pk: false,
+        default_expr: '',
+        description: '',
+        check_or_enum_values: '',
+      })
+      const makeNote = (kind: string, key: string, notes: string): AnnotationRecord => ({
+        id: `ann-${key}`,
+        target_kind: kind,
+        target_key: key,
+        notes,
+        source: 'human',
+        revision: 1,
+        updated_at: '',
+      })
+      const annotations = [
+        makeNote('object', 'srv-1/CoreERP/dbo.Orders', 'Tabla de pedidos'),
+        makeNote('column', 'srv-1/CoreERP/dbo.Orders.OrderId', 'Identificador'),
+      ]
+
+      const wrapper = mount(LogbookInspectorPanel, {
+        attachTo: document.body,
+        props: {
+          selected: {
+            ...dbSelection,
+            kind: 'object',
+            canonicalKey: 'srv-1/CoreERP/dbo.Orders',
+            label: 'Prod SQL 01 / CoreERP / dbo.Orders',
+            objectId: 'obj-orders',
+            schemaName: 'dbo',
+            objectName: 'Orders',
+          },
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [makeDatabase()] },
+          annotations,
+          dependencies: [],
+          bookmarks: [],
+          selectedObjectColumns: [makeColumn('col-1', 'OrderId'), makeColumn('col-2', 'Cliente')],
+          descDraft: 'Tabla de pedidos',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+
+      // Main description: clean state has no discard button, dirty state offers it.
+      expect(wrapper.find('[data-testid="logbook-discard-desc-btn"]').exists()).toBe(false)
+      await wrapper.setProps({ descDraft: 'Tabla de pedidos v2' })
+      expect(wrapper.find('[data-testid="logbook-desc-dirty"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="logbook-discard-desc-btn"]').trigger('click')
+      expect(wrapper.emitted('update:descDraft')?.at(-1)).toEqual(['Tabla de pedidos'])
+
+      const descInput = wrapper.get('[data-testid="logbook-desc-input"]')
+      await descInput.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('save-desc')).toBeUndefined()
+      await descInput.trigger('keydown', { key: 'Enter', ctrlKey: true })
+      expect(wrapper.emitted('save-desc')).toHaveLength(1)
+
+      await wrapper.setProps({ descDraft: 'Tabla de pedidos', descSaved: true })
+      expect(wrapper.get('[data-testid="logbook-desc-saved"]').text()).toBe('Guardado')
+
+      // Column notes: one toggle, then every column is editable in place.
+      await wrapper.get('[data-testid="logbook-describe-columns-btn"]').trigger('click')
+      expect(wrapper.find('[data-testid="logbook-object-columns"]').exists()).toBe(false)
+      const orderId = wrapper.get<HTMLInputElement>('[data-testid="logbook-colnote-input-OrderId"]')
+      const cliente = wrapper.get<HTMLInputElement>('[data-testid="logbook-colnote-input-Cliente"]')
+      expect(orderId.element.value).toBe('Identificador')
+      expect(cliente.element.value).toBe('')
+
+      // Esc undoes the edit and leaving the field then saves nothing.
+      await orderId.setValue('otra cosa')
+      await orderId.trigger('keydown', { key: 'Escape' })
+      expect(orderId.element.value).toBe('Identificador')
+      await orderId.trigger('blur')
+      expect(wrapper.emitted('save-column-desc')).toBeUndefined()
+
+      // Enter jumps to the next column; leaving the field is what saves.
+      orderId.element.focus()
+      await orderId.setValue('Identificador del pedido')
+      await orderId.trigger('keydown', { key: 'Enter' })
+      expect(document.activeElement).toBe(cliente.element)
+      await orderId.trigger('blur')
+      await cliente.setValue('Nombre comercial ')
+      await cliente.trigger('blur')
+      const saves = (wrapper.emitted('save-column-desc') ?? []).map((args) => args[0])
+      expect(saves).toContainEqual({ target_key: 'srv-1/CoreERP/dbo.Orders.OrderId', notes: 'Identificador del pedido' })
+      expect(saves.at(-1)).toEqual({ target_key: 'srv-1/CoreERP/dbo.Orders.Cliente', notes: 'Nombre comercial' })
+
+      expect(wrapper.find('[data-testid="logbook-colnote-saved-Cliente"]').exists()).toBe(false)
+      await wrapper.setProps({
+        annotations: [...annotations, makeNote('column', 'srv-1/CoreERP/dbo.Orders.Cliente', 'Nombre comercial')],
+      })
+      expect(wrapper.find('[data-testid="logbook-colnote-saved-Cliente"]').exists()).toBe(true)
+      wrapper.unmount()
     })
   })
 })

@@ -175,11 +175,18 @@ var (
 	}
 
 	writeRoleNames = map[string]bool{
-		"db_owner":         true,
-		"db_datawriter":    true,
-		"db_ddladmin":      true,
-		"db_securityadmin": true,
-		"db_accessadmin":   true,
+		"db_owner":          true,
+		"db_datawriter":     true,
+		"db_ddladmin":       true,
+		"db_securityadmin":  true,
+		"db_accessadmin":    true,
+		"pg_write_all_data": true,
+	}
+
+	// Fixed roles that grant read on every table without any explicit permission row.
+	readRoleNames = map[string]bool{
+		"db_datareader":    true,
+		"pg_read_all_data": true,
 	}
 
 	adminRoleNames = map[string]bool{
@@ -852,6 +859,9 @@ func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.Princip
 				if writeRoleNames[strings.ToLower(p.Name)] {
 					ds.writeCnt++
 				}
+				if readRoleNames[strings.ToLower(p.Name)] {
+					ds.readCnt++
+				}
 				if strings.Contains(strings.ToUpper(p.PrincipalType), "ROLE") && p.ID != target.ID {
 					ds.roles[p.Name] = true
 				}
@@ -873,6 +883,9 @@ func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.Princip
 		}
 		if writeRoleNames[low] {
 			hasWrite = true
+		}
+		if readRoleNames[low] {
+			hasRead = true
 		}
 	}
 

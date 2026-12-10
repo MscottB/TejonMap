@@ -99,10 +99,10 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.logbook.caption':
     'Catalog Logbook showing database documentation coverage, note editor, and importance markers.',
 
-  'helpCenter.mod.queries.title': '5. Read-Only Queries',
+  'helpCenter.mod.queries.title': '5. SQL Queries',
   'helpCenter.mod.queries.badge': 'AST Guard · Streaming Export',
   'helpCenter.mod.queries.summary':
-    'Reusable SQL query library with a 4-layer protected runner: only SELECT/WITH statements run inside READ ONLY transactions with strict row limits and timeouts.',
+    'Reusable SQL query library with a 4-layer protected runner: only SELECT/WITH statements (plus, on SQL Server, local variables with DECLARE/SET before the SELECT) run inside READ ONLY transactions with strict row limits and timeouts.',
   'helpCenter.mod.queries.b1':
     'Preventive AST Guard: rejects INSERT, UPDATE, DELETE, DROP, ALTER, EXEC, or multi-statement batches before anything reaches the server.',
   'helpCenter.mod.queries.b2':
@@ -110,7 +110,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.queries.b3':
     'Stream results to CSV, TSV, JSON, or Markdown while selecting the exact columns you need.',
   'helpCenter.mod.queries.caption':
-    'Read-Only Queries view with saved library, protected SQL editor, and result grid.',
+    'SQL Queries (read-only) view with saved library, protected SQL editor, and result grid.',
 
   'helpCenter.mod.context.title': '6. AI Context Builder',
   'helpCenter.mod.context.badge': 'Graph-RAG · Privacy',
@@ -172,8 +172,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
 
   'helpCenter.proc.3.title': 'Process 3: Run and export a safe read-only query',
   'helpCenter.proc.3.goal': 'Goal: extract operational evidence with zero risk of mutating data.',
-  'helpCenter.proc.3.s1': 'Go to Read-Only Queries and choose the target server and database.',
-  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query (AST Guard validates read-only compliance automatically).',
+  'helpCenter.proc.3.s1': 'Go to SQL Queries and choose the target server and database.',
+  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query; on SQL Server you may declare local variables first (DECLARE @x …; SET @x = …). AST Guard validates read-only compliance automatically.',
   'helpCenter.proc.3.s3': 'Run with your preferred row limit, inspect the grid, and save the query with tags for reuse.',
   'helpCenter.proc.3.s4': 'Click Export to stream CSV, TSV, JSON, or Markdown with the exact columns you select.',
 
@@ -264,7 +264,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.shortcuts.s2Key': 'Esc',
   'helpCenter.shortcuts.s2Desc': 'Close the active modal, enlarged screenshot lightbox, or clear filters.',
   'helpCenter.shortcuts.s3Key': 'Ctrl + Enter',
-  'helpCenter.shortcuts.s3Desc': 'Execute the active SQL query inside Read-Only Queries.',
+  'helpCenter.shortcuts.s3Desc': 'Execute the active SQL query inside SQL Queries.',
   'helpCenter.shortcuts.s4Key': 'Wheel + Drag',
   'helpCenter.shortcuts.s4Desc': 'Zoom and pan freely across the Architecture Map canvas.',
 

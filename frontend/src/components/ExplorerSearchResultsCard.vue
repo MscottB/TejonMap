@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { Code2, Table2, X } from 'lucide-vue-next'
+import { computed, reactive, watch } from 'vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import type { AnnotationRecord, SearchResults } from '../types/api'
 
-defineProps<{
+const props = defineProps<{
   results: SearchResults | null
 }>()
+
+// Short first page per category so all four stay reachable without scrolling past 100 rows.
+const PAGE_SIZE = 20
+// Mirrors searchResultCap in internal/app/explorer.go: a category at the cap is probably truncated.
+const BACKEND_CAP = 100
 
 const emit = defineEmits<{
   (e: 'select-object', id: string): void
@@ -15,6 +22,22 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const limits = reactive({ objects: PAGE_SIZE, columns: PAGE_SIZE, routines: PAGE_SIZE, annotations: PAGE_SIZE })
+
+watch(
+  () => props.results,
+  () => {
+    limits.objects = limits.columns = limits.routines = limits.annotations = PAGE_SIZE
+  }
+)
+
+const truncated = computed(() => {
+  const r = props.results
+  return Boolean(
+    r && [r.objects, r.columns, r.routines, r.annotations].some((list) => list.length >= BACKEND_CAP)
+  )
+})
 </script>
 
 <template>
@@ -38,12 +61,20 @@ const { t } = useI18n()
     </p>
 
     <div v-else class="mt-3 space-y-4 text-xs">
+      <p
+        v-if="truncated"
+        data-testid="search-cap-notice"
+        class="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
+      >
+        {{ t('explorer.searchCapNotice', { cap: BACKEND_CAP }) }}
+      </p>
+
       <div v-if="results.objects.length > 0" class="space-y-1.5">
         <p class="font-semibold uppercase tracking-wide text-slate-500">
           {{ t('explorer.tablesViews', { count: results.objects.length }) }}
         </p>
         <button
-          v-for="obj in results.objects"
+          v-for="obj in results.objects.slice(0, limits.objects)"
           :key="obj.id"
           type="button"
           :data-testid="`search-hit-obj-${obj.id}`"
@@ -56,6 +87,12 @@ const { t } = useI18n()
           </span>
           <span class="shrink-0 text-[10px] text-slate-500">{{ obj.database_name }}</span>
         </button>
+        <ExplorerShowMoreButton
+          :shown="limits.objects"
+          :total="results.objects.length"
+          test-id="search-more-objects"
+          @more="limits.objects += PAGE_SIZE"
+        />
       </div>
 
       <div v-if="results.columns.length > 0" class="space-y-1.5">
@@ -63,7 +100,7 @@ const { t } = useI18n()
           {{ t('explorer.columns', { count: results.columns.length }) }}
         </p>
         <button
-          v-for="col in results.columns"
+          v-for="col in results.columns.slice(0, limits.columns)"
           :key="col.id"
           type="button"
           class="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-left hover:border-tejon-emerald"
@@ -74,6 +111,12 @@ const { t } = useI18n()
           </span>
           <span class="shrink-0 text-[10px] text-slate-500">{{ col.data_type }}</span>
         </button>
+        <ExplorerShowMoreButton
+          :shown="limits.columns"
+          :total="results.columns.length"
+          test-id="search-more-columns"
+          @more="limits.columns += PAGE_SIZE"
+        />
       </div>
 
       <div v-if="results.routines.length > 0" class="space-y-1.5">
@@ -81,7 +124,7 @@ const { t } = useI18n()
           {{ t('explorer.sqlRoutines', { count: results.routines.length }) }}
         </p>
         <button
-          v-for="rt in results.routines"
+          v-for="rt in results.routines.slice(0, limits.routines)"
           :key="rt.id"
           type="button"
           class="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:border-tejon-emerald"
@@ -98,6 +141,12 @@ const { t } = useI18n()
             {{ rt.match_snippet }}
           </p>
         </button>
+        <ExplorerShowMoreButton
+          :shown="limits.routines"
+          :total="results.routines.length"
+          test-id="search-more-routines"
+          @more="limits.routines += PAGE_SIZE"
+        />
       </div>
 
       <div v-if="results.annotations.length > 0" class="space-y-1.5">
@@ -105,7 +154,7 @@ const { t } = useI18n()
           {{ t('explorer.notesAnnotations', { count: results.annotations.length }) }}
         </p>
         <button
-          v-for="ann in results.annotations"
+          v-for="ann in results.annotations.slice(0, limits.annotations)"
           :key="ann.id"
           type="button"
           :data-testid="`search-hit-ann-${ann.id}`"
@@ -125,6 +174,12 @@ const { t } = useI18n()
           </div>
           <p class="mt-1 text-[11px] text-slate-600">{{ ann.notes }}</p>
         </button>
+        <ExplorerShowMoreButton
+          :shown="limits.annotations"
+          :total="results.annotations.length"
+          test-id="search-more-annotations"
+          @more="limits.annotations += PAGE_SIZE"
+        />
       </div>
 
       <p

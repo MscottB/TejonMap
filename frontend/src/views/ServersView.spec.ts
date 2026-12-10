@@ -911,6 +911,51 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     expect((wrapper.find('[data-testid="server-details-srv-amber"]').element as HTMLDetailsElement).open).toBe(true)
   })
 
+  it('pages a large fleet, filters by engine, sorts attention-first, and reveals a newly added server', async () => {
+    const fleet = Array.from({ length: 60 }, (_, i) =>
+      makeServer({
+        id: `srv-${i}`,
+        name: `Node ${String(i).padStart(2, '0')}`,
+        engine: i % 2 === 0 ? 'mssql' : 'postgres',
+        last_audit_status: i === 59 ? 'amber' : 'green',
+        last_audit_json: '',
+      })
+    )
+    const saveServer = vi
+      .fn()
+      .mockImplementation(async (req) => makeServer({ ...req, id: 'srv-new', last_audit_status: '', last_audit_json: '' }))
+    setApiOverride(createMockApi({ listServers: vi.fn().mockResolvedValue(fleet), saveServer }))
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+    const cards = () => wrapper.findAll('[data-testid^="server-card-"]')
+    const summary = () => wrapper.find('[data-testid="servers-count-summary"]').text()
+
+    // Only the first page is rendered; "show more" adds another page
+    expect(cards()).toHaveLength(25)
+    expect(summary()).toBe('Mostrando 25 de 60 servidores')
+    await wrapper.find('[data-testid="servers-show-more-btn"]').trigger('click')
+    expect(cards()).toHaveLength(50)
+
+    // Engine filter narrows the list and resets paging
+    await wrapper.find('[data-testid="servers-engine-filter"]').setValue('postgres')
+    expect(cards()).toHaveLength(25)
+    expect(summary()).toBe('Mostrando 25 de 30 coincidencias (60 servidores en total)')
+
+    // Attention-first puts the only amber server on top
+    await wrapper.find('[data-testid="servers-sort-select"]').setValue('attention')
+    expect(cards()[0]?.attributes('data-testid')).toBe('server-card-srv-59')
+
+    // A new server that would land outside the page/filters is searched for so it is on screen
+    await wrapper.find('[data-testid="add-server-btn"]').trigger('click')
+    await wrapper.find('[data-testid="server-name-input"]').setValue('Zeta DB')
+    await wrapper.find('[data-testid="server-host-input"]').setValue('10.9.9.9')
+    await wrapper.find('[data-testid="server-form-modal"] form').trigger('submit.prevent')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="servers-search-input"]').element as HTMLInputElement).value).toBe('Zeta DB')
+    expect(cards().map((c) => c.attributes('data-testid'))).toEqual(['server-card-srv-new'])
+  })
+
   it('renders per-server error callout cleanly and expands tejonmap_ro script on 1-click button', async () => {
     const srv1 = makeServer({ id: 'srv-1', name: 'SQL-Amber', last_audit_status: 'amber', ro_override_allowed: false })
     const srv2 = makeServer({ id: 'srv-2', name: 'PG-Broken', engine: 'postgres', last_audit_status: 'green', last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' }) })

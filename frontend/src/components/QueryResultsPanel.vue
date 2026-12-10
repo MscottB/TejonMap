@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Copy, Download, ShieldCheck, X } from 'lucide-vue-next'
 import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n } from '../i18n'
 import PolicyBanner from './PolicyBanner.vue'
@@ -51,6 +51,7 @@ const exportLocked = computed(
 
 const selectedColumns = ref<string[]>([])
 const colFilter = ref('')
+const showColumnPicker = ref(false)
 const rowFilter = ref('')
 const rowPage = ref(1)
 const rowPageSize = ref(50)
@@ -364,11 +365,11 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
   if (exportLocked.value) return
   exportError.value = null
   exportNotice.value = null
-  const slug = (props.title || 'consulta-ro')
+  const slug = (props.title || 'consulta-sql')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/gi, '_')
     .replace(/^_+|_+$/g, '')
-  const filename = `${slug || 'consulta-ro'}.${fmt}`
+  const filename = `${slug || 'consulta-sql'}.${fmt}`
 
   const client = getApi()
   if (props.exportContext && typeof client.exportReadOnlyQueryToFile === 'function') {
@@ -422,14 +423,14 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
 </script>
 
 <template>
-  <div v-if="result" data-testid="query-results-panel" class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-      <div>
-        <h4 class="text-sm font-bold text-tejon-navy">{{ t('queries.resultsTitle') }}</h4>
-        <p class="text-xs text-slate-500">
-          {{ t('queries.resultsMeta', { rows: result.row_count, ms: result.duration_ms, db: result.database }) }}
-        </p>
-      </div>
+  <!-- Fills the height its parent leaves: every block keeps its size and the grid takes the rest and scrolls.
+       overflow-y-auto here only kicks in when the window is too short for the fixed blocks themselves. -->
+  <div v-if="result" data-testid="query-results-panel" class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto bg-white px-4 py-3">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <p class="text-xs text-slate-500">
+        <span class="mr-2 text-sm font-bold text-tejon-navy">{{ t('queries.resultsTitle') }}</span>
+        {{ t('queries.resultsMeta', { rows: result.row_count, ms: result.duration_ms, db: result.database }) }}
+      </p>
       <span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
         <ShieldCheck class="h-3.5 w-3.5" />
         {{ t('queries.resultsMaxBadge', { max: result.max_rows }) }}
@@ -438,79 +439,40 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
 
     <div
       v-if="result.truncated"
+      role="status"
       data-testid="query-results-truncated"
-      class="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+      class="flex shrink-0 items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900"
     >
       <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600" />
       <span>{{ t('queries.resultsTruncated', { max: result.max_rows }) }}</span>
     </div>
 
-    <div class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+    <div class="shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-semibold text-slate-700">
-          {{ t('queries.resultsColumnsLabel', { selected: selectedColumns.length, total: result.columns.length }) }}
-        </span>
         <div class="flex flex-wrap items-center gap-2">
           <input
-            v-if="result.columns.length > 8"
-            v-model="colFilter"
+            v-model="rowFilter"
             type="text"
-            data-testid="results-col-filter"
-            :placeholder="t('queries.resultsColFilterPlaceholder')"
-            class="w-36 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
+            data-testid="results-row-filter"
+            :aria-label="t('queries.resultsFilterPlaceholder')"
+            :placeholder="t('queries.resultsFilterPlaceholder')"
+            class="w-56 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
           />
           <button
             type="button"
-            data-testid="results-cols-all"
-            class="font-medium text-tejon-emerald-dark hover:underline"
-            @click="selectedColumns = [...result.columns]"
+            data-testid="results-cols-toggle"
+            :aria-expanded="showColumnPicker"
+            aria-controls="results-column-picker"
+            class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+            @click="showColumnPicker = !showColumnPicker"
           >
-            {{ t('queries.selectAllCols') }}
-          </button>
-          <button
-            type="button"
-            data-testid="results-cols-none"
-            class="font-medium text-slate-600 hover:underline"
-            @click="selectedColumns = []"
-          >
-            {{ t('queries.selectNoneCols') }}
+            <ChevronUp v-if="showColumnPicker" class="h-3 w-3" />
+            <ChevronDown v-else class="h-3 w-3" />
+            {{ t('queries.resultsColumnsLabel', { selected: selectedColumns.length, total: result.columns.length }) }}
           </button>
         </div>
-      </div>
 
-      <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-        <label
-          v-for="col in filteredColumnCheckboxes"
-          :key="col.name"
-          class="inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px]"
-          :class="
-            selectedColumns.includes(col.name)
-              ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark'
-              : 'border-slate-200 bg-white text-slate-500'
-          "
-        >
-          <input
-            type="checkbox"
-            :checked="selectedColumns.includes(col.name)"
-            :data-testid="`result-col-checkbox-${col.name}`"
-            class="h-3 w-3 rounded border-slate-300 text-tejon-emerald"
-            @change="toggleColumn(col.name)"
-          />
-          <span>{{ col.name }}</span>
-          <span v-if="col.type" class="text-[10px] opacity-75">({{ col.type }})</span>
-        </label>
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
-        <input
-          v-model="rowFilter"
-          type="text"
-          data-testid="results-row-filter"
-          :placeholder="t('queries.resultsFilterPlaceholder')"
-          class="w-56 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
-        />
-
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5" :title="t('queries.exportFullHint')">
           <button
             v-for="fmt in EXPORT_FORMATS"
             :key="`copy-${fmt}`"
@@ -538,7 +500,61 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
         </div>
       </div>
 
-      <p class="text-[11px] text-slate-500">{{ t('queries.exportFullHint') }}</p>
+      <!-- v-show, not v-if: the selection also drives the export while the picker is folded. -->
+      <div v-show="showColumnPicker" id="results-column-picker" class="space-y-2 border-t border-slate-200 pt-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-if="result.columns.length > 8"
+            v-model="colFilter"
+            type="text"
+            data-testid="results-col-filter"
+            :aria-label="t('queries.resultsColFilterPlaceholder')"
+            :placeholder="t('queries.resultsColFilterPlaceholder')"
+            class="w-36 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          />
+          <button
+            type="button"
+            data-testid="results-cols-all"
+            class="font-medium text-tejon-emerald-dark hover:underline"
+            @click="selectedColumns = [...result.columns]"
+          >
+            {{ t('queries.selectAllCols') }}
+          </button>
+          <button
+            type="button"
+            data-testid="results-cols-none"
+            class="font-medium text-slate-600 hover:underline"
+            @click="selectedColumns = []"
+          >
+            {{ t('queries.selectNoneCols') }}
+          </button>
+        </div>
+
+        <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+          <label
+            v-for="col in filteredColumnCheckboxes"
+            :key="col.idx"
+            class="inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px]"
+            :class="
+              selectedColumns.includes(col.name)
+                ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark'
+                : 'border-slate-200 bg-white text-slate-500'
+            "
+          >
+            <input
+              type="checkbox"
+              :checked="selectedColumns.includes(col.name)"
+              :data-testid="`result-col-checkbox-${col.name}`"
+              class="h-3 w-3 rounded border-slate-300 text-tejon-emerald"
+              @change="toggleColumn(col.name)"
+            />
+            <span>{{ col.name }}</span>
+            <span v-if="col.type" class="text-[10px] opacity-75">({{ col.type }})</span>
+          </label>
+        </div>
+
+        <p class="text-[11px] text-slate-500">{{ t('queries.exportFullHint') }}</p>
+      </div>
 
       <PolicyBanner
         v-if="enterprisePolicy.disable_adhoc_queries"
@@ -550,7 +566,7 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
     <div
       v-if="streamingExport"
       data-testid="results-export-progress"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900"
     >
       <span class="font-medium">{{ t('queries.exportingProgress', { rows: streamedRowCount }) }}</span>
       <button
@@ -564,18 +580,18 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
       </button>
     </div>
 
-    <p v-if="exportError" role="alert" class="rounded bg-red-50 px-3 py-1.5 text-xs text-red-700">{{ exportError }}</p>
-    <p v-if="exportNotice" role="status" class="rounded bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">{{ exportNotice }}</p>
+    <p v-if="exportError" role="alert" class="shrink-0 whitespace-pre-wrap break-words rounded bg-red-50 px-3 py-1.5 text-xs text-red-700">{{ exportError }}</p>
+    <p v-if="exportNotice" role="status" class="shrink-0 rounded bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">{{ exportNotice }}</p>
 
-    <div v-if="sortedRows.length === 0" class="py-4 text-center text-xs text-slate-500">
-      {{ t('queries.resultsEmpty') }}
+    <div v-if="sortedRows.length === 0" data-testid="results-empty" class="py-4 text-center text-xs text-slate-500">
+      {{ result.rows.length === 0 ? t('queries.resultsEmpty') : t('queries.resultsFilterNoMatch') }}
     </div>
 
-    <div v-else class="space-y-2">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+    <div v-else class="flex min-h-0 flex-1 flex-col gap-2">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
         <div class="flex flex-wrap items-center gap-2">
+          <span data-testid="results-row-range" class="font-semibold text-slate-700">{{ t('queries.resultsPageStatus', rowRange) }}</span>
           <div v-if="totalRowPages > 1" data-testid="results-row-pagination" class="flex items-center gap-1.5">
-            <span>{{ t('queries.resultsPageStatus', rowRange) }}</span>
             <button
               type="button"
               data-testid="results-rows-prev"
@@ -608,6 +624,7 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
               <option :value="50">50</option>
               <option :value="100">100</option>
               <option :value="250">250</option>
+              <option :value="500">500</option>
             </select>
           </label>
         </div>
@@ -647,16 +664,16 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
         </div>
       </div>
 
-      <p class="text-[11px] text-slate-500">{{ t('queries.resultsClickCellHint') }}</p>
+      <p class="shrink-0 text-[11px] text-slate-500">{{ t('queries.resultsClickCellHint') }}</p>
 
-      <div class="max-h-[44vh] overflow-auto rounded-lg border border-slate-200">
+      <div data-testid="results-grid-scroll" class="min-h-[7rem] flex-1 overflow-auto rounded-lg border border-slate-200">
         <table class="min-w-full border-collapse text-left text-xs">
           <thead class="sticky top-0 z-10 bg-slate-100 text-[11px] font-semibold text-slate-700 shadow-xs">
             <tr>
               <th class="w-10 border-b border-r border-slate-200 bg-slate-100 px-2 py-2 text-right font-mono text-[10px] text-slate-500">
                 #
               </th>
-              <th v-for="col in windowedColumns" :key="col.name" class="border-b border-slate-200 px-2.5 py-1.5 font-mono">
+              <th v-for="col in windowedColumns" :key="col.idx" class="border-b border-slate-200 px-2.5 py-1.5 font-mono">
                 <button
                   type="button"
                   :data-testid="`results-sort-${col.name}`"
@@ -686,7 +703,7 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
               </td>
               <td
                 v-for="col in windowedColumns"
-                :key="`${rIdx}-${col.name}`"
+                :key="col.idx"
                 :data-testid="`result-cell-${rIdx}-${col.name}`"
                 class="max-w-xs cursor-pointer truncate px-3 py-1.5 font-mono text-[11px]"
                 :class="[
@@ -711,7 +728,7 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
       <div
         v-if="inspectedDetails"
         data-testid="results-cell-inspector"
-        class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+        class="shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -761,7 +778,7 @@ async function saveExport(fmt: ExportFmt): Promise<void> {
             </button>
           </div>
         </div>
-        <pre class="max-h-36 overflow-auto rounded border border-slate-200 bg-white p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all text-slate-800">{{ inspectedDetails.formattedText }}</pre>
+        <pre class="max-h-28 overflow-auto rounded border border-slate-200 bg-white p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all text-slate-800">{{ inspectedDetails.formattedText }}</pre>
       </div>
     </div>
   </div>

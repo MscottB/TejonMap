@@ -231,8 +231,8 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("10.50.6000.34", "Standard Edition (64-bit)", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login"}).
-				AddRow(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0), // missing VIEW SERVER STATE -> red
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, ""), // missing VIEW SERVER STATE -> red
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
 			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
@@ -279,8 +279,8 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("15.0.2000.5", "Enterprise Edition", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login"}).
-				AddRow(0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0),
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated"}).
+				AddRow(0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, ""),
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
 			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
@@ -327,8 +327,8 @@ func TestTestAndAuditPrecedenceAndLegacy2008R2(t *testing.T) {
 				AddRow("14.0.1000.169", "Standard Edition", "tejonmap_ro"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login"}).
-				AddRow(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated"}).
+				AddRow(0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, ""),
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
 			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
@@ -669,8 +669,8 @@ func TestControlServerSchemaWriteAndHardcodedROScript(t *testing.T) {
 				AddRow("15.0.2000.5", "Standard Edition", "erp_app"),
 		)
 		mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
-			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login"}).
-				AddRow(0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0),
+			sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated"}).
+				AddRow(0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, ""),
 		)
 		mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
 			sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
@@ -1397,8 +1397,8 @@ func TestMSSQLROScriptCommentSanitizationWindowsLoginAndAuditedAt(t *testing.T) 
 		sqlmock.NewRows([]string{
 			"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin",
 			"view_server_state", "view_any_definition", "control_server",
-			"alter_any_login", "alter_any_database", "impersonate_any_login",
-		}).AddRow(0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0),
+			"alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated",
+		}).AddRow(0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, ""),
 	)
 	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
 		sqlmock.NewRows([]string{
@@ -1624,5 +1624,101 @@ func TestBuildDSNDefaultDialTimeoutAndPauseClosesIdleConnections(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestAuditFlagsExtraElevatedServerRights(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("16.0.1000.6", "Standard", "ops_login"),
+	)
+	mock.ExpectQuery(`IS_SRVROLEMEMBER`).WillReturnRows(
+		sqlmock.NewRows([]string{"sysadmin", "serveradmin", "securityadmin", "dbcreator", "bulkadmin", "view_server_state", "view_any_definition", "control_server", "alter_any_login", "alter_any_database", "impersonate_any_login", "extra_elevated"}).
+			AddRow(0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, "processadmin,SHUTDOWN,"),
+	)
+	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+	)
+
+	report, err := s.TestAndAudit(context.Background(), scanner.ServerConfig{
+		Host: "sql-2022", DefaultDB: "ERP", AuthMode: storage.AuthSQL, Username: "ops_login",
+	})
+	if err != nil {
+		t.Fatalf("TestAndAudit failed: %v", err)
+	}
+	if report.Status != storage.AuditAmber {
+		t.Fatalf("expected amber for processadmin + SHUTDOWN, got %q (issues=%+v)", report.Status, report.Issues)
+	}
+	found := map[string]string{}
+	for _, issue := range report.Issues {
+		for _, name := range []string{"processadmin", "SHUTDOWN"} {
+			if strings.Contains(issue.Message, name) {
+				found[name] = issue.Code
+			}
+		}
+	}
+	if found["processadmin"] != "EXCESSIVE_SERVER_ROLE" || found["SHUTDOWN"] != "EXCESSIVE_SERVER_PERMISSION" {
+		t.Fatalf("expected role and permission issues, got %v (issues=%+v)", found, report.Issues)
+	}
+}
+
+func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
+			AddRow("DWH", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+	)
+	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
+	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
+	mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}))
+	mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}))
+	mock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnRows(sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}))
+	mock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}))
+	mock.ExpectQuery(`FROM sys\.dm_exec_procedure_stats`).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name", "schema_name", "routine_name", "run_count", "window_seconds", "last_run_at"}).
+			AddRow("DWH", "dbo", "usp_CargaSabana", int64(48), int64(172800), "2026-12-10 03:00:05").
+			AddRow("", "", "", int64(9), int64(60), ""),
+	)
+	mock.ExpectQuery(`FROM msdb\.dbo\.sysjobs j`).WillReturnRows(
+		sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "run_count", "fail_count", "window_seconds", "last_run_at", "last_failed_at", "last_status", "failed_step", "last_error"}).
+			AddRow("J1", "Carga nocturna", true, int64(30), int64(2), int64(2592000), "2026-12-10 03:00:00", "2026-12-09 03:00:00", 0, "Paso 1", "Timeout expired").
+			AddRow("J2", "Nunca corrio", false, int64(0), int64(0), int64(0), "", "", -1, "", ""),
+	)
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) { return db, nil })
+	meta, err := s.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10", AuthMode: storage.AuthSQL, Username: "tejonmap_ro"})
+	if err != nil {
+		t.Fatalf("ScanServerMeta: %v", err)
+	}
+	if len(meta.Warnings) != 0 {
+		t.Fatalf("expected no warnings, got %v", meta.Warnings)
+	}
+	if len(meta.ActivityKinds) != 2 || len(meta.Activity) != 3 {
+		t.Fatalf("expected routine+job kinds and 3 rows (unnamed routine dropped), got kinds=%v rows=%d", meta.ActivityKinds, len(meta.Activity))
+	}
+	rt, job, idle := meta.Activity[0], meta.Activity[1], meta.Activity[2]
+	if rt.Kind != "routine" || rt.Name != "usp_CargaSabana" || rt.RunCount != 48 || rt.WindowSeconds != 172800 {
+		t.Fatalf("unexpected routine stat: %+v", rt)
+	}
+	if job.Kind != "job" || job.FailCount != 2 || job.LastStatus != "failed" || job.LastError != "Paso 1: Timeout expired" || !job.Enabled {
+		t.Fatalf("unexpected job stat: %+v", job)
+	}
+	if idle.LastStatus != "" || idle.Enabled || idle.RunCount != 0 {
+		t.Fatalf("unexpected never-run job stat: %+v", idle)
 	}
 }

@@ -97,10 +97,10 @@ export const helpEs = {
   'helpCenter.mod.logbook.caption':
     'Bitácora de Catálogo con resumen por base de datos, editor de notas y etiquetas de importancia.',
 
-  'helpCenter.mod.queries.title': '5. Consultas Solo Lectura',
+  'helpCenter.mod.queries.title': '5. Consultas SQL',
   'helpCenter.mod.queries.badge': 'AST Guard · Exportación',
   'helpCenter.mod.queries.summary':
-    'Biblioteca de consultas SQL reutilizables con ejecutor protegido en 4 capas: solo permite SELECT/WITH dentro de transacciones READ ONLY con límite de filas y timeout.',
+    'Biblioteca de consultas SQL reutilizables con ejecutor protegido en 4 capas: solo permite SELECT/WITH (y, en SQL Server, variables locales con DECLARE/SET antes del SELECT) dentro de transacciones READ ONLY con límite de filas y timeout.',
   'helpCenter.mod.queries.b1':
     'Bloqueo preventivo (AST Guard): rechaza automáticamente INSERT, UPDATE, DELETE, DROP, ALTER, EXEC o bloques múltiples antes de enviar nada al servidor.',
   'helpCenter.mod.queries.b2':
@@ -108,7 +108,7 @@ export const helpEs = {
   'helpCenter.mod.queries.b3':
     'Exporta resultados con streaming a CSV, TSV, JSON o Markdown seleccionando las columnas necesarias.',
   'helpCenter.mod.queries.caption':
-    'Consultas Solo Lectura con biblioteca guardada, editor SQL protegido y vista de resultados.',
+    'Consultas SQL (solo lectura) con biblioteca guardada, editor SQL protegido y vista de resultados.',
 
   'helpCenter.mod.context.title': '6. Constructor de Contexto IA',
   'helpCenter.mod.context.badge': 'Graph-RAG · Privacidad',
@@ -170,8 +170,8 @@ export const helpEs = {
 
   'helpCenter.proc.3.title': 'Proceso 3: Ejecutar y exportar una consulta segura de solo lectura',
   'helpCenter.proc.3.goal': 'Meta: extraer evidencia operativa sin riesgo de modificar datos.',
-  'helpCenter.proc.3.s1': 'Ve a Consultas Solo Lectura, elige servidor y base de datos destino.',
-  'helpCenter.proc.3.s2': 'Escribe tu consulta SELECT o WITH (el AST Guard validará automáticamente que no haya escritura).',
+  'helpCenter.proc.3.s1': 'Ve a Consultas SQL, elige servidor y base de datos destino.',
+  'helpCenter.proc.3.s2': 'Escribe tu consulta SELECT o WITH; en SQL Server puedes declarar antes variables locales (DECLARE @x …; SET @x = …). El AST Guard validará automáticamente que no haya escritura.',
   'helpCenter.proc.3.s3': 'Ejecuta con el límite de filas deseado, revisa los resultados y guarda la consulta con etiquetas para reutilizarla.',
   'helpCenter.proc.3.s4': 'Haz clic en Exportar para generar CSV, TSV, JSON o Markdown eligiendo las columnas exactas.',
 
@@ -262,7 +262,7 @@ export const helpEs = {
   'helpCenter.shortcuts.s2Key': 'Esc',
   'helpCenter.shortcuts.s2Desc': 'Cierra el modal activo, el visor ampliado de capturas o limpia filtros.',
   'helpCenter.shortcuts.s3Key': 'Ctrl + Enter',
-  'helpCenter.shortcuts.s3Desc': 'Ejecuta la consulta SQL activa en el editor de Consultas Solo Lectura.',
+  'helpCenter.shortcuts.s3Desc': 'Ejecuta la consulta SQL activa en el editor de Consultas SQL.',
   'helpCenter.shortcuts.s4Key': 'Rueda + Arrastre',
   'helpCenter.shortcuts.s4Desc': 'Haz zoom y desplázate libremente por el lienzo del Mapa de Arquitectura.',
 

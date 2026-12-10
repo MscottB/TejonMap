@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Code2, Database, Lock, Search, Server, Star, Table2 } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Code2, Database, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
+import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
-import { extractMarkerType, markerBadgeClass, type MarkerType } from '../utils/markers'
+import {
+  countMarkerFilters,
+  extractMarkerType,
+  markerBadgeClass,
+  matchesMarkerFilter,
+  type MarkerFilter,
+  type MarkerType,
+} from '../utils/markers'
 import {
   getApi,
   type CatalogBookmarkRecord,
@@ -23,6 +32,11 @@ const SYSTEM_DB_NAMES = new Set([
   'template0',
   'template1',
 ])
+
+// Rendered rows per section; a database with thousands of objects must not mount them all at once.
+const PAGE_SIZE = 100
+// Above this many database chips, a name filter is offered.
+const DB_FILTER_MIN = 12
 
 const props = defineProps<{
   bookmarks?: CatalogBookmarkRecord[]
@@ -47,7 +61,12 @@ const selectedDbId = ref('')
 const showSystemDbs = ref(false)
 const catalog = ref<DatabaseCatalogView | null>(null)
 const filterText = ref('')
-const markedOnly = ref(false)
+const dbFilterText = ref('')
+const typeFilter = ref<'' | 'table' | 'view' | 'routine'>('')
+const schemaFilter = ref('')
+const markerFilter = ref<MarkerFilter>('')
+const objLimit = ref(PAGE_SIZE)
+const rtLimit = ref(PAGE_SIZE)
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 
@@ -92,6 +111,13 @@ const systemDatabases = computed(() =>
   sortedDatabases.value.filter((d) => SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
 )
 
+const visibleUserDatabases = computed(() => {
+  const q = dbFilterText.value.trim().toLowerCase()
+  if (!q) return userDatabases.value
+  // The selected database stays visible so the user never loses track of what is loaded below.
+  return userDatabases.value.filter((d) => d.id === selectedDbId.value || d.name.toLowerCase().includes(q))
+})
+
 const selectedDb = computed(
   () => databases.value.find((d) => d.id === selectedDbId.value) ?? null
 )
@@ -108,34 +134,84 @@ const sortedRoutines = computed<RoutineRecord[]>(() =>
   )
 )
 
-const markedCountInDb = computed(() => {
-  let count = 0
-  for (const o of primaryObjects.value) {
-    if (bookmarkMap.value.has(`object:${o.id}`)) count++
+function isView(o: DBObjectRecord): boolean {
+  return (o.object_type || '').trim().toLowerCase().includes('view')
+}
+
+const typeCounts = computed(() => {
+  const views = primaryObjects.value.filter(isView).length
+  return {
+    table: primaryObjects.value.length - views,
+    view: views,
+    routine: sortedRoutines.value.length,
   }
-  for (const r of sortedRoutines.value) {
-    if (bookmarkMap.value.has(`routine:${r.id}`)) count++
-  }
-  return count
 })
 
+const schemaOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const item of [...primaryObjects.value, ...sortedRoutines.value]) {
+    if (item.schema_name) counts.set(item.schema_name, (counts.get(item.schema_name) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+})
+
+const markerCounts = computed(() => {
+  const inDb: CatalogBookmarkRecord[] = []
+  for (const o of primaryObjects.value) {
+    const bm = bookmarkMap.value.get(`object:${o.id}`)
+    if (bm) inDb.push(bm)
+  }
+  for (const r of sortedRoutines.value) {
+    const bm = bookmarkMap.value.get(`routine:${r.id}`)
+    if (bm) inDb.push(bm)
+  }
+  return countMarkerFilters(inDb)
+})
+
+const hasActiveFilters = computed(() =>
+  Boolean(filterText.value.trim() || typeFilter.value || schemaFilter.value || markerFilter.value)
+)
+
 const filteredObjects = computed(() => {
+  if (typeFilter.value === 'routine') return []
   const q = filterText.value.trim().toLowerCase()
   return primaryObjects.value.filter((o) => {
-    if (markedOnly.value && !bookmarkMap.value.has(`object:${o.id}`)) return false
+    if (typeFilter.value && (typeFilter.value === 'view') !== isView(o)) return false
+    if (schemaFilter.value && o.schema_name !== schemaFilter.value) return false
+    if (!matchesMarkerFilter(bookmarkMap.value.get(`object:${o.id}`), markerFilter.value)) return false
     if (!q) return true
     return `${o.schema_name}.${o.name} ${o.description || ''}`.toLowerCase().includes(q)
   })
 })
 
 const filteredRoutines = computed(() => {
+  if (typeFilter.value && typeFilter.value !== 'routine') return []
   const q = filterText.value.trim().toLowerCase()
   return sortedRoutines.value.filter((r) => {
-    if (markedOnly.value && !bookmarkMap.value.has(`routine:${r.id}`)) return false
+    if (schemaFilter.value && r.schema_name !== schemaFilter.value) return false
+    if (!matchesMarkerFilter(bookmarkMap.value.get(`routine:${r.id}`), markerFilter.value)) return false
     if (!q) return true
     return `${r.schema_name}.${r.name} ${r.routine_type} ${r.description || ''}`.toLowerCase().includes(q)
   })
 })
+
+watch([filterText, typeFilter, schemaFilter, markerFilter, catalog], () => {
+  objLimit.value = PAGE_SIZE
+  rtLimit.value = PAGE_SIZE
+  // A rescan can drop the selected schema; an orphan value would leave the select blank.
+  if (schemaFilter.value && !schemaOptions.value.some((s) => s.name === schemaFilter.value)) {
+    schemaFilter.value = ''
+  }
+})
+
+function clearFilters(): void {
+  filterText.value = ''
+  typeFilter.value = ''
+  schemaFilter.value = ''
+  markerFilter.value = ''
+}
 
 function qualifiedName(schemaName: string, name: string): string {
   return schemaName ? `${schemaName}.${name}` : name
@@ -247,15 +323,14 @@ async function loadServers(): Promise<void> {
 
 function handleServerChange(): void {
   selectedDbId.value = ''
-  filterText.value = ''
-  markedOnly.value = false
+  dbFilterText.value = ''
+  clearFilters()
   void loadDatabases(selectedServerId.value)
 }
 
 function selectDatabase(dbId: string): void {
   selectedDbId.value = dbId
-  filterText.value = ''
-  markedOnly.value = false
+  clearFilters()
   void loadCatalog(dbId)
 }
 
@@ -321,9 +396,18 @@ watch(
 
     <div v-else class="space-y-4">
       <div class="space-y-2">
-        <div v-if="userDatabases.length > 0" class="flex flex-wrap gap-1.5">
+        <input
+          v-if="userDatabases.length > DB_FILTER_MIN"
+          v-model="dbFilterText"
+          type="text"
+          data-testid="quick-catalog-db-filter-input"
+          :placeholder="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
+          :aria-label="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
+          class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+        />
+        <div v-if="userDatabases.length > 0" class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
           <button
-            v-for="db in userDatabases"
+            v-for="db in visibleUserDatabases"
             :key="db.id"
             type="button"
             :data-testid="`quick-catalog-db-${db.id}`"
@@ -391,31 +475,57 @@ watch(
               type="text"
               data-testid="quick-catalog-filter-input"
               :placeholder="t('explorer.quickCatalogFilterPlaceholder', { db: selectedDb?.name || '' })"
+              :aria-label="t('explorer.quickCatalogFilterPlaceholder', { db: selectedDb?.name || '' })"
               class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-tejon-emerald focus:outline-none"
             />
           </div>
-          <button
-            v-if="markedCountInDb > 0"
-            type="button"
-            data-testid="quick-catalog-marked-only"
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition"
-            :class="
-              markedOnly
-                ? 'border-amber-400 bg-amber-50 text-amber-900'
-                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-            "
-            @click="markedOnly = !markedOnly"
+          <select
+            v-model="typeFilter"
+            data-testid="quick-catalog-type-filter"
+            :aria-label="t('explorer.quickCatalogTypeAria')"
+            class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-tejon-navy focus:border-tejon-emerald focus:outline-none"
           >
-            <Star class="h-3.5 w-3.5" :class="markedOnly ? 'fill-amber-400 text-amber-500' : 'text-slate-400'" />
-            {{ t('explorer.quickCatalogMarkedOnly', { count: markedCountInDb }) }}
+            <option value="">{{ t('explorer.quickCatalogTypeAll') }}</option>
+            <option value="table">{{ t('explorer.quickCatalogTypeTables', { count: typeCounts.table }) }}</option>
+            <option value="view">{{ t('explorer.quickCatalogTypeViews', { count: typeCounts.view }) }}</option>
+            <option value="routine">{{ t('explorer.quickCatalogTypeRoutines', { count: typeCounts.routine }) }}</option>
+          </select>
+          <select
+            v-if="schemaOptions.length > 1"
+            v-model="schemaFilter"
+            data-testid="quick-catalog-schema-filter"
+            :aria-label="t('explorer.quickCatalogSchemaAria')"
+            class="max-w-[200px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-tejon-navy focus:border-tejon-emerald focus:outline-none"
+          >
+            <option value="">{{ t('explorer.quickCatalogSchemaAll', { count: schemaOptions.length }) }}</option>
+            <option v-for="sch in schemaOptions" :key="sch.name" :value="sch.name">
+              {{ sch.name }} ({{ sch.count }})
+            </option>
+          </select>
+          <button
+            v-if="hasActiveFilters"
+            type="button"
+            data-testid="quick-catalog-clear-filters"
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            @click="clearFilters"
+          >
+            <X class="h-3.5 w-3.5" aria-hidden="true" />
+            {{ t('explorer.quickCatalogClearFilters') }}
           </button>
         </div>
 
+        <CatalogMarkerFilter v-model="markerFilter" :counts="markerCounts" test-id-prefix="quick-catalog" />
+
         <p
           v-if="filteredObjects.length === 0 && filteredRoutines.length === 0"
+          data-testid="quick-catalog-no-hits"
           class="rounded-lg bg-slate-50 p-4 text-center text-xs text-slate-500"
         >
-          {{ t('explorer.quickCatalogNoFilterHits', { query: filterText.trim() }) }}
+          {{
+            filterText.trim()
+              ? t('explorer.quickCatalogNoFilterHits', { query: filterText.trim() })
+              : t('explorer.quickCatalogNoFilterHitsGeneric')
+          }}
         </p>
 
         <div v-if="filteredObjects.length > 0" class="space-y-2">
@@ -424,7 +534,7 @@ watch(
           </h4>
           <div class="grid max-h-64 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
             <button
-              v-for="obj in filteredObjects"
+              v-for="obj in filteredObjects.slice(0, objLimit)"
               :key="obj.id"
               type="button"
               :data-testid="`quick-catalog-obj-${obj.id}`"
@@ -458,6 +568,12 @@ watch(
               </p>
             </button>
           </div>
+          <ExplorerShowMoreButton
+            :shown="objLimit"
+            :total="filteredObjects.length"
+            test-id="quick-catalog-obj-more"
+            @more="objLimit += PAGE_SIZE"
+          />
         </div>
 
         <div v-if="filteredRoutines.length > 0" class="space-y-2">
@@ -466,7 +582,7 @@ watch(
           </h4>
           <div class="grid max-h-64 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
             <button
-              v-for="rt in filteredRoutines"
+              v-for="rt in filteredRoutines.slice(0, rtLimit)"
               :key="rt.id"
               type="button"
               :data-testid="`quick-catalog-rt-${rt.id}`"
@@ -506,6 +622,12 @@ watch(
               </p>
             </button>
           </div>
+          <ExplorerShowMoreButton
+            :shown="rtLimit"
+            :total="filteredRoutines.length"
+            test-id="quick-catalog-rt-more"
+            @more="rtLimit += PAGE_SIZE"
+          />
         </div>
       </div>
     </div>
