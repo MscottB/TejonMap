@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AccessGovernanceView from './AccessGovernanceView.vue'
@@ -112,13 +112,140 @@ function makeDetail(report: AccessGovernanceReport): PrincipalAccessDetail {
   }
 }
 
+async function mountWith(report: AccessGovernanceReport): Promise<VueWrapper> {
+  const mockApi: Partial<TejonApi> = {
+    listServers: vi.fn().mockResolvedValue([
+      { id: 'srv-1', name: 'SQL-ERP-PROD', engine: 'mssql', last_scanned_at: '2026-12-09T10:00:00Z' },
+    ]),
+    getServerAccessGovernance: vi.fn().mockResolvedValue(report),
+    getPrincipalAccessDetail: vi.fn().mockResolvedValue(makeDetail(report)),
+    eventsOn: vi.fn().mockReturnValue(() => {}),
+  }
+  setApiOverride(mockApi as TejonApi)
+  const wrapper = mount(AccessGovernanceView)
+  await flushPromises()
+  return wrapper
+}
+
+function rowIds(wrapper: VueWrapper): string[] {
+  return wrapper.findAll('[data-testid^="access-row-"]').map((row) => row.attributes('data-testid') ?? '')
+}
+
 describe('AccessGovernanceView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     resetApiOverride()
+  })
+
+  it('sorts the account list by name and by permission count', async () => {
+    const report = makeSampleReport()
+    const [ventas, bi, sa] = report.accounts
+    report.accounts = [
+      ventas!,
+      bi!,
+      { ...bi!, principal: { ...bi!.principal, id: 'p-aaa', name: 'aaa_reader' }, permission_count: 2, custody_key: 'srv-1/_server/aaa_reader' },
+      sa!,
+    ]
+    const wrapper = await mountWith(report)
+
+    // Default keeps the server order.
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas', 'access-row-p-bi', 'access-row-p-aaa'])
+
+    await wrapper.find('[data-testid="access-sort-select"]').setValue('name')
+    expect(rowIds(wrapper)).toEqual(['access-row-p-aaa', 'access-row-p-ventas', 'access-row-p-bi'])
+
+    await wrapper.find('[data-testid="access-sort-select"]').setValue('permissions')
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas', 'access-row-p-aaa', 'access-row-p-bi'])
+  })
+
+  it('filters by inherited role after the typing pause', async () => {
+    const wrapper = await mountWith(makeSampleReport())
+    vi.useFakeTimers()
+
+    await wrapper.find('[data-testid="access-role-filter"]').setValue('rol_ventas_exec')
+    // Debounced: nothing changes until the pause elapses.
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas', 'access-row-p-bi'])
+
+    await vi.advanceTimersByTimeAsync(250)
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas'])
+    expect(wrapper.find('[data-testid="access-count"]').text()).toContain('1')
+  })
+
+  it('shows only accounts with active sessions when the toggle is on', async () => {
+    const report = makeSampleReport()
+    report.accounts[1]!.active_session_count = 2
+    const wrapper = await mountWith(report)
+
+    await wrapper.find('[data-testid="access-sessions-only"]').setValue(true)
+    expect(rowIds(wrapper)).toEqual(['access-row-p-bi'])
+
+    await wrapper.find('[data-testid="access-sort-select"]').setValue('sessions')
+    await wrapper.find('[data-testid="access-sessions-only"]').setValue(false)
+    expect(rowIds(wrapper)).toEqual(['access-row-p-bi', 'access-row-p-ventas'])
+  })
+
+  it('finds accounts by observed application and custody notes', async () => {
+    const report = makeSampleReport()
+    report.accounts[1]!.observed_apps = ['PowerBI Gateway']
+    report.accounts[0]!.custody = {
+      assigned_to: 'Equipo Ventas',
+      owner_area: '',
+      ticket_ref: '',
+      granted_at: '',
+      purpose: '',
+      notes: 'Rotar clave en marzo',
+      updated_at: '',
+    }
+    const wrapper = await mountWith(report)
+    vi.useFakeTimers()
+
+    await wrapper.find('[data-testid="access-search-input"]').setValue('powerbi')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(rowIds(wrapper)).toEqual(['access-row-p-bi'])
+
+    await wrapper.find('[data-testid="access-search-input"]').setValue('rotar clave')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas'])
+  })
+
+  it('clears every active filter with one button', async () => {
+    const report = makeSampleReport()
+    report.accounts[1]!.active_session_count = 2
+    const wrapper = await mountWith(report)
+    vi.useFakeTimers()
+
+    expect(wrapper.find('[data-testid="access-clear-filters"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="access-sessions-only"]').setValue(true)
+    await wrapper.find('[data-testid="access-role-filter"]').setValue('rol_ventas_exec')
+    await wrapper.find('[data-testid="access-search-input"]').setValue('app_ventas')
+    await wrapper.find('[data-testid="access-type-filter"]').setValue('login')
+    await wrapper.find('[data-testid="access-db-select"]').setValue('CoreERP')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(rowIds(wrapper)).toEqual([])
+    expect(wrapper.find('[data-testid="access-count"]').text()).toContain('0')
+
+    await wrapper.find('[data-testid="access-clear-filters"]').trigger('click')
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas', 'access-row-p-bi'])
+    expect((wrapper.find('[data-testid="access-role-filter"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="access-search-input"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="access-sessions-only"]').element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.find('[data-testid="access-clear-filters"]').exists()).toBe(false)
+  })
+
+  it('switches to the by-object mode and back', async () => {
+    const wrapper = await mountWith(makeSampleReport())
+
+    await wrapper.get('[data-testid="access-mode-objects"]').trigger('click')
+    expect(wrapper.find('[data-testid="access-search-input"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'AccessByObjectPanel' }).props('serverId')).toBe('srv-1')
+
+    await wrapper.get('[data-testid="access-mode-accounts"]').trigger('click')
+    expect(rowIds(wrapper)).toContain('access-row-p-ventas')
   })
 
   it('displays visibility limitations with remediation SQL, saves custody, lists associated SPs, and exports CSV', async () => {

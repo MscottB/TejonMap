@@ -774,10 +774,19 @@ export function createCaptureDemoApi(): TejonApi {
         server_id: serverID || 'srv-erp-sql',
         db_name: dbName || 'ContabilidadDB',
         object_name: objectName || 'dbo.Facturas',
-        entries: DEMO_PERMISSIONS.slice(0, 4).map((perm) => ({
-          principal: DEMO_PRINCIPALS.find((p) => p.id === perm.principal_id) ?? DEMO_PRINCIPALS[0]!,
-          permission: perm,
-        })),
+        entries: [
+          ...DEMO_PERMISSIONS.slice(1, 4).map((perm) => ({
+            principal: DEMO_PRINCIPALS.find((p) => p.id === perm.principal_id) ?? DEMO_PRINCIPALS[0]!,
+            permission: perm,
+            scope: 'object',
+          })),
+          {
+            principal: DEMO_PRINCIPALS[3]!,
+            permission: { id: 'implicit:sysadmin', server_id: 'srv-erp-sql', database_id: '', principal_id: '', scope_type: 'IMPLICIT', object_name: '', permission_name: 'CONTROL', state: 'GRANT' },
+            via_role: 'sysadmin',
+            scope: 'implicit_role',
+          },
+        ],
       }
     },
     async getGraph(level: number) {

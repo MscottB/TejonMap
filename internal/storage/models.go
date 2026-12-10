@@ -303,6 +303,13 @@ type ActivityStatRecord struct {
 	CapturedAt    string `json:"captured_at"`
 }
 
+// ActivityCapture is when a kind of activity was last read ("" = never) and the codes explaining
+// why not, or what is missing from it.
+type ActivityCapture struct {
+	CapturedAt string
+	Notes      []string
+}
+
 type ServerMetaSnapshot struct {
 	Databases             []DatabaseRecord
 	Principals            []PrincipalRecord
@@ -312,6 +319,8 @@ type ServerMetaSnapshot struct {
 	Sessions              []SessionSnapshotRecord
 	Activity              []ActivityStatRecord
 	ActivityKinds         []string // kinds captured by this scan; only those are replaced
+	ActivityPerDB         []string // kinds captured per database (see ReplaceDatabaseActivity)
+	ActivityNotes         map[string][]string
 	ScannedAt             string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool

@@ -6,7 +6,8 @@ import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { getApi } from '../types/api'
 import type { ActivityStat, ServerActivity, ServerView } from '../types/api'
-import { describeFrequency, statusLabel } from '../utils/activity'
+import type { MessageKey } from '../i18n'
+import { describeFrequency, parseActivityNotes, statusLabel } from '../utils/activity'
 
 const PAGE_SIZE = 50
 
@@ -67,6 +68,14 @@ watch([tab, filter, onlyFailed, serverId], () => {
 const capturedAt = computed(() =>
   tab.value === 'job' ? activity.value?.job_captured_at ?? '' : activity.value?.routine_captured_at ?? ''
 )
+
+const server = computed(() => servers.value.find((srv) => srv.id === serverId.value))
+const isPostgres = computed(() => server.value?.engine === 'postgres')
+// What the last scan found switched off or unreadable, with the command that enables it.
+const notes = computed(() =>
+  parseActivityNotes(tab.value === 'job' ? activity.value?.job_notes : activity.value?.routine_notes, server.value?.username ?? '')
+)
+const sourceNoteKey = computed(() => `activity.${tab.value === 'job' ? 'jobsNote' : 'routinesNote'}${isPostgres.value ? '.pg' : ''}` as MessageKey)
 
 function fullName(a: ActivityStat): string {
   return a.kind === 'job' ? a.name : [a.database_name, a.schema_name, a.name].filter(Boolean).join('.')
@@ -139,12 +148,26 @@ function failRate(a: ActivityStat): string {
       <p v-if="loading" class="mt-3 text-slate-500">{{ t('lineage.loading') }}</p>
       <p v-else-if="error" role="alert" class="mt-3 break-words text-red-700">{{ error }}</p>
       <template v-else-if="activity">
-        <p v-if="!capturedAt" class="mt-3 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900" data-testid="server-activity-unavailable">
+        <div
+          v-for="note in notes"
+          :key="note.code"
+          class="mt-3 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-amber-900"
+          data-testid="server-activity-note"
+        >
+          <p>{{ t(`activity.note.${note.code}` as MessageKey, { db: note.param }) }}</p>
+          <pre v-if="note.sql" class="mt-1 select-all overflow-x-auto whitespace-pre-wrap rounded bg-white/70 px-2 py-1 font-mono text-[11px] text-slate-900">{{ note.sql }}</pre>
+        </div>
+        <p v-if="notes.length > 0" class="mt-1 text-slate-500">{{ t('activity.noteRescan') }}</p>
+        <p
+          v-if="!capturedAt && notes.length === 0"
+          class="mt-3 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900"
+          data-testid="server-activity-unavailable"
+        >
           {{ t(tab === 'job' ? 'activity.jobsUnavailable' : 'activity.routinesUnavailable') }}
         </p>
-        <template v-else>
+        <template v-if="capturedAt">
           <p class="mt-3 text-slate-500">
-            {{ t(tab === 'job' ? 'activity.jobsNote' : 'activity.routinesNote', { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
+            {{ t(sourceNoteKey, { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
           </p>
           <p v-if="rows.length === 0" class="mt-2 text-slate-500">{{ t('activity.empty') }}</p>
           <div v-else class="mt-2 overflow-x-auto">

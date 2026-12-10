@@ -89,6 +89,8 @@ type ServerMeta struct {
 	Sessions              []storage.SessionSnapshotRecord
 	Activity              []storage.ActivityStatRecord
 	ActivityKinds         []string
+	ActivityPerDB         []string            // kinds whose rows arrive with each database scan
+	ActivityNotes         map[string][]string // kind -> codes: why it could not be read, or caveats
 	Warnings              []string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool
@@ -99,8 +101,18 @@ type ServerMeta struct {
 	PruneMissingDatabases bool
 }
 
+// AddActivityNote records why a kind of activity could not be read, or a caveat about what was read.
+func (m *ServerMeta) AddActivityNote(kind, code string) {
+	if m.ActivityNotes == nil {
+		m.ActivityNotes = map[string][]string{}
+	}
+	m.ActivityNotes[kind] = append(m.ActivityNotes[kind], code)
+}
+
 // DatabaseSnapshot holds database-level schema, routine, security, and reference data.
 type DatabaseSnapshot struct {
+	Activity          []storage.ActivityStatRecord // routine run counts, filled even when Unchanged
+	ActivityCaptured  bool
 	Objects           []storage.DBObjectRecord
 	Columns           []storage.ColumnRecord
 	ForeignKeys       []storage.ForeignKeyRecord

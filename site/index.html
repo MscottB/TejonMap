@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.10.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.11.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -150,7 +150,7 @@
                 Descargar para Windows
               </a>
               <a class="btn btn-secondary" href="ayuda.html" data-i18n="hero.helpBtn">
-                Ver Centro de Ayuda
+                Cómo usar TejonMap (Ayuda)
               </a>
             </div>
 
@@ -165,7 +165,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.10.0</code>
+                <code id="site-version-badge">2.11.0</code>
               </span>
             </div>
 
@@ -385,6 +385,8 @@
                   <li data-i18n="tour.s2B1">Matriz de accesos por principal o por objeto con herencia de roles.</li>
                   <li data-i18n="tour.s2B2">Notas humanas protegidas frente a borradores IA y marcadores de criticidad.</li>
                   <li data-i18n="tour.s2B3">Índice SQLite FTS5/BM25 en memoria que se limpia al bloquear la bóveda.</li>
+                  <li data-i18n="tour.s2B4">Catálogo de Bitácora con favoritos y marcados primero (o alfabético), etiqueta de aplicación junto al nombre, p. ej. ContabilidadDB (Facturación ERP), y descripciones rápidas con Ctrl+Enter.</li>
+                  <li data-i18n="tour.s2B5">Paginación, filtros y orden en Servidores, Explorador, Accesos &amp; Cuentas y Constructor de Contexto IA para manejar cientos de servidores, bases y tablas.</li>
                 </ul>
                 <div class="shot-switcher" role="group">
                   <button
@@ -429,7 +431,7 @@
             <!-- Spotlight 3 (paired toggle) -->
             <article class="spotlight-row reveal" data-spotlight-group>
               <div class="spotlight-copy">
-                <span class="spotlight-tag" data-i18n="tour.s3Tag">CONSULTAS RO &amp; CONTEXTO IA</span>
+                <span class="spotlight-tag" data-i18n="tour.s3Tag">CONSULTAS SQL &amp; CONTEXTO IA</span>
                 <h3 data-i18n="tour.s3Title">Ejecuta consultas seguras y arma contexto limpio con Graph-RAG</h3>
                 <p data-i18n="tour.s3Body">
                   Guarda tu biblioteca SELECT/WITH con exportación en streaming y prepara paquetes Markdown, JSON o Mermaid con hosts anonimizados (&lt;SERVER_01&gt;) y 0 filas de datos.
@@ -438,6 +440,8 @@
                   <li data-i18n="tour.s3B1">Graph-RAG local sugiere tablas + vecinos FK (1 salto) + SPs dentro de tu presupuesto de tokens.</li>
                   <li data-i18n="tour.s3B2">Exportación de consultas a CSV, TSV, JSON o Markdown sin guardar filas en SQLite.</li>
                   <li data-i18n="tour.s3B3">Proveedor IA opcional (BYOK): OpenAI, Gemini, Anthropic u Ollama local.</li>
+                  <li data-i18n="tour.s3B4">En SQL Server acepta variables locales (DECLARE @x …; SET @x = …) antes del SELECT; todo lo que escribe o ejecuta SQL dinámico sigue bloqueado.</li>
+                  <li data-i18n="tour.s3B5">Límite de filas seleccionable hasta 10.000 y, si una consulta se rechaza, el mensaje dice si la bloqueó el Escudo de Solo Lectura (y por qué) o si fue un error del servidor.</li>
                 </ul>
                 <div class="shot-switcher" role="group">
                   <button
@@ -460,7 +464,7 @@
                     data-caption-key="help.mod.5.caption"
                     data-i18n="tour.s3TabB"
                   >
-                    Consultas Solo Lectura
+                    Consultas SQL
                   </button>
                 </div>
               </div>
@@ -529,6 +533,42 @@
                   <img data-spotlight-img src="assets/screenshots/07-bundle-workspaces.png" loading="lazy" alt="Paquetes de Equipo" data-i18n-attr="alt:help.mod.7.caption" />
                   <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
                 </button>
+              </div>
+            </article>
+
+            <!-- Spotlight 5 (no screenshot yet: facet cards instead) -->
+            <article class="spotlight-row reveal">
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s5Tag">LINAJE &amp; ACTIVIDAD DEL SERVIDOR</span>
+                <h3 data-i18n="tour.s5Title">Mira qué forma cada tabla, qué alimenta y qué jobs fallan</h3>
+                <p data-i18n="tour.s5Body">
+                  Cuando muchas cosas dependen de una tabla maestra (la «sábana»), el Explorador muestra qué la forma y qué alimenta, para saber qué bases y procedimientos importan de verdad. Funciona en SQL Server y PostgreSQL.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s5B1">En SQL Server también sigue las referencias a otras bases del mismo servidor.</li>
+                  <li data-i18n="tour.s5B2">Los jobs se enlazan al linaje: cada tabla muestra qué job dispara los procedimientos que la forman y cada cuánto.</li>
+                  <li data-i18n="tour.s5B3">Se deduce del código de las rutinas escaneadas: no sigue SQL dinámico, sinónimos, vistas ni cargas hechas por aplicaciones o ETL externos.</li>
+                </ul>
+              </div>
+              <div class="spotlight-media">
+                <div class="why-cards-grid">
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s5Card1Title">Qué forma la tabla</h3>
+                    <p data-i18n="tour.s5Card1Body">Los procedimientos, funciones y triggers que escriben en ella y de dónde toman los datos.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s5Card2Title">Qué alimenta</h3>
+                    <p data-i18n="tour.s5Card2Body">Las rutinas que leen de la tabla y dónde escriben.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s5Card3Title">Cada cuánto corre y qué falla</h3>
+                    <p data-i18n="tour.s5Card3Body">Frecuencia de cada procedimiento o función y jobs programados que fallan, con ejecuciones, fallos, última ejecución y texto del último error.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s5Card4Title">Te dice qué falta</h3>
+                    <p data-i18n="tour.s5Card4Body">Si falta un permiso o un ajuste del servidor, no muestra una lista vacía: indica exactamente qué falta y cómo activarlo. El escaneo se completa igual.</p>
+                  </div>
+                </div>
               </div>
             </article>
           </div>
@@ -616,7 +656,7 @@
                   Descargar para Windows
                 </a>
                 <a class="btn btn-secondary btn-sm" href="ayuda.html" data-i18n="hero.helpBtn">
-                  Ver Centro de Ayuda
+                  Cómo usar TejonMap (Ayuda)
                 </a>
               </div>
             </article>
@@ -645,7 +685,7 @@
             <details class="faq-item" open>
               <summary data-i18n="faq.q1">¿Puede TejonMap ejecutar DELETE o modificar datos por error?</summary>
               <p data-i18n="faq.a1">
-                Las consultas de inventario son plantillas fijas y las consultas RO opcionales pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.
+                Las consultas de inventario son plantillas fijas y las del módulo opcional Consultas SQL pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.
               </p>
             </details>
             <details class="faq-item">
@@ -700,7 +740,7 @@
                 Descargar TejonMap
               </a>
               <a class="btn btn-secondary" href="ayuda.html" data-i18n="hero.helpBtn">
-                Ver Centro de Ayuda
+                Cómo usar TejonMap (Ayuda)
               </a>
               <a
                 id="closing-repo-link"
@@ -748,7 +788,7 @@
           </p>
           <p class="footer-meta">
             <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-            <code id="footer-version-meta">2.10.0</code>
+            <code id="footer-version-meta">2.11.0</code>
           </p>
         </div>
       </div>

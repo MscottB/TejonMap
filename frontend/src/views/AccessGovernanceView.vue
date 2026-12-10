@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import {
   AlertTriangle,
   Check,
@@ -15,6 +15,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-vue-next'
+import AccessByObjectPanel from '../components/AccessByObjectPanel.vue'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { formatPrincipalType } from '../utils/principals'
@@ -30,24 +31,33 @@ type KpiFilter = 'all' | 'admin' | 'write' | 'execute' | 'read' | 'undocumented'
 type DetailTab = 'custody' | 'routines' | 'objects'
 type TypeFilter = 'all' | 'login' | 'user' | 'role'
 type ObjectMode = 'all' | 'write' | 'deny'
+type SortKey = 'level' | 'name' | 'permissions' | 'sessions'
 // Render caps: a server can expose thousands of principals and a role like PUBLIC thousands of grants.
 const ACCOUNT_PAGE = 200
 const DETAIL_PAGE = 100
+const ROLE_SUGGESTIONS = 50
+const FILTER_DEBOUNCE_MS = 200
 
 const { t } = useI18n()
 const serversStore = useServersStore()
 
 const selectedServerId = ref('')
+// 'objects' answers the reverse question: who can reach a given table, view or routine.
+const viewMode = ref<'accounts' | 'objects'>('accounts')
 const selectedDbName = ref('')
 const searchQuery = ref('')
 const hideSystem = ref(true)
 const kpiFilter = ref<KpiFilter>('all')
 const typeFilter = ref<TypeFilter>('all')
+const roleFilter = ref('')
+const sessionsOnly = ref(false)
+const sortKey = ref<SortKey>('level')
 const accountLimit = ref(ACCOUNT_PAGE)
 
 const loadingReport = ref(false)
 const reportError = ref<string | null>(null)
-const report = ref<AccessGovernanceReport | null>(null)
+// Shallow: the report is only ever replaced whole, and deep proxies over tens of thousands of accounts slow every filter pass.
+const report = shallowRef<AccessGovernanceReport | null>(null)
 
 const selectedPrincipalId = ref('')
 const loadingDetail = ref(false)
@@ -171,14 +181,96 @@ function principalKind(type: string): Exclude<TypeFilter, 'all'> {
   return up.includes('ROLE') ? 'role' : 'user'
 }
 
-const filteredAccounts = computed<AccessAccountSummary[]>(() => {
+// Typed filters wait for a pause before walking every account of the server; emptying one applies at once.
+function debouncedNeedle(source: Ref<string>): Ref<string> {
+  const needle = ref('')
+  let timer: number | undefined
+  watch(source, (raw) => {
+    window.clearTimeout(timer)
+    const next = raw.trim().toLowerCase()
+    if (!next) {
+      needle.value = ''
+      return
+    }
+    timer = window.setTimeout(() => {
+      needle.value = next
+    }, FILTER_DEBOUNCE_MS)
+  })
+  return needle
+}
+
+const searchNeedle = debouncedNeedle(searchQuery)
+const roleNeedle = debouncedNeedle(roleFilter)
+
+// Search text per account, built on first use and kept until that account object is replaced (reload or custody save).
+const haystacks = new WeakMap<AccessAccountSummary, string>()
+function haystackOf(acc: AccessAccountSummary): string {
+  let hay = haystacks.get(acc)
+  if (hay === undefined) {
+    hay = [
+      acc.principal.name,
+      acc.principal.principal_type,
+      acc.database_name,
+      acc.access_level,
+      acc.custody?.assigned_to ?? '',
+      acc.custody?.owner_area ?? '',
+      acc.custody?.ticket_ref ?? '',
+      acc.custody?.purpose ?? '',
+      acc.custody?.notes ?? '',
+      acc.inherited_roles.join(' '),
+      acc.databases.join(' '),
+      acc.observed_apps.join(' '),
+    ]
+      .join(' ')
+      .toLowerCase()
+    haystacks.set(acc, hay)
+  }
+  return hay
+}
+
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+
+const roleNames = computed<string[]>(() => {
+  const names = new Set<string>()
+  for (const acc of report.value?.accounts ?? []) {
+    for (const role of acc.inherited_roles) names.add(role)
+  }
+  return [...names].sort(nameCollator.compare)
+})
+
+// The datalist is re-rendered with the view, so it only carries the closest matches instead of every role.
+const roleSuggestions = computed<string[]>(() => {
+  const q = roleFilter.value.trim().toLowerCase()
+  const out: string[] = []
+  for (const name of roleNames.value) {
+    if (!name.toLowerCase().includes(q)) continue
+    out.push(name)
+    if (out.length === ROLE_SUGGESTIONS) break
+  }
+  return out
+})
+
+const matchingAccounts = computed<AccessAccountSummary[]>(() => {
   const list = report.value?.accounts ?? []
   const dbNeedle = selectedDbName.value.trim().toLowerCase()
-  const q = searchQuery.value.trim().toLowerCase()
+  const q = searchNeedle.value
+  const roleNeedleValue = roleNeedle.value
+  // A full role name selects exactly that role; partial text narrows by any role containing it.
+  const roleExact = Boolean(roleNeedleValue) && roleNames.value.some((r) => r.toLowerCase() === roleNeedleValue)
 
   return list.filter((acc) => {
     if (hideSystem.value && acc.is_system && !q) return false
     if (typeFilter.value !== 'all' && principalKind(acc.principal.principal_type) !== typeFilter.value) return false
+    if (sessionsOnly.value && acc.active_session_count <= 0) return false
+    if (
+      roleNeedleValue &&
+      !acc.inherited_roles.some((r) => {
+        const role = r.toLowerCase()
+        return roleExact ? role === roleNeedleValue : role.includes(roleNeedleValue)
+      })
+    ) {
+      return false
+    }
 
     if (dbNeedle) {
       const matchesOwnDB = (acc.database_name || '').toLowerCase() === dbNeedle
@@ -207,26 +299,44 @@ const filteredAccounts = computed<AccessAccountSummary[]>(() => {
         break
     }
 
-    if (q) {
-      const hay = [
-        acc.principal.name,
-        acc.principal.principal_type,
-        acc.database_name,
-        acc.access_level,
-        acc.custody?.assigned_to ?? '',
-        acc.custody?.owner_area ?? '',
-        acc.custody?.ticket_ref ?? '',
-        acc.custody?.purpose ?? '',
-        acc.inherited_roles.join(' '),
-        acc.databases.join(' '),
-      ]
-        .join(' ')
-        .toLowerCase()
-      if (!hay.includes(q)) return false
-    }
-    return true
+    return !q || haystackOf(acc).includes(q)
   })
 })
+
+// Sorting copies the list (the filter result is cached) and is stable, so ties keep the server order.
+const filteredAccounts = computed<AccessAccountSummary[]>(() => {
+  const list = matchingAccounts.value
+  switch (sortKey.value) {
+    case 'name':
+      return [...list].sort((a, b) => nameCollator.compare(a.principal.name, b.principal.name))
+    case 'permissions':
+      return [...list].sort((a, b) => b.permission_count - a.permission_count)
+    case 'sessions':
+      return [...list].sort((a, b) => b.active_session_count - a.active_session_count)
+    default:
+      return list
+  }
+})
+
+const hasActiveFilters = computed(() =>
+  Boolean(
+    searchQuery.value ||
+      roleFilter.value ||
+      selectedDbName.value ||
+      sessionsOnly.value ||
+      kpiFilter.value !== 'all' ||
+      typeFilter.value !== 'all'
+  )
+)
+
+function clearFilters(): void {
+  searchQuery.value = ''
+  roleFilter.value = ''
+  selectedDbName.value = ''
+  sessionsOnly.value = false
+  kpiFilter.value = 'all'
+  typeFilter.value = 'all'
+}
 
 const visibleAccounts = computed(() => filteredAccounts.value.slice(0, accountLimit.value))
 
@@ -449,10 +559,12 @@ watch(selectedServerId, () => {
   selectedDbName.value = ''
   kpiFilter.value = 'all'
   typeFilter.value = 'all'
+  roleFilter.value = ''
+  sessionsOnly.value = false
   void loadReport()
 })
 
-watch([searchQuery, kpiFilter, typeFilter, selectedDbName, hideSystem, report], () => {
+watch([searchNeedle, roleNeedle, sessionsOnly, sortKey, kpiFilter, typeFilter, selectedDbName, hideSystem, report], () => {
   accountLimit.value = ACCOUNT_PAGE
 })
 
@@ -553,6 +665,23 @@ onMounted(async () => {
       {{ reportError }}
     </div>
 
+    <div class="inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-semibold" role="group" :aria-label="t('access.modeLabel')">
+      <button
+        v-for="mode in (['accounts', 'objects'] as const)"
+        :key="mode"
+        type="button"
+        class="px-3 py-1.5"
+        :class="viewMode === mode ? 'bg-tejon-emerald text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+        :aria-pressed="viewMode === mode"
+        :data-testid="`access-mode-${mode}`"
+        @click="viewMode = mode"
+      >
+        {{ t(mode === 'accounts' ? 'access.modeAccounts' : 'access.modeObjects') }}
+      </button>
+    </div>
+
+    <AccessByObjectPanel v-if="viewMode === 'objects' && selectedServerId" :server-id="selectedServerId" />
+
     <div
       v-if="serversStore.servers.length === 0 && !loadingReport"
       class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600"
@@ -564,7 +693,7 @@ onMounted(async () => {
       {{ t('access.loading') }}
     </div>
 
-    <template v-else-if="report">
+    <template v-else-if="report && viewMode === 'accounts'">
       <!-- Visibility & Limitations Banner -->
       <div
         v-if="report.visibility.level === 'full'"
@@ -677,6 +806,19 @@ onMounted(async () => {
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
+          <input
+            v-model="roleFilter"
+            data-testid="access-role-filter"
+            type="text"
+            list="access-role-suggestions"
+            :aria-label="t('access.roleFilterLabel')"
+            :title="t('access.roleFilterLabel')"
+            :placeholder="t('access.roleFilterPlaceholder')"
+            class="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-tejon-emerald focus:outline-none"
+          />
+          <datalist id="access-role-suggestions">
+            <option v-for="role in roleSuggestions" :key="role" :value="role" />
+          </datalist>
           <select
             v-model="typeFilter"
             data-testid="access-type-filter"
@@ -688,6 +830,26 @@ onMounted(async () => {
             <option value="user">{{ t('access.typeUser') }}</option>
             <option value="role">{{ t('access.typeRole') }}</option>
           </select>
+          <select
+            v-model="sortKey"
+            data-testid="access-sort-select"
+            :aria-label="t('access.sortLabel')"
+            class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+          >
+            <option value="level">{{ t('access.sortLevel') }}</option>
+            <option value="name">{{ t('access.sortName') }}</option>
+            <option value="permissions">{{ t('access.sortPermissions') }}</option>
+            <option value="sessions">{{ t('access.sortSessions') }}</option>
+          </select>
+          <label class="inline-flex items-center gap-2 text-xs text-slate-600">
+            <input
+              v-model="sessionsOnly"
+              data-testid="access-sessions-only"
+              type="checkbox"
+              class="h-3.5 w-3.5 rounded border-slate-300 text-tejon-emerald"
+            />
+            <span>{{ t('access.sessionsOnly') }}</span>
+          </label>
           <label class="inline-flex items-center gap-2 text-xs text-slate-600">
             <input
               v-model="hideSystem"
@@ -696,6 +858,15 @@ onMounted(async () => {
             />
             <span>{{ t('access.hideSystem', { count: report.summary.system_principals }) }}</span>
           </label>
+          <button
+            v-if="hasActiveFilters"
+            type="button"
+            data-testid="access-clear-filters"
+            class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            @click="clearFilters"
+          >
+            {{ t('access.clearFilters') }}
+          </button>
           <span data-testid="access-count" class="text-xs tabular-nums text-slate-500" aria-live="polite">
             {{ t('access.showingCount', { shown: visibleAccounts.length, total: filteredAccounts.length }) }}
           </span>

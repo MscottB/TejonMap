@@ -612,6 +612,8 @@ func (s *Service) runScan(
 		Sessions:              sessions,
 		Activity:              meta.Activity,
 		ActivityKinds:         meta.ActivityKinds,
+		ActivityPerDB:         meta.ActivityPerDB,
+		ActivityNotes:         meta.ActivityNotes,
 		ScannedAt:             scannedAt,
 		PrincipalsFailed:      meta.PrincipalsFailed,
 		PermissionsFailed:     meta.PermissionsFailed,
@@ -761,6 +763,12 @@ func (s *Service) runScan(
 				missingViewDefDBs = append(missingViewDefDBs, db.Name)
 			} else if !emittedOther {
 				addWarning(db.Name, msg(loc, "scan.db_partial_red", db.Name))
+			}
+		}
+
+		if snap.ActivityCaptured { // run counters change even when the schema did not
+			if err := targetStore.ReplaceDatabaseActivity(scanCtx, srv.ID, db.Name, "routine", snap.Activity); err != nil {
+				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			}
 		}
 

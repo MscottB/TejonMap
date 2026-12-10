@@ -77,11 +77,18 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		return report, scanner.DatabaseSnapshot{}, err
 	}
 
+	activity, activityOK := s.readDBFunctionStats(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB)
+	if ctx.Err() != nil {
+		return report, scanner.DatabaseSnapshot{}, ctx.Err()
+	}
+
 	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro)
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
 		return report, scanner.DatabaseSnapshot{
 			Unchanged:         true,
 			SchemaFingerprint: fp,
+			Activity:          activity,
+			ActivityCaptured:  activityOK,
 		}, nil
 	}
 
@@ -92,6 +99,7 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 	if fpErr == nil && fp != "" {
 		snap.SchemaFingerprint = fp
 	}
+	snap.Activity, snap.ActivityCaptured = activity, activityOK
 	return report, snap, nil
 }
 

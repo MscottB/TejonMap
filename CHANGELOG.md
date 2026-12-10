@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.11.0
+
+### Español
+- **Actividad de PostgreSQL y `pg_cron`:** ahora se muestra en Actividad del servidor y en el linaje la frecuencia de ejecución de funciones y el estado de los jobs programados de `pg_cron` (ejecuciones, fallos y último error); cuando falta activar un ajuste o un permiso, la aplicación indica cuál y el comando SQL recomendado.
+- **Accesos y Cuentas a gran escala y vista «Por objeto»:** filtros por rol heredado, sesiones activas, búsqueda ampliada (incluyendo aplicaciones observadas y notas de entrega) y orden para miles de cuentas, además del nuevo modo **Por objeto** para consultar quién puede acceder a una tabla, vista o procedimiento (incluyendo permisos por esquema/base y roles fijos implícitos).
+- **Bitácora más detallada:** tablas, vistas y sinónimos en secciones separadas con insignias para vistas materializadas, particiones y tablas externas, tipo real en el encabezado y sección plegable «Quién tiene acceso» en la ficha.
+- **Mapa de Arquitectura (Nivel 3) para bases completas:** botones para marcar o desmarcar todas las tablas, opción «Ver toda la base», indicador claro del alcance visible (vista completa, parcial o base sin claves foráneas) y paginación en las vistas de Relaciones FK e Impacto.
+- **Ayuda ampliada en la aplicación y en el sitio web:** índice interactivo «¿Qué quieres hacer?», matriz de capacidades por motor (con requisitos y límites), nuevos procesos guiados y entradas adicionales en el glosario.
+
+### English
+- **PostgreSQL activity and `pg_cron`:** Server activity and lineage now display function execution frequency and scheduled `pg_cron` jobs (runs, failures, and latest error); whenever a setting or privilege is missing, TejonMap identifies it and suggests the exact read-only SQL to enable it.
+- **Access & Accounts at scale plus "By object" mode:** filter thousands of accounts by inherited role, active sessions, expanded search (including observed apps and custody notes), and sorting, plus a new **By object** mode showing who can reach any table, view, or procedure (including schema/database grants and implicit fixed roles).
+- **Richer Catalog Logbook:** separate sections for tables, views, and synonyms with badges for materialized views, partitions, and foreign tables, real object type in the inspector header, and a collapsible "Who has access" section.
+- **Full-database Architecture Map (Level 3):** select-all and clear-all table actions, a "Show whole database" view, a clear scope indicator (whole DB, subset, or DB with no foreign keys), and paging in FK Relations and Impact views.
+- **Expanded Help in the app and website:** interactive "What do you want to do?" task index, per-engine capabilities and requirements matrix, additional step-by-step guides, and new glossary entries.
+
 ## v2.10.0
 
 ### Español

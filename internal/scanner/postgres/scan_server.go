@@ -117,6 +117,9 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 		meta.SessionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("pg_stat_activity sessions skipped: %v", err))
 	}
+	if err := s.scanActivity(ctx, ro, cfg, serverKey, &meta); err != nil {
+		return scanner.ServerMeta{}, err
+	}
 
 	return meta, nil
 }

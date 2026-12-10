@@ -87,7 +87,10 @@ async function copySql() {
 
 const recommendedAccount = computed(() => {
   if (props.bookmark?.recommended_account) return props.bookmark.recommended_account
-  const grant = accessEntries.value.find((e) => !e.permission.state.toUpperCase().includes('DENY'))
+  // Fixed roles and superusers reach everything; they are not an account to suggest for this routine.
+  const grant = accessEntries.value.find(
+    (e) => !e.permission.state.toUpperCase().includes('DENY') && e.scope !== 'implicit_role' && e.scope !== 'superuser'
+  )
   return grant?.principal.name ?? ''
 })
 

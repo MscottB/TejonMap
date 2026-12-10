@@ -124,30 +124,101 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 			}
 		}
 
-		for _, kind := range meta.ActivityKinds {
+		captured := map[string]bool{}
+		recordCapture := func(kind, at string) error {
+			captured[kind] = true
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO activity_captures (server_id, kind, captured_at, detail) VALUES (?, ?, ?, ?)`,
+				serverID, kind, at, strings.Join(meta.ActivityNotes[kind], "\n")); err != nil {
+				return fmt.Errorf("record activity capture (%s): %w", kind, err)
+			}
+			return nil
+		}
+		clearStats := func(kind string) error {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM activity_stats WHERE server_id = ? AND kind = ?`, serverID, kind); err != nil {
 				return fmt.Errorf("clear activity stats (%s): %w", kind, err)
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO activity_captures (server_id, kind, captured_at) VALUES (?, ?, ?)`, serverID, kind, meta.ScannedAt); err != nil {
-				return fmt.Errorf("record activity capture (%s): %w", kind, err)
+			return nil
+		}
+		for _, kind := range meta.ActivityKinds {
+			if err := clearStats(kind); err != nil {
+				return err
+			}
+			if err := recordCapture(kind, scannedAt); err != nil {
+				return err
+			}
+		}
+		for _, kind := range meta.ActivityPerDB {
+			// The rows come with each database scan; here only drop those of databases that are gone.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM activity_stats WHERE server_id = ? AND kind = ?
+				AND database_name NOT IN (SELECT name FROM databases WHERE server_id = ?)`, serverID, kind, serverID); err != nil {
+				return fmt.Errorf("prune activity stats (%s): %w", kind, err)
+			}
+			if err := recordCapture(kind, scannedAt); err != nil {
+				return err
+			}
+		}
+		for kind := range meta.ActivityNotes {
+			if captured[kind] {
+				continue
+			}
+			// A note without a capture: the server could not give this kind at all.
+			if err := clearStats(kind); err != nil {
+				return err
+			}
+			if err := recordCapture(kind, ""); err != nil {
+				return err
 			}
 		}
 		for _, a := range meta.Activity {
-			// Job error text can quote connection strings or data, so it is stored encrypted.
-			if err := encryptStrings(s.vault, &a.LastError); err != nil {
-				return fmt.Errorf("encrypt activity stat %s: %w", a.ID, err)
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT OR REPLACE INTO activity_stats (
-					id, server_id, kind, database_name, schema_name, name, enabled, run_count, fail_count,
-					window_seconds, last_run_at, last_status, last_failed_at, last_error, captured_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				a.ID, serverID, a.Kind, a.DatabaseName, a.SchemaName, a.Name, a.Enabled, a.RunCount, a.FailCount,
-				a.WindowSeconds, a.LastRunAt, a.LastStatus, a.LastFailedAt, a.LastError, a.CapturedAt); err != nil {
-				return fmt.Errorf("insert activity stat %s: %w", a.ID, err)
+			if err := s.insertActivityStat(ctx, tx, serverID, a); err != nil {
+				return err
 			}
 		}
 
+		return nil
+	})
+}
+
+func (s *Store) insertActivityStat(ctx context.Context, tx sqlExecutor, serverID string, a ActivityStatRecord) error {
+	// Job error text can quote connection strings or data, so it is stored encrypted.
+	if err := encryptStrings(s.vault, &a.LastError); err != nil {
+		return fmt.Errorf("encrypt activity stat %s: %w", a.ID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR REPLACE INTO activity_stats (
+			id, server_id, kind, database_name, schema_name, name, enabled, run_count, fail_count,
+			window_seconds, last_run_at, last_status, last_failed_at, last_error, captured_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, serverID, a.Kind, a.DatabaseName, a.SchemaName, a.Name, a.Enabled, a.RunCount, a.FailCount,
+		a.WindowSeconds, a.LastRunAt, a.LastStatus, a.LastFailedAt, a.LastError, a.CapturedAt); err != nil {
+		return fmt.Errorf("insert activity stat %s: %w", a.ID, err)
+	}
+	return nil
+}
+
+// ReplaceDatabaseActivity replaces one database's activity rows of a kind, for engines that keep
+// those counters per database (PostgreSQL function calls).
+func (s *Store) ReplaceDatabaseActivity(ctx context.Context, serverID, dbName, kind string, stats []ActivityStatRecord) error {
+	return s.withTx(ctx, "ReplaceDatabaseActivity", func(tx sqlExecutor) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM activity_stats WHERE server_id = ? AND kind = ? AND database_name = ?`, serverID, kind, dbName); err != nil {
+			return fmt.Errorf("clear activity stats (%s/%s): %w", kind, dbName, err)
+		}
+		for _, a := range stats {
+			if err := s.insertActivityStat(ctx, tx, serverID, a); err != nil {
+				return err
+			}
+		}
+		if len(stats) == 0 {
+			return nil
+		}
+		// Counters exist, so someone's sessions do track calls even if the scan account's did not.
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO activity_captures (server_id, kind, captured_at, detail) VALUES (?, ?, ?, '')
+			ON CONFLICT(server_id, kind) DO UPDATE SET captured_at = excluded.captured_at, detail = ''
+			WHERE activity_captures.captured_at = ''`, serverID, kind, nowUTC())
+		if err != nil {
+			return fmt.Errorf("record activity capture (%s): %w", kind, err)
+		}
 		return nil
 	})
 }

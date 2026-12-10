@@ -6,7 +6,8 @@ import type { DBObjectRecord, EngineKind, ForeignKeyRecord, GraphFilter, SearchO
 import { computeCatalogFkCounts, rankConnectedCatalogTables } from '../utils/erViews'
 
 const MAX_RENDERED_QUICK_TABLES = 80
-const MAX_BATCH_ER_TABLES = 20
+// Two rows at most, so marking a whole database does not push the diagram off the screen.
+const MAX_RENDERED_SELECTED_CHIPS = 12
 
 const props = defineProps<{
   level: 1 | 2 | 3
@@ -123,8 +124,8 @@ function addTopConnectedTables(): void {
   if (top.length > 0) emit('add-er-batch', top)
 }
 
-function addFilteredQuickTables(): void {
-  const batch = filteredQuickTables.value.slice(0, MAX_BATCH_ER_TABLES).map((obj) => ({
+function selectAllFilteredTables(): void {
+  const batch = filteredQuickTables.value.map((obj) => ({
     id: obj.id,
     database_id: obj.database_id,
     label: obj.label,
@@ -255,7 +256,7 @@ function addFilteredQuickTables(): void {
             class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
             @click="emit('clear-er-objects')"
           >
-            {{ t('map.erClearSelection') }}
+            <span data-testid="er-clear-all-btn">{{ t('map.erClearSelection') }}</span>
           </button>
           <button
             v-if="hasPayloadNodes"
@@ -291,7 +292,7 @@ function addFilteredQuickTables(): void {
         </button>
 
         <span
-          v-for="oid in selectedObjectIds"
+          v-for="oid in selectedObjectIds.slice(0, MAX_RENDERED_SELECTED_CHIPS)"
           :key="oid"
           :data-testid="`er-selected-chip-${oid}`"
           class="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800"
@@ -300,6 +301,13 @@ function addFilteredQuickTables(): void {
           <button type="button" class="text-indigo-500 hover:text-indigo-900" @click="emit('remove-er-object', oid)">
             ×
           </button>
+        </span>
+        <span
+          v-if="selectedObjectIds.length > MAX_RENDERED_SELECTED_CHIPS"
+          data-testid="er-selected-more"
+          class="font-medium text-slate-500"
+        >
+          {{ t('map.erSelectedMore', { count: selectedObjectIds.length - MAX_RENDERED_SELECTED_CHIPS }) }}
         </span>
       </div>
 
@@ -354,13 +362,13 @@ function addFilteredQuickTables(): void {
               {{ t('map.erQuickTopConnectedBtn') }}
             </button>
             <button
-              v-if="isQuickFilterActive && filteredQuickTables.length > 0"
+              v-if="filteredQuickTables.length > 0"
               type="button"
-              data-testid="er-quick-add-filtered-btn"
+              data-testid="er-select-all-btn"
               class="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-100"
-              @click="addFilteredQuickTables"
+              @click="selectAllFilteredTables"
             >
-              {{ t('map.erQuickAddFilteredBtn', { count: Math.min(filteredQuickTables.length, MAX_BATCH_ER_TABLES) }) }}
+              {{ t(isQuickFilterActive ? 'map.erSelectFilteredBtn' : 'map.erSelectAllBtn', { count: filteredQuickTables.length }) }}
             </button>
           </div>
         </div>

@@ -10,7 +10,11 @@ const props = defineProps<{
   edges: GraphEdge[]
   selectedObjectIds: string[]
   selectedNodeId: string | null
+  /** FK relations in the whole database; undefined when the database totals are unknown. */
+  databaseFkCount?: number
 }>()
+
+const MAX_CARDS_PER_COLUMN = 100
 
 const emit = defineEmits<{
   (e: 'select-node', node: GraphNode): void
@@ -68,6 +72,14 @@ function formatRows(count: number): string {
       </div>
     </div>
 
+    <p
+      v-if="edges.length === 0 && databaseFkCount !== undefined"
+      data-testid="er-impact-no-fk"
+      class="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900"
+    >
+      {{ databaseFkCount === 0 ? t('map.erNoFkInDatabase') : t('map.erNoFkInSelection', { fks: databaseFkCount }) }}
+    </p>
+
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 md:grid-cols-3">
       <!-- Column 1: Incoming (child tables pointing into focused tables) -->
       <div
@@ -88,8 +100,11 @@ function formatRows(count: number): string {
           <p v-if="incomingItems.length === 0" class="py-4 text-center text-[11px] text-slate-400">
             {{ t('map.erImpactEmptyCol') }}
           </p>
+          <p v-if="incomingItems.length > MAX_CARDS_PER_COLUMN" class="text-center text-[10px] font-medium text-slate-500">
+            {{ t('map.erImpactShowingCap', { shown: MAX_CARDS_PER_COLUMN, total: incomingItems.length }) }}
+          </p>
           <div
-            v-for="item in incomingItems"
+            v-for="item in incomingItems.slice(0, MAX_CARDS_PER_COLUMN)"
             :key="item.id"
             :data-testid="`er-impact-card-in-${item.id}`"
             class="cursor-pointer rounded-lg border p-2.5 text-xs transition"
@@ -164,8 +179,11 @@ function formatRows(count: number): string {
           <p v-if="focusedItems.length === 0" class="py-4 text-center text-[11px] text-slate-400">
             {{ t('map.erImpactEmptyCol') }}
           </p>
+          <p v-if="focusedItems.length > MAX_CARDS_PER_COLUMN" class="text-center text-[10px] font-medium text-slate-500">
+            {{ t('map.erImpactShowingCap', { shown: MAX_CARDS_PER_COLUMN, total: focusedItems.length }) }}
+          </p>
           <div
-            v-for="item in focusedItems"
+            v-for="item in focusedItems.slice(0, MAX_CARDS_PER_COLUMN)"
             :key="item.id"
             :data-testid="`er-impact-card-focus-${item.id}`"
             class="cursor-pointer rounded-lg border p-2.5 text-xs transition"
@@ -240,8 +258,11 @@ function formatRows(count: number): string {
           <p v-if="outgoingItems.length === 0" class="py-4 text-center text-[11px] text-slate-400">
             {{ t('map.erImpactEmptyCol') }}
           </p>
+          <p v-if="outgoingItems.length > MAX_CARDS_PER_COLUMN" class="text-center text-[10px] font-medium text-slate-500">
+            {{ t('map.erImpactShowingCap', { shown: MAX_CARDS_PER_COLUMN, total: outgoingItems.length }) }}
+          </p>
           <div
-            v-for="item in outgoingItems"
+            v-for="item in outgoingItems.slice(0, MAX_CARDS_PER_COLUMN)"
             :key="item.id"
             :data-testid="`er-impact-card-out-${item.id}`"
             class="cursor-pointer rounded-lg border p-2.5 text-xs transition"

@@ -223,13 +223,10 @@ export function buildErImpactBuckets(
   return { incoming, focused, outgoing, other }
 }
 
-export function computeCatalogFkCounts(
-  objects: DBObjectRecord[],
-  foreignKeys: ForeignKeyRecord[]
-): Record<string, number> {
-  if (foreignKeys.length === 0) return {}
+// Partitions collapse into their parent table, same as the backend ER builder.
+function catalogRootResolver(objects: DBObjectRecord[]): (id: string) => string {
   const byId = new Map<string, DBObjectRecord>(objects.map((o) => [o.id, o]))
-  const resolveRoot = (id: string): string => {
+  return (id: string): string => {
     let curr = id
     const seen = new Set<string>()
     while (curr && !seen.has(curr)) {
@@ -240,6 +237,14 @@ export function computeCatalogFkCounts(
     }
     return curr
   }
+}
+
+export function computeCatalogFkCounts(
+  objects: DBObjectRecord[],
+  foreignKeys: ForeignKeyRecord[]
+): Record<string, number> {
+  if (foreignKeys.length === 0) return {}
+  const resolveRoot = catalogRootResolver(objects)
 
   const counts: Record<string, number> = {}
   for (const fk of foreignKeys) {
@@ -270,4 +275,84 @@ export function rankConnectedCatalogTables(
       return labelOf(a).localeCompare(labelOf(b))
     })
     .slice(0, limit)
+}
+
+// The canvas drops Dagre for a plain grid past 120 connected cards (graphLayout), so more is unreadable.
+export const ER_DIAGRAM_MAX_TABLES = 120
+
+export interface ErScope {
+  totalTables: number
+  totalFks: number
+  shownTables: number
+  shownFks: number
+  tablesWithoutFk: number
+  state: 'complete' | 'partial' | 'no_fk'
+}
+
+/** Compares what the ER view shows against the whole database catalog. */
+export function computeErScope(
+  objects: DBObjectRecord[],
+  foreignKeys: ForeignKeyRecord[],
+  nodes: GraphNode[],
+  edges: GraphEdge[]
+): ErScope {
+  const rootIds = new Set(objects.filter((o) => !o.parent_object_id).map((o) => o.id))
+  const resolveRoot = catalogRootResolver(objects)
+  const connected = new Set<string>()
+  let totalFks = 0
+  for (const fk of foreignKeys) {
+    const src = resolveRoot(fk.src_object_id)
+    const dst = resolveRoot(fk.dst_object_id)
+    if (!rootIds.has(src) || !rootIds.has(dst)) continue
+    totalFks += 1
+    connected.add(src)
+    connected.add(dst)
+  }
+  const shownTables = nodes.filter((n) => rootIds.has(n.id)).length
+  const shownFks = edges.filter((e) => rootIds.has(e.source) && rootIds.has(e.target)).length
+  const totalTables = rootIds.size
+  return {
+    totalTables,
+    totalFks,
+    shownTables,
+    shownFks,
+    tablesWithoutFk: totalTables - connected.size,
+    state:
+      totalFks === 0
+        ? 'no_fk'
+        : shownTables >= totalTables && shownFks >= totalFks
+          ? 'complete'
+          : 'partial',
+  }
+}
+
+/** Keeps at most `cap` tables for the diagram: focused ones first, then the most connected. */
+export function capErDiagram(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  selectedObjectIds: string[],
+  cap = ER_DIAGRAM_MAX_TABLES
+): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  if (nodes.length <= cap) return { nodes, edges }
+  const focused = buildFocusedSet(nodes, selectedObjectIds)
+  const degree = new Map<string, number>()
+  for (const e of edges) {
+    degree.set(e.source, (degree.get(e.source) ?? 0) + 1)
+    degree.set(e.target, (degree.get(e.target) ?? 0) + 1)
+  }
+  const keep = new Set(
+    [...nodes]
+      .sort((a, b) => {
+        const focusDiff = Number(focused.has(b.id)) - Number(focused.has(a.id))
+        if (focusDiff !== 0) return focusDiff
+        const degreeDiff = (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0)
+        return degreeDiff !== 0 ? degreeDiff : a.label.localeCompare(b.label)
+      })
+      .slice(0, cap)
+      .map((n) => n.id)
+  )
+  return {
+    nodes: nodes.filter((n) => keep.has(n.id)),
+    edges: edges.filter((e) => keep.has(e.source) && keep.has(e.target)),
+  }
 }

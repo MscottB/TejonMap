@@ -49,11 +49,15 @@ type ObjectLineage struct {
 }
 
 // ServerActivity is what the last scans learned about routine executions and scheduled jobs.
-// An empty *CapturedAt means that kind could never be read (permissions or engine).
+// An empty *CapturedAt means that kind could not be read; *Notes carry codes ("code" or
+// "code|parameter") saying why, or what is missing from what was read, so the UI can explain how
+// to enable it.
 type ServerActivity struct {
 	Stats             []storage.ActivityStatRecord `json:"stats"`
 	RoutineCapturedAt string                       `json:"routine_captured_at"`
 	JobCapturedAt     string                       `json:"job_captured_at"`
+	RoutineNotes      []string                     `json:"routine_notes"`
+	JobNotes          []string                     `json:"job_notes"`
 }
 
 // GetServerActivity returns how often routines ran and which scheduled jobs failed, as captured by the last scan.
@@ -73,7 +77,13 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 	if err != nil {
 		return ServerActivity{}, err
 	}
-	return ServerActivity{Stats: stats, RoutineCapturedAt: caps["routine"], JobCapturedAt: caps["job"]}, nil
+	return ServerActivity{
+		Stats:             stats,
+		RoutineCapturedAt: caps["routine"].CapturedAt,
+		JobCapturedAt:     caps["job"].CapturedAt,
+		RoutineNotes:      caps["routine"].Notes,
+		JobNotes:          caps["job"].Notes,
+	}, nil
 }
 
 // GetObjectLineage lists the routines that write a table (what builds it) and the ones that read it
@@ -249,7 +259,7 @@ func newLineageContext(ctx context.Context, st *storage.Store, serverID string) 
 	if err != nil {
 		return nil, err
 	}
-	lc.routineStats, lc.jobStats = caps["routine"] != "", caps["job"] != ""
+	lc.routineStats, lc.jobStats = caps["routine"].CapturedAt != "", caps["job"].CapturedAt != ""
 	links, err := st.ListExternalLinks(ctx, serverID)
 	if err != nil {
 		return nil, err

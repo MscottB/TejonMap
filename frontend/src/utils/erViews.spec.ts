@@ -3,8 +3,10 @@ import type { DBObjectRecord, ForeignKeyRecord, GraphEdge, GraphNode } from '../
 import {
   buildErImpactBuckets,
   buildErRelationRows,
+  capErDiagram,
   collectFkColumnsByTable,
   computeCatalogFkCounts,
+  computeErScope,
   filterErRelationRows,
   rankConnectedCatalogTables,
   splitNodeSchemaName,
@@ -161,5 +163,58 @@ describe('erViews utilities', () => {
 
     const ranked = rankConnectedCatalogTables(objects, fks, 3)
     expect(ranked.map((o) => o.id)).toEqual(['t-emp', 't-orders', 't-customers'])
+  })
+
+  it('reports whether the view covers the whole database, a part of it, or a database without FK', () => {
+    const obj = (id: string, parent = ''): DBObjectRecord => ({
+      id, database_id: 'db-1', schema_name: 'dbo', name: id, object_type: 'table', parent_object_id: parent,
+      row_estimate: 0, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '',
+    })
+    const objects = [obj('a'), obj('a-p1', 'a'), obj('b'), obj('c'), obj('lonely')]
+    const fks: ForeignKeyRecord[] = [
+      { id: 'fk1', database_id: 'db-1', constraint_name: 'FK1', src_object_id: 'a-p1', src_column: 'b_id', dst_object_id: 'b', dst_column: 'id' },
+      { id: 'fk2', database_id: 'db-1', constraint_name: 'FK2', src_object_id: 'c', src_column: 'b_id', dst_object_id: 'b', dst_column: 'id' },
+      // Points outside the catalog: cannot be drawn, so it must not count against a full view.
+      { id: 'fk3', database_id: 'db-1', constraint_name: 'FK3', src_object_id: 'c', src_column: 'x', dst_object_id: 'gone', dst_column: 'id' },
+    ]
+    const nodes = ['a', 'b', 'c', 'lonely'].map((id) => makeNode(id, `dbo.${id}`))
+    const edges = [makeEdge('fk1', 'a', 'b', 'b_id', 'id', 'FK1'), makeEdge('fk2', 'c', 'b', 'b_id', 'id', 'FK2')]
+
+    expect(computeErScope(objects, fks, nodes, edges)).toEqual({
+      totalTables: 4, totalFks: 2, shownTables: 4, shownFks: 2, tablesWithoutFk: 1, state: 'complete',
+    })
+    expect(computeErScope(objects, fks, nodes.slice(0, 2), edges.slice(0, 1))).toMatchObject({
+      shownTables: 2, shownFks: 1, state: 'partial',
+    })
+    expect(computeErScope(objects, fks, [], [])).toMatchObject({ shownTables: 0, shownFks: 0, state: 'partial' })
+    expect(computeErScope(objects, [], nodes, [])).toMatchObject({
+      totalFks: 0, shownTables: 4, tablesWithoutFk: 4, state: 'no_fk',
+    })
+  })
+
+  it('caps the diagram to focused tables first, then the most connected, and never below the cap', () => {
+    const nodes = [
+      makeNode('hub', 'dbo.Hub'),
+      makeNode('leaf1', 'dbo.Leaf1'),
+      makeNode('leaf2', 'dbo.Leaf2'),
+      makeNode('lonely', 'dbo.Lonely'),
+      makeNode('picked', 'dbo.Picked', true),
+    ]
+    const edges = [
+      makeEdge('e1', 'leaf1', 'hub', 'hub_id', 'id', 'FK1'),
+      makeEdge('e2', 'leaf2', 'hub', 'hub_id', 'id', 'FK2'),
+      makeEdge('e3', 'leaf1', 'leaf2', 'l2', 'id', 'FK3'),
+    ]
+
+    const untouched = capErDiagram(nodes, edges, [], 5)
+    expect(untouched.nodes).toBe(nodes)
+    expect(untouched.edges).toBe(edges)
+
+    const capped = capErDiagram(nodes, edges, [], 3)
+    // 'picked' is focused (data.selected) so it wins over better-connected tables; then hub (2) and leaf1 (2, by label).
+    expect(capped.nodes.map((n) => n.id)).toEqual(['hub', 'leaf1', 'picked'])
+    expect(capped.edges.map((e) => e.id)).toEqual(['e1'])
+
+    expect(capErDiagram(nodes, edges, ['lonely'], 2).nodes.map((n) => n.id)).toEqual(['lonely', 'picked'])
   })
 })

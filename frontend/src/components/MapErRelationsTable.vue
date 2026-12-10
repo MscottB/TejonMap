@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowDownUp, Plus, Search } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import type { GraphEdge, GraphNode } from '../types/api'
@@ -16,7 +16,11 @@ const props = defineProps<{
   edges: GraphEdge[]
   selectedObjectIds: string[]
   selectedEdgeId: string | null
+  /** FK relations in the whole database; undefined when the database totals are unknown. */
+  databaseFkCount?: number
 }>()
+
+const PAGE_SIZE = 100
 
 const emit = defineEmits<{
   (e: 'select-edge', edge: GraphEdge): void
@@ -43,6 +47,15 @@ const filteredRows = computed<ErRelationRow[]>(() => {
   const field = sortBy.value
   const dir = sortAsc.value ? 1 : -1
   return [...rows].sort((a, b) => a[field].localeCompare(b[field]) * dir)
+})
+
+const page = ref(0)
+const pageCount = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / PAGE_SIZE)))
+const pagedRows = computed(() =>
+  filteredRows.value.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE)
+)
+watch([query, directionFilter, () => allRows.value.length], () => {
+  page.value = 0
 })
 
 function toggleSort(field: 'sourceLabel' | 'targetLabel' | 'constraintName'): void {
@@ -144,9 +157,16 @@ function clickTable(tableId: string): void {
     <div class="min-h-0 flex-1 overflow-auto">
       <div
         v-if="filteredRows.length === 0"
+        data-testid="er-relations-empty"
         class="flex h-full items-center justify-center px-6 text-center text-xs text-slate-500"
       >
-        {{ t('map.erRelationsEmpty') }}
+        {{
+          allRows.length > 0 || databaseFkCount === undefined
+            ? t('map.erRelationsEmpty')
+            : databaseFkCount === 0
+              ? t('map.erNoFkInDatabase')
+              : t('map.erNoFkInSelection', { fks: databaseFkCount })
+        }}
       </div>
 
       <table
@@ -192,7 +212,7 @@ function clickTable(tableId: string): void {
         </thead>
         <tbody class="divide-y divide-slate-100">
           <tr
-            v-for="row in filteredRows"
+            v-for="row in pagedRows"
             :key="row.id"
             :data-testid="`er-relation-row-${row.id}`"
             class="cursor-pointer transition hover:bg-emerald-50/40"
@@ -250,6 +270,31 @@ function clickTable(tableId: string): void {
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div
+      v-if="pageCount > 1"
+      class="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-3 py-1.5 text-[11px] text-slate-600"
+    >
+      <button
+        type="button"
+        data-testid="er-relations-prev"
+        class="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium hover:bg-slate-100 disabled:opacity-40"
+        :disabled="page === 0"
+        @click="page -= 1"
+      >
+        {{ t('map.erPagePrev') }}
+      </button>
+      <span data-testid="er-relations-page">{{ t('map.erRelationsPage', { page: page + 1, pages: pageCount }) }}</span>
+      <button
+        type="button"
+        data-testid="er-relations-next"
+        class="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium hover:bg-slate-100 disabled:opacity-40"
+        :disabled="page >= pageCount - 1"
+        @click="page += 1"
+      >
+        {{ t('map.erPageNext') }}
+      </button>
     </div>
   </div>
 </template>
