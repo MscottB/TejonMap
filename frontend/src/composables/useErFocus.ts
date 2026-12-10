@@ -52,6 +52,37 @@ export function useErFocus(opts: UseErFocusOptions) {
     void opts.loadGraph()
   }
 
+  function addERFocusObjectsBatch(items: Array<{ id: string; database_id: string; label: string }>): number {
+    if (items.length === 0) return 0
+    const existing = new Set(opts.selectedObjectIds.value)
+    const nextIds = [...opts.selectedObjectIds.value]
+    const nextLabels = { ...opts.selectedObjectLabels.value }
+    let added = 0
+
+    for (const item of items) {
+      if (!item.id) continue
+      nextLabels[item.id] = item.label
+      if (existing.has(item.id)) continue
+      if (nextIds.length === 0 && item.database_id) {
+        opts.focusId.value = item.database_id
+        opts.focusLabel.value = opts.findDbName(item.database_id) || opts.focusLabel.value
+      } else if (opts.focusId.value && item.database_id && item.database_id !== opts.focusId.value) {
+        opts.focusId.value = ''
+        opts.focusLabel.value = ''
+      }
+      existing.add(item.id)
+      nextIds.push(item.id)
+      added += 1
+    }
+
+    opts.selectedObjectLabels.value = nextLabels
+    if (added > 0) {
+      opts.selectedObjectIds.value = nextIds
+      void opts.loadGraph()
+    }
+    return added
+  }
+
   function addERFocusObject(hit: SearchObjectHit): void {
     const label = hit.schema_name ? `${hit.schema_name}.${hit.name}` : hit.name
     selectErTableItem(hit.id, hit.database_id, label, hit.database_name)
@@ -107,6 +138,7 @@ export function useErFocus(opts: UseErFocusOptions) {
     erSearchHits,
     searchERObjects,
     addERFocusObject,
+    addERFocusObjectsBatch,
     toggleERObject,
     removeERFocusObject,
     clearERFocusObjects,

@@ -4,6 +4,7 @@ import { Handle, Position } from '@vue-flow/core'
 import { MoreVertical } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import { extractServerDatabases, type LayoutDirection } from '../utils/graphLayout'
+import type { ErCardDensity } from '../utils/erViews'
 import type { ColumnRecord, GraphNode } from '../types/api'
 
 const props = defineProps<{
@@ -12,6 +13,8 @@ const props = defineProps<{
   direction: LayoutDirection
   selected: boolean
   menuOpen: boolean
+  erDensity?: ErCardDensity
+  fkColumns?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -31,6 +34,36 @@ const columns = computed<ColumnRecord[]>(() => {
 const partitionCount = computed<number>(() => {
   const raw = props.node.data?.partition_count
   return typeof raw === 'number' ? raw : 0
+})
+
+const effectiveDensity = computed<ErCardDensity>(() => props.erDensity ?? 'standard')
+
+const pkColumns = computed<ColumnRecord[]>(() => columns.value.filter((c) => c.is_pk))
+
+const fkColSet = computed<Set<string>>(
+  () => new Set((props.fkColumns ?? []).map((c) => c.trim().toLowerCase()))
+)
+
+function isFkColumn(colName: string): boolean {
+  return fkColSet.value.has(colName.trim().toLowerCase())
+}
+
+const rowEstimateCompact = computed<string>(() => {
+  const raw = props.node.data?.row_estimate
+  if (typeof raw !== 'number' || raw <= 0) return ''
+  if (raw >= 1_000_000) return `${(raw / 1_000_000).toFixed(1)}M`
+  if (raw >= 1_000) return `${(raw / 1_000).toFixed(1)}k`
+  return String(raw)
+})
+
+const cardSizeClass = computed(() => {
+  if (props.level === 3 && effectiveDensity.value === 'compact') {
+    return 'min-w-[190px] max-w-[228px] p-2.5'
+  }
+  if (props.level === 3 && effectiveDensity.value === 'full') {
+    return 'min-w-[235px] max-w-[280px] p-3'
+  }
+  return 'min-w-[205px] max-w-[260px] p-3'
 })
 
 const databases = computed(() => extractServerDatabases(props.node))
@@ -55,16 +88,17 @@ const splitLabel = computed<{ schema: string; name: string }>(() => {
 <template>
   <div
     :data-testid="`map-node-${node.id}`"
-    class="min-w-[205px] max-w-[260px] cursor-pointer select-none rounded-xl border p-3 shadow-sm transition"
-    :class="
+    class="cursor-pointer select-none rounded-xl border shadow-sm transition"
+    :class="[
+      cardSizeClass,
       node.type === 'unmapped'
         ? 'border-dashed border-amber-500 bg-amber-50 hover:bg-amber-100'
         : node.type === 'session_bridge'
           ? 'border-sky-400 bg-sky-50 hover:bg-sky-100'
           : selected
             ? 'border-tejon-emerald bg-emerald-50/40 ring-2 ring-tejon-emerald/30'
-            : 'border-slate-300 bg-white hover:border-tejon-navy'
-    "
+            : 'border-slate-300 bg-white hover:border-tejon-navy',
+    ]"
     @click.stop="emit('select', node)"
     @dblclick.stop="emit('dblclick', $event, node)"
     @contextmenu.prevent.stop="emit('contextmenu', $event, node)"
@@ -160,22 +194,75 @@ const splitLabel = computed<{ schema: string; name: string }>(() => {
       >
         {{ t('map.collapsedPartitions', { count: partitionCount }) }}
       </p>
-      <div
-        v-for="col in columns.slice(0, 6)"
-        :key="col.id || col.name"
-        class="flex items-center justify-between gap-2 text-[10px] text-slate-600"
-      >
-        <span class="truncate font-mono">
-          <strong v-if="col.is_pk" class="text-amber-700">PK </strong>{{ col.name }}
-        </span>
-        <span class="shrink-0 text-slate-400">{{ col.data_type }}</span>
-      </div>
-      <p
-        v-if="columns.length > 6"
-        class="pt-0.5 text-[10px] font-medium text-slate-400"
-      >
-        {{ t('map.moreColumns', { count: columns.length - 6 }) }}
-      </p>
+
+      <template v-if="effectiveDensity === 'compact'">
+        <div class="flex flex-wrap items-center gap-1 text-[10px]">
+          <span
+            v-for="pk in pkColumns.slice(0, 2)"
+            :key="pk.id || pk.name"
+            class="max-w-[110px] truncate rounded bg-amber-50 px-1.5 py-0.5 font-mono font-semibold text-amber-800"
+            :title="`PK ${pk.name}`"
+          >
+            PK {{ pk.name }}
+          </span>
+          <span
+            v-if="pkColumns.length > 2"
+            class="rounded bg-amber-50 px-1 py-0.5 font-mono text-amber-700"
+          >
+            +{{ pkColumns.length - 2 }}
+          </span>
+          <span class="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
+            {{ t('map.erColumnCount', { count: columns.length }) }}
+          </span>
+          <span
+            v-if="rowEstimateCompact"
+            class="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-500"
+          >
+            {{ t('map.erRowsCompact', { count: rowEstimateCompact }) }}
+          </span>
+        </div>
+      </template>
+
+      <template v-else-if="effectiveDensity === 'full'">
+        <div
+          class="nowheel nodrag max-h-56 space-y-1 overflow-y-auto pr-1"
+          @wheel.stop
+        >
+          <div
+            v-for="col in columns"
+            :key="col.id || col.name"
+            class="flex items-center justify-between gap-2 text-[10px] text-slate-600"
+          >
+            <span class="truncate font-mono">
+              <strong v-if="col.is_pk" class="text-amber-700">PK </strong>
+              <strong v-if="isFkColumn(col.name)" class="text-indigo-700">FK </strong>
+              {{ col.name }}<span v-if="col.is_nullable" class="text-slate-400">?</span>
+            </span>
+            <span class="shrink-0 text-slate-400">{{ col.data_type }}</span>
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
+        <div
+          v-for="col in columns.slice(0, 6)"
+          :key="col.id || col.name"
+          class="flex items-center justify-between gap-2 text-[10px] text-slate-600"
+        >
+          <span class="truncate font-mono">
+            <strong v-if="col.is_pk" class="text-amber-700">PK </strong>
+            <strong v-if="isFkColumn(col.name)" class="text-indigo-700">FK </strong>
+            {{ col.name }}
+          </span>
+          <span class="shrink-0 text-slate-400">{{ col.data_type }}</span>
+        </div>
+        <p
+          v-if="columns.length > 6"
+          class="pt-0.5 text-[10px] font-medium text-slate-400"
+        >
+          {{ t('map.moreColumns', { count: columns.length - 6 }) }}
+        </p>
+      </template>
     </div>
   </div>
 </template>

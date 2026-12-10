@@ -353,10 +353,15 @@ func (s *Service) ListDatabaseCatalog(databaseID string) (DatabaseCatalogView, e
 	if err != nil {
 		return DatabaseCatalogView{}, err
 	}
+	fks, err := st.ListForeignKeys(ctx, trimmed)
+	if err != nil {
+		return DatabaseCatalogView{}, err
+	}
 	return DatabaseCatalogView{
-		Database: db,
-		Objects:  objects,
-		Routines: routines,
+		Database:    db,
+		Objects:     objects,
+		Routines:    routines,
+		ForeignKeys: fks,
 	}, nil
 }
 

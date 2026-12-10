@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.9.0
+
+### Español
+- **Nuevas vistas para ER Enfocado (Nivel 3):** además del diagrama visual interactivo, ahora puedes alternar a **Relaciones FK** (tabla buscable, ordenable y filtrable por relaciones entrantes o salientes con cada columna y restricción) y a **Impacto** (tablero de 3 columnas que separa las tablas hijas que apuntan hacia tu selección, las tablas enfocadas y las tablas padre referenciadas).
+- **Distribución y densidad ajustables en el diagrama ER:** elige entre distribución **Jerárquica**, **Radial** (ideal para tablas centrales con muchas relaciones) o **Por esquema**, y ajusta la densidad de las tarjetas entre **Compacto** (solo claves primarias y conteo de columnas), **Estándar** y **Completo** (todas las columnas con insignias PK y FK).
+- **Selector rápido mejorado para bases de datos con muchas tablas:** filtra tablas al instante por nombre, esquema o solo tablas con llaves foráneas, revisa cuántas FKs tiene cada tabla y agrega en un clic las tablas más conectadas o el grupo filtrado.
+- **Carga más rápida del ER Enfocado:** el mapa carga únicamente las columnas de las tablas seleccionadas y sus vecinos directos a 1 salto en lugar de leer toda la base de datos.
+
+### English
+- **New Focused ER (Level 3) views:** alongside the interactive ER diagram, switch anytime to **FK Relations** (a searchable, sortable table filterable by incoming or outgoing relationships showing every FK/PK column and constraint) or **Impact** (a 3-column board separating child tables pointing in, focused tables, and referenced parent tables).
+- **Adjustable ER diagram layouts and card density:** switch between **Hierarchical**, **Radial** (ideal for hub tables with many foreign keys), and **By schema** layouts, and adjust table card density across **Compact** (PKs and column count only), **Standard**, and **Full** (all columns with PK and FK badges).
+- **Smarter table picker for large databases:** filter tables instantly by name, schema, or foreign-key presence, see each table's FK count, and batch-add the most connected tables or your filtered subset in one click.
+- **Faster Focused ER loading:** loads columns only for the selected tables and their direct 1-hop FK neighbors instead of reading every table in large databases.
+
 ## v2.8.3
 
 ### Español

@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Search, Sparkles } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
-import type { DBObjectRecord, EngineKind, GraphFilter, SearchObjectHit } from '../types/api'
+import type { DBObjectRecord, EngineKind, ForeignKeyRecord, GraphFilter, SearchObjectHit } from '../types/api'
+import { computeCatalogFkCounts, rankConnectedCatalogTables } from '../utils/erViews'
+
+const MAX_RENDERED_QUICK_TABLES = 80
+const MAX_BATCH_ER_TABLES = 20
 
 const props = defineProps<{
   level: 1 | 2 | 3
@@ -17,6 +21,7 @@ const props = defineProps<{
   selectedObjectIds: string[]
   selectedObjectLabels: Record<string, string>
   dbCatalogObjects: DBObjectRecord[]
+  dbCatalogForeignKeys?: ForeignKeyRecord[]
   activeDbName: string
 }>()
 
@@ -32,6 +37,7 @@ const emit = defineEmits<{
   (e: 'search-er'): void
   (e: 'add-er-hit', hit: SearchObjectHit): void
   (e: 'toggle-er-object', obj: { id: string; database_id: string; label: string }): void
+  (e: 'add-er-batch', items: Array<{ id: string; database_id: string; label: string }>): void
   (e: 'remove-er-object', id: string): void
   (e: 'clear-er-objects'): void
   (e: 'add-er-basket'): void
@@ -46,15 +52,84 @@ const engineChoices: Array<{ value: EngineKind; label: string }> = [
 
 const provenanceChoices = ['catalog', 'code', 'session', 'manual']
 
+const quickFilter = ref('')
+const quickSchema = ref('')
+const onlyWithFk = ref(false)
+
+watch(
+  () => props.activeDbName,
+  () => {
+    quickFilter.value = ''
+    quickSchema.value = ''
+    onlyWithFk.value = false
+  }
+)
+
+const fkCountsByObject = computed(() =>
+  computeCatalogFkCounts(props.dbCatalogObjects, props.dbCatalogForeignKeys ?? [])
+)
+
+const hasAnyCatalogFk = computed(() => Object.keys(fkCountsByObject.value).length > 0)
+
 const quickPickTables = computed(() =>
   props.dbCatalogObjects
     .filter((obj) => !obj.parent_object_id)
     .map((obj) => ({
       id: obj.id,
       database_id: obj.database_id,
+      schema: obj.schema_name || '',
       label: obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name,
+      fkCount: fkCountsByObject.value[obj.id] ?? 0,
     }))
 )
+
+const availableSchemas = computed(() => {
+  const set = new Set<string>()
+  for (const obj of quickPickTables.value) {
+    if (obj.schema) set.add(obj.schema)
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+})
+
+const filteredQuickTables = computed(() => {
+  const needle = quickFilter.value.trim().toLowerCase()
+  return quickPickTables.value.filter((obj) => {
+    if (quickSchema.value && obj.schema !== quickSchema.value) return false
+    if (onlyWithFk.value && obj.fkCount === 0) return false
+    if (needle && !obj.label.toLowerCase().includes(needle)) return false
+    return true
+  })
+})
+
+const visibleQuickTables = computed(() =>
+  filteredQuickTables.value.slice(0, MAX_RENDERED_QUICK_TABLES)
+)
+
+const isQuickFilterActive = computed(
+  () => quickFilter.value.trim().length > 0 || quickSchema.value.length > 0 || onlyWithFk.value
+)
+
+function addTopConnectedTables(): void {
+  const top = rankConnectedCatalogTables(
+    props.dbCatalogObjects,
+    props.dbCatalogForeignKeys ?? [],
+    6
+  ).map((obj) => ({
+    id: obj.id,
+    database_id: obj.database_id,
+    label: obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name,
+  }))
+  if (top.length > 0) emit('add-er-batch', top)
+}
+
+function addFilteredQuickTables(): void {
+  const batch = filteredQuickTables.value.slice(0, MAX_BATCH_ER_TABLES).map((obj) => ({
+    id: obj.id,
+    database_id: obj.database_id,
+    label: obj.label,
+  }))
+  if (batch.length > 0) emit('add-er-batch', batch)
+}
 </script>
 
 <template>
@@ -229,18 +304,77 @@ const quickPickTables = computed(() =>
 
       <div
         v-if="quickPickTables.length > 0"
-        class="space-y-1 border-t border-slate-100 pt-2"
+        class="space-y-1.5 border-t border-slate-100 pt-2"
       >
-        <p class="text-[11px] font-semibold text-slate-600">
-          {{ t('map.erQuickTablesLabel', { db: activeDbName }) }}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="text-[11px] font-semibold text-slate-600">
+              {{ t('map.erQuickTablesLabel', { db: activeDbName }) }}
+              <span class="font-normal text-slate-400">({{ filteredQuickTables.length }}/{{ quickPickTables.length }})</span>
+            </p>
+            <input
+              v-model="quickFilter"
+              type="text"
+              data-testid="er-quick-filter-input"
+              :placeholder="t('map.erQuickFilterPlaceholder')"
+              class="w-40 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none sm:w-48"
+            />
+            <select
+              v-if="availableSchemas.length > 1"
+              v-model="quickSchema"
+              data-testid="er-quick-schema-select"
+              class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+            >
+              <option value="">{{ t('map.erQuickAllSchemas') }}</option>
+              <option v-for="sc in availableSchemas" :key="sc" :value="sc">{{ sc }}</option>
+            </select>
+            <label
+              v-if="hasAnyCatalogFk"
+              class="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-slate-600"
+            >
+              <input
+                v-model="onlyWithFk"
+                type="checkbox"
+                data-testid="er-quick-only-fk"
+                class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+              />
+              {{ t('map.erQuickOnlyFk') }}
+            </label>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              v-if="quickPickTables.length > 1"
+              type="button"
+              data-testid="er-quick-top-connected-btn"
+              class="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+              @click="addTopConnectedTables"
+            >
+              {{ t('map.erQuickTopConnectedBtn') }}
+            </button>
+            <button
+              v-if="isQuickFilterActive && filteredQuickTables.length > 0"
+              type="button"
+              data-testid="er-quick-add-filtered-btn"
+              class="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-100"
+              @click="addFilteredQuickTables"
+            >
+              {{ t('map.erQuickAddFilteredBtn', { count: Math.min(filteredQuickTables.length, MAX_BATCH_ER_TABLES) }) }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="filteredQuickTables.length === 0" class="text-[11px] text-slate-400">
+          {{ t('map.erQuickNoMatch') }}
         </p>
-        <div class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
+
+        <div v-else class="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
           <button
-            v-for="obj in quickPickTables"
+            v-for="obj in visibleQuickTables"
             :key="obj.id"
             type="button"
             :data-testid="`er-quick-table-${obj.id}`"
-            class="rounded border px-2 py-0.5 text-[11px] transition"
+            class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition"
             :class="
               selectedObjectIds.includes(obj.id)
                 ? 'border-tejon-emerald-dark bg-emerald-50 font-semibold text-tejon-emerald-dark'
@@ -248,9 +382,22 @@ const quickPickTables = computed(() =>
             "
             @click="emit('toggle-er-object', obj)"
           >
-            {{ selectedObjectIds.includes(obj.id) ? '✓ ' : '+ ' }}{{ obj.label }}
+            <span>{{ selectedObjectIds.includes(obj.id) ? '✓ ' : '+ ' }}{{ obj.label }}</span>
+            <span
+              v-if="obj.fkCount > 0"
+              class="rounded bg-slate-200/70 px-1 text-[9px] font-semibold text-slate-600"
+            >
+              {{ obj.fkCount }} FK
+            </span>
           </button>
         </div>
+
+        <p
+          v-if="filteredQuickTables.length > MAX_RENDERED_QUICK_TABLES"
+          class="text-[10px] text-slate-400"
+        >
+          {{ t('map.erQuickShowingCap', { shown: MAX_RENDERED_QUICK_TABLES, total: filteredQuickTables.length }) }}
+        </p>
       </div>
 
       <div v-if="erSearchHits.length > 0" class="flex flex-wrap gap-1.5 pt-1">

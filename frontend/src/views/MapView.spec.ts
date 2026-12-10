@@ -960,4 +960,182 @@ describe('Task 11: MapView', () => {
     expect(wrapper.find('[data-testid="map-inspector-columns-item-patente"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="map-inspector-columns-item-id"]').exists()).toBe(false)
   })
+
+  it('supports Level 3 multi-views (Diagram density/layout, FK Relations table, Impact board) and large-DB smart picker', async () => {
+    const orderCols = [
+      { id: 'c1', object_id: 'obj-orders', ordinal_pos: 1, name: 'id', data_type: 'int', is_nullable: false, is_pk: true, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c2', object_id: 'obj-orders', ordinal_pos: 2, name: 'customer_id', data_type: 'int', is_nullable: false, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c3', object_id: 'obj-orders', ordinal_pos: 3, name: 'c3', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c4', object_id: 'obj-orders', ordinal_pos: 4, name: 'c4', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c5', object_id: 'obj-orders', ordinal_pos: 5, name: 'c5', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c6', object_id: 'obj-orders', ordinal_pos: 6, name: 'c6', data_type: 'int', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+      { id: 'c7', object_id: 'obj-orders', ordinal_pos: 7, name: 'total_amount', data_type: 'decimal(18,2)', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+    ]
+    const level3Payload: GraphPayload = {
+      level: 3,
+      nodes: [
+        {
+          id: 'obj-orders',
+          type: 'table',
+          label: 'dbo.Orders',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: { object_id: 'obj-orders', database_id: 'db-1', schema_name: 'dbo', name: 'Orders', selected: true, row_estimate: 4500, columns: orderCols },
+        },
+        {
+          id: 'obj-customers',
+          type: 'table',
+          label: 'crm.Customers',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: { object_id: 'obj-customers', database_id: 'db-1', schema_name: 'crm', name: 'Customers', selected: false, row_estimate: 800, columns: [{ id: 'cc1', object_id: 'obj-customers', ordinal_pos: 1, name: 'id', data_type: 'int', is_nullable: false, is_pk: true, default_expr: '', description: '', check_or_enum_values: '' }] },
+        },
+        {
+          id: 'obj-items',
+          type: 'table',
+          label: 'dbo.OrderItems',
+          engine: 'mssql',
+          provenance: 'catalog',
+          data: { object_id: 'obj-items', database_id: 'db-1', schema_name: 'dbo', name: 'OrderItems', selected: false, row_estimate: 19000, columns: [{ id: 'ci1', object_id: 'obj-items', ordinal_pos: 1, name: 'id', data_type: 'int', is_nullable: false, is_pk: true, default_expr: '', description: '', check_or_enum_values: '' }] },
+        },
+      ],
+      edges: [
+        {
+          id: 'fk-ord-cust-1',
+          source: 'obj-orders',
+          target: 'obj-customers',
+          label: 'FK_Orders_Customers (customer_id -> id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { fk_id: 'fk-ord-cust-1', constraint_name: 'FK_Orders_Customers', src_column: 'customer_id', dst_column: 'id' },
+        },
+        {
+          id: 'fk-ord-cust-2',
+          source: 'obj-orders',
+          target: 'obj-customers',
+          label: 'FK_Orders_BillCust (billing_customer_id -> id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { fk_id: 'fk-ord-cust-2', constraint_name: 'FK_Orders_BillCust', src_column: 'billing_customer_id', dst_column: 'id' },
+        },
+        {
+          id: 'fk-items-ord',
+          source: 'obj-items',
+          target: 'obj-orders',
+          label: 'FK_Items_Orders (order_id -> id)',
+          provenance: 'catalog',
+          dashed: false,
+          data: { fk_id: 'fk-items-ord', constraint_name: 'FK_Items_Orders', src_column: 'order_id', dst_column: 'id' },
+        },
+      ],
+    }
+
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 3) return level3Payload
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: { server_id: 'srv-1', databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true }] },
+          },
+        ],
+        edges: [],
+      }
+    })
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({
+      database: { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 100, metadata_json: '{}', last_seen_at: '' },
+      objects: [
+        { id: 'obj-orders', database_id: 'db-1', schema_name: 'dbo', name: 'Orders', object_type: 'table', parent_object_id: '', row_estimate: 4500, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' },
+        { id: 'obj-customers', database_id: 'db-1', schema_name: 'crm', name: 'Customers', object_type: 'table', parent_object_id: '', row_estimate: 800, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' },
+        { id: 'obj-items', database_id: 'db-1', schema_name: 'dbo', name: 'OrderItems', object_type: 'table', parent_object_id: '', row_estimate: 19000, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' },
+        { id: 'obj-logs', database_id: 'db-1', schema_name: 'audit', name: 'Logs', object_type: 'table', parent_object_id: '', row_estimate: 500000, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '' },
+      ],
+      routines: [],
+      foreign_keys: [
+        { id: 'fk-1', database_id: 'db-1', constraint_name: 'FK_Orders_Customers', src_object_id: 'obj-orders', src_column: 'customer_id', dst_object_id: 'obj-customers', dst_column: 'id' },
+        { id: 'fk-2', database_id: 'db-1', constraint_name: 'FK_Items_Orders', src_object_id: 'obj-items', src_column: 'order_id', dst_object_id: 'obj-orders', dst_column: 'id' },
+      ],
+    })
+
+    setApiOverride(createMockApi({ getGraph, listDatabaseCatalog }))
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    // Select DB and enter Level 3
+    await wrapper.get('[data-testid="level2-db-select"]').setValue('db-1')
+    await flushPromises()
+    await wrapper.get('[data-testid="level-btn-3"]').trigger('click')
+    await flushPromises()
+
+    // Smart picker filters by schema & "Solo con FK"
+    await wrapper.get('[data-testid="er-quick-only-fk"]').setValue(true)
+    expect(wrapper.find('[data-testid="er-quick-table-obj-logs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="er-quick-table-obj-orders"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="er-quick-schema-select"]').setValue('crm')
+    expect(wrapper.find('[data-testid="er-quick-table-obj-customers"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-quick-table-obj-orders"]').exists()).toBe(false)
+
+    // Batch add "+ Más conectadas" calls getGraph(3, ...) once with top connected tables
+    const callsBeforeBatch = getGraph.mock.calls.length
+    await wrapper.get('[data-testid="er-quick-top-connected-btn"]').trigger('click')
+    await flushPromises()
+    expect(getGraph.mock.calls.length).toBe(callsBeforeBatch + 1)
+
+    // Reset focus to just obj-orders for clean view assertions
+    await wrapper.get('[data-testid="clear-er-objects-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="er-quick-schema-select"]').setValue('')
+    await wrapper.get('[data-testid="er-quick-table-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    // Diagram density: compact hides total_amount; full shows total_amount and FK badge
+    await wrapper.get('[data-testid="er-density-select"]').setValue('compact')
+    expect(wrapper.get('[data-testid="map-node-obj-orders"]').text()).not.toContain('total_amount')
+    expect(wrapper.get('[data-testid="map-node-obj-orders"]').text()).toContain('7 cols')
+
+    await wrapper.get('[data-testid="er-density-select"]').setValue('full')
+    expect(wrapper.get('[data-testid="map-node-obj-orders"]').text()).toContain('total_amount')
+    expect(wrapper.get('[data-testid="map-node-obj-orders"]').text()).toContain('FK')
+
+    // Layout mode radial hides LR/TB toggle
+    expect(wrapper.find('[data-testid="map-direction-toggle"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="er-layout-mode-select"]').setValue('radial')
+    expect(wrapper.find('[data-testid="map-direction-toggle"]').exists()).toBe(false)
+
+    // Switch to FK Relations table: shows all 3 individual FKs including parallel FKs
+    await wrapper.get('[data-testid="er-view-mode-relations"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="er-relations-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-relation-row-fk-ord-cust-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-relation-row-fk-ord-cust-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-relation-row-fk-items-ord"]').exists()).toBe(true)
+
+    // Direction filter "Entrantes" isolates OrderItems -> Orders
+    await wrapper.get('[data-testid="er-relations-dir-incoming"]').trigger('click')
+    expect(wrapper.find('[data-testid="er-relation-row-fk-items-ord"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="er-relation-row-fk-ord-cust-1"]').exists()).toBe(false)
+
+    // Clicking a relation row populates MapInspectorCard
+    await wrapper.get('[data-testid="er-relation-row-fk-items-ord"]').trigger('click')
+    expect(wrapper.text()).toContain('FK_Items_Orders')
+
+    // Switch to 3-column Impact board
+    await wrapper.get('[data-testid="er-view-mode-impact"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="er-impact-board"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="er-impact-col-incoming"]').text()).toContain('OrderItems')
+    expect(wrapper.get('[data-testid="er-impact-col-focused"]').text()).toContain('Orders')
+    expect(wrapper.get('[data-testid="er-impact-col-outgoing"]').text()).toContain('Customers')
+
+    // Expand neighbor from Impact board adds obj-customers to focus
+    await wrapper.get('[data-testid="er-impact-focus-obj-customers"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="er-selected-chip-obj-customers"]').exists()).toBe(true)
+  })
 })
