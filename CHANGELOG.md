@@ -1,5 +1,27 @@
 # Novedades / Release Notes
 
+## v2.10.0
+
+### Español
+- **Linaje de tablas y procedimientos:** en el Explorador, cada tabla y procedimiento muestra qué rutinas lo forman, de dónde toman los datos y a qué alimentan, incluso entre bases del mismo servidor.
+- **Actividad del servidor:** en SQL Server se muestra cada cuánto se ejecuta cada procedimiento y qué jobs programados fallan, con su último error.
+- **Consultas SQL con variables y mayor límite de filas:** el módulo pasa a llamarse **Consultas SQL**, en SQL Server ahora se aceptan `DECLARE` y `SET` de variables locales antes del `SELECT`, y el límite configurable sube hasta 10.000 filas.
+- **Bloqueos explicados y escudo reforzado:** al rechazar una consulta se indica si la detuvo el Escudo de Solo Lectura o un error del servidor y por qué; además se amplía la detección de funciones restringidas, bloqueos de fila y roles elevados en SQL Server y PostgreSQL.
+- **Catálogo de la Bitácora más cómodo:** orden con favoritas y marcadas primero, etiqueta libre de aplicación junto al nombre, edición rápida con `Ctrl+Enter` e indicador de cambios y editor dedicado por columna.
+- **Selector de bases con marcas:** al elegir base de datos en Consultas SQL se muestran su etiqueta, estado operativo y marcadores.
+- **Interfaz más fluida en entornos grandes:** paginación progresiva, filtros y orden en Servidores, Explorador (incluyendo numeración y copia directa de código SQL), Accesos y Cuentas (permisos agrupados por objeto) y Constructor de Contexto IA, además de ocultar/mostrar los filtros del Mapa para ganar espacio.
+- **Corregido:** franja clara sobre el fondo de las ventanas emergentes, menú de acciones recortado en Consultas SQL, resumen de auditoría que truncaba permisos y un escaneo de PostgreSQL que podía quedarse detenido.
+
+### English
+- **Table and procedure lineage:** in the Explorer, each table and procedure shows which routines build it, where they read from, and what they feed, including across databases on the same server.
+- **Server activity:** on SQL Server, see how often each stored procedure runs and which scheduled jobs fail, along with their latest error.
+- **SQL Queries with variables and higher row limit:** renamed to **SQL Queries**, SQL Server now accepts `DECLARE` and `SET` local variables before the `SELECT`, and the configurable row limit increases up to 10,000 rows.
+- **Explained blocks and hardened shield:** rejected queries clearly indicate whether the Read-Only Shield or a server error stopped them and why, with broader detection of restricted functions, row-locking clauses, and privileged roles on SQL Server and PostgreSQL.
+- **More comfortable Logbook catalog:** favorites and marked items sorted first, free application label next to each name, `Ctrl+Enter` save with unsaved-changes indicator, and a dedicated per-column notes editor.
+- **Database picker with marks:** selecting a database in SQL Queries shows its application label, lifecycle status, and markers.
+- **Smoother UI at large scale:** incremental pagination, filters, and sorting in Servers, Explorer (plus SQL line numbers and one-click copy), Access & Accounts (permissions grouped per object), and AI Context Builder, plus a collapsible Map filter bar for extra canvas room.
+- **Fixed:** light strip above modal backdrops, clipped action menu in SQL Queries, audit summary truncating permission names, and a PostgreSQL scan that could stall.
+
 ## v2.9.2
 
 ### Español

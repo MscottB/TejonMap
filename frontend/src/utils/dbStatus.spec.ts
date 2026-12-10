@@ -5,7 +5,15 @@ import {
   extractDatabaseStatus,
   stripDatabaseStatusTags,
 } from './dbStatus'
-import { applyMarkerTag, extractMarkerType, stripSystemBookmarkTags } from './markers'
+import {
+  applyAppLabel,
+  applyMarkerTag,
+  bookmarkSortRank,
+  extractAppLabel,
+  extractMarkerType,
+  stripSystemBookmarkTags,
+  UNMARKED_SORT_RANK,
+} from './markers'
 
 describe('dbStatus bookmark tag helpers', () => {
   it('extracts valid database statuses and ignores unknown values', () => {
@@ -39,5 +47,47 @@ describe('dbStatus bookmark tag helpers', () => {
     const cleared = applyDatabaseStatusTag(updated, '')
     expect(extractDatabaseStatus(cleared)).toBe('')
     expect(stripDatabaseStatusTags(updated)).toEqual(['marker:important', 'finanzas', 'core'])
+  })
+})
+
+describe('marked-first sort rank and application label tag', () => {
+  it('ranks favorites first, then critical, important, review, unmarked, and deprecated last', () => {
+    const ranked = [
+      { name: 'deprecated favorite', bm: { tags: ['marker:deprecated'], is_favorite: true } },
+      { name: 'no bookmark', bm: undefined },
+      { name: 'review', bm: { tags: ['marker:review'] } },
+      { name: 'label only', bm: { tags: ['app:CRM'] } },
+      { name: 'critical', bm: { tags: ['marker:critical'] } },
+      { name: 'plain favorite', bm: { tags: [], is_favorite: true } },
+      { name: 'important', bm: { tags: ['marker:important'] } },
+      { name: 'critical favorite', bm: { tags: ['marker:critical'], is_favorite: true } },
+    ]
+      .map((item, idx) => ({ ...item, idx }))
+      .sort((a, b) => bookmarkSortRank(a.bm) - bookmarkSortRank(b.bm) || a.idx - b.idx)
+      .map((item) => item.name)
+
+    expect(ranked).toEqual([
+      'critical favorite',
+      'plain favorite',
+      'critical',
+      'important',
+      'review',
+      'no bookmark',
+      'label only',
+      'deprecated favorite',
+    ])
+    expect(bookmarkSortRank({ tags: ['app:CRM', 'db_status:active'] })).toBe(UNMARKED_SORT_RANK)
+  })
+
+  it('sets, replaces, truncates and clears the app label without touching other tags', () => {
+    const base = ['db_status:active', 'marker:important', 'legacy']
+    const labelled = applyAppLabel(base, '  Facturación  ')
+    expect(labelled).toEqual([...base, 'app:Facturación'])
+    expect(extractAppLabel(labelled)).toBe('Facturación')
+    expect(stripSystemBookmarkTags(labelled)).toEqual(['legacy'])
+
+    expect(applyAppLabel(labelled, 'CRM')).toEqual([...base, 'app:CRM'])
+    expect(applyAppLabel(labelled, '   ')).toEqual(base)
+    expect(extractAppLabel(applyAppLabel([], 'x'.repeat(80)))).toHaveLength(60)
   })
 })

@@ -64,9 +64,14 @@ function categorizeIssue(code: string): AuditGroupCategory {
 function extractExampleToken(issue: AuditIssue): string {
   const msg = (issue.message || '').trim()
   if (!msg) return issue.code
+  // Backend phrasing "... holds|Missing <grant> permission|privilege [on|in <target>]": keep grant and target, drop the noun.
+  const grant = /\b(?:holds|missing)\s+(.+)$/i.exec(msg)
+  if (grant?.[1]) {
+    return grant[1].replace(/\s+(?:server\s+)?(?:permission|privilege|role membership)\b/i, '')
+  }
   // Extract common highlighted attributes/privileges like SUPERUSER, CREATEROLE, CREATE on postgres, public
   const attrMatch =
-    /\b(?:privileged attribute|server role|database role|db role|attribute|privilege|permission)\s+([A-Za-z0-9_.\-"]+(?:\s+on\s+(?:database|schema|object)\s+[^\s,;]+(?:\s+in\s+[^\s,;]+)?)?)/i.exec(
+    /\b(?:privileged attribute|predefined role|server role|database role|db role|attribute|privilege|permission)\s+([A-Za-z0-9_.\-"]+(?:\s+on\s+(?:database|schema|object)\s+[^\s,;]+(?:\s+in\s+[^\s,;]+)?)?)/i.exec(
       msg
     )
   if (attrMatch?.[1]) {

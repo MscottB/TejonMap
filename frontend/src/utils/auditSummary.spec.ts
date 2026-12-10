@@ -93,4 +93,33 @@ describe('summarizeAuditReport', () => {
     expect(summary.headline).toContain('missing')
     expect(summary.actionHint).toContain('partial')
   })
+
+  it('extracts readable examples from server-permission, predefined-role and per-database findings', () => {
+    setLocale('es')
+    const issue = (code: string, message: string) => ({ code, severity: 'amber', message, detail: '' })
+    const report: AuditReport = {
+      status: 'amber',
+      engine_version: '',
+      engine_major_version: 0,
+      engine_edition: '',
+      recommended_ro_script: '',
+      issues: [
+        issue('EXCESSIVE_SERVER_PERMISSION', 'Login holds SHUTDOWN permission'),
+        issue('EXCESSIVE_SERVER_ROLE', 'Login belongs to privileged server role "processadmin"'),
+        issue('EXCESSIVE_SERVER_ROLE', 'Role is a member of privileged predefined role pg_signal_backend'),
+        issue('EXCESSIVE_SERVER_ROLE', 'Role is a member of privileged predefined role pg_write_all_data'),
+        issue('EXCESSIVE_DB_PERMISSION', 'User holds ALTER permission in SalesDB'),
+      ],
+      warnings: [],
+    }
+
+    const summary = summarizeAuditReport('amber', report, t)
+    expect(summary.groups[0]?.examples).toEqual([
+      'SHUTDOWN',
+      '"processadmin"',
+      'pg_signal_backend',
+      'pg_write_all_data',
+    ])
+    expect(summary.groups[1]?.examples).toEqual(['ALTER in SalesDB'])
+  })
 })

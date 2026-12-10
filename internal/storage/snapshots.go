@@ -124,6 +124,30 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 			}
 		}
 
+		for _, kind := range meta.ActivityKinds {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM activity_stats WHERE server_id = ? AND kind = ?`, serverID, kind); err != nil {
+				return fmt.Errorf("clear activity stats (%s): %w", kind, err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO activity_captures (server_id, kind, captured_at) VALUES (?, ?, ?)`, serverID, kind, meta.ScannedAt); err != nil {
+				return fmt.Errorf("record activity capture (%s): %w", kind, err)
+			}
+		}
+		for _, a := range meta.Activity {
+			// Job error text can quote connection strings or data, so it is stored encrypted.
+			if err := encryptStrings(s.vault, &a.LastError); err != nil {
+				return fmt.Errorf("encrypt activity stat %s: %w", a.ID, err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR REPLACE INTO activity_stats (
+					id, server_id, kind, database_name, schema_name, name, enabled, run_count, fail_count,
+					window_seconds, last_run_at, last_status, last_failed_at, last_error, captured_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				a.ID, serverID, a.Kind, a.DatabaseName, a.SchemaName, a.Name, a.Enabled, a.RunCount, a.FailCount,
+				a.WindowSeconds, a.LastRunAt, a.LastStatus, a.LastFailedAt, a.LastError, a.CapturedAt); err != nil {
+				return fmt.Errorf("insert activity stat %s: %w", a.ID, err)
+			}
+		}
+
 		return nil
 	})
 }

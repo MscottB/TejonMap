@@ -15,7 +15,7 @@ import (
 
 const (
 	DefaultMaxQueryRows        = 500
-	MaxAllowedQueryRows        = 500
+	MaxAllowedQueryRows        = 10000
 	MaxQueryCellBytes          = 64 * 1024
 	cellTruncatedSuffix        = "... [truncated]"
 	maxSafeJSInteger           = int64(1<<53) - 1

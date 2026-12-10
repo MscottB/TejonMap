@@ -149,6 +149,7 @@ function reasonLabel(reason: string): string {
           v-model="queryText"
           type="text"
           data-testid="smart-context-query"
+          :aria-label="t('smartContext.queryPlaceholder')"
           :placeholder="t('smartContext.queryPlaceholder')"
           class="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
           @keyup.enter="runSmartSearch"
@@ -169,6 +170,7 @@ function reasonLabel(reason: string): string {
         <select
           v-model="selectedDbId"
           data-testid="smart-context-db-select"
+          :aria-label="t('context.catalogDbLabel')"
           class="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
         >
           <option value="">{{ t('smartContext.allDbsOption') }}</option>
@@ -183,8 +185,9 @@ function reasonLabel(reason: string): string {
         </select>
 
         <div class="flex items-center gap-2">
-          <span class="font-semibold text-slate-600">{{ t('smartContext.budgetLabel') }}:</span>
+          <label for="smart-context-budget" class="font-semibold text-slate-600">{{ t('smartContext.budgetLabel') }}:</label>
           <select
+            id="smart-context-budget"
             v-model.number="tokenBudget"
             data-testid="smart-context-budget-select"
             class="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
@@ -214,7 +217,7 @@ function reasonLabel(reason: string): string {
       </div>
     </div>
 
-    <p v-if="error" class="rounded bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+    <p v-if="error" role="alert" class="whitespace-pre-wrap break-words rounded bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
       {{ error }}
     </p>
 

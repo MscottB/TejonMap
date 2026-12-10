@@ -19,9 +19,12 @@ function addUnique(list: string[], id: string): string[] {
 }
 
 function mergeUnique(list: string[], ids: string[]): string[] {
+  // Set lookup: "whole database" adds thousands of ids at once and includes() made that quadratic.
+  const seen = new Set(list)
   const next = [...list]
   for (const id of ids) {
-    if (id && !next.includes(id)) {
+    if (id && !seen.has(id)) {
+      seen.add(id)
       next.push(id)
     }
   }

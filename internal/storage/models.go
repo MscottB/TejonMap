@@ -283,6 +283,26 @@ type BundleImportRecord struct {
 }
 
 // ServerMetaSnapshot holds server-level metadata replaced atomically after a scan.
+// ActivityStatRecord says how often a routine or scheduled job ran, as reported by the server.
+// RunCount/FailCount cover the last WindowSeconds only (plan cache age or retained job history).
+type ActivityStatRecord struct {
+	ID            string `json:"id"`
+	ServerID      string `json:"server_id"`
+	Kind          string `json:"kind"` // "routine" | "job"
+	DatabaseName  string `json:"database_name"`
+	SchemaName    string `json:"schema_name"`
+	Name          string `json:"name"`
+	Enabled       bool   `json:"enabled"`
+	RunCount      int64  `json:"run_count"`
+	FailCount     int64  `json:"fail_count"`
+	WindowSeconds int64  `json:"window_seconds"`
+	LastRunAt     string `json:"last_run_at"`
+	LastStatus    string `json:"last_status"`
+	LastFailedAt  string `json:"last_failed_at"`
+	LastError     string `json:"last_error"`
+	CapturedAt    string `json:"captured_at"`
+}
+
 type ServerMetaSnapshot struct {
 	Databases             []DatabaseRecord
 	Principals            []PrincipalRecord
@@ -290,6 +310,8 @@ type ServerMetaSnapshot struct {
 	Permissions           []PermissionRecord
 	ExternalLinks         []ExternalLinkRecord
 	Sessions              []SessionSnapshotRecord
+	Activity              []ActivityStatRecord
+	ActivityKinds         []string // kinds captured by this scan; only those are replaced
 	ScannedAt             string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool

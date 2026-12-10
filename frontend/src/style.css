@@ -9,6 +9,12 @@ body,
   margin: 0;
 }
 
+/* Tailwind's space-y-* gives every later sibling a margin-top. On a `fixed inset-0` overlay that margin
+   pushes the box down, so a strip of the page stayed uncovered above every modal backdrop opened from a view. */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
+
 img,
 a,
 button,

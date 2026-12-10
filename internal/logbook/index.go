@@ -132,6 +132,13 @@ func stripMarkerTags(tags []string) []string {
 		if strings.HasPrefix(lower, "marker:") || strings.HasPrefix(lower, "db_status:") {
 			continue
 		}
+		// "app:<label>" is the free-text application label: index the label, not the prefix.
+		if strings.HasPrefix(lower, "app:") {
+			clean = strings.TrimSpace(clean[len("app:"):])
+			if clean == "" {
+				continue
+			}
+		}
 		out = append(out, clean)
 	}
 	return out

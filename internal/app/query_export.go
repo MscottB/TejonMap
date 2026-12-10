@@ -137,7 +137,7 @@ func (s *Service) ExportReadOnlyQueryToFile(req ExportReadOnlyQueryRequest) (Exp
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
 		s.recordAdHocGuardBlocked(ctx, srv, effectiveDB, req.SQLText, err)
-		return ExportReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
+		return ExportReadOnlyQueryResult{}, blockedQueryError(s.currentLocale(), err)
 	}
 
 	eng, ok := s.registry.Get(srv.Engine)

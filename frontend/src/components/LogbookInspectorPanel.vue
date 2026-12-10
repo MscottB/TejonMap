@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Database,
   FileCode2,
+  FilePenLine,
   FolderTree,
   GitFork,
   KeyRound,
@@ -36,12 +37,15 @@ import {
   type DatabaseStatus,
 } from '../utils/dbStatus'
 import {
+  findBestAnnotationNote,
   formatDependencySourceLabel,
   type LogbookNodeSelection,
 } from '../utils/logbook'
+import { applyAppLabel, extractAppLabel } from '../utils/markers'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
 import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
 import LogbookAskAIPanel from './LogbookAskAIPanel.vue'
+import LogbookColumnNotesEditor from './LogbookColumnNotesEditor.vue'
 import LogbookDependenciesPanel from './LogbookDependenciesPanel.vue'
 import PolicyBanner from './PolicyBanner.vue'
 
@@ -60,6 +64,7 @@ const props = withDefaults(
     selectedObjectColumns?: ColumnRecord[]
     loadingObjectColumns?: boolean
     descDraft: string
+    descSaved?: boolean
     savingDesc: boolean
     savingDep: boolean
     activeTab?: 'edit' | 'ask'
@@ -77,6 +82,7 @@ const emit = defineEmits<{
   (e: 'update:descDraft', val: string): void
   (e: 'update:activeTab', tab: 'edit' | 'ask'): void
   (e: 'save-desc'): void
+  (e: 'save-column-desc', payload: { target_key: string; notes: string }): void
   (e: 'accept-draft', draft: AnnotationRecord): void
   (e: 'discard-draft', draft: AnnotationRecord): void
   (e: 'add-dep', payload: { target_kind: string; target_key: string; notes: string }): void
@@ -159,48 +165,121 @@ const savingDbStatus = ref(false)
 const dbStatusNotice = ref<string | null>(null)
 const dbStatusError = ref<string | null>(null)
 
+const selectedAppLabel = computed(() => extractAppLabel(selectedBookmark.value?.tags))
+const appLabelDraft = ref('')
+const savingAppLabel = ref(false)
+const appLabelSaved = ref(false)
+const appLabelError = ref<string | null>(null)
+
 watch(
   () => [props.selected?.kind, props.selected?.canonicalKey],
   () => {
     dbStatusNotice.value = null
     dbStatusError.value = null
+    appLabelSaved.value = false
+    appLabelError.value = null
   }
 )
+watch(
+  () => [props.selected?.kind, props.selected?.canonicalKey, selectedAppLabel.value],
+  () => {
+    appLabelDraft.value = selectedAppLabel.value
+  },
+  { immediate: true }
+)
 
-async function toggleDatabaseStatus(status: DatabaseStatus): Promise<void> {
+// Upserts the selected node's bookmark (creating it if missing) changing only its tags.
+async function saveSelectedBookmarkTags(tags: string[]): Promise<boolean> {
   const cur = props.selected
   const target = selectedBookmarkTarget.value
-  if (!cur || cur.kind !== 'database' || !target || savingDbStatus.value) return
   const client = getApi()
-  if (typeof client.upsertCatalogBookmark !== 'function') return
+  if (!cur || !target || typeof client.upsertCatalogBookmark !== 'function') return false
+  const bm = selectedBookmark.value
+  const saved = await client.upsertCatalogBookmark({
+    id: bm?.id ?? '',
+    target_kind: target.targetKind,
+    target_id: target.targetId,
+    server_id: cur.serverId ?? bm?.server_id ?? '',
+    database_id: cur.databaseId ?? bm?.database_id ?? '',
+    label: cur.label,
+    group_name: bm?.group_name ?? '',
+    tags,
+    is_favorite: Boolean(bm?.is_favorite),
+    recommended_account: bm?.recommended_account ?? '',
+    notes: bm?.notes ?? '',
+    created_at: bm?.created_at ?? '',
+    updated_at: '',
+  })
+  emit('bookmark-saved', saved)
+  return true
+}
+
+async function toggleDatabaseStatus(status: DatabaseStatus): Promise<void> {
+  if (props.selected?.kind !== 'database' || savingDbStatus.value) return
   savingDbStatus.value = true
   dbStatusError.value = null
   dbStatusNotice.value = null
   try {
     const nextStatus: DatabaseStatus | '' = selectedDbStatus.value === status ? '' : status
-    const bm = selectedBookmark.value
-    const saved = await client.upsertCatalogBookmark({
-      id: bm?.id ?? '',
-      target_kind: target.targetKind,
-      target_id: target.targetId,
-      server_id: cur.serverId ?? bm?.server_id ?? '',
-      database_id: cur.databaseId ?? bm?.database_id ?? '',
-      label: cur.label,
-      group_name: bm?.group_name ?? '',
-      tags: applyDatabaseStatusTag(bm?.tags ?? [], nextStatus),
-      is_favorite: Boolean(bm?.is_favorite),
-      recommended_account: bm?.recommended_account ?? '',
-      notes: bm?.notes ?? '',
-      created_at: bm?.created_at ?? '',
-      updated_at: '',
-    })
-    dbStatusNotice.value = t('logbook.dbStatusSavedNotice')
-    emit('bookmark-saved', saved)
+    if (await saveSelectedBookmarkTags(applyDatabaseStatusTag(selectedBookmark.value?.tags ?? [], nextStatus))) {
+      dbStatusNotice.value = t('logbook.dbStatusSavedNotice')
+    }
   } catch (err) {
     dbStatusError.value = err instanceof Error ? err.message : String(err)
   } finally {
     savingDbStatus.value = false
   }
+}
+
+async function saveAppLabel(): Promise<void> {
+  const next = appLabelDraft.value.trim()
+  const savedForKey = props.selected?.canonicalKey
+  if (next === selectedAppLabel.value || savingAppLabel.value) return
+  savingAppLabel.value = true
+  appLabelError.value = null
+  appLabelSaved.value = false
+  try {
+    const ok = await saveSelectedBookmarkTags(applyAppLabel(selectedBookmark.value?.tags ?? [], next))
+    // Saving on blur can finish after the user already moved to another node.
+    appLabelSaved.value = ok && props.selected?.canonicalKey === savedForKey
+  } catch (err) {
+    appLabelError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingAppLabel.value = false
+  }
+}
+
+const savedDesc = computed(() =>
+  props.selected ? findBestAnnotationNote(props.annotations, props.selected.kind, props.selected.canonicalKey) : ''
+)
+const descDirty = computed(() => props.descDraft !== savedDesc.value)
+
+function onDescKeydown(evt: KeyboardEvent): void {
+  if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey)) {
+    evt.preventDefault()
+    emit('save-desc')
+  }
+}
+
+// Stays on while moving between tables, so a whole schema can be documented in one pass.
+const describingColumns = ref(false)
+
+const columnNotes = computed<Record<string, string>>(() => {
+  const cur = props.selected
+  const out: Record<string, string> = {}
+  if (cur?.kind !== 'object') return out
+  const prefix = `${cur.canonicalKey.toLowerCase()}.`
+  for (const a of props.annotations) {
+    if (a.source === 'ai_draft' || a.target_kind.toLowerCase() !== 'column') continue
+    const key = a.target_key.toLowerCase()
+    if (key.startsWith(prefix)) out[key.slice(prefix.length)] = a.notes
+  }
+  return out
+})
+
+function saveColumnNote(columnName: string, notes: string): void {
+  if (props.selected?.kind !== 'object') return
+  emit('save-column-desc', { target_key: `${props.selected.canonicalKey}.${columnName.trim()}`, notes })
 }
 
 const incomingDependencies = computed<CatalogDependencyRecord[]>(() => {
@@ -380,12 +459,14 @@ function openSavedQueryInQueries(): void {
       <template v-else>
         <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
           <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2">
-            <div class="min-w-0 flex-1">
+            <div class="min-w-[12rem] flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-700">
                   {{ kindLabel(selected.kind) }}
                 </span>
-                <h3 class="truncate text-sm font-bold text-tejon-navy">{{ selected.label }}</h3>
+                <h3 class="min-w-0 break-words text-sm font-bold text-tejon-navy">
+                  {{ selected.label }}<span v-if="selectedAppLabel" data-testid="inspector-app-label" class="font-normal text-slate-600">{{ ` (${selectedAppLabel})` }}</span>
+                </h3>
                 <span
                   v-if="selected.kind === 'database' && selectedDbStatus"
                   data-testid="inspector-db-status-badge"
@@ -423,6 +504,38 @@ function openSavedQueryInQueries(): void {
             </div>
           </div>
 
+          <div v-if="selected.kind !== 'column'" class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="logbook-app-label-input" class="text-[11px] font-bold text-tejon-navy">
+                {{ t('logbook.appLabelLabel') }}
+              </label>
+              <input
+                id="logbook-app-label-input"
+                v-model="appLabelDraft"
+                type="text"
+                maxlength="60"
+                data-testid="logbook-app-label-input"
+                :placeholder="t('logbook.appLabelPlaceholder')"
+                class="min-w-[9rem] flex-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+                @input="appLabelSaved = false"
+                @keydown.enter.prevent="saveAppLabel"
+                @keydown.esc="appLabelDraft = selectedAppLabel"
+                @blur="saveAppLabel"
+              />
+              <span
+                v-if="appLabelSaved"
+                role="status"
+                data-testid="logbook-app-label-saved"
+                class="text-[11px] font-semibold text-tejon-emerald-dark"
+              >
+                {{ t('logbook.descSavedInline') }}
+              </span>
+            </div>
+            <p v-if="appLabelError" role="alert" class="rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
+              {{ appLabelError }}
+            </p>
+          </div>
+
           <div
             v-if="selected.kind === 'column' && selectedColumnRecord"
             data-testid="logbook-column-meta"
@@ -458,16 +571,36 @@ function openSavedQueryInQueries(): void {
             </p>
           </div>
 
-          <CatalogColumnMetaList
-            v-if="selected.kind === 'object'"
-            :columns="selectedObjectColumns"
-            :loading="loadingObjectColumns"
-            :title="t('logbook.tableColumnsTitle', { count: selectedObjectColumns.length })"
-            selectable
-            test-id="logbook-object-columns"
-            max-height-class="max-h-48"
-            @select="emit('select-column', $event)"
-          />
+          <template v-if="selected.kind === 'object'">
+            <LogbookColumnNotesEditor
+              v-if="describingColumns && selectedObjectColumns.length > 0"
+              :key="selected.canonicalKey"
+              :columns="selectedObjectColumns"
+              :notes="columnNotes"
+              @save="saveColumnNote"
+            />
+            <CatalogColumnMetaList
+              v-else
+              :columns="selectedObjectColumns"
+              :loading="loadingObjectColumns"
+              :title="t('logbook.tableColumnsTitle', { count: selectedObjectColumns.length })"
+              selectable
+              test-id="logbook-object-columns"
+              max-height-class="max-h-48"
+              @select="emit('select-column', $event)"
+            />
+            <button
+              v-if="selectedObjectColumns.length > 0"
+              type="button"
+              data-testid="logbook-describe-columns-btn"
+              :aria-pressed="describingColumns"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              @click="describingColumns = !describingColumns"
+            >
+              <FilePenLine class="h-3 w-3 text-tejon-emerald-dark" aria-hidden="true" />
+              {{ describingColumns ? t('logbook.describeColumnsDone') : t('logbook.describeColumnsBtn') }}
+            </button>
+          </template>
 
           <div
             v-if="selected.kind === 'database'"
@@ -515,19 +648,41 @@ function openSavedQueryInQueries(): void {
               rows="3"
               data-testid="logbook-desc-input"
               :placeholder="t('logbook.descPlaceholder')"
-              class="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              class="max-h-72 min-h-[4.5rem] w-full rounded-lg border border-slate-300 p-2.5 text-xs [field-sizing:content] focus:border-tejon-emerald focus:outline-none"
               @input="emit('update:descDraft', ($event.target as HTMLTextAreaElement).value)"
+              @keydown="onDescKeydown"
             />
-            <button
-              type="button"
-              data-testid="logbook-save-desc-btn"
-              :disabled="savingDesc"
-              class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
-              @click="emit('save-desc')"
-            >
-              <Save class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ savingDesc ? t('logbook.savingDescBtn') : t('logbook.saveDescBtn') }}
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="logbook-save-desc-btn"
+                :disabled="savingDesc"
+                :title="t('logbook.saveDescShortcut')"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+                @click="emit('save-desc')"
+              >
+                <Save class="h-3.5 w-3.5" aria-hidden="true" />
+                {{ savingDesc ? t('logbook.savingDescBtn') : t('logbook.saveDescBtn') }}
+              </button>
+              <button
+                v-if="descDirty"
+                type="button"
+                data-testid="logbook-discard-desc-btn"
+                :disabled="savingDesc"
+                class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                @click="emit('update:descDraft', savedDesc)"
+              >
+                {{ t('logbook.discardDescBtn') }}
+              </button>
+              <span role="status" class="text-[11px]">
+                <span v-if="descDirty" data-testid="logbook-desc-dirty" class="font-medium text-amber-800">
+                  {{ t('logbook.descUnsavedHint') }}
+                </span>
+                <span v-else-if="descSaved" data-testid="logbook-desc-saved" class="font-semibold text-tejon-emerald-dark">
+                  {{ t('logbook.descSavedInline') }}
+                </span>
+              </span>
+            </div>
           </div>
 
           <div v-if="selectedBookmarkTarget" class="border-t border-slate-100 pt-3">

@@ -45,8 +45,14 @@ const savedQueries = ref<SavedQueryRecord[]>([])
 const bookmarks = ref<CatalogBookmarkRecord[]>([])
 const loadingCatalog = ref(false)
 const filterText = ref('')
+const schemaFilter = ref('')
+const typeFilter = ref('')
 const activeSection = ref<'objects' | 'routines' | 'queries' | 'bookmarks'>('objects')
 const loadError = ref<string | null>(null)
+
+// Rows rendered before "show more": a database with thousands of tables must not mount them all.
+const RENDER_STEP = 200
+const renderLimit = ref(RENDER_STEP)
 
 let serversSeq = 0
 let dbsSeq = 0
@@ -89,29 +95,47 @@ const bookmarkMap = computed(() => {
   return m
 })
 
-const filteredObjects = computed(() => {
-  const objs = (catalog.value?.objects ?? []).filter((o) => !o.parent_object_id)
-  const needle = filterText.value.trim().toLowerCase()
-  if (!needle) return objs
-  return objs.filter(
-    (o) =>
-      o.name.toLowerCase().includes(needle) ||
-      o.schema_name.toLowerCase().includes(needle) ||
-      o.object_type.toLowerCase().includes(needle)
-  )
+// Membership as Sets: every visible row asks "is it in the basket?" and the basket can hold a whole database.
+const objectIdSet = computed(() => new Set(basket.objectIds))
+const routineIdSet = computed(() => new Set(basket.routineIds))
+
+const schemaOptions = computed(() => {
+  const names = new Set<string>()
+  for (const o of catalog.value?.objects ?? []) names.add(o.schema_name)
+  for (const r of catalog.value?.routines ?? []) names.add(r.schema_name)
+  names.delete('')
+  return [...names].sort((a, b) => a.localeCompare(b))
 })
 
-const filteredRoutines = computed(() => {
-  const rts = catalog.value?.routines ?? []
-  const needle = filterText.value.trim().toLowerCase()
-  if (!needle) return rts
-  return rts.filter(
-    (r) =>
-      r.name.toLowerCase().includes(needle) ||
-      r.schema_name.toLowerCase().includes(needle) ||
-      r.routine_type.toLowerCase().includes(needle)
-  )
+const typeOptions = computed(() => {
+  const types =
+    activeSection.value === 'routines'
+      ? (catalog.value?.routines ?? []).map((r) => r.routine_type)
+      : (catalog.value?.objects ?? []).filter((o) => !o.parent_object_id).map((o) => o.object_type)
+  return [...new Set(types.filter(Boolean))].sort()
 })
+
+// Matches the qualified name too, so typing "dbo.ord" finds dbo.Orders.
+function matchesFilters(schemaName: string, name: string, type: string): boolean {
+  if (schemaFilter.value && schemaName !== schemaFilter.value) return false
+  if (typeFilter.value && type !== typeFilter.value) return false
+  const needle = filterText.value.trim().toLowerCase()
+  return (
+    !needle ||
+    qualifiedName(schemaName, name).toLowerCase().includes(needle) ||
+    type.toLowerCase().includes(needle)
+  )
+}
+
+const filteredObjects = computed(() =>
+  (catalog.value?.objects ?? []).filter(
+    (o) => !o.parent_object_id && matchesFilters(o.schema_name, o.name, o.object_type)
+  )
+)
+
+const filteredRoutines = computed(() =>
+  (catalog.value?.routines ?? []).filter((r) => matchesFilters(r.schema_name, r.name, r.routine_type))
+)
 
 const filteredQueries = computed(() => {
   const needle = filterText.value.trim().toLowerCase()
@@ -152,6 +176,67 @@ const importantBookmarks = computed(() =>
   })
 )
 
+const isFiltering = computed(
+  () => Boolean(filterText.value.trim()) || Boolean(schemaFilter.value) || Boolean(typeFilter.value)
+)
+
+const activeTotal = computed(
+  () =>
+    ({
+      objects: filteredObjects.value.length,
+      routines: filteredRoutines.value.length,
+      queries: filteredQueries.value.length,
+      bookmarks: filteredBookmarks.value.length,
+    })[activeSection.value]
+)
+
+// Bulk add/remove only for the two lists that grow with the database (objects, routines).
+const bulkList = computed(() =>
+  activeSection.value === 'objects'
+    ? filteredObjects.value
+    : activeSection.value === 'routines'
+      ? filteredRoutines.value
+      : []
+)
+
+const bulkInBasket = computed(() => {
+  const inBasket = activeSection.value === 'routines' ? routineIdSet.value : objectIdSet.value
+  return bulkList.value.filter((it) => inBasket.has(it.id)).length
+})
+
+function addFiltered(): void {
+  const list = bulkList.value
+  const labels: Record<string, string> = {}
+  for (const it of list) labels[it.id] = qualifiedName(it.schema_name, it.name)
+  const ids = list.map((it) => it.id)
+  const before = basket.totalCount
+  if (activeSection.value === 'routines') basket.addRoutines(ids, labels)
+  else basket.addObjects(ids, labels)
+  emit('added-feedback', basket.totalCount - before, catalog.value?.database.name ?? '')
+}
+
+function removeFiltered(): void {
+  const drop = new Set(bulkList.value.map((it) => it.id))
+  if (activeSection.value === 'routines') {
+    basket.routineIds = basket.routineIds.filter((id) => !drop.has(id))
+  } else {
+    basket.objectIds = basket.objectIds.filter((id) => !drop.has(id))
+  }
+}
+
+watch(catalog, () => {
+  schemaFilter.value = ''
+  typeFilter.value = ''
+})
+
+watch(activeSection, () => {
+  typeFilter.value = ''
+})
+
+watch([filterText, schemaFilter, typeFilter, activeSection, catalog], () => {
+  renderLimit.value = RENDER_STEP
+})
+
 async function loadCatalog(dbId: string): Promise<void> {
   const seq = ++catalogSeq
   if (!dbId) {
@@ -189,6 +274,7 @@ async function onServerChange(serverId: string, preferredDbId = ''): Promise<voi
   catalogSeq++
   loadingCatalog.value = false
   catalog.value = null
+  loadError.value = null
   const client = getApi()
   if (!serverId || typeof client.listServerDatabases !== 'function') {
     databases.value = []
@@ -222,6 +308,7 @@ async function loadInitialCatalog(): Promise<void> {
   const prevServerId = selectedServerId.value
   const prevDbId = selectedDatabaseId.value
   const client = getApi()
+  loadError.value = null
   try {
     const [srvList, sqList, bmList] = await Promise.all([
       client.listServers(),
@@ -245,8 +332,10 @@ async function loadInitialCatalog(): Promise<void> {
       selectedDatabaseId.value = ''
       catalog.value = null
     }
-  } catch {
-    if (seq === serversSeq) servers.value = []
+  } catch (err) {
+    if (seq !== serversSeq) return
+    servers.value = []
+    loadError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -262,7 +351,7 @@ watch(
 )
 
 function toggleObject(obj: DBObjectRecord): void {
-  if (basket.objectIds.includes(obj.id)) {
+  if (objectIdSet.value.has(obj.id)) {
     basket.removeObject(obj.id)
   } else {
     basket.addObject(obj.id, qualifiedName(obj.schema_name, obj.name))
@@ -270,7 +359,7 @@ function toggleObject(obj: DBObjectRecord): void {
 }
 
 function toggleRoutine(rt: RoutineRecord): void {
-  if (basket.routineIds.includes(rt.id)) {
+  if (routineIdSet.value.has(rt.id)) {
     basket.removeRoutine(rt.id)
   } else {
     basket.addRoutine(rt.id, qualifiedName(rt.schema_name, rt.name))
@@ -287,18 +376,18 @@ function toggleSavedQuery(sq: SavedQueryRecord): void {
 
 function toggleBookmarkItem(bm: CatalogBookmarkRecord): void {
   if (bm.target_kind === 'routine') {
-    if (basket.routineIds.includes(bm.target_id)) basket.removeRoutine(bm.target_id)
+    if (routineIdSet.value.has(bm.target_id)) basket.removeRoutine(bm.target_id)
     else basket.addRoutine(bm.target_id, bm.label || bm.target_id)
     return
   }
-  if (basket.objectIds.includes(bm.target_id)) basket.removeObject(bm.target_id)
+  if (objectIdSet.value.has(bm.target_id)) basket.removeObject(bm.target_id)
   else basket.addObject(bm.target_id, bm.label || bm.target_id)
 }
 
 function isBookmarkInBasket(bm: CatalogBookmarkRecord): boolean {
   return bm.target_kind === 'routine'
-    ? basket.routineIds.includes(bm.target_id)
-    : basket.objectIds.includes(bm.target_id)
+    ? routineIdSet.value.has(bm.target_id)
+    : objectIdSet.value.has(bm.target_id)
 }
 
 function addImportantBookmarks(): void {
@@ -365,15 +454,28 @@ function addTablesOnly(): void {
       <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.catalogTitle') }}</h3>
     </div>
 
-    <p v-if="servers.length === 0" class="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-slate-500">
+    <p
+      v-if="loadError"
+      role="alert"
+      data-testid="catalog-load-error"
+      class="whitespace-pre-wrap break-words rounded bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700"
+    >
+      {{ loadError }}
+    </p>
+
+    <p
+      v-if="servers.length === 0 && !loadError"
+      class="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-slate-500"
+    >
       {{ t('context.catalogEmpty') }}
     </p>
 
-    <div v-else class="space-y-3">
+    <div v-else-if="servers.length > 0" class="space-y-3">
       <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div>
-          <label class="block text-[11px] font-semibold text-slate-600">{{ t('context.catalogServerLabel') }}</label>
+          <label for="context-catalog-server" class="block text-[11px] font-semibold text-slate-600">{{ t('context.catalogServerLabel') }}</label>
           <select
+            id="context-catalog-server"
             :value="selectedServerId"
             data-testid="catalog-server-select"
             class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
@@ -386,8 +488,9 @@ function addTablesOnly(): void {
         </div>
 
         <div>
-          <label class="block text-[11px] font-semibold text-slate-600">{{ t('context.catalogDbLabel') }}</label>
+          <label for="context-catalog-db" class="block text-[11px] font-semibold text-slate-600">{{ t('context.catalogDbLabel') }}</label>
           <select
+            id="context-catalog-db"
             :value="selectedDatabaseId"
             data-testid="catalog-db-select"
             class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
@@ -416,10 +519,6 @@ function addTablesOnly(): void {
           </select>
         </div>
       </div>
-
-      <p v-if="loadError" class="rounded bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
-        {{ loadError }}
-      </p>
 
       <div v-if="catalog" class="flex flex-wrap items-center gap-2">
         <button
@@ -458,6 +557,7 @@ function addTablesOnly(): void {
             type="button"
             class="rounded px-2 py-0.5 font-semibold"
             :class="activeSection === 'objects' ? 'bg-white text-tejon-navy shadow-sm' : 'text-slate-600'"
+            :aria-pressed="activeSection === 'objects'"
             @click="activeSection = 'objects'"
           >
             {{ t('context.catalogObjectsTab', { count: filteredObjects.length }) }}
@@ -466,6 +566,7 @@ function addTablesOnly(): void {
             type="button"
             class="rounded px-2 py-0.5 font-semibold"
             :class="activeSection === 'routines' ? 'bg-white text-tejon-navy shadow-sm' : 'text-slate-600'"
+            :aria-pressed="activeSection === 'routines'"
             @click="activeSection = 'routines'"
           >
             {{ t('context.catalogRoutinesTab', { count: filteredRoutines.length }) }}
@@ -475,6 +576,7 @@ function addTablesOnly(): void {
             data-testid="catalog-tab-queries"
             class="rounded px-2 py-0.5 font-semibold"
             :class="activeSection === 'queries' ? 'bg-white text-tejon-navy shadow-sm' : 'text-slate-600'"
+            :aria-pressed="activeSection === 'queries'"
             @click="activeSection = 'queries'"
           >
             {{ t('context.catalogQueriesTab', { count: filteredQueries.length }) }}
@@ -484,6 +586,7 @@ function addTablesOnly(): void {
             data-testid="catalog-tab-bookmarks"
             class="rounded px-2 py-0.5 font-semibold"
             :class="activeSection === 'bookmarks' ? 'bg-white text-tejon-navy shadow-sm' : 'text-slate-600'"
+            :aria-pressed="activeSection === 'bookmarks'"
             @click="activeSection = 'bookmarks'"
           >
             {{ t('context.catalogBookmarksTab', { count: filteredBookmarks.length }) }}
@@ -494,24 +597,73 @@ function addTablesOnly(): void {
           v-model="filterText"
           type="text"
           data-testid="catalog-filter-input"
+          :aria-label="t('context.catalogFilterPlaceholder')"
           :placeholder="t('context.catalogFilterPlaceholder')"
-          class="w-36 rounded border border-slate-300 px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          class="min-w-[9rem] flex-1 rounded border border-slate-300 px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
         />
+      </div>
+
+      <div
+        v-if="activeSection === 'objects' || activeSection === 'routines'"
+        class="flex flex-wrap items-center gap-2 text-[11px]"
+      >
+        <select
+          v-if="schemaOptions.length > 1"
+          v-model="schemaFilter"
+          data-testid="catalog-schema-filter"
+          :aria-label="t('context.catalogSchemaAria')"
+          class="max-w-[11rem] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="">{{ t('context.catalogSchemaAll', { count: schemaOptions.length }) }}</option>
+          <option v-for="s in schemaOptions" :key="s" :value="s">{{ s }}</option>
+        </select>
+        <select
+          v-if="typeOptions.length > 1"
+          v-model="typeFilter"
+          data-testid="catalog-type-filter"
+          :aria-label="t('context.catalogTypeAria')"
+          class="max-w-[11rem] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="">{{ t('context.catalogTypeAll') }}</option>
+          <option v-for="ty in typeOptions" :key="ty" :value="ty">{{ ty }}</option>
+        </select>
+        <button
+          v-if="bulkList.length > bulkInBasket"
+          type="button"
+          data-testid="catalog-add-filtered"
+          class="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+          @click="addFiltered"
+        >
+          {{ t('context.catalogAddFiltered', { count: bulkList.length - bulkInBasket }) }}
+        </button>
+        <button
+          v-if="bulkInBasket > 0"
+          type="button"
+          data-testid="catalog-remove-filtered"
+          class="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700"
+          @click="removeFiltered"
+        >
+          {{ t('context.catalogRemoveFiltered', { count: bulkInBasket }) }}
+        </button>
       </div>
 
       <div v-if="loadingCatalog && (activeSection === 'objects' || activeSection === 'routines')" class="py-2 text-slate-500">
         {{ t('context.catalogLoading') }}
       </div>
 
-      <div v-else class="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/70 p-1.5">
+      <div v-else class="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-slate-100 bg-slate-50/70 p-1.5">
         <div v-if="activeSection === 'objects'" class="space-y-1">
+          <p v-if="filteredObjects.length === 0" data-testid="catalog-list-empty" class="px-2 py-2 text-[11px] text-slate-500">
+            {{ isFiltering ? t('context.catalogNoMatches') : t('context.catalogListEmpty') }}
+          </p>
           <button
-            v-for="obj in filteredObjects"
+            v-for="obj in filteredObjects.slice(0, renderLimit)"
             :key="obj.id"
             type="button"
             :data-testid="`catalog-obj-${obj.id}`"
             class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
-            :class="basket.objectIds.includes(obj.id) ? 'bg-emerald-100/80 font-semibold text-emerald-950' : 'hover:bg-white'"
+            :class="objectIdSet.has(obj.id) ? 'bg-emerald-100/80 font-semibold text-emerald-950' : 'hover:bg-white'"
+            :aria-pressed="objectIdSet.has(obj.id)"
             @click="toggleObject(obj)"
           >
             <span class="min-w-0 truncate">{{ qualifiedName(obj.schema_name, obj.name) }}</span>
@@ -524,20 +676,24 @@ function addTablesOnly(): void {
                 {{ markerLabel(extractMarkerType(bookmarkMap.get(`object:${obj.id}`)?.tags) as MarkerType) }}
               </span>
               <span>{{ obj.object_type }}</span>
-              <Check v-if="basket.objectIds.includes(obj.id)" class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+              <Check v-if="objectIdSet.has(obj.id)" class="h-3.5 w-3.5 text-tejon-emerald-dark" />
               <Plus v-else class="h-3.5 w-3.5 text-slate-400" />
             </span>
           </button>
         </div>
 
         <div v-else-if="activeSection === 'routines'" class="space-y-1">
+          <p v-if="filteredRoutines.length === 0" data-testid="catalog-list-empty" class="px-2 py-2 text-[11px] text-slate-500">
+            {{ isFiltering ? t('context.catalogNoMatches') : t('context.catalogListEmpty') }}
+          </p>
           <button
-            v-for="rt in filteredRoutines"
+            v-for="rt in filteredRoutines.slice(0, renderLimit)"
             :key="rt.id"
             type="button"
             :data-testid="`catalog-rt-${rt.id}`"
             class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
-            :class="basket.routineIds.includes(rt.id) ? 'bg-indigo-100/80 font-semibold text-indigo-950' : 'hover:bg-white'"
+            :class="routineIdSet.has(rt.id) ? 'bg-indigo-100/80 font-semibold text-indigo-950' : 'hover:bg-white'"
+            :aria-pressed="routineIdSet.has(rt.id)"
             @click="toggleRoutine(rt)"
           >
             <span class="min-w-0 truncate">{{ qualifiedName(rt.schema_name, rt.name) }}</span>
@@ -550,7 +706,7 @@ function addTablesOnly(): void {
                 {{ markerLabel(extractMarkerType(bookmarkMap.get(`routine:${rt.id}`)?.tags) as MarkerType) }}
               </span>
               <span>{{ rt.routine_type }}</span>
-              <Check v-if="basket.routineIds.includes(rt.id)" class="h-3.5 w-3.5 text-indigo-700" />
+              <Check v-if="routineIdSet.has(rt.id)" class="h-3.5 w-3.5 text-indigo-700" />
               <Plus v-else class="h-3.5 w-3.5 text-slate-400" />
             </span>
           </button>
@@ -561,12 +717,13 @@ function addTablesOnly(): void {
             {{ t('context.catalogNoQueries') }}
           </p>
           <button
-            v-for="sq in filteredQueries"
+            v-for="sq in filteredQueries.slice(0, renderLimit)"
             :key="sq.id"
             type="button"
             :data-testid="`catalog-sq-${sq.id}`"
             class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
             :class="basket.savedQueryIds.includes(sq.id) ? 'bg-teal-100/80 font-semibold text-teal-950' : 'hover:bg-white'"
+            :aria-pressed="basket.savedQueryIds.includes(sq.id)"
             @click="toggleSavedQuery(sq)"
           >
             <span class="flex min-w-0 items-center gap-1.5">
@@ -586,12 +743,13 @@ function addTablesOnly(): void {
             {{ t('context.catalogNoBookmarks') }}
           </p>
           <button
-            v-for="bm in filteredBookmarks"
+            v-for="bm in filteredBookmarks.slice(0, renderLimit)"
             :key="`${bm.target_kind}:${bm.target_id}`"
             type="button"
             :data-testid="`catalog-bm-${bm.target_id}`"
             class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition"
             :class="isBookmarkInBasket(bm) ? 'bg-amber-100/70 font-semibold text-tejon-navy' : 'hover:bg-white'"
+            :aria-pressed="isBookmarkInBasket(bm)"
             @click="toggleBookmarkItem(bm)"
           >
             <span class="flex min-w-0 items-center gap-1.5">
@@ -611,6 +769,18 @@ function addTablesOnly(): void {
             </span>
           </button>
         </div>
+
+        <p v-if="activeTotal > renderLimit" class="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-slate-500">
+          <span>{{ t('context.listShowing', { shown: renderLimit, total: activeTotal }) }}</span>
+          <button
+            type="button"
+            data-testid="catalog-show-more"
+            class="font-semibold text-tejon-emerald-dark hover:underline"
+            @click="renderLimit += RENDER_STEP"
+          >
+            {{ t('context.listShowMore') }}
+          </button>
+        </p>
       </div>
     </div>
   </div>

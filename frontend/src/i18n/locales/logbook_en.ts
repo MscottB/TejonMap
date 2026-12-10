@@ -272,4 +272,20 @@ export const logbookEn: Record<LogbookKey, string> = {
   'logbook.overviewDbStatusAll': 'All statuses',
   'logbook.overviewDbStatusUnclassified': 'Unclassified',
   'logbook.overviewFilteredEmpty': 'No databases match the quick filter.',
+
+  // Catalog tree order, application label and quicker descriptions
+  'logbook.treeSortLabel': 'Order',
+  'logbook.treeSortMarked': 'Favorites and marked first',
+  'logbook.treeSortAlpha': 'Alphabetical',
+  'logbook.appLabelLabel': 'Application / label',
+  'logbook.appLabelPlaceholder': 'E.g. Billing. Press Enter to save',
+  'logbook.descSavedInline': 'Saved',
+  'logbook.descUnsavedHint': 'Unsaved changes · Ctrl+Enter saves',
+  'logbook.saveDescShortcut': 'Save (Ctrl+Enter)',
+  'logbook.discardDescBtn': 'Discard changes',
+  'logbook.describeColumnsBtn': 'Describe columns',
+  'logbook.describeColumnsDone': 'Back to column list',
+  'logbook.columnNotesTitle': 'Column descriptions ({count})',
+  'logbook.columnNotesHint': 'Type and press Enter to save and move to the next column. Esc undoes the change.',
+  'logbook.columnNotePlaceholder': 'What this column is for...',
 }

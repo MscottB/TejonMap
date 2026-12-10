@@ -214,6 +214,23 @@ func (s *Scanner) auditServerPrivileges(ctx context.Context, ro queryRunner, ver
 			})
 		}
 	}
+	// A superuser passes every membership test and is already reported above.
+	if !isSuper {
+		var privileged string
+		if err := ro.QueryRow(qCtx, queryServerPrivilegedRoles).Scan(&privileged); err != nil {
+			return nil, nil, fmt.Errorf("audit postgres privileged role membership: %w", err)
+		}
+		for _, role := range strings.Split(privileged, ",") {
+			if role = strings.TrimSpace(role); role != "" {
+				issues = append(issues, scanner.AuditIssue{
+					Code:     "EXCESSIVE_SERVER_ROLE",
+					Severity: string(storage.AuditAmber),
+					Message:  fmt.Sprintf("Role is a member of privileged predefined role %s", role),
+					Detail:   "TejonMap recommends a dedicated read-only login role without server-control, file-access or write-all roles.",
+				})
+			}
+		}
+	}
 
 	if versionNum > 0 && versionNum < 100000 {
 		if !isSuper {

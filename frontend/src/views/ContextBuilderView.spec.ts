@@ -1016,4 +1016,108 @@ describe('Task 11: ContextBuilderView', () => {
     expect(toggle.checked).toBe(true)
     expect(toggle.disabled).toBe(true)
   })
+
+  it('filters the catalog by schema or qualified name, bulk-adds/removes only the listed rows and caps rendered rows', async () => {
+    const objects = Array.from({ length: 450 }, (_, i) => ({
+      id: `obj-${i}`,
+      database_id: 'db-1',
+      schema_name: i < 30 ? 'ventas' : 'dbo',
+      name: `T${i}`,
+      object_type: 'table',
+      parent_object_id: '',
+    }))
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([{ id: 'srv-1', name: 'Prod', engine: 'mssql' }]),
+        listServerDatabases: vi.fn().mockResolvedValue([{ id: 'db-1', server_id: 'srv-1', name: 'ERP' }]),
+        listDatabaseCatalog: vi.fn().mockResolvedValue({
+          database: { id: 'db-1', server_id: 'srv-1', name: 'ERP' },
+          objects,
+          routines: [],
+        }),
+      })
+    )
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+    const rows = () => wrapper.findAll('[data-testid^="catalog-obj-"]')
+
+    expect(rows()).toHaveLength(200)
+    await wrapper.find('[data-testid="catalog-show-more"]').trigger('click')
+    expect(rows()).toHaveLength(400)
+
+    await wrapper.find('[data-testid="catalog-schema-filter"]').setValue('ventas')
+    expect(rows()).toHaveLength(30)
+    await wrapper.find('[data-testid="catalog-add-filtered"]').trigger('click')
+    expect(basket.objectIds).toHaveLength(30)
+    expect(basket.labelFor('obj-0')).toBe('ventas.T0')
+    expect(wrapper.find('[data-testid="context-status-notice"]').text()).toContain('30')
+
+    // "ventas.t1" matches T1 and T10..T19 through the qualified name.
+    await wrapper.find('[data-testid="catalog-filter-input"]').setValue('ventas.t1')
+    expect(rows()).toHaveLength(11)
+    await wrapper.find('[data-testid="catalog-remove-filtered"]').trigger('click')
+    expect(basket.objectIds).toHaveLength(19)
+
+    await wrapper.find('[data-testid="catalog-filter-input"]').setValue('no-such-table')
+    expect(wrapper.find('[data-testid="catalog-list-empty"]').exists()).toBe(true)
+  })
+
+  it('sizes the text that Copy sends (template included), warns over budget, trims a huge preview and blocks copying an empty basket', async () => {
+    const content = 'x'.repeat(32000)
+    setApiOverride(
+      createMockApi({
+        previewAIContext: vi.fn().mockResolvedValue({
+          content,
+          char_count: content.length,
+          estimated_tokens: 1,
+          privacy_summary: { row_data_included: false, secrets_redacted: true, hosts_anonymized: true },
+        }),
+      })
+    )
+    const basket = useContextBasketStore()
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    const copyBtn = wrapper.find('[data-testid="copy-context-btn"]').element as HTMLButtonElement
+    expect(copyBtn.disabled).toBe(true)
+    expect(wrapper.find('[data-testid="context-summary"]').text()).toContain('paso 1')
+
+    basket.addObject('obj-orders', 'dbo.Orders')
+    await flushPromises()
+    expect(copyBtn.disabled).toBe(false)
+    expect(wrapper.find('[data-testid="context-summary"]').text()).toContain('Tablas / Vistas (1)')
+
+    // 32000 chars is exactly 8000 tokens: at the 8k budget, not over it.
+    await wrapper.find('[data-testid="token-budget-select"]').setValue('8000')
+    expect(wrapper.find('[data-testid="context-over-budget"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="prompt-template-select"]').setValue('safe_sql')
+    expect(wrapper.find('[data-testid="context-over-budget"]').exists()).toBe(true)
+
+    expect(wrapper.find('[data-testid="context-preview-truncated"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="context-preview-code"]').text()).toHaveLength(20000)
+    await wrapper.find('[data-testid="context-preview-truncated"] button').trigger('click')
+    expect(wrapper.find('[data-testid="context-preview-code"]').text().length).toBeGreaterThan(32000)
+  })
+
+  it('caps basket chips, filters them, and asks before emptying a large basket', async () => {
+    setApiOverride(createMockApi())
+    const basket = useContextBasketStore()
+    basket.addObjects(Array.from({ length: 150 }, (_, i) => `obj-${i}`))
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+    const chips = () => wrapper.findAll('[data-testid^="remove-object-"]')
+
+    expect(chips()).toHaveLength(60)
+    await wrapper.find('[data-testid="show-more-objects"]').trigger('click')
+    expect(chips()).toHaveLength(150)
+    await wrapper.find('[data-testid="basket-chip-filter"]').setValue('obj-14')
+    expect(chips()).toHaveLength(11)
+
+    await wrapper.find('[data-testid="clear-basket-btn"]').trigger('click')
+    expect(basket.totalCount).toBe(150)
+    expect(wrapper.find('[data-testid="discard-basket-confirm-modal"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="confirm-discard-basket-btn"]').trigger('click')
+    expect(basket.totalCount).toBe(0)
+  })
 })

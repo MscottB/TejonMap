@@ -9,6 +9,8 @@ import ExplorerObjectDetailCard from '../components/ExplorerObjectDetailCard.vue
 import ExplorerPermissionResultsCard from '../components/ExplorerPermissionResultsCard.vue'
 import ExplorerQuickCatalogCard from '../components/ExplorerQuickCatalogCard.vue'
 import ExplorerRoutineHitsCard from '../components/ExplorerRoutineHitsCard.vue'
+import LineageCard from '../components/LineageCard.vue'
+import ServerActivityCard from '../components/ServerActivityCard.vue'
 import ExplorerSearchResultsCard from '../components/ExplorerSearchResultsCard.vue'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
 import RoutineSourceCard from '../components/RoutineSourceCard.vue'
@@ -718,6 +720,8 @@ async function handleImportDrafts(): Promise<void> {
               @bookmark-deleted="handleBookmarkDeleted"
             />
 
+            <LineageCard :object-id="detail.object.id" @open-routine="openRoutine" />
+
             <ExplorerRoutineHitsCard
               :columns="detail.columns"
               :column-filter="columnFilter"
@@ -754,14 +758,19 @@ async function handleImportDrafts(): Promise<void> {
             @create-query="createQueryFromRoutine"
             @open-logbook="routineDetail && openRoutineInLogbook(routineDetail)"
           />
+          <LineageCard v-if="routineDetail" :routine-id="routineDetail.id" />
         </div>
 
-        <ExplorerQuickCatalogCard
-          v-else
-          :bookmarks="bookmarks"
-          @select-object="selectObject"
-          @open-routine="handleQuickOpenRoutine"
-        />
+        <!-- KeepAlive: coming back from a detail must not reset the chosen server, database and filters. -->
+        <KeepAlive>
+          <ExplorerQuickCatalogCard
+            v-if="!hasRightSelection"
+            :bookmarks="bookmarks"
+            @select-object="selectObject"
+            @open-routine="handleQuickOpenRoutine"
+          />
+        </KeepAlive>
+        <ServerActivityCard v-if="!hasRightSelection" class="mt-4" />
       </div>
     </div>
   </section>

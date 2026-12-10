@@ -224,7 +224,7 @@ function routineBadge(routineType: string): string {
         <div
           v-else
           data-testid="overview-db-list-scroll"
-          class="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:max-h-48"
+          class="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:max-h-52"
         >
           <button
             v-for="db in visibleDatabases"
@@ -292,7 +292,10 @@ function routineBadge(routineType: string): string {
               </div>
             </div>
 
-            <div class="flex flex-wrap gap-1.5 text-[10px] text-slate-600">
+            <div
+              v-if="db.documented_objects + db.documented_columns + db.documented_routines + db.outgoing_dep_count + db.incoming_dep_count + db.saved_query_count > 0"
+              class="flex flex-wrap gap-1.5 text-[10px] text-slate-600"
+            >
               <span class="rounded bg-slate-100 px-1.5 py-0.5">
                 {{ t('logbook.overviewTablesMetric', { count: db.documented_objects }) }}
               </span>

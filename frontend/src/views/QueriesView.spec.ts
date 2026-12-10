@@ -2,11 +2,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import QueriesView from './QueriesView.vue'
+import { resetModalStackForTests } from '../composables/useModalA11y'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
   setApiOverride,
+  type CatalogBookmarkRecord,
   type DatabaseRecord,
   type ReadOnlyQueryResult,
   type SavedQueryRecord,
@@ -113,11 +115,14 @@ function makeMockApi(overrides: Partial<TejonApi> = {}): TejonApi {
 describe('QueriesView (full-width scalable library & modals)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    // Earlier tests leave their modals open and mounted; their Escape/focus handling must not leak into the next one.
+    resetModalStackForTests()
   })
 
   afterEach(() => {
     resetApiOverride()
     vi.restoreAllMocks()
+    window.localStorage.removeItem('tejonmap.queries.maxRows')
   })
 
   it('filters full-width library, switches table/cards views, and paginates > 25 queries', async () => {
@@ -133,13 +138,16 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     const wrapper = mount(QueriesView)
     await flushPromises()
 
+    // Folders stay contiguous across pages: 23 "Auditoría" + the first 2 of 5 "Cobros" fill page 1
+    expect(wrapper.find('[data-testid="saved-query-item-sq-28"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="saved-query-item-sq-1"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="saved-query-item-sq-26"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-5"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="query-group-header-Cobros"]').text()).toContain('2 / 5')
 
-    // Page 2 reveals items 26..28
+    // Page 2 reveals the rest of "Cobros"
     await wrapper.find('[data-testid="queries-next-page"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="saved-query-item-sq-26"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-5"]').exists()).toBe(true)
 
     // Filter by group pill & favorites & view switch
     await wrapper.find('[data-testid="query-pill-Cobros"]').trigger('click')
@@ -154,6 +162,131 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     await wrapper.find('[data-testid="queries-clear-filters"]').trigger('click')
     await wrapper.find('[data-testid="query-search-input"]').setValue('#27')
     expect(wrapper.find('[data-testid="saved-query-item-sq-27"]').exists()).toBe(true)
+
+    // Search also matches the server name; flat title sort puts #28 before #7 on page 1
+    await wrapper.find('[data-testid="query-search-input"]').setValue('parkingsql')
+    expect(wrapper.text()).toContain('Mostrando 28 de 28')
+    await wrapper.find('[data-testid="query-groupby-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="query-sort-select"]').setValue('title')
+    expect(wrapper.find('[data-testid="saved-query-item-sq-28"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-7"]').exists()).toBe(false)
+  })
+
+  it('filters the library by engine and database and caps the group pills', async () => {
+    const pgSrv: ServerView = { ...serverFixture, id: 'srv-pg', name: 'BillingPG', engine: 'postgres' }
+    const list: SavedQueryRecord[] = [
+      savedQueryFixture,
+      { ...savedQueryFixture, id: 'sq-pg', server_id: 'srv-pg', database_name: 'billing', group_name: 'G00' },
+      ...Array.from({ length: 13 }, (_, i) => ({
+        ...savedQueryFixture,
+        id: `sq-g${i + 1}`,
+        group_name: `G${String(i + 1).padStart(2, '0')}`,
+      })),
+    ]
+    setApiOverride(
+      makeMockApi({
+        listServers: vi.fn().mockResolvedValue([serverFixture, pgSrv]),
+        listSavedQueries: vi.fn().mockResolvedValue(list),
+      })
+    )
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-engine-filter"]').setValue('postgres')
+    expect(wrapper.find('[data-testid="saved-query-item-sq-pg"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-query-item-sq-1"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="queries-clear-filters"]').trigger('click')
+
+    await wrapper.find('[data-testid="query-database-filter"]').setValue('billing')
+    expect(wrapper.text()).toContain('Mostrando 1 de 15')
+    // Narrowing to a server without that database drops the database filter instead of hiding everything
+    await wrapper.find('[data-testid="query-server-filter"]').setValue('srv-sql')
+    expect(wrapper.text()).toContain('Mostrando 14 de 15')
+
+    // 15 folders (Cobros, G00..G13): only the first 12 pills render until expanded
+    expect(wrapper.find('[data-testid="query-pill-G13"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="query-pills-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="query-pill-G13"]').exists()).toBe(true)
+  })
+
+  it('shows backend rejections in full where the user is looking (runner via Ctrl+Enter, form, import modal)', async () => {
+    // Wails rejects with the Go error as a plain string, not an Error
+    const guardMsg =
+      'Consulta bloqueada por el firewall de solo lectura (read-only firewall blocked non-read query: system function pg_sleep is not on the read-only allow list)'
+    const executeReadOnlyQuery = vi.fn().mockRejectedValue(guardMsg)
+    setApiOverride(
+      makeMockApi({
+        executeReadOnlyQuery,
+        saveSavedQuery: vi.fn().mockRejectedValue(guardMsg),
+        importSavedQueriesJSON: vi.fn().mockRejectedValue(guardMsg),
+      })
+    )
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="runner-sql-textarea"]').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    expect(executeReadOnlyQuery).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="runner-error"]').text()).toBe(guardMsg)
+    await wrapper.find('[data-testid="query-runner-modal"] button[aria-label="Cerrar"]').trigger('click')
+
+    await wrapper.find('[data-testid="query-edit-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-form-modal"] form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-form-error"]').text()).toBe(guardMsg)
+    await wrapper.find('[data-testid="query-form-modal"] button[type="button"]').trigger('click')
+
+    await wrapper.find('[data-testid="query-import-lib-btn"]').trigger('click')
+    await wrapper.find('[data-testid="query-import-textarea"]').setValue('[{"title":"x","sql_text":"SELECT pg_sleep(1)"}]')
+    await wrapper.find('#import-target-srv').setValue('srv-sql')
+    await wrapper.find('[data-testid="query-import-apply-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-import-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="query-import-error"]').text()).toBe(guardMsg)
+  })
+
+  it('drops the previous server database when the server changes in QueryFormModal', async () => {
+    const pgSrv: ServerView = { ...serverFixture, id: 'srv-pg', name: 'BillingPG', engine: 'postgres' }
+    const saveSavedQuery = vi.fn().mockImplementation(async (rec: SavedQueryRecord) => rec)
+    setApiOverride(
+      makeMockApi({
+        listServers: vi.fn().mockResolvedValue([serverFixture, pgSrv]),
+        listServerDatabases: vi.fn().mockImplementation(async (id: string) => (id === 'srv-sql' ? [dbFixture] : [])),
+        saveSavedQuery,
+      })
+    )
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-edit-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-server-select"]').setValue('srv-pg')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-form-modal"] form').trigger('submit')
+    await flushPromises()
+    expect(saveSavedQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ server_id: 'srv-pg', database_id: '', database_name: '' })
+    )
+  })
+
+  it('renders duplicate column names side by side and explains an on-screen filter without matches', async () => {
+    const { default: QueryResultsPanel } = await import('../components/QueryResultsPanel.vue')
+    setApiOverride(makeMockApi())
+    const panel = mount(QueryResultsPanel, {
+      props: {
+        result: { ...execResultFixture, columns: ['id', 'id'], rows: [[7, 8]], row_count: 1 },
+        title: 'dup',
+      },
+    })
+    await flushPromises()
+    expect(panel.findAll('tbody td').map((td) => td.text())).toEqual(['1', '7', '8'])
+    expect(panel.find('[data-testid="results-row-range"]').text()).toBe('Filas 1–1 de 1')
+
+    await panel.find('[data-testid="results-row-filter"]').setValue('zzz')
+    expect(panel.find('[data-testid="results-empty"]').text()).toBe('Ninguna fila coincide con el filtro en pantalla.')
   })
 
   it('opens QueryRunnerModal on Run without auto-executing, enforces explicit Run, cancels active runs, guards SQL draft edits vs export, and streams exports', async () => {
@@ -827,5 +960,219 @@ describe('QueriesView (full-width scalable library & modals)', () => {
     expect(wrapper.find('[data-testid="query-runner-modal"]').text()).toContain(savedQueryFixture.title)
     expect(wrapper.find('[data-testid="query-form-modal"]').exists()).toBe(false)
     expect(executeReadOnlyQuery).not.toHaveBeenCalled()
+  })
+
+  it('shows catalog marks (app label, favorite, marker, status) in every database picker, marked ones first', async () => {
+    const bookmark = (targetId: string, tags: string[], isFavorite = false): CatalogBookmarkRecord => ({
+      id: `bm-${targetId}`,
+      target_kind: 'database',
+      target_id: targetId,
+      server_id: 'srv-sql',
+      database_id: targetId,
+      label: '',
+      group_name: '',
+      tags,
+      is_favorite: isFavorite,
+      recommended_account: '',
+      notes: '',
+      created_at: '',
+      updated_at: '',
+    })
+    const listCatalogBookmarks = vi.fn().mockResolvedValue([
+      bookmark('db-park', ['marker:important', 'app:Parking']),
+      bookmark('db-arch', ['db_status:backup'], true),
+      // A label alone is shown but does not count as a mark
+      bookmark('db-erp', ['app:Facturación']),
+    ])
+    setApiOverride(
+      makeMockApi({
+        listCatalogBookmarks,
+        // Catalog order is alphabetical: the two marked ones must jump ahead of CoreERP
+        listServerDatabases: vi.fn().mockResolvedValue([
+          { ...dbFixture, id: 'db-arch', name: 'Archivo' },
+          { ...dbFixture, id: 'db-erp', name: 'CoreERP' },
+          dbFixture,
+        ]),
+        listSavedQueries: vi.fn().mockResolvedValue([
+          savedQueryFixture,
+          { ...savedQueryFixture, id: 'sq-erp', database_id: 'db-erp', database_name: 'CoreERP' },
+        ]),
+      })
+    )
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    // Library filter (lists database names used by the saved queries)
+    const filter = wrapper.find('[data-testid="query-database-filter"]')
+    expect(filter.findAll('optgroup').map((g) => g.attributes('label'))).toEqual(['Marcadas en el catálogo', 'Otras bases'])
+    expect(filter.findAll('option').map((o) => o.text())).toEqual([
+      'Todas las bases',
+      'GSYS_Estacionamientos (Parking) — Importante',
+      'CoreERP (Facturación)',
+    ])
+    await filter.setValue('CoreERP')
+    expect(wrapper.text()).toContain('Mostrando 1 de 2')
+    await wrapper.find('[data-testid="queries-clear-filters"]').trigger('click')
+
+    // New/edit form: marked first, the saved database stays selected
+    await wrapper.find('[data-testid="query-edit-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    const dbSelect = wrapper.find('[data-testid="query-db-select"]')
+    expect(dbSelect.findAll('option').map((o) => o.text())).toEqual([
+      'Por defecto del servidor',
+      '★ Archivo — Respaldo / Backup',
+      'GSYS_Estacionamientos (Parking) — Importante',
+      'CoreERP (Facturación)',
+    ])
+    expect((dbSelect.element as HTMLSelectElement).value).toBe('db-park')
+    await wrapper.find('[data-testid="query-form-modal"] button[type="button"]').trigger('click')
+
+    // Runner header names the target database the same way
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="runner-database"]').text()).toContain('GSYS_Estacionamientos (Parking) — Importante')
+
+    // Loaded once for the whole view, not per picker or per render
+    expect(listCatalogBookmarks).toHaveBeenCalledTimes(1)
+    expect(listCatalogBookmarks).toHaveBeenCalledWith('database', '', '', false, '')
+  })
+
+  it('keeps the plain database list when nothing is marked or the bookmarks cannot be loaded', async () => {
+    setApiOverride(makeMockApi({ listCatalogBookmarks: vi.fn().mockRejectedValue('boom') }))
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-edit-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    const dbSelect = wrapper.find('[data-testid="query-db-select"]')
+    expect(dbSelect.findAll('optgroup')).toHaveLength(0)
+    expect(dbSelect.findAll('option').map((o) => o.text())).toEqual(['Por defecto del servidor', 'GSYS_Estacionamientos'])
+  })
+
+  it('offers row limits up to 10000, sends the choice as max_rows, remembers it and says how to get past a cut result', async () => {
+    const executeReadOnlyQuery = vi.fn().mockResolvedValue({ ...execResultFixture, truncated: true, max_rows: 5000 })
+    setApiOverride(makeMockApi({ executeReadOnlyQuery }))
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    const limit = wrapper.find('[data-testid="runner-max-rows"]')
+    expect(limit.findAll('option').map((o) => o.text())).toEqual(['100', '500', '1000', '5000', '10000'])
+    expect((limit.element as HTMLSelectElement).value).toBe('500')
+
+    await limit.setValue('5000')
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeReadOnlyQuery).toHaveBeenCalledWith(expect.objectContaining({ max_rows: 5000 }))
+
+    const banner = wrapper.find('[data-testid="query-results-truncated"]').text()
+    expect(banner).toContain('5000')
+    expect(banner).toContain('Máx. filas')
+    expect(banner).toContain('exportar todas las filas')
+    expect(wrapper.find('[data-testid="results-page-size-select"]').findAll('option').map((o) => o.text())).toContain('500')
+
+    // A fresh runner (new session of the view) starts from the last choice
+    wrapper.unmount()
+    const again = mount(QueriesView)
+    await flushPromises()
+    await again.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    expect((again.find('[data-testid="runner-max-rows"]').element as HTMLSelectElement).value).toBe('5000')
+  })
+
+  it('operates the row action menu from the keyboard and closes it on Escape, outside click and scroll', async () => {
+    setApiOverride(makeMockApi())
+    const wrapper = mount(QueriesView, { attachTo: document.body })
+    await flushPromises()
+    const focusedId = () => (document.activeElement as HTMLElement | null)?.dataset.testid
+    const trigger = wrapper.find('[data-testid="query-menu-btn-sq-1"]')
+    const popup = () => wrapper.find('[data-testid="query-menu-popup-sq-1"]')
+
+    // ArrowDown on the trigger opens the menu and lands on its first item
+    ;(trigger.element as HTMLElement).focus()
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(popup().exists()).toBe(true)
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    // position:fixed is what keeps the table's scroll box from clipping it on the last rows
+    expect(popup().classes()).toContain('fixed')
+    expect(focusedId()).toBe('query-menu-view-sq-1')
+
+    await popup().trigger('keydown', { key: 'ArrowDown' })
+    expect(focusedId()).toBe('query-menu-copy-sq-1')
+    await popup().trigger('keydown', { key: 'End' })
+    expect(focusedId()).toBe('query-delete-btn-sq-1')
+    await popup().trigger('keydown', { key: 'ArrowDown' })
+    expect(focusedId()).toBe('query-menu-view-sq-1')
+    await popup().trigger('keydown', { key: 'ArrowUp' })
+    expect(focusedId()).toBe('query-delete-btn-sq-1')
+
+    // Escape closes and hands focus back to the trigger
+    await popup().trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(popup().exists()).toBe(false)
+    expect(focusedId()).toBe('query-menu-btn-sq-1')
+
+    await trigger.trigger('click')
+    expect(popup().exists()).toBe(true)
+    document.body.click()
+    await flushPromises()
+    expect(popup().exists()).toBe(false)
+
+    await trigger.trigger('click')
+    window.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(popup().exists()).toBe(false)
+
+    // Choosing an action that opens a modal: focus comes back to the trigger when the modal closes
+    await trigger.trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="query-delete-btn-sq-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="query-delete-modal"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="query-delete-modal"] button').trigger('click')
+    await flushPromises()
+    expect(focusedId()).toBe('query-menu-btn-sq-1')
+
+    wrapper.unmount()
+  })
+
+  it('lays the runner out with fixed header and footer and the results grid as the scrolling region', async () => {
+    setApiOverride(makeMockApi())
+    const wrapper = mount(QueriesView)
+    await flushPromises()
+    await wrapper.find('[data-testid="query-run-btn-sq-1"]').trigger('click')
+    await flushPromises()
+
+    // Fixed-height frame that never scrolls as a whole
+    const frame = wrapper.find('[data-testid="runner-modal-frame"]')
+    expect(frame.classes()).toEqual(expect.arrayContaining(['flex', 'flex-col', 'h-[92vh]', 'overflow-hidden']))
+    expect(frame.find('header [data-testid="query-execute-btn"]').exists()).toBe(true)
+    expect(frame.find('header [data-testid="runner-max-rows"]').exists()).toBe(true)
+    expect(frame.find('footer [data-testid="runner-live-data-warning"]').exists()).toBe(true)
+    // Before the first run the editor uses the free height
+    expect(wrapper.find('[data-testid="runner-sql-section"]').classes()).toContain('flex-1')
+
+    await wrapper.find('[data-testid="query-execute-btn"]').trigger('click')
+    await flushPromises()
+
+    // After a run the editor is bounded and folded, and the grid takes the remaining height and scrolls
+    expect(wrapper.find('[data-testid="runner-sql-section"]').classes()).toContain('shrink-0')
+    expect(wrapper.find('[data-testid="runner-sql-textarea"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="runner-toggle-sql"]').trigger('click')
+    expect(wrapper.find('[data-testid="runner-sql-textarea"]').classes()).toContain('max-h-[30vh]')
+
+    const grid = wrapper.find('[data-testid="results-grid-scroll"]')
+    expect(grid.classes()).toEqual(expect.arrayContaining(['flex-1', 'overflow-auto']))
+    expect(grid.find('thead').classes()).toContain('sticky')
+    expect(frame.find('[data-testid="query-results-panel"]').classes()).toEqual(expect.arrayContaining(['flex-1', 'min-h-0']))
+
+    // The column picker is folded by default and still drives the grid
+    const colsToggle = wrapper.find('[data-testid="results-cols-toggle"]')
+    expect(colsToggle.attributes('aria-expanded')).toBe('false')
+    await colsToggle.trigger('click')
+    expect(colsToggle.attributes('aria-expanded')).toBe('true')
+    expect(colsToggle.text()).toContain('(3/3)')
   })
 })

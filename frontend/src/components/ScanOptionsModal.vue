@@ -216,6 +216,7 @@ function handleSubmit(): void {
                   type="text"
                   data-testid="scan-opts-db-search"
                   :placeholder="t('servers.scanOptsDbSearchPlaceholder')"
+                  :aria-label="t('servers.scanOptsDbSearchPlaceholder')"
                   class="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
                 />
               </div>
@@ -238,6 +239,13 @@ function handleSubmit(): void {
             <p v-if="loadingDBs" class="py-3 text-center text-[11px] text-slate-500">
               {{ t('servers.scanOptsLoadingDbs') }}
             </p>
+            <p
+              v-else-if="filteredDBs.length === 0"
+              data-testid="scan-opts-db-no-matches"
+              class="py-3 text-center text-[11px] text-slate-500"
+            >
+              {{ t('servers.scanOptsDbNoMatches') }}
+            </p>
             <div v-else class="max-h-44 space-y-1 overflow-y-auto pr-1">
               <label
                 v-for="db in filteredDBs"
@@ -253,7 +261,10 @@ function handleSubmit(): void {
                 <span class="truncate font-mono text-[11px] text-slate-800">{{ db.name }}</span>
               </label>
             </div>
-            <p class="text-[11px] text-slate-500">
+            <p role="status" class="text-[11px] text-slate-500">
+              <template v-if="dbSearch.trim()">
+                {{ t('servers.scanOptsDbMatchCount', { shown: filteredDBs.length, total: catalogDBs.length }) }} ·
+              </template>
               {{ t('servers.scanOptsSelectedCount', { count: selectedDBNames.length }) }}
             </p>
           </div>

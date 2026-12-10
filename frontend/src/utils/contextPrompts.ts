@@ -34,6 +34,11 @@ export function formatContextWithTemplate(
   return `${getPromptTemplatePrefix(templateId, t)}${rawContent}`
 }
 
+// Rough guide only: ~4 characters per token (the Go exporter uses the same rule); real tokenizers vary by model.
+export function estimateTokens(chars: number): number {
+  return chars > 0 ? Math.ceil(chars / 4) : 0
+}
+
 export function computeTokenBudget(tokens: number, limit: number): TokenBudgetStatus {
   if (limit <= 0 || tokens <= 0) {
     return { percent: 0, level: 'safe' }

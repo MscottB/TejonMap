@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Code2, Play, Star, Table2 } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import {
   dbStatusBadgeClass,
@@ -8,9 +10,12 @@ import {
   type DatabaseStatus,
 } from '../utils/dbStatus'
 import {
+  countMarkerFilters,
   extractMarkerType,
   markerBadgeClass,
+  matchesMarkerFilter,
   stripSystemBookmarkTags,
+  type MarkerFilter,
   type MarkerType,
 } from '../utils/markers'
 import type { CatalogBookmarkRecord } from '../types/api'
@@ -25,8 +30,13 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const PAGE_SIZE = 50
 const filterText = ref('')
-const onlyFavorites = ref(false)
+const markerFilter = ref<MarkerFilter>('')
+const limit = ref(PAGE_SIZE)
+
+// "any" is zeroed: every row here is already a bookmark, so that chip would filter nothing.
+const markerCounts = computed(() => ({ ...countMarkerFilters(props.bookmarks), any: 0 }))
 
 function markerLabel(tier: MarkerType): string {
   switch (tier) {
@@ -44,7 +54,7 @@ function markerLabel(tier: MarkerType): string {
 const filtered = computed(() => {
   const needle = filterText.value.trim().toLowerCase()
   return props.bookmarks.filter((item) => {
-    if (onlyFavorites.value && !item.is_favorite) return false
+    if (!matchesMarkerFilter(item, markerFilter.value)) return false
     if (!needle) return true
     return (
       item.label.toLowerCase().includes(needle) ||
@@ -54,28 +64,19 @@ const filtered = computed(() => {
     )
   })
 })
+
+watch([filterText, markerFilter], () => {
+  limit.value = PAGE_SIZE
+})
 </script>
 
 <template>
   <div data-testid="explorer-bookmarks-panel" class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-    <div class="flex items-center justify-between gap-2">
-      <h3 class="text-sm font-bold text-tejon-navy">
-        {{ t('bookmarks.panelTitle', { count: bookmarks.length }) }}
-      </h3>
-      <button
-        type="button"
-        class="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
-        :class="
-          onlyFavorites
-            ? 'border-amber-300 bg-amber-50 text-amber-800'
-            : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
-        "
-        @click="onlyFavorites = !onlyFavorites"
-      >
-        <Star class="h-3 w-3" :class="onlyFavorites ? 'fill-amber-400 text-amber-500' : ''" />
-        {{ t('bookmarks.onlyFavorites') }}
-      </button>
-    </div>
+    <h3 class="text-sm font-bold text-tejon-navy">
+      {{ t('bookmarks.panelTitle', { count: bookmarks.length }) }}
+    </h3>
+
+    <CatalogMarkerFilter v-model="markerFilter" :counts="markerCounts" test-id-prefix="bookmarks" />
 
     <input
       v-if="bookmarks.length > 0"
@@ -83,16 +84,17 @@ const filtered = computed(() => {
       type="text"
       data-testid="bookmarks-filter-input"
       :placeholder="t('bookmarks.filterPlaceholder')"
+      :aria-label="t('bookmarks.filterPlaceholder')"
       class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
     />
 
     <p v-if="filtered.length === 0" class="text-xs text-slate-500">
-      {{ t('bookmarks.emptyPanel') }}
+      {{ bookmarks.length === 0 ? t('bookmarks.emptyPanel') : t('explorer.bookmarksNoFilterHits') }}
     </p>
 
     <div v-else class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5 text-xs">
       <div
-        v-for="item in filtered"
+        v-for="item in filtered.slice(0, limit)"
         :key="item.id || `${item.target_kind}:${item.target_id}`"
         class="flex items-start justify-between gap-2 rounded-lg border border-slate-200 p-2 hover:border-tejon-emerald hover:bg-emerald-50/30"
       >
@@ -150,6 +152,12 @@ const filtered = computed(() => {
           <Play class="h-3 w-3" />
         </button>
       </div>
+      <ExplorerShowMoreButton
+        :shown="limit"
+        :total="filtered.length"
+        test-id="bookmarks-more"
+        @more="limit += PAGE_SIZE"
+      />
     </div>
   </div>
 </template>

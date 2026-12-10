@@ -93,7 +93,7 @@ func (s *Service) SaveSavedQuery(rec storage.SavedQueryRecord) (storage.SavedQue
 		return storage.SavedQueryRecord{}, fmt.Errorf("load server: %w", err)
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, rec.SQLText); err != nil {
-		return storage.SavedQueryRecord{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
+		return storage.SavedQueryRecord{}, blockedQueryError(s.currentLocale(), err)
 	}
 	if rec.DatabaseName == "" && strings.TrimSpace(rec.DatabaseID) != "" {
 		if db, dbErr := st.GetDatabase(ctx, rec.DatabaseID); dbErr == nil {
@@ -120,7 +120,7 @@ func (s *Service) DeleteSavedQuery(id string) error {
 	return nil
 }
 
-// ExecuteReadOnlyQuery runs a bounded (max 500 rows) read-only SQL query against a registered server.
+// ExecuteReadOnlyQuery runs a bounded (default 500, max 10000 rows) read-only SQL query against a registered server.
 // Returned row data stays strictly in memory and is never persisted to SQLite, bundles, or AI exports.
 func (s *Service) requireAdHocQueryAllowed(srv storage.ServerRecord) error {
 	switch srv.LastAuditStatus {
@@ -158,7 +158,7 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	}
 	if err := scanner.ValidateReadOnlyQueryForEngine(srv.Engine, req.SQLText); err != nil {
 		s.recordAdHocGuardBlocked(ctx, srv, effectiveDB, req.SQLText, err)
-		return scanner.ReadOnlyQueryResult{}, fmt.Errorf("%s (%w)", msg(s.currentLocale(), "query.blocked_write"), err)
+		return scanner.ReadOnlyQueryResult{}, blockedQueryError(s.currentLocale(), err)
 	}
 
 	eng, ok := s.registry.Get(srv.Engine)
@@ -201,7 +201,7 @@ func (s *Service) ExecuteReadOnlyQuery(req ExecuteReadOnlyQueryRequest) (scanner
 	start := time.Now()
 	res, err := exec.ExecuteReadOnlyQuery(runCtx, cfg, effectiveDB, req.SQLText, req.MaxRows)
 	if err != nil {
-		return scanner.ReadOnlyQueryResult{}, errors.New(scanner.SanitizeSecrets(err.Error()))
+		return scanner.ReadOnlyQueryResult{}, errors.New(msg(s.currentLocale(), "query.server_error", scanner.SanitizeSecrets(err.Error())))
 	}
 	durationMS := res.DurationMS
 	if durationMS <= 0 {
@@ -346,7 +346,7 @@ func (s *Service) ImportSavedQueriesJSON(rawJSON string, defaultServerID string)
 			}
 		}
 		if err := scanner.ValidateReadOnlyQueryForEngine(targetSrv.Engine, item.SQLText); err != nil {
-			return nil, fmt.Errorf("query[%d] (%q): %s (%w)", i, item.Title, msg(s.currentLocale(), "query.blocked_write"), err)
+			return nil, fmt.Errorf("query[%d] (%q): %w", i, item.Title, blockedQueryError(s.currentLocale(), err))
 		}
 		if item.DatabaseName == "" && strings.TrimSpace(item.DatabaseID) != "" {
 			if db, dbErr := st.GetDatabase(ctx, item.DatabaseID); dbErr == nil {

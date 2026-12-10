@@ -1693,7 +1693,112 @@ describe('LogbookView', () => {
     const rightPane = wrapper.get('[data-testid="logbook-right-pane"]')
     expect(leftPane.find('[data-testid="logbook-mode-overview"]').exists()).toBe(true)
     expect(rightPane.find('[data-testid="inspector-tab-edit"]').exists()).toBe(true)
-    expect(leftPane.classes()).toContain('lg:h-[calc(100vh-11.5rem)]')
-    expect(rightPane.classes()).toContain('lg:h-[calc(100vh-11.5rem)]')
+    expect(leftPane.classes()).toContain('lg:h-full')
+    expect(rightPane.classes()).toContain('lg:h-full')
+  })
+
+  it('labels a database with its application in the tree and documents a table and its columns without leaving it', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    const makeColumn = (id: string, name: string) => ({
+      id,
+      object_id: 'obj-orders',
+      ordinal_pos: 1,
+      name,
+      data_type: 'int',
+      is_nullable: false,
+      is_pk: false,
+      default_expr: '',
+      description: '',
+      check_or_enum_values: '',
+    })
+    const base = createFallbackMockApi()
+    const upsertAnnotation = vi.fn(async (req: { target_kind: string; target_key: string; notes: string; source: string }) => ({
+      id: `ann-${req.target_key}`,
+      target_kind: req.target_kind,
+      target_key: req.target_key,
+      notes: req.notes,
+      source: req.source,
+      revision: 1,
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+    const upsertCatalogBookmark = vi.fn(async (rec) => ({ ...rec, id: rec.id || 'bm-db-1' }))
+
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      getObjectDetail: vi.fn(async () => ({
+        object: cat.objects[0]!,
+        database: db,
+        server,
+        columns: [makeColumn('col-1', 'OrderId'), makeColumn('col-2', 'Cliente')],
+        foreign_keys: [],
+        annotations: [],
+      })),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listCatalogBookmarks: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+      upsertAnnotation,
+      upsertCatalogBookmark,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await flushPromises()
+
+    // Application label typed in the inspector shows up next to the database in the tree.
+    const labelInput = wrapper.get('[data-testid="logbook-app-label-input"]')
+    await labelInput.setValue('Facturación')
+    await labelInput.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({ target_kind: 'database', target_id: 'db-1', tags: ['app:Facturación'] })
+    )
+    expect(wrapper.get('[data-testid="logbook-node-database-db-1"]').text()).toContain('CoreERP (Facturación)')
+
+    await wrapper.get('[data-testid="logbook-node-object-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    // Table description: Ctrl+Enter saves and the confirmation sits next to the editor.
+    const descInput = wrapper.get('[data-testid="logbook-desc-input"]')
+    await descInput.setValue('Pedidos de clientes')
+    expect(wrapper.find('[data-testid="logbook-desc-dirty"]').exists()).toBe(true)
+    await descInput.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    expect(upsertAnnotation).toHaveBeenCalledWith({
+      target_kind: 'object',
+      target_key: 'srv-1/CoreERP/dbo.Orders',
+      notes: 'Pedidos de clientes',
+      source: 'human',
+    })
+    expect(wrapper.find('[data-testid="logbook-desc-saved"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="logbook-desc-dirty"]').exists()).toBe(false)
+
+    // Column descriptions: two columns in a row, the table stays selected.
+    await wrapper.get('[data-testid="logbook-describe-columns-btn"]').trigger('click')
+    for (const [name, note] of [['OrderId', 'Identificador del pedido'], ['Cliente', 'Nombre comercial']] as const) {
+      const input = wrapper.get(`[data-testid="logbook-colnote-input-${name}"]`)
+      await input.setValue(note)
+      await input.trigger('blur')
+      await flushPromises()
+      expect(upsertAnnotation).toHaveBeenLastCalledWith({
+        target_kind: 'column',
+        target_key: `srv-1/CoreERP/dbo.Orders.${name}`,
+        notes: note,
+        source: 'human',
+      })
+      expect(wrapper.find(`[data-testid="logbook-colnote-saved-${name}"]`).exists()).toBe(true)
+    }
+    expect(upsertAnnotation).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders')
+    expect(wrapper.find('[data-testid="logbook-column-meta"]').exists()).toBe(false)
   })
 })

@@ -122,6 +122,10 @@ func (m *mockRunner) QueryRow(_ context.Context, sql string, _ ...any) pgxRow {
 			return &mockRow{vals: exp.rows[0]}
 		}
 	}
+	// Default for audits that do not exercise privileged predefined roles.
+	if strings.Contains(sql, "AS privileged_roles") {
+		return &mockRow{vals: []any{""}}
+	}
 	return &mockRow{err: fmt.Errorf("unexpected QueryRow SQL: %s", sql)}
 }
 
@@ -584,7 +588,7 @@ func TestScanDatabasePartitionsAndFDWScrub(t *testing.T) {
 					},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 					rows:  [][]any{},
 				},
 			},
@@ -722,7 +726,7 @@ func TestScanDatabasePG96UsesLegacyCatalogQueries(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 				rows:  [][]any{},
 			},
 		},
@@ -932,7 +936,7 @@ func TestOverloadedRoutinesUniqueCodeReferenceIDs(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 				rows:  [][]any{},
 			},
 		},
@@ -1049,7 +1053,7 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 					},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 					rows:  [][]any{},
 				},
 			},
@@ -1142,7 +1146,7 @@ func TestOrphanColumnFKAndFDWUserMappingErr(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 				rows:  [][]any{},
 			},
 		},
@@ -1637,7 +1641,7 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
 		return &mockRunner{
 			expectations: baseExpectations(queryExpectation{
-				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 				rows: [][]any{
 					{"public", "sp_close_invoice", uint32(16384), "EXECUTE", false},
 					{"public", "fn_calc_tax", uint32(0), "EXECUTE", true},
@@ -1664,7 +1668,7 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 	scWarn := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
 		return &mockRunner{
 			expectations: baseExpectations(queryExpectation{
-				match: func(s string) bool { return strings.Contains(s, "p.proacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
 				err:   errors.New("permission denied for table pg_proc"),
 			}),
 		}, nil
@@ -1838,4 +1842,78 @@ func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
 	if !snap.Unchanged {
 		t.Fatalf("expected unchanged snapshot, got %+v", snap)
 	}
+}
+
+func TestAuditFlagsPrivilegedPredefinedRoles(t *testing.T) {
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "AS privileged_roles") },
+				rows:  [][]any{{"pg_signal_backend,pg_write_all_data"}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "server_version_num") },
+				rows:  [][]any{{"16.2", 160002, "PostgreSQL 16.2", "ops_role"}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+				rows:  [][]any{{false, false, false, false, false, true}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "has_database_privilege") },
+				rows:  [][]any{{false, true}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "aclexplode") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "has_table_privilege") },
+				rows:  [][]any{{false, false, false, false}},
+			},
+		},
+	}
+	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
+		return runner, nil
+	})
+
+	report, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{
+		Host: "pg16", DefaultDB: "app", AuthMode: storage.AuthSQL, Username: "ops_role",
+	})
+	if err != nil {
+		t.Fatalf("TestAndAudit error: %v", err)
+	}
+	if report.Status != storage.AuditAmber {
+		t.Fatalf("expected amber for privileged predefined roles, got %q (issues=%+v)", report.Status, report.Issues)
+	}
+	for _, role := range []string{"pg_signal_backend", "pg_write_all_data"} {
+		seen := false
+		for _, issue := range report.Issues {
+			if issue.Code == "EXCESSIVE_SERVER_ROLE" && strings.Contains(issue.Message, role) {
+				seen = true
+			}
+		}
+		if !seen {
+			t.Fatalf("expected EXCESSIVE_SERVER_ROLE issue for %s, got %+v", role, report.Issues)
+		}
+	}
+}
+
+type exhaustedPGRows struct{ fakePGReadOnlyRows }
+
+func (r *exhaustedPGRows) Next() bool { return false }
+
+func TestTxRowsFreeConnectionWhenExhausted(t *testing.T) {
+	conn := &fakePGReadOnlyConn{}
+	pool := &pgxRunner{sem: make(chan struct{}, 1)}
+	pool.sem <- struct{}{}
+	rows := &txRows{pool: pool, tx: &fakePGReadOnlyTx{conn: conn}, rows: &exhaustedPGRows{fakePGReadOnlyRows{conn: conn}}}
+
+	if rows.Next() {
+		t.Fatal("expected no rows")
+	}
+	if len(pool.sem) != 0 || !conn.rolledBack || !conn.rowsClosed {
+		t.Fatalf("exhausted rows must release the single connection (sem=%d rolledBack=%v rowsClosed=%v)", len(pool.sem), conn.rolledBack, conn.rowsClosed)
+	}
+	rows.Close() // deferred Close after exhaustion must stay a no-op
 }

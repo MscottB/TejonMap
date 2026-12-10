@@ -453,6 +453,50 @@ func (s *Store) ListSessionSnapshots(ctx context.Context, serverID string) ([]Se
 	return out, rows.Err()
 }
 
+// ListActivityStats returns routine execution and job history statistics for a server.
+func (s *Store) ListActivityStats(ctx context.Context, serverID string) ([]ActivityStatRecord, error) {
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT id, server_id, kind, database_name, schema_name, name, enabled, run_count, fail_count,
+		       window_seconds, last_run_at, last_status, last_failed_at, last_error, captured_at
+		FROM activity_stats WHERE server_id = ? ORDER BY kind, fail_count DESC, run_count DESC, name`, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("list activity stats: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ActivityStatRecord, 0)
+	for rows.Next() {
+		var a ActivityStatRecord
+		if err := rows.Scan(&a.ID, &a.ServerID, &a.Kind, &a.DatabaseName, &a.SchemaName, &a.Name, &a.Enabled, &a.RunCount, &a.FailCount,
+			&a.WindowSeconds, &a.LastRunAt, &a.LastStatus, &a.LastFailedAt, &a.LastError, &a.CapturedAt); err != nil {
+			return nil, fmt.Errorf("scan activity stat: %w", err)
+		}
+		if err := decryptStrings(s.vault, &a.LastError); err != nil {
+			return nil, fmt.Errorf("decrypt activity stat %s: %w", a.ID, err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ListActivityCaptures returns, per kind ("routine", "job"), when the last scan read it successfully.
+func (s *Store) ListActivityCaptures(ctx context.Context, serverID string) (map[string]string, error) {
+	rows, err := s.exec().QueryContext(ctx, `SELECT kind, captured_at FROM activity_captures WHERE server_id = ?`, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("list activity captures: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var kind, at string
+		if err := rows.Scan(&kind, &at); err != nil {
+			return nil, fmt.Errorf("scan activity capture: %w", err)
+		}
+		out[kind] = at
+	}
+	return out, rows.Err()
+}
+
 func encryptStrings(vault *secrets.Vault, ptrs ...*string) error {
 	for _, p := range ptrs {
 		enc, err := vault.Encrypt(*p)

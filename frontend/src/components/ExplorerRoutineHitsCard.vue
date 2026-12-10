@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { Code2 } from 'lucide-vue-next'
+import { ref, watch } from 'vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import type { ColumnRecord, RoutineHit } from '../types/api'
 
-defineProps<{
+const PAGE_SIZE = 20
+
+const props = defineProps<{
   columns: ColumnRecord[]
   columnFilter: string
   routineHits: RoutineHit[]
@@ -15,6 +19,14 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const limit = ref(PAGE_SIZE)
+
+watch(
+  () => props.routineHits,
+  () => {
+    limit.value = PAGE_SIZE
+  }
+)
 </script>
 
 <template>
@@ -22,10 +34,12 @@ const { t } = useI18n()
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h4 class="text-sm font-bold text-tejon-navy">
         {{ t('explorer.routinesTouchingTitle') }}
+        <span v-if="routineHits.length > 0" class="font-normal text-slate-500">({{ routineHits.length }})</span>
       </h4>
       <select
         :value="columnFilter"
         data-testid="routine-col-filter"
+        :aria-label="t('explorer.colHeader')"
         class="rounded border border-slate-300 px-2.5 py-1 text-xs"
         @change="emit('filter-column', ($event.target as HTMLSelectElement).value)"
       >
@@ -42,7 +56,7 @@ const { t } = useI18n()
 
     <div v-else class="mt-3 space-y-2.5">
       <div
-        v-for="hit in routineHits"
+        v-for="hit in routineHits.slice(0, limit)"
         :key="hit.routine_id"
         class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
       >
@@ -89,6 +103,12 @@ const { t } = useI18n()
           </li>
         </ul>
       </div>
+      <ExplorerShowMoreButton
+        :shown="limit"
+        :total="routineHits.length"
+        test-id="routine-hits-more"
+        @more="limit += PAGE_SIZE"
+      />
     </div>
   </div>
 </template>

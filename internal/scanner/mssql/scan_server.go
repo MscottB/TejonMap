@@ -126,8 +126,94 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 		meta.JobStepsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job steps skipped: %v", err))
 	}
+	if err := s.scanActivity(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		return scanner.ServerMeta{}, err
+	}
 
 	return meta, nil
+}
+
+var agentRunStatus = map[int]string{0: "failed", 1: "succeeded", 2: "retry", 3: "canceled", 4: "running"}
+
+// scanActivity reads how often procedures ran and which Agent jobs failed. Both are optional:
+// a denied DMV or msdb table only adds a warning. It returns an error only when ctx is done.
+func (s *Scanner) scanActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	capturedAt := s.utcNow().Format(time.RFC3339)
+
+	routines, err := func() ([]storage.ActivityStatRecord, error) {
+		qCtx, cancel := withQueryTimeout(ctx)
+		defer cancel()
+		rows, err := ro.QueryContext(qCtx, queryRoutineExecStats)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []storage.ActivityStatRecord
+		for rows.Next() {
+			a := storage.ActivityStatRecord{ServerID: serverID, Kind: "routine", Enabled: true, CapturedAt: capturedAt}
+			if err := rows.Scan(&a.DatabaseName, &a.SchemaName, &a.Name, &a.RunCount, &a.WindowSeconds, &a.LastRunAt); err != nil {
+				return nil, err
+			}
+			if a.Name == "" { // dropped since it ran, or in a database this login cannot read
+				continue
+			}
+			a.ID = makeStableID("actrt", serverKey, a.DatabaseName, a.SchemaName, a.Name)
+			out = append(out, a)
+		}
+		return out, rows.Err()
+	}()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("routine execution stats skipped: %v", err))
+	} else {
+		meta.Activity = append(meta.Activity, routines...)
+		meta.ActivityKinds = append(meta.ActivityKinds, "routine")
+	}
+
+	if meta.JobStepsFailed { // same msdb permission; already reported once
+		return nil
+	}
+	jobs, err := func() ([]storage.ActivityStatRecord, error) {
+		qCtx, cancel := withQueryTimeout(ctx)
+		defer cancel()
+		rows, err := ro.QueryContext(qCtx, queryAgentJobHistory)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []storage.ActivityStatRecord
+		for rows.Next() {
+			a := storage.ActivityStatRecord{ServerID: serverID, Kind: "job", CapturedAt: capturedAt}
+			var (
+				jobID, failedStep, lastError string
+				lastStatus                   int
+			)
+			if err := rows.Scan(&jobID, &a.Name, &a.Enabled, &a.RunCount, &a.FailCount, &a.WindowSeconds,
+				&a.LastRunAt, &a.LastFailedAt, &lastStatus, &failedStep, &lastError); err != nil {
+				return nil, err
+			}
+			a.ID = makeStableID("actjob", serverKey, jobID)
+			a.LastStatus = agentRunStatus[lastStatus]
+			a.LastError = scanner.SanitizeSecrets(lastError)
+			if failedStep != "" && a.LastError != "" {
+				a.LastError = failedStep + ": " + a.LastError
+			}
+			out = append(out, a)
+		}
+		return out, rows.Err()
+	}()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job history skipped: %v", err))
+		return nil
+	}
+	meta.Activity = append(meta.Activity, jobs...)
+	meta.ActivityKinds = append(meta.ActivityKinds, "job")
+	return nil
 }
 
 func (s *Scanner) scanServerPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[int]string) error {

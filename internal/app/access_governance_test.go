@@ -262,3 +262,39 @@ func TestAccessGovernanceMSSQLSilentTruncationAndRestricted(t *testing.T) {
 		t.Fatalf("expected restricted visibility when principals skipped, got %+v", repRestricted.Visibility)
 	}
 }
+
+func TestAccessGovernanceFixedReadRoleCountsAsRead(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+	srv := storage.ServerRecord{ID: "srv-roles", Name: "SQL-Roles", Engine: storage.EngineMSSQL, Host: "10.0.0.30", Port: 1433, AuthMode: storage.AuthSQL, Username: "tejonmap_ro", LastScannedAt: "2026-12-09T10:00:00Z"}
+	if err := h.store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-r", ServerID: srv.ID, Name: "Ventas", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-r", storage.DatabaseSnapshot{
+		Principals: []storage.PrincipalRecord{
+			{ID: "dp-reader", ServerID: srv.ID, DatabaseID: "db-r", Name: "svc_reportes", PrincipalType: "SQL_USER"},
+			{ID: "dp-datareader", ServerID: srv.ID, DatabaseID: "db-r", Name: "db_datareader", PrincipalType: "DATABASE_ROLE"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "m-reader", ServerID: srv.ID, DatabaseID: "db-r", MemberPrincipalID: "dp-reader", RolePrincipalID: "dp-datareader"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	detail, err := h.svc.GetPrincipalAccessDetail(srv.ID, "dp-reader")
+	if err != nil {
+		t.Fatalf("GetPrincipalAccessDetail: %v", err)
+	}
+	if detail.Account.AccessLevel != "read" {
+		t.Fatalf("member of db_datareader must be classified as read, got %q", detail.Account.AccessLevel)
+	}
+	if len(detail.DatabaseAccess) != 1 || detail.DatabaseAccess[0].AccessLevel != "read" {
+		t.Fatalf("expected read access on Ventas, got %+v", detail.DatabaseAccess)
+	}
+}

@@ -369,3 +369,82 @@ func TestReadOnlyDBQueryInRollbackTx(t *testing.T) {
 	}
 }
 
+
+func TestValidateReadOnlyQueryPostgresHardening(t *testing.T) {
+	pg := storage.EnginePostgres
+	blocked := []struct{ name, sql string }{
+		{"sql_text_argument", "SELECT * FROM ts_stat('SELECT to_tsvector(pg_terminate_backend(pid)::text) FROM pg_stat_activity')"},
+		{"crosstab_text_argument", "SELECT * FROM crosstab('SELECT pg_terminate_backend(pid), 1, 1 FROM pg_stat_activity') AS ct(a bool, b int)"},
+		{"non_ascii_dollar_tag", "SELECT $é$ ' $é$, pg_terminate_backend(1) --'"},
+		{"non_ascii_identifier_dollar", "SELECT 1 AS é$x$, pg_terminate_backend(pid) AS é$x$ FROM pg_stat_activity"},
+		{"unlisted_system_function", "SELECT pg_drop_replication_slot('s')"},
+		{"unlisted_stats_reset", "SELECT pg_stat_reset_shared('bgwriter')"},
+		{"quoted_system_function", `SELECT pg_catalog."pg_create_restore_point" ('x')`},
+		{"system_function_comment_gap", "SELECT pg_switch_wal/**/()"},
+		{"dblink_family", "SELECT dblink_connect_u('c', 'dbname=postgres')"},
+		{"for_share", "SELECT * FROM t FOR SHARE"},
+		{"for_key_share", "SELECT * FROM t FOR KEY SHARE"},
+		{"unicode_line_separator_comment", "SELECT 1 --  , pg_terminate_backend(1)"},
+		{"fullwidth_keyword", "SELECT 1 ＤＥＬＥＴＥ FROM t"},
+	}
+	for _, tc := range blocked {
+		if err := ValidateReadOnlyQueryForEngine(pg, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Errorf("%s: expected ErrWriteQueryBlocked, got %v", tc.name, err)
+		}
+	}
+
+	allowed := []struct{ name, sql string }{
+		{"catalog_readers", "SELECT pg_get_functiondef(p.oid), pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p"},
+		{"size_helpers", "SELECT pg_size_pretty(pg_database_size(current_database()))"},
+		{"system_relations", "SELECT pid, usename FROM pg_stat_activity JOIN pg_roles ON true"},
+		{"accented_literal_and_quoted_ident", `SELECT "año", 'facturación' FROM ventas -- informe de gestión`},
+	}
+	for _, tc := range allowed {
+		if err := ValidateReadOnlyQueryForEngine(pg, tc.sql); err != nil {
+			t.Errorf("%s: expected query to pass, got %v", tc.name, err)
+		}
+	}
+
+	if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT 1 END CONVERSATION @h"); !errors.Is(err, ErrWriteQueryBlocked) {
+		t.Errorf("mssql END CONVERSATION: expected ErrWriteQueryBlocked, got %v", err)
+	}
+}
+
+func TestValidateReadOnlyQueryMSSQLLocalVariables(t *testing.T) {
+	allowed := []string{
+		"DECLARE @desde DATE = '2026-01-01'; DECLARE @hasta DATE = GETDATE(); SELECT * FROM dbo.Ventas WHERE Fecha BETWEEN @desde AND @hasta",
+		"DECLARE @a INT = 1, @b INT = 2\nSELECT @a + @b AS total",
+		"declare @id int; set @id = (SELECT MAX(Id) FROM dbo.Clientes); select * from dbo.Clientes where Id = @id",
+		"DECLARE @n INT\nSET @n = 5\nSELECT TOP (@n) * FROM dbo.Ventas",
+	}
+	for _, q := range allowed {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); err != nil {
+			t.Errorf("expected allowed on SQL Server, got %v for %q", err, q)
+		}
+	}
+	blocked := []string{
+		"DECLARE @s NVARCHAR(100) = N'DROP TABLE dbo.Ventas'; EXEC(@s)",
+		"DECLARE @s NVARCHAR(100) = N'x'; EXEC sp_executesql @s",
+		"DECLARE @s NVARCHAR(100) = N'x' SELECT 1 EXECUTE(@s)",
+		"DECLARE @t TABLE (id INT); INSERT INTO @t VALUES (1); SELECT * FROM @t",
+		"DECLARE @x INT = 1; UPDATE dbo.Ventas SET Total = @x; SELECT 1",
+		"DECLARE @x INT = 1; DELETE FROM dbo.Ventas",
+		"DECLARE @x INT = 1",
+		"DECLARE c CURSOR FOR SELECT 1; SELECT 1",
+		"SET NOCOUNT ON; SELECT 1",
+		"SET IDENTITY_INSERT dbo.Ventas ON; SELECT 1",
+		"DECLARE @x INT; SET @x = 1; WAITFOR DELAY '00:00:10'; SELECT @x",
+		"DECLARE @x INT = 1; SELECT * INTO dbo.Copia FROM dbo.Ventas",
+	}
+	for _, q := range blocked {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); err == nil {
+			t.Errorf("expected blocked on SQL Server: %q", q)
+		}
+	}
+	// Variables stay blocked where the engine has no such syntax, and in engine-agnostic checks.
+	for _, engine := range []storage.EngineKind{storage.EnginePostgres, ""} {
+		if err := ValidateReadOnlyQueryForEngine(engine, "DECLARE @a INT = 1; SELECT @a"); err == nil {
+			t.Errorf("expected DECLARE blocked for engine %q", engine)
+		}
+	}
+}

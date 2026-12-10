@@ -45,6 +45,13 @@ watch(
 
 const summary = computed(() => summarizeAuditReport(props.status, props.report, t))
 
+// Per-database findings reach the hundreds on big servers; render one page until asked for all.
+const RAW_ISSUES_PAGE = 50
+const showAllRaw = ref(false)
+const visibleRawIssues = computed(() =>
+  showAllRaw.value ? summary.value.rawIssues : summary.value.rawIssues.slice(0, RAW_ISSUES_PAGE)
+)
+
 async function copyScript(): Promise<void> {
   if (!props.scriptText) return
   try {
@@ -98,6 +105,14 @@ function onScriptToggle(event: Event): void {
       </div>
     </div>
 
+    <p
+      v-if="status"
+      data-testid="audit-ro-account-note"
+      class="rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-slate-700"
+    >
+      {{ t('audit.roAccountNote') }}
+    </p>
+
     <div
       v-if="status && (summary.groups.length > 0 || summary.actionHint)"
       data-testid="audit-plain-summary"
@@ -135,9 +150,9 @@ function onScriptToggle(event: Event): void {
         <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400 group-open:rotate-90 motion-safe:transition-transform" />
         <span>{{ t('auditSummary.rawDetailsToggle', { count: summary.rawCount }) }}</span>
       </summary>
-      <ul class="mt-2 space-y-1.5">
+      <ul class="mt-2 max-h-72 space-y-1.5 overflow-y-auto pr-1">
         <li
-          v-for="(issue, idx) in summary.rawIssues"
+          v-for="(issue, idx) in visibleRawIssues"
           :key="`${issue.code}-${idx}`"
           class="rounded border border-slate-200 bg-slate-50/60 px-2.5 py-1.5"
         >
@@ -149,6 +164,15 @@ function onScriptToggle(event: Event): void {
           </div>
         </li>
       </ul>
+      <button
+        v-if="!showAllRaw && summary.rawCount > RAW_ISSUES_PAGE"
+        type="button"
+        data-testid="audit-raw-show-all"
+        class="mt-2 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+        @click="showAllRaw = true"
+      >
+        {{ t('auditSummary.rawShowAll', { count: summary.rawCount }) }}
+      </button>
     </details>
 
     <template v-if="!embeddedInCard">

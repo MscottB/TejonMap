@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronRight, Columns3, Database, FileCode2, FileText, GitFork, Server, Table2 } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import type {
   AnnotationRecord,
@@ -29,12 +29,26 @@ import {
   type DatabaseStatus,
 } from '../utils/dbStatus'
 import {
+  bookmarkSortRank,
+  extractAppLabel,
   extractMarkerType,
   MARKER_TYPES,
   markerBadgeClass,
   markerDotClass,
+  UNMARKED_SORT_RANK,
   type MarkerType,
 } from '../utils/markers'
+
+type TreeSortMode = 'marked' | 'alpha'
+const SORT_STORAGE_KEY = 'tejonmap.logbook.treeSort'
+
+function readStoredSort(): TreeSortMode {
+  try {
+    return window.localStorage.getItem(SORT_STORAGE_KEY) === 'alpha' ? 'alpha' : 'marked'
+  } catch {
+    return 'marked'
+  }
+}
 
 const props = defineProps<{
   servers: ServerView[]
@@ -68,6 +82,14 @@ const searchText = ref('')
 const withoutDescOnly = ref(false)
 const withDepsOnly = ref(false)
 const markerFilter = ref<'all' | 'any' | MarkerType>('all')
+const sortMode = ref<TreeSortMode>(readStoredSort())
+watch(sortMode, (mode) => {
+  try {
+    window.localStorage.setItem(SORT_STORAGE_KEY, mode)
+  } catch {
+    // Storage unavailable: the choice still applies for this session.
+  }
+})
 
 const effectiveFilters = computed<LogbookTreeExternalFilters>(() =>
   props.externalFilters ?? {
@@ -108,6 +130,42 @@ const dbStatusByDbId = computed(() => {
   return map
 })
 
+// Only favorites/markers are stored, so an empty map means "nothing to reorder".
+const sortRankByTarget = computed(() => {
+  const map = new Map<string, number>()
+  for (const bm of props.bookmarks) {
+    const rank = bookmarkSortRank(bm)
+    if (rank !== UNMARKED_SORT_RANK) map.set(`${bm.target_kind.toLowerCase()}|${bm.target_id.toLowerCase()}`, rank)
+  }
+  return map
+})
+
+const appLabelByTarget = computed(() => {
+  const map = new Map<string, string>()
+  for (const bm of props.bookmarks) {
+    const label = extractAppLabel(bm.tags)
+    if (label) map.set(`${bm.target_kind.toLowerCase()}|${bm.target_id.toLowerCase()}`, label)
+  }
+  return map
+})
+
+// Stable bucket pass, O(n): the catalog already arrives alphabetical, so that order survives inside each rank.
+function sortSiblings<T extends { id: string }>(kind: LogbookNodeSelection['kind'], items: T[]): T[] {
+  const ranks = sortRankByTarget.value
+  if (sortMode.value !== 'marked' || ranks.size === 0) return items
+  const buckets: T[][] = []
+  for (const item of items) {
+    const rank = ranks.get(`${kind}|${item.id.toLowerCase()}`) ?? UNMARKED_SORT_RANK
+    ;(buckets[rank] ??= []).push(item)
+  }
+  return buckets.flat()
+}
+
+function nodeAppLabel(kind: LogbookNodeSelection['kind'], markerIdOrKey: string): string {
+  if (!markerIdOrKey) return ''
+  return appLabelByTarget.value.get(`${kind}|${markerIdOrKey.toLowerCase()}`) ?? ''
+}
+
 function nodeDbStatus(dbId: string): DatabaseStatus | '' {
   if (!dbId) return ''
   return dbStatusByDbId.value.get(dbId.toLowerCase()) ?? ''
@@ -139,7 +197,12 @@ function matchesEntityFilters(
 ): boolean {
   const filters = effectiveFilters.value
   const needle = filters.searchText.trim().toLowerCase()
-  if (needle && !label.toLowerCase().includes(needle) && !key.toLowerCase().includes(needle)) {
+  if (
+    needle &&
+    !label.toLowerCase().includes(needle) &&
+    !key.toLowerCase().includes(needle) &&
+    !nodeAppLabel(kind, markerIdOrKey).toLowerCase().includes(needle)
+  ) {
     return false
   }
   if (filters.withoutDescOnly && hasNote(kind, key)) {
@@ -161,7 +224,7 @@ function matchesEntityFilters(
 
 function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] {
   const objs = props.catalogByDb[db.id]?.objects ?? []
-  return objs.filter((obj) => {
+  return sortSiblings('object', objs.filter((obj) => {
     if (obj.parent_object_id) return false
     const node = buildObjectNode(srv, db, obj)
     const selfOk = matchesEntityFilters('object', node.canonicalKey, node.label, obj.id)
@@ -171,15 +234,15 @@ function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] 
       const colNode = buildColumnNode(srv, db, obj, col.name)
       return matchesEntityFilters('column', colNode.canonicalKey, `${colNode.label} ${col.data_type || ''}`, colNode.canonicalKey)
     })
-  })
+  }))
 }
 
 function filteredRoutines(srv: ServerView, db: DatabaseRecord): RoutineRecord[] {
   const routines = props.catalogByDb[db.id]?.routines ?? []
-  return routines.filter((rt) => {
+  return sortSiblings('routine', routines.filter((rt) => {
     const node = buildRoutineNode(srv, db, rt)
     return matchesEntityFilters('routine', node.canonicalKey, node.label, rt.id)
-  })
+  }))
 }
 
 function filteredColumns(srv: ServerView, db: DatabaseRecord, obj: DBObjectRecord): ColumnRecord[] {
@@ -192,19 +255,19 @@ function filteredColumns(srv: ServerView, db: DatabaseRecord, obj: DBObjectRecor
 
 function filteredDbs(srv: ServerView): DatabaseRecord[] {
   const dbs = props.databasesByServer[srv.id] ?? []
-  return dbs.filter((db) => {
+  return sortSiblings('database', dbs.filter((db) => {
     const node = buildDatabaseNode(srv, db)
     if (matchesEntityFilters('database', node.canonicalKey, node.label, db.id)) return true
     return filteredObjects(srv, db).length > 0 || filteredRoutines(srv, db).length > 0
-  })
+  }))
 }
 
 const visibleServers = computed(() =>
-  props.servers.filter((srv) => {
+  sortSiblings('server', props.servers.filter((srv) => {
     const node = buildServerNode(srv)
     if (matchesEntityFilters('server', node.canonicalKey, node.label, srv.id)) return true
     return filteredDbs(srv).length > 0
-  })
+  }))
 )
 
 function routineShortBadge(routineType: string): string {
@@ -217,7 +280,20 @@ function routineShortBadge(routineType: string): string {
 
 <template>
   <div class="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm lg:h-full lg:min-h-0">
-    <h3 class="shrink-0 text-sm font-bold text-tejon-navy">{{ t('logbook.treeTitle') }}</h3>
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <h3 class="text-sm font-bold text-tejon-navy">{{ t('logbook.treeTitle') }}</h3>
+      <label class="inline-flex items-center gap-1.5 text-[11px]">
+        <span class="font-medium text-slate-600">{{ t('logbook.treeSortLabel') }}:</span>
+        <select
+          v-model="sortMode"
+          data-testid="logbook-tree-sort"
+          class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="marked">{{ t('logbook.treeSortMarked') }}</option>
+          <option value="alpha">{{ t('logbook.treeSortAlpha') }}</option>
+        </select>
+      </label>
+    </div>
 
     <template v-if="!hideLocalFilters">
       <input
@@ -299,7 +375,9 @@ function routineShortBadge(routineType: string): string {
           >
             <span class="flex min-w-0 items-center gap-1.5 font-semibold">
               <Server class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-              <span class="truncate">{{ srv.name }}</span>
+              <span class="truncate">
+                {{ srv.name }}<span v-if="nodeAppLabel('server', srv.id)" class="font-normal opacity-75">{{ ` (${nodeAppLabel('server', srv.id)})` }}</span>
+              </span>
             </span>
             <span class="flex shrink-0 items-center gap-1">
               <span
@@ -346,7 +424,9 @@ function routineShortBadge(routineType: string): string {
               >
                 <span class="flex min-w-0 items-center gap-1.5 font-medium">
                   <Database class="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                  <span class="truncate">{{ db.name }}</span>
+                  <span class="truncate">
+                    {{ db.name }}<span v-if="nodeAppLabel('database', db.id)" class="font-normal opacity-75">{{ ` (${nodeAppLabel('database', db.id)})` }}</span>
+                  </span>
                 </span>
                 <span class="flex shrink-0 items-center gap-1">
                   <span
@@ -417,7 +497,7 @@ function routineShortBadge(routineType: string): string {
                         <span class="flex min-w-0 items-center gap-1.5">
                           <Table2 class="h-3 w-3 shrink-0 text-amber-600" />
                           <span class="truncate font-mono text-[11px]">
-                            {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}
+                            {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}<span v-if="nodeAppLabel('object', obj.id)" class="font-sans opacity-75">{{ ` (${nodeAppLabel('object', obj.id)})` }}</span>
                           </span>
                         </span>
                         <span class="flex shrink-0 items-center gap-1">
@@ -522,7 +602,7 @@ function routineShortBadge(routineType: string): string {
                         {{ routineShortBadge(rt.routine_type) }}
                       </span>
                       <span class="truncate font-mono text-[11px]">
-                        {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}
+                        {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}<span v-if="nodeAppLabel('routine', rt.id)" class="font-sans opacity-75">{{ ` (${nodeAppLabel('routine', rt.id)})` }}</span>
                       </span>
                     </span>
                     <span class="flex shrink-0 items-center gap-1">

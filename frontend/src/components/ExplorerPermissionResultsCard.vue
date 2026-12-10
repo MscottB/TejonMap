@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Search, ShieldCheck, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { formatPrincipalType } from '../utils/principals'
 import type { PrincipalAccessView, TargetAccessView } from '../types/api'
@@ -15,13 +16,21 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
+const PAGE_SIZE = 200
+
 const { t } = useI18n()
 const filterText = ref('')
+const limit = ref(PAGE_SIZE)
+
+watch(filterText, () => {
+  limit.value = PAGE_SIZE
+})
 
 watch(
   () => [props.principalAccess?.principal.id, props.targetAccess?.server_id, props.targetAccess?.db_name, props.targetAccess?.object_name],
   () => {
     filterText.value = ''
+    limit.value = PAGE_SIZE
   }
 )
 
@@ -125,6 +134,7 @@ function stateBadgeClass(state: string): string {
           type="text"
           data-testid="permission-results-filter-input"
           :placeholder="t('permissions.resultsFilterPlaceholder')"
+          :aria-label="t('permissions.resultsFilterPlaceholder')"
           class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-tejon-emerald focus:outline-none"
         />
       </div>
@@ -146,7 +156,7 @@ function stateBadgeClass(state: string): string {
           </thead>
           <tbody>
             <tr
-              v-for="perm in filteredPrincipalPerms"
+              v-for="perm in filteredPrincipalPerms.slice(0, limit)"
               :key="perm.id"
               class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
             >
@@ -167,6 +177,12 @@ function stateBadgeClass(state: string): string {
           </tbody>
         </table>
       </div>
+      <ExplorerShowMoreButton
+        :shown="limit"
+        :total="filteredPrincipalPerms.length"
+        test-id="permission-results-more"
+        @more="limit += PAGE_SIZE"
+      />
     </div>
 
     <div v-else-if="targetAccess" class="space-y-4">
@@ -206,6 +222,7 @@ function stateBadgeClass(state: string): string {
           type="text"
           data-testid="permission-results-filter-input"
           :placeholder="t('permissions.resultsFilterPlaceholder')"
+          :aria-label="t('permissions.resultsFilterPlaceholder')"
           class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-tejon-emerald focus:outline-none"
         />
       </div>
@@ -228,7 +245,7 @@ function stateBadgeClass(state: string): string {
           </thead>
           <tbody>
             <tr
-              v-for="(entry, idx) in filteredTargetEntries"
+              v-for="(entry, idx) in filteredTargetEntries.slice(0, limit)"
               :key="idx"
               class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
             >
@@ -272,6 +289,12 @@ function stateBadgeClass(state: string): string {
           </tbody>
         </table>
       </div>
+      <ExplorerShowMoreButton
+        :shown="limit"
+        :total="filteredTargetEntries.length"
+        test-id="permission-results-more"
+        @more="limit += PAGE_SIZE"
+      />
     </div>
   </div>
 </template>
