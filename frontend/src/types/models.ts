@@ -569,6 +569,7 @@ export interface DatabaseCatalogView {
   database: DatabaseRecord
   objects: DBObjectRecord[]
   routines: RoutineRecord[]
+  foreign_keys?: ForeignKeyRecord[]
 }
 
 export interface UpsertAnnotationRequest {

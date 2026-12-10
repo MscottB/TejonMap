@@ -312,11 +312,12 @@ type ScanDoneEvent struct {
 	SkippedCount   int      `json:"skipped_count,omitempty"`
 }
 
-// DatabaseCatalogView summarizes a database's objects and routines for Context Builder browsing.
+// DatabaseCatalogView summarizes a database's objects, routines, and foreign keys for browsing.
 type DatabaseCatalogView struct {
-	Database storage.DatabaseRecord   `json:"database"`
-	Objects  []storage.DBObjectRecord `json:"objects"`
-	Routines []storage.RoutineRecord  `json:"routines"`
+	Database    storage.DatabaseRecord     `json:"database"`
+	Objects     []storage.DBObjectRecord   `json:"objects"`
+	Routines    []storage.RoutineRecord    `json:"routines"`
+	ForeignKeys []storage.ForeignKeyRecord `json:"foreign_keys,omitempty"`
 }
 
 // ExecuteReadOnlyQueryRequest runs an ad-hoc bounded SELECT/WITH/SHOW query against a cataloged server.

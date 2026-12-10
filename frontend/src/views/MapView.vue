@@ -6,6 +6,8 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapCanvasToolbar from '../components/MapCanvasToolbar.vue'
 import MapContextMenu from '../components/MapContextMenu.vue'
+import MapErImpactBoard from '../components/MapErImpactBoard.vue'
+import MapErRelationsTable from '../components/MapErRelationsTable.vue'
 import MapFilterBar from '../components/MapFilterBar.vue'
 import MapInspectorCard from '../components/MapInspectorCard.vue'
 import MapNavBar from '../components/MapNavBar.vue'
@@ -15,6 +17,12 @@ import { useMapContextMenu } from '../composables/useMapContextMenu'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
+import {
+  collectFkColumnsByTable,
+  type ErCardDensity,
+  type ErLayoutMode,
+  type ErViewMode,
+} from '../utils/erViews'
 import {
   applyGraphFocusStyles,
   extractServerDatabases,
@@ -29,6 +37,7 @@ import {
   type BindManualLinkRequest,
   type DBObjectRecord,
   type EngineKind,
+  type ForeignKeyRecord,
   type GraphEdge,
   type GraphFilter,
   type GraphNode,
@@ -58,12 +67,16 @@ const flowEdges = shallowRef<Edge[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
 const direction = ref<LayoutDirection>('LR')
+const erViewMode = ref<ErViewMode>('diagram')
+const erLayoutMode = ref<ErLayoutMode>('hierarchy')
+const erCardDensity = ref<ErCardDensity>('standard')
 const showPrincipals = ref(false)
 const hideSystemPrincipals = ref(true)
 const hideIsolatedNodes = ref(false)
 const selectedNode = ref<GraphNode | null>(null)
 const selectedEdge = ref<GraphEdge | null>(null)
 const dbCatalogObjects = ref<DBObjectRecord[]>([])
+const dbCatalogForeignKeys = ref<ForeignKeyRecord[]>([])
 
 interface FlowViewportApi {
   fitView?: (opts?: { padding?: number; maxZoom?: number; duration?: number }) => Promise<boolean> | void
@@ -189,11 +202,21 @@ const level2TableNodes = computed(() =>
   })
 )
 
+const fkColumnsByTable = computed<Record<string, string[]>>(() =>
+  level.value === 3 ? collectFkColumnsByTable(filteredView.value.payload.edges) : {}
+)
+
+const effectiveNodeDirection = computed<LayoutDirection>(() =>
+  level.value === 3 && erLayoutMode.value !== 'hierarchy' ? 'LR' : direction.value
+)
+
 function applyLayout(refit = false): void {
   const laidOut = layoutGraphWithDagre(filteredView.value.payload, {
     direction: direction.value,
     selectedNodeId: selectedNode.value?.id ?? null,
     collapseParallelEdges: true,
+    erLayoutMode: erLayoutMode.value,
+    erCardDensity: erCardDensity.value,
   })
   flowNodes.value = laidOut.nodes
   flowEdges.value = laidOut.edges
@@ -206,8 +229,14 @@ function applyFocusOnly(): void {
   flowEdges.value = styled.edges
 }
 
-watch([showPrincipals, hideSystemPrincipals, hideIsolatedNodes, direction], () => {
+watch([showPrincipals, hideSystemPrincipals, hideIsolatedNodes, direction, erLayoutMode, erCardDensity], () => {
   if (!loading.value) applyLayout(true)
+})
+
+watch(erViewMode, (mode) => {
+  if (mode === 'diagram' && !loading.value) {
+    scheduleFitView()
+  }
 })
 
 watch(selectedNode, () => {
@@ -218,12 +247,14 @@ async function loadDatabaseCatalog(dbId: string): Promise<void> {
   const seq = ++catalogSeq
   if (!dbId || typeof api.listDatabaseCatalog !== 'function') {
     dbCatalogObjects.value = []
+    dbCatalogForeignKeys.value = []
     return
   }
   try {
     const catalog = await api.listDatabaseCatalog(dbId)
     if (seq !== catalogSeq) return
     dbCatalogObjects.value = catalog.objects ?? []
+    dbCatalogForeignKeys.value = catalog.foreign_keys ?? []
     const labelMap: Record<string, string> = {}
     for (const obj of dbCatalogObjects.value) {
       labelMap[obj.id] = obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name
@@ -232,7 +263,10 @@ async function loadDatabaseCatalog(dbId: string): Promise<void> {
       selectedObjectLabels.value = { ...labelMap, ...selectedObjectLabels.value }
     }
   } catch {
-    if (seq === catalogSeq) dbCatalogObjects.value = []
+    if (seq === catalogSeq) {
+      dbCatalogObjects.value = []
+      dbCatalogForeignKeys.value = []
+    }
   }
 }
 
@@ -242,6 +276,7 @@ watch([level, focusId], ([lvl, fId]) => {
   } else {
     catalogSeq++
     dbCatalogObjects.value = []
+    dbCatalogForeignKeys.value = []
   }
 })
 
@@ -528,6 +563,7 @@ const {
   erSearchHits,
   searchERObjects,
   addERFocusObject,
+  addERFocusObjectsBatch,
   toggleERObject,
   removeERFocusObject,
   clearERFocusObjects,
@@ -554,6 +590,19 @@ const {
     showMapNotice(t('map.basketAddedNotice', { label: `${ids.length}`, count: basket.totalCount }))
   },
 })
+
+function handleAddErBatch(items: Array<{ id: string; database_id: string; label: string }>): void {
+  const added = addERFocusObjectsBatch(items)
+  if (added > 0) {
+    showMapNotice(t('map.erQuickBatchAddedNotice', { count: added }))
+  }
+}
+
+function handleAddErFocusFromNode(node: GraphNode): void {
+  const objId = typeof node.data?.object_id === 'string' && node.data.object_id ? node.data.object_id : node.id
+  const dbId = typeof node.data?.database_id === 'string' ? node.data.database_id : focusId.value
+  addERFocusObjectsBatch([{ id: objId, database_id: dbId, label: node.label }])
+}
 
 function switchToLevel(target: 1 | 2 | 3): void {
   closeContextMenu()
@@ -718,6 +767,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       :selected-object-ids="selectedObjectIds"
       :selected-object-labels="selectedObjectLabels"
       :db-catalog-objects="dbCatalogObjects"
+      :db-catalog-foreign-keys="dbCatalogForeignKeys"
       :active-db-name="activeDbName"
       @toggle-engine="toggleEngineFilter"
       @toggle-provenance="toggleProvenanceFilter"
@@ -730,6 +780,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       @search-er="searchERObjects"
       @add-er-hit="addERFocusObject"
       @toggle-er-object="toggleERObject"
+      @add-er-batch="handleAddErBatch"
       @remove-er-object="removeERFocusObject"
       @clear-er-objects="clearERFocusObjects"
       @add-er-basket="addVisibleERToBasket"
@@ -751,12 +802,19 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           :nodes="filteredView.payload.nodes"
           :direction="direction"
           :has-focus="Boolean(selectedNode)"
+          :level="level"
+          :er-view-mode="erViewMode"
+          :er-layout-mode="erLayoutMode"
+          :er-card-density="erCardDensity"
           @toggle-direction="direction = direction === 'LR' ? 'TB' : 'LR'"
           @zoom-in="safeZoomIn"
           @zoom-out="safeZoomOut"
           @fit-view="safeFitView"
           @clear-focus="onVueFlowPaneClick"
           @focus-node="focusAndCenterNode"
+          @update:er-view-mode="(v) => { erViewMode = v }"
+          @update:er-layout-mode="(v) => { erLayoutMode = v }"
+          @update:er-card-density="(v) => { erCardDensity = v }"
         />
 
         <div class="relative min-h-0 flex-1">
@@ -770,7 +828,31 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
             {{ t('map.erQuickTablesEmpty') }}
           </div>
 
+          <MapErRelationsTable
+            v-if="level === 3 && erViewMode === 'relations' && filteredView.payload.nodes.length > 0"
+            :nodes="filteredView.payload.nodes"
+            :edges="filteredView.payload.edges"
+            :selected-object-ids="selectedObjectIds"
+            :selected-edge-id="selectedEdge?.id ?? null"
+            @select-edge="selectGraphEdge"
+            @select-node="handleNodeSelect"
+            @add-focus-object="handleAddErFocusFromNode"
+          />
+
+          <MapErImpactBoard
+            v-else-if="level === 3 && erViewMode === 'impact' && filteredView.payload.nodes.length > 0"
+            :nodes="filteredView.payload.nodes"
+            :edges="filteredView.payload.edges"
+            :selected-object-ids="selectedObjectIds"
+            :selected-node-id="selectedNode?.id ?? null"
+            @select-node="handleNodeSelect"
+            @add-focus-object="handleAddErFocusFromNode"
+            @remove-focus-object="removeERFocusObject"
+            @add-object-basket="(id, lbl) => addBasketItem('object', id, lbl)"
+          />
+
           <VueFlow
+            v-else
             v-model:nodes="flowNodes"
             v-model:edges="flowEdges"
             :fit-view-on-init="true"
@@ -789,7 +871,9 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
               <MapNodeCard
                 :node="data.node"
                 :level="level"
-                :direction="direction"
+                :direction="effectiveNodeDirection"
+                :er-density="erCardDensity"
+                :fk-columns="fkColumnsByTable[data.node.id]"
                 :selected="selectedNode?.id === data.node.id"
                 :menu-open="ctxMenu.open && ctxMenu.targetNodeId === data.node.id"
                 @select="handleNodeSelect"

@@ -6,6 +6,7 @@ import {
   formatEdgeCanvasLabel,
   isSystemPrincipalName,
   layoutGraphWithDagre,
+  nodeDimensions,
 } from './graphLayout'
 
 describe('graphLayout utilities', () => {
@@ -205,5 +206,71 @@ describe('graphLayout utilities', () => {
     expect(n1.position).toEqual({ x: 999, y: 777 })
     expect((n1.style as Record<string, number>).opacity).toBe(1)
     expect((n3.style as Record<string, number>).opacity).toBeLessThan(0.5)
+  })
+
+  it('computes density-aware Level 3 card dimensions including full-mode height cap', () => {
+    const bigNode = {
+      id: 'big',
+      type: 'table',
+      label: 'dbo.WideTable',
+      engine: 'mssql',
+      provenance: 'catalog',
+      data: {
+        columns: Array.from({ length: 100 }, (_, i) => ({ id: `c${i}`, name: `col_${i}`, data_type: 'int' })),
+      },
+    }
+    const compact = nodeDimensions(3, bigNode, 'compact')
+    const standard = nodeDimensions(3, bigNode, 'standard')
+    const full = nodeDimensions(3, bigNode, 'full')
+    expect(compact.height).toBeLessThan(standard.height)
+    expect(full.height).toBe(340)
+    expect(full.width).toBe(280)
+  })
+
+  it('lays out Level 3 nodes in radial and schema modes with positive coordinates and sub-column wrapping', () => {
+    const radialPayload: GraphPayload = {
+      level: 3,
+      nodes: [
+        { id: 'hub', type: 'table', label: 'dbo.Orders', engine: 'mssql', provenance: 'catalog', data: { selected: true, schema_name: 'dbo', name: 'Orders' } },
+        { id: 'in1', type: 'table', label: 'dbo.OrderItems', engine: 'mssql', provenance: 'catalog', data: { selected: false, schema_name: 'dbo', name: 'OrderItems' } },
+        { id: 'out1', type: 'table', label: 'crm.Customers', engine: 'mssql', provenance: 'catalog', data: { selected: false, schema_name: 'crm', name: 'Customers' } },
+        { id: 'out2', type: 'table', label: 'fin.Currencies', engine: 'mssql', provenance: 'catalog', data: { selected: false, schema_name: 'fin', name: 'Currencies' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'in1', target: 'hub', label: 'order_id', provenance: 'catalog', dashed: false, data: {} },
+        { id: 'e2', source: 'hub', target: 'out1', label: 'customer_id', provenance: 'catalog', dashed: false, data: {} },
+        { id: 'e3', source: 'hub', target: 'out2', label: 'currency_id', provenance: 'catalog', dashed: false, data: {} },
+      ],
+    }
+
+    const radial = layoutGraphWithDagre(radialPayload, { erLayoutMode: 'radial', erCardDensity: 'compact' })
+    expect(radial.nodes).toHaveLength(4)
+    for (const n of radial.nodes) {
+      expect(n.position.x).toBeGreaterThanOrEqual(24)
+      expect(n.position.y).toBeGreaterThanOrEqual(24)
+    }
+
+    // Schema mode: 9 tables in 'dbo' (wraps into 2 sub-columns) + 1 table in 'crm'
+    const schemaNodes = [
+      { id: 'crm-1', type: 'table', label: 'crm.Customers', engine: 'mssql', provenance: 'catalog', data: { schema_name: 'crm', name: 'Customers' } },
+      ...Array.from({ length: 9 }, (_, i) => ({
+        id: `dbo-${i}`,
+        type: 'table',
+        label: `dbo.Table${i}`,
+        engine: 'mssql',
+        provenance: 'catalog',
+        data: { schema_name: 'dbo', name: `Table${i}` },
+      })),
+    ]
+    const bySchema = layoutGraphWithDagre(
+      { level: 3, nodes: schemaNodes, edges: [] },
+      { erLayoutMode: 'schema', erCardDensity: 'compact' }
+    )
+    const crmX = bySchema.nodes.find((n) => n.id === 'crm-1')!.position.x
+    const dboFirstX = bySchema.nodes.find((n) => n.id === 'dbo-0')!.position.x
+    const dboEighthX = bySchema.nodes.find((n) => n.id === 'dbo-7')!.position.x
+    expect(crmX).toBe(24)
+    expect(dboFirstX).toBeGreaterThan(crmX)
+    expect(dboEighthX).toBeGreaterThan(dboFirstX)
   })
 })

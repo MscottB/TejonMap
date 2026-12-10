@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowLeftRight, ArrowUpDown, Maximize2, Search, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import { ArrowLeftRight, ArrowUpDown, Columns3, Maximize2, Network, Search, Table2, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import type { GraphNode } from '../types/api'
+import type { ErCardDensity, ErLayoutMode, ErViewMode } from '../utils/erViews'
 import type { LayoutDirection } from '../utils/graphLayout'
 
 const props = defineProps<{
   nodes: GraphNode[]
   direction: LayoutDirection
   hasFocus: boolean
+  level?: 1 | 2 | 3
+  erViewMode?: ErViewMode
+  erLayoutMode?: ErLayoutMode
+  erCardDensity?: ErCardDensity
 }>()
 
 const emit = defineEmits<{
@@ -18,10 +23,22 @@ const emit = defineEmits<{
   (e: 'fit-view'): void
   (e: 'clear-focus'): void
   (e: 'focus-node', node: GraphNode): void
+  (e: 'update:erViewMode', val: ErViewMode): void
+  (e: 'update:erLayoutMode', val: ErLayoutMode): void
+  (e: 'update:erCardDensity', val: ErCardDensity): void
 }>()
 
 const { t } = useI18n()
 const searchText = ref('')
+
+const isLevel3 = computed(() => props.level === 3)
+const activeErView = computed<ErViewMode>(() => props.erViewMode ?? 'diagram')
+const activeErLayout = computed<ErLayoutMode>(() => props.erLayoutMode ?? 'hierarchy')
+const activeErDensity = computed<ErCardDensity>(() => props.erCardDensity ?? 'standard')
+const isDiagramActive = computed(() => !isLevel3.value || activeErView.value === 'diagram')
+const showDirectionToggle = computed(
+  () => !isLevel3.value || (activeErView.value === 'diagram' && activeErLayout.value === 'hierarchy')
+)
 
 const matchingNodes = computed(() => {
   const needle = searchText.value.trim().toLowerCase()
@@ -71,7 +88,70 @@ function pickNode(node: GraphNode): void {
         </div>
       </div>
 
+      <div
+        v-if="isLevel3"
+        class="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-[11px]"
+      >
+        <button
+          type="button"
+          data-testid="er-view-mode-diagram"
+          class="inline-flex items-center gap-1 px-2 py-1 font-medium transition"
+          :class="activeErView === 'diagram' ? 'bg-tejon-navy text-white' : 'text-slate-700 hover:bg-slate-100'"
+          @click="emit('update:erViewMode', 'diagram')"
+        >
+          <Network class="h-3 w-3" />
+          {{ t('map.erViewDiagram') }}
+        </button>
+        <button
+          type="button"
+          data-testid="er-view-mode-relations"
+          class="inline-flex items-center gap-1 border-x border-slate-200 px-2 py-1 font-medium transition"
+          :class="activeErView === 'relations' ? 'bg-tejon-navy text-white' : 'text-slate-700 hover:bg-slate-100'"
+          @click="emit('update:erViewMode', 'relations')"
+        >
+          <Table2 class="h-3 w-3" />
+          {{ t('map.erViewRelations') }}
+        </button>
+        <button
+          type="button"
+          data-testid="er-view-mode-impact"
+          class="inline-flex items-center gap-1 px-2 py-1 font-medium transition"
+          :class="activeErView === 'impact' ? 'bg-tejon-navy text-white' : 'text-slate-700 hover:bg-slate-100'"
+          @click="emit('update:erViewMode', 'impact')"
+        >
+          <Columns3 class="h-3 w-3" />
+          {{ t('map.erViewImpact') }}
+        </button>
+      </div>
+
+      <template v-if="isLevel3 && activeErView === 'diagram'">
+        <select
+          :value="activeErLayout"
+          data-testid="er-layout-mode-select"
+          :aria-label="t('map.erLayoutLabel')"
+          class="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 focus:border-tejon-emerald focus:outline-none"
+          @change="emit('update:erLayoutMode', ($event.target as HTMLSelectElement).value as ErLayoutMode)"
+        >
+          <option value="hierarchy">{{ t('map.erLayoutHierarchy') }}</option>
+          <option value="radial">{{ t('map.erLayoutRadial') }}</option>
+          <option value="schema">{{ t('map.erLayoutSchema') }}</option>
+        </select>
+
+        <select
+          :value="activeErDensity"
+          data-testid="er-density-select"
+          :aria-label="t('map.erDensityLabel')"
+          class="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 focus:border-tejon-emerald focus:outline-none"
+          @change="emit('update:erCardDensity', ($event.target as HTMLSelectElement).value as ErCardDensity)"
+        >
+          <option value="compact">{{ t('map.erDensityCompact') }}</option>
+          <option value="standard">{{ t('map.erDensityStandard') }}</option>
+          <option value="full">{{ t('map.erDensityFull') }}</option>
+        </select>
+      </template>
+
       <button
+        v-if="showDirectionToggle"
         type="button"
         data-testid="map-direction-toggle"
         class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
@@ -82,7 +162,10 @@ function pickNode(node: GraphNode): void {
         {{ direction === 'LR' ? t('map.directionLR') : t('map.directionTB') }}
       </button>
 
-      <div class="inline-flex items-center rounded-md border border-slate-300 bg-white">
+      <div
+        v-if="isDiagramActive"
+        class="inline-flex items-center rounded-md border border-slate-300 bg-white"
+      >
         <button
           type="button"
           :title="t('map.zoomIn')"
@@ -123,7 +206,10 @@ function pickNode(node: GraphNode): void {
       </button>
     </div>
 
-    <div class="hidden items-center gap-2 text-[10px] font-semibold text-slate-600 xl:flex">
+    <div
+      v-if="isDiagramActive"
+      class="hidden items-center gap-2 text-[10px] font-semibold text-slate-600 xl:flex"
+    >
       <span class="text-slate-400">{{ t('map.legendTitle') }}</span>
       <span class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-slate-500" />catalog</span>
       <span class="inline-flex items-center gap-1"><i class="h-2 w-2 rounded-full bg-emerald-600" />code</span>

@@ -71,6 +71,9 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 		return graph.BuildLevel2(targetDB, objects, routines, resolvedRefs, principals, permissions), nil
 
 	case 3:
+		if len(objectIDs) == 0 {
+			return graph.BuildLevel3ER(nil, nil, nil, nil), nil
+		}
 		var (
 			objects []storage.DBObjectRecord
 			columns []storage.ColumnRecord
@@ -94,18 +97,61 @@ func (s *Service) GetGraph(level int, focusID string, objectIDs []string, filter
 				return graph.GraphPayload{}, err
 			}
 			objects = append(objects, objs...)
-			for _, o := range objs {
-				cols, err := st.ListColumns(ctx, o.ID)
-				if err != nil {
-					return graph.GraphPayload{}, err
-				}
-				columns = append(columns, cols...)
-			}
 			dbFKs, err := st.ListForeignKeys(ctx, dbID)
 			if err != nil {
 				return graph.GraphPayload{}, err
 			}
 			fks = append(fks, dbFKs...)
+		}
+		objByID := make(map[string]storage.DBObjectRecord, len(objects))
+		for _, obj := range objects {
+			objByID[obj.ID] = obj
+		}
+		resolveRoot := func(id string) string {
+			curr := id
+			seen := make(map[string]struct{}, 4)
+			for curr != "" {
+				if _, loop := seen[curr]; loop {
+					break
+				}
+				seen[curr] = struct{}{}
+				obj, ok := objByID[curr]
+				if !ok || obj.ParentObjectID == "" {
+					return curr
+				}
+				curr = obj.ParentObjectID
+			}
+			return curr
+		}
+		selectedSet := make(map[string]bool, len(objectIDs))
+		neededSet := make(map[string]bool, len(objectIDs))
+		for _, id := range objectIDs {
+			rootID := resolveRoot(id)
+			if rootID == "" {
+				continue
+			}
+			selectedSet[rootID] = true
+			neededSet[rootID] = true
+		}
+		for _, fk := range fks {
+			src := resolveRoot(fk.SrcObjectID)
+			dst := resolveRoot(fk.DstObjectID)
+			if selectedSet[src] && dst != "" {
+				neededSet[dst] = true
+			}
+			if selectedSet[dst] && src != "" {
+				neededSet[src] = true
+			}
+		}
+		for _, o := range objects {
+			if o.ParentObjectID != "" || !neededSet[o.ID] {
+				continue
+			}
+			cols, err := st.ListColumns(ctx, o.ID)
+			if err != nil {
+				return graph.GraphPayload{}, err
+			}
+			columns = append(columns, cols...)
 		}
 		return graph.BuildLevel3ER(objectIDs, objects, columns, fks), nil
 

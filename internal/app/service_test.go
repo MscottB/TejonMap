@@ -938,9 +938,17 @@ func TestExplorerPermissionsGraphAndVaultLock(t *testing.T) {
 	if err != nil || len(g2.Nodes) == 0 {
 		t.Fatalf("GetGraph(2): err=%v nodes=%d", err, len(g2.Nodes))
 	}
+	g3Empty, err := h.svc.GetGraph(3, dbID, nil, graph.GraphFilter{})
+	if err != nil || len(g3Empty.Nodes) != 0 || len(g3Empty.Edges) != 0 {
+		t.Fatalf("GetGraph(3, empty): err=%v nodes=%d edges=%d", err, len(g3Empty.Nodes), len(g3Empty.Edges))
+	}
 	g3, err := h.svc.GetGraph(3, dbID, []string{"obj-ord"}, graph.GraphFilter{})
 	if err != nil || len(g3.Nodes) != 2 || len(g3.Edges) != 1 {
 		t.Fatalf("GetGraph(3): err=%v nodes=%d edges=%d", err, len(g3.Nodes), len(g3.Edges))
+	}
+	cat, err := h.svc.ListDatabaseCatalog(dbID)
+	if err != nil || len(cat.ForeignKeys) != 1 {
+		t.Fatalf("ListDatabaseCatalog(fk): err=%v fks=%d", err, len(cat.ForeignKeys))
 	}
 	if err := h.svc.DeleteManualLink(ml.ID); err != nil {
 		t.Fatalf("DeleteManualLink: %v", err)
