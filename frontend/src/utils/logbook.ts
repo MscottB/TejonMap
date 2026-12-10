@@ -49,6 +49,8 @@ export interface LogbookNodeSelection {
   schemaName: string
   objectName: string
   columnName: string
+  /** Lowercase catalog type of an object node: table, view, materialized_view, synonym... */
+  objectType?: string
   routineId?: string
   routineType?: string
   routineSignature?: string
@@ -154,6 +156,11 @@ export function buildDatabaseNode(srv: ServerView, db: DatabaseRecord): LogbookN
   }
 }
 
+export function isViewObjectType(objectType: string): boolean {
+  const type = (objectType || '').toLowerCase()
+  return type === 'view' || type === 'materialized_view'
+}
+
 export function buildObjectNode(
   srv: ServerView,
   db: DatabaseRecord,
@@ -173,6 +180,7 @@ export function buildObjectNode(
     schemaName: obj.schema_name,
     objectName: obj.name,
     columnName: '',
+    objectType: obj.object_type,
     foreignKeys,
   }
 }

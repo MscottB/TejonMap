@@ -2,10 +2,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MapView from './MapView.vue'
+import MapErRelationsTable from '../components/MapErRelationsTable.vue'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
   setApiOverride,
+  type DBObjectRecord,
+  type ForeignKeyRecord,
   type GraphPayload,
   type TejonApi,
 } from '../types/api'
@@ -1137,5 +1140,182 @@ describe('Task 11: MapView', () => {
     await wrapper.get('[data-testid="er-impact-focus-obj-customers"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="er-selected-chip-obj-customers"]').exists()).toBe(true)
+  })
+
+  describe('Level 3 scope: mark all, whole-database overview and honest status', () => {
+    const table = (id: string, schema: string, name: string): DBObjectRecord => ({
+      id, database_id: 'db-1', schema_name: schema, name, object_type: 'table', parent_object_id: '',
+      row_estimate: 10, description: '', is_encrypted: false, metadata_json: '{}', content_hash: '', last_seen_at: '',
+    })
+
+    // Mirrors the backend: marked tables plus their direct FK neighbours, and the FKs among them.
+    function mountLevel3(objects: DBObjectRecord[], fks: ForeignKeyRecord[]) {
+      const getGraph = vi.fn().mockImplementation(async (lvl: number, _focus: string, ids: string[]) => {
+        if (lvl !== 3) {
+          return {
+            level: 1,
+            nodes: [{
+              id: 'srv-1', type: 'server', label: 'Prod SQL 01', engine: 'mssql', provenance: 'catalog',
+              data: { server_id: 'srv-1', databases: [{ id: 'db-1', name: 'CoreERP', state: 'ONLINE', accessible: true }] },
+            }],
+            edges: [],
+          }
+        }
+        const keep = new Set(ids)
+        for (const fk of fks) {
+          if (ids.includes(fk.src_object_id)) keep.add(fk.dst_object_id)
+          if (ids.includes(fk.dst_object_id)) keep.add(fk.src_object_id)
+        }
+        return {
+          level: 3,
+          nodes: objects.filter((o) => keep.has(o.id)).map((o) => ({
+            id: o.id, type: 'table', label: `${o.schema_name}.${o.name}`, engine: 'mssql', provenance: 'catalog',
+            data: { object_id: o.id, database_id: 'db-1', schema_name: o.schema_name, name: o.name, selected: ids.includes(o.id), columns: [] },
+          })),
+          edges: fks.filter((fk) => keep.has(fk.src_object_id) && keep.has(fk.dst_object_id)).map((fk) => ({
+            id: fk.id, source: fk.src_object_id, target: fk.dst_object_id, label: fk.constraint_name, provenance: 'catalog', dashed: false,
+            data: { fk_id: fk.id, constraint_name: fk.constraint_name, src_column: fk.src_column, dst_column: fk.dst_column },
+          })),
+        }
+      })
+      const listDatabaseCatalog = vi.fn().mockResolvedValue({
+        database: { id: 'db-1', server_id: 'srv-1', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 100, metadata_json: '{}', last_seen_at: '' },
+        objects,
+        routines: [],
+        foreign_keys: fks,
+      })
+      setApiOverride(createMockApi({ getGraph, listDatabaseCatalog }))
+      return { wrapper: mount(MapView), getGraph }
+    }
+
+    async function enterLevel3(wrapper: ReturnType<typeof mount>): Promise<void> {
+      await flushPromises()
+      await wrapper.get('[data-testid="level2-db-select"]').setValue('db-1')
+      await flushPromises()
+      await wrapper.get('[data-testid="level-btn-3"]').trigger('click')
+      await flushPromises()
+    }
+
+    const erpObjects = [
+      table('obj-orders', 'dbo', 'Orders'),
+      table('obj-customers', 'crm', 'Customers'),
+      table('obj-items', 'dbo', 'OrderItems'),
+      table('obj-logs', 'audit', 'Logs'),
+    ]
+    const erpFks: ForeignKeyRecord[] = [
+      { id: 'fk-1', database_id: 'db-1', constraint_name: 'FK_Orders_Customers', src_object_id: 'obj-orders', src_column: 'customer_id', dst_object_id: 'obj-customers', dst_column: 'id' },
+      { id: 'fk-2', database_id: 'db-1', constraint_name: 'FK_Items_Orders', src_object_id: 'obj-items', src_column: 'order_id', dst_object_id: 'obj-orders', dst_column: 'id' },
+    ]
+    const allIds = erpObjects.map((o) => o.id)
+
+    it('says a partial view is partial, shows the whole database on demand and marks / unmarks all tables', async () => {
+      const { wrapper, getGraph } = mountLevel3(erpObjects, erpFks)
+      await enterLevel3(wrapper)
+
+      // Nothing marked yet: the status already states the database totals and offers the overview.
+      const status = () => wrapper.get('[data-testid="er-scope-status"]')
+      expect(status().attributes('data-state')).toBe('partial')
+      expect(status().text()).toContain('0 de 4 tablas y 0 de 2 relaciones FK')
+
+      // One isolated table marked: still partial, and the tabs explain that the database does have FK.
+      await wrapper.get('[data-testid="er-quick-table-obj-logs"]').trigger('click')
+      await flushPromises()
+      expect(status().text()).toContain('1 de 4 tablas y 0 de 2 relaciones FK')
+      await wrapper.get('[data-testid="er-view-mode-relations"]').trigger('click')
+      expect(wrapper.get('[data-testid="er-relations-empty"]').text()).toContain('la base sí tiene 2')
+      await wrapper.get('[data-testid="er-view-mode-impact"]').trigger('click')
+      expect(wrapper.get('[data-testid="er-impact-no-fk"]').text()).toContain('la base sí tiene 2')
+      await wrapper.get('[data-testid="er-view-mode-diagram"]').trigger('click')
+
+      // "Ver toda la base": every table (the one without FK included) and every FK, in all three tabs.
+      await wrapper.get('[data-testid="er-overview-btn"]').trigger('click')
+      await flushPromises()
+      expect(getGraph).toHaveBeenLastCalledWith(3, 'db-1', allIds, expect.any(Object))
+      expect(status().attributes('data-state')).toBe('complete')
+      expect(status().text()).toContain('Vista completa: 4 tablas y 2 relaciones FK')
+      expect(status().text()).toContain('1 tablas de la base no tienen ninguna relación FK')
+      expect(wrapper.find('[data-testid="er-overview-btn"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="er-diagram-cap-banner"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="map-node-obj-logs"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="er-view-mode-relations"]').trigger('click')
+      expect(wrapper.findAll('[data-testid^="er-relation-row-"]')).toHaveLength(2)
+      await wrapper.get('[data-testid="er-view-mode-impact"]').trigger('click')
+      expect(wrapper.get('[data-testid="er-impact-col-focused"]').text()).toContain('Logs')
+      expect(wrapper.find('[data-testid="er-impact-no-fk"]').exists()).toBe(false)
+
+      // "Desmarcar todas" empties the focus (the old testid still triggers it too).
+      await wrapper.get('[data-testid="er-clear-all-btn"]').trigger('click')
+      await flushPromises()
+      expect(getGraph).toHaveBeenLastCalledWith(3, 'db-1', [], expect.any(Object))
+      expect(status().attributes('data-state')).toBe('partial')
+      expect(wrapper.find('[data-testid="clear-er-objects-btn"]').exists()).toBe(false)
+
+      // "Marcar todas" respects the active filter and says how many it will mark.
+      const selectAll = () => wrapper.get('[data-testid="er-select-all-btn"]')
+      expect(selectAll().text()).toBe('Marcar todas (4)')
+      await wrapper.get('[data-testid="er-quick-schema-select"]').setValue('dbo')
+      expect(selectAll().text()).toBe('Marcar todas las filtradas (2)')
+      await selectAll().trigger('click')
+      await flushPromises()
+      expect(getGraph).toHaveBeenLastCalledWith(3, 'db-1', ['obj-orders', 'obj-items'], expect.any(Object))
+      expect(status().text()).toContain('3 de 4 tablas y 2 de 2 relaciones FK')
+
+      await wrapper.get('[data-testid="er-quick-schema-select"]').setValue('')
+      await selectAll().trigger('click')
+      await flushPromises()
+      expect(getGraph.mock.lastCall?.[2]).toHaveLength(4)
+      expect(status().attributes('data-state')).toBe('complete')
+    })
+
+    it('tells a database without FK apart and announces when the diagram is capped', async () => {
+      const many = Array.from({ length: 121 }, (_, i) => table(`t-${i}`, 'dbo', `T${String(i).padStart(3, '0')}`))
+      const { wrapper } = mountLevel3(many, [])
+      await enterLevel3(wrapper)
+
+      const status = () => wrapper.get('[data-testid="er-scope-status"]')
+      expect(status().attributes('data-state')).toBe('no_fk')
+      expect(status().text()).toContain('Esta base no tiene relaciones FK declaradas')
+      expect(status().text()).toContain('0 de 121 tablas')
+
+      await wrapper.get('[data-testid="er-overview-btn"]').trigger('click')
+      await flushPromises()
+      expect(status().attributes('data-state')).toBe('no_fk')
+      expect(status().text()).toContain('121 de 121 tablas')
+      expect(wrapper.get('[data-testid="er-diagram-cap-banner"]').text()).toContain('120 de 121 tablas')
+      expect(wrapper.findAll('[data-testid^="map-node-t-"]')).toHaveLength(120)
+      // Only 12 chips are rendered; the rest is counted.
+      expect(wrapper.findAll('[data-testid^="er-selected-chip-"]')).toHaveLength(12)
+      expect(wrapper.get('[data-testid="er-selected-more"]').text()).toContain('109')
+
+      await wrapper.get('[data-testid="er-view-mode-relations"]').trigger('click')
+      expect(wrapper.find('[data-testid="er-diagram-cap-banner"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="er-relations-empty"]').text()).toContain('Esta base no tiene relaciones FK declaradas')
+      await wrapper.get('[data-testid="er-view-mode-impact"]').trigger('click')
+      expect(wrapper.get('[data-testid="er-impact-no-fk"]').text()).toContain('Esta base no tiene relaciones FK declaradas')
+    })
+
+    it('lists every FK of a big database in pages of 100', async () => {
+      const nodes = [
+        { id: 'a', type: 'table', label: 'dbo.A', engine: 'mssql', provenance: 'catalog', data: {} },
+        { id: 'b', type: 'table', label: 'dbo.B', engine: 'mssql', provenance: 'catalog', data: {} },
+      ]
+      const edges = Array.from({ length: 150 }, (_, i) => ({
+        id: `fk-${i}`, source: 'a', target: 'b', label: '', provenance: 'catalog', dashed: false,
+        data: { constraint_name: `FK_${String(i).padStart(3, '0')}`, src_column: `c${i}`, dst_column: 'id' },
+      }))
+      const wrapper = mount(MapErRelationsTable, {
+        props: { nodes, edges, selectedObjectIds: ['a', 'b'], selectedEdgeId: null, databaseFkCount: 150 },
+      })
+
+      expect(wrapper.findAll('[data-testid^="er-relation-row-"]')).toHaveLength(100)
+      expect(wrapper.get('[data-testid="er-relations-page"]').text()).toBe('Página 1 de 2')
+      await wrapper.get('[data-testid="er-relations-next"]').trigger('click')
+      expect(wrapper.findAll('[data-testid^="er-relation-row-"]')).toHaveLength(50)
+
+      // Narrowing the filter goes back to the first page.
+      await wrapper.get('[data-testid="er-relations-filter"]').setValue('FK_00')
+      expect(wrapper.findAll('[data-testid^="er-relation-row-"]')).toHaveLength(10)
+      expect(wrapper.find('[data-testid="er-relations-page"]').exists()).toBe(false)
+    })
   })
 })

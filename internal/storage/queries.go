@@ -479,20 +479,25 @@ func (s *Store) ListActivityStats(ctx context.Context, serverID string) ([]Activ
 	return out, rows.Err()
 }
 
-// ListActivityCaptures returns, per kind ("routine", "job"), when the last scan read it successfully.
-func (s *Store) ListActivityCaptures(ctx context.Context, serverID string) (map[string]string, error) {
-	rows, err := s.exec().QueryContext(ctx, `SELECT kind, captured_at FROM activity_captures WHERE server_id = ?`, serverID)
+// ListActivityCaptures returns, per kind ("routine", "job"), when the last scan read it successfully
+// and the notes explaining what could not be read.
+func (s *Store) ListActivityCaptures(ctx context.Context, serverID string) (map[string]ActivityCapture, error) {
+	rows, err := s.exec().QueryContext(ctx, `SELECT kind, captured_at, detail FROM activity_captures WHERE server_id = ?`, serverID)
 	if err != nil {
 		return nil, fmt.Errorf("list activity captures: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	out := map[string]ActivityCapture{}
 	for rows.Next() {
-		var kind, at string
-		if err := rows.Scan(&kind, &at); err != nil {
+		var kind, at, detail string
+		if err := rows.Scan(&kind, &at, &detail); err != nil {
 			return nil, fmt.Errorf("scan activity capture: %w", err)
 		}
-		out[kind] = at
+		c := ActivityCapture{CapturedAt: at}
+		if detail != "" {
+			c.Notes = strings.Split(detail, "\n")
+		}
+		out[kind] = c
 	}
 	return out, rows.Err()
 }

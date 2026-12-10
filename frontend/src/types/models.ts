@@ -556,12 +556,17 @@ export interface TargetAccessEntry {
   principal: PrincipalRecord
   permission: PermissionRecord
   via_role?: string
+  /** How the access arises. For implicit_role and superuser the permission is synthetic. */
+  scope?: 'object' | 'schema' | 'database' | 'server' | 'implicit_role' | 'superuser' | string
+  /** SQL Server login listed because a database user of the same name holds the access. */
+  linked_by_name?: boolean
 }
 
 export interface TargetAccessView {
   server_id: string
   db_name: string
   object_name: string
+  object_kind?: 'object' | 'routine' | string
   entries: TargetAccessEntry[]
 }
 
@@ -1195,6 +1200,9 @@ export interface ServerActivity {
   stats: ActivityStat[]
   routine_captured_at: string
   job_captured_at: string
+  // "code" or "code|parameter": why a kind could not be read, or what is missing from it.
+  routine_notes?: string[] | null
+  job_notes?: string[] | null
 }
 
 export interface LineageJob {

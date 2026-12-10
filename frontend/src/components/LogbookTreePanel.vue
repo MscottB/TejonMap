@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Columns3, Database, FileCode2, FileText, GitFork, Server, Table2 } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Columns3, Database, Eye, FileCode2, FileText, GitFork, Link2, Server, Table2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
-import { useI18n } from '../i18n'
+import { useI18n, type MessageKey } from '../i18n'
 import type {
   AnnotationRecord,
   CatalogBookmarkRecord,
@@ -20,6 +20,7 @@ import {
   buildRoutineNode,
   buildServerNode,
   hasHumanOrDraftNote,
+  isViewObjectType,
   type LogbookNodeSelection,
   type LogbookTreeExternalFilters,
 } from '../utils/logbook'
@@ -235,6 +236,30 @@ function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] 
       return matchesEntityFilters('column', colNode.canonicalKey, `${colNode.label} ${col.data_type || ''}`, colNode.canonicalKey)
     })
   }))
+}
+
+type ObjectSectionKey = 'tables' | 'views' | 'synonyms'
+const OBJECT_SECTION_KEYS: ObjectSectionKey[] = ['tables', 'views', 'synonyms']
+const OBJECT_TYPE_BADGES: Record<string, string> = {
+  materialized_view: 'MAT',
+  partitioned_table: 'PART',
+  foreign_table: 'FDW',
+}
+
+function objectTypeBadge(objectType: string): string {
+  return OBJECT_TYPE_BADGES[(objectType || '').toLowerCase()] ?? ''
+}
+
+// Unknown or empty types stay with tables.
+function objectSectionKey(objectType: string): ObjectSectionKey {
+  if (isViewObjectType(objectType)) return 'views'
+  return (objectType || '').toLowerCase() === 'synonym' ? 'synonyms' : 'tables'
+}
+
+function objectSections(srv: ServerView, db: DatabaseRecord): { key: ObjectSectionKey; items: DBObjectRecord[] }[] {
+  const byKey: Record<ObjectSectionKey, DBObjectRecord[]> = { tables: [], views: [], synonyms: [] }
+  for (const obj of filteredObjects(srv, db)) byKey[objectSectionKey(obj.object_type)].push(obj)
+  return OBJECT_SECTION_KEYS.map((key) => ({ key, items: byKey[key] })).filter((section) => section.items.length > 0)
 }
 
 function filteredRoutines(srv: ServerView, db: DatabaseRecord): RoutineRecord[] {
@@ -467,11 +492,19 @@ function routineShortBadge(routineType: string): string {
               </p>
 
               <template v-else>
-                <div v-if="filteredObjects(srv, db).length > 0" class="space-y-0.5">
-                  <p class="px-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    {{ t('logbook.objectsSection', { count: filteredObjects(srv, db).length }) }}
+                <div
+                  v-for="section in objectSections(srv, db)"
+                  :key="section.key"
+                  :data-testid="`logbook-section-${section.key}-${db.id}`"
+                  class="space-y-0.5 pt-0.5"
+                >
+                  <p
+                    class="px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                    :title="section.key === 'views' ? t('logbook.viewsSectionHint') : undefined"
+                  >
+                    {{ t(`logbook.objectsSection_${section.key}`, { count: section.items.length }) }}
                   </p>
-                  <div v-for="obj in filteredObjects(srv, db)" :key="obj.id" class="space-y-0.5">
+                  <div v-for="obj in section.items" :key="obj.id" class="space-y-0.5">
                     <div class="flex items-center gap-1">
                       <button
                         type="button"
@@ -495,7 +528,17 @@ function routineShortBadge(routineType: string): string {
                         @click="emit('select', buildObjectNode(srv, db, obj))"
                       >
                         <span class="flex min-w-0 items-center gap-1.5">
-                          <Table2 class="h-3 w-3 shrink-0 text-amber-600" />
+                          <Eye v-if="section.key === 'views'" class="h-3 w-3 shrink-0 text-teal-600" />
+                          <Link2 v-else-if="section.key === 'synonyms'" class="h-3 w-3 shrink-0 text-slate-500" />
+                          <Table2 v-else class="h-3 w-3 shrink-0 text-amber-600" />
+                          <span
+                            v-if="objectTypeBadge(obj.object_type)"
+                            :data-testid="`logbook-obj-badge-${obj.id}`"
+                            class="shrink-0 rounded bg-teal-100 px-1 text-[9px] font-bold text-teal-900"
+                            :title="t(`logbook.objectType_${obj.object_type.toLowerCase()}` as MessageKey)"
+                          >
+                            {{ objectTypeBadge(obj.object_type) }}
+                          </span>
                           <span class="truncate font-mono text-[11px]">
                             {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}<span v-if="nodeAppLabel('object', obj.id)" class="font-sans opacity-75">{{ ` (${nodeAppLabel('object', obj.id)})` }}</span>
                           </span>

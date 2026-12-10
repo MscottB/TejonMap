@@ -2,6 +2,8 @@
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Database,
   FileCode2,
   FilePenLine,
@@ -9,13 +11,14 @@ import {
   GitFork,
   KeyRound,
   Save,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
-import { useI18n } from '../i18n'
+import { useI18n, type MessageKey } from '../i18n'
 import { useAppStore } from '../stores/app'
 import {
   getApi,
@@ -48,8 +51,10 @@ import LogbookAskAIPanel from './LogbookAskAIPanel.vue'
 import LogbookColumnNotesEditor from './LogbookColumnNotesEditor.vue'
 import LogbookDependenciesPanel from './LogbookDependenciesPanel.vue'
 import PolicyBanner from './PolicyBanner.vue'
+import TargetAccessPanel from './TargetAccessPanel.vue'
 
 const VALID_ENTITY_KINDS = new Set(['server', 'database', 'object', 'routine', 'column', 'saved_query'])
+const LABELED_OBJECT_TYPES = new Set(['table', 'partitioned_table', 'foreign_table', 'view', 'materialized_view', 'synonym'])
 
 const props = withDefaults(
   defineProps<{
@@ -320,6 +325,29 @@ function kindLabel(kind: string): string {
   return kind
 }
 
+const selectedKindLabel = computed(() => {
+  const cur = props.selected
+  if (!cur) return ''
+  const type = (cur.objectType || '').toLowerCase()
+  if (cur.kind === 'object' && LABELED_OBJECT_TYPES.has(type)) return t(`logbook.objectType_${type}` as MessageKey)
+  return kindLabel(cur.kind)
+})
+
+// Stays as the user left it while moving between nodes; nothing is queried until it is opened.
+const accessOpen = ref(false)
+const accessTarget = computed(() => {
+  const cur = props.selected
+  if (!cur || (cur.kind !== 'object' && cur.kind !== 'routine')) return null
+  if (!cur.serverId || !cur.databaseName || !cur.objectName) return null
+  if (typeof getApi().queryTargetAccess !== 'function') return null
+  return {
+    serverId: cur.serverId,
+    databaseName: cur.databaseName,
+    objectName: cur.schemaName ? `${cur.schemaName}.${cur.objectName}` : cur.objectName,
+    kind: cur.kind,
+  }
+})
+
 function openSavedQueryInQueries(): void {
   const sq = props.selectedSavedQuery
   if (!sq) return
@@ -462,7 +490,7 @@ function openSavedQueryInQueries(): void {
             <div class="min-w-[12rem] flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-700">
-                  {{ kindLabel(selected.kind) }}
+                  {{ selectedKindLabel }}
                 </span>
                 <h3 class="min-w-0 break-words text-sm font-bold text-tejon-navy">
                   {{ selected.label }}<span v-if="selectedAppLabel" data-testid="inspector-app-label" class="font-normal text-slate-600">{{ ` (${selectedAppLabel})` }}</span>
@@ -839,6 +867,32 @@ function openSavedQueryInQueries(): void {
               {{ fk.constraint_name }}: {{ fk.src_column }} → {{ fk.dst_object_id }} ({{ fk.dst_column }})
             </li>
           </ul>
+        </div>
+
+        <div
+          v-if="accessTarget"
+          data-testid="inspector-access-section"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm"
+        >
+          <button
+            type="button"
+            data-testid="inspector-access-toggle"
+            :aria-expanded="accessOpen"
+            class="flex w-full items-center gap-2 text-left"
+            @click="accessOpen = !accessOpen"
+          >
+            <ChevronDown v-if="accessOpen" class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <ChevronRight v-else class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <ShieldCheck class="h-4 w-4 text-tejon-emerald" aria-hidden="true" />
+            <h4 class="font-bold text-tejon-navy">{{ t('logbook.accessSectionTitle') }}</h4>
+          </button>
+          <TargetAccessPanel
+            v-if="accessOpen"
+            :server-id="accessTarget.serverId"
+            :database-name="accessTarget.databaseName"
+            :object-name="accessTarget.objectName"
+            :kind="accessTarget.kind"
+          />
         </div>
       </template>
     </div>

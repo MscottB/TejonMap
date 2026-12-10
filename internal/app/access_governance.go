@@ -194,12 +194,43 @@ var (
 		"db_owner": true,
 	}
 
+	// What each fixed role gives on every object of its scope with no stored permission row.
+	// db_securityadmin and db_accessadmin (in writeRoleNames) are absent on purpose: they manage
+	// accounts and grants but do not reach the objects themselves.
+	implicitRoleGrants = map[string]implicitRoleGrant{
+		"sysadmin":          {perm: "CONTROL", routines: true},
+		"db_owner":          {perm: "CONTROL", routines: true},
+		"db_ddladmin":       {perm: "ALTER", routines: true},
+		"db_datareader":     {perm: "SELECT"},
+		"db_datawriter":     {perm: "INSERT, UPDATE, DELETE"},
+		"db_denydatareader": {perm: "SELECT", deny: true},
+		"db_denydatawriter": {perm: "INSERT, UPDATE, DELETE", deny: true},
+		"pg_read_all_data":  {perm: "SELECT"},
+		"pg_write_all_data": {perm: "INSERT, UPDATE, DELETE"},
+	}
+
 	executeAsBuiltins = map[string]bool{
 		"caller": true,
 		"self":   true,
 		"owner":  true,
 	}
 )
+
+type implicitRoleGrant struct {
+	perm     string // on tables and views
+	routines bool   // also reaches procedures and functions
+	deny     bool
+}
+
+func isRolePrincipal(p storage.PrincipalRecord) bool {
+	return strings.Contains(strings.ToUpper(p.PrincipalType), "ROLE")
+}
+
+// loginOwnsDBUser is the SQL Server login-to-database-user link: same name, neither one a role.
+func loginOwnsDBUser(login, user storage.PrincipalRecord) bool {
+	return login.DatabaseID == "" && user.DatabaseID != "" && user.ID != login.ID &&
+		strings.EqualFold(user.Name, login.Name) && !isRolePrincipal(login) && !isRolePrincipal(user)
+}
 
 type accessCatalogContext struct {
 	server        storage.ServerRecord
@@ -716,10 +747,9 @@ func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.Princip
 	// Seed principal IDs: target itself, plus (for MSSQL server logins) any matching DB-level user
 	// with the same name so server-login views show complete cross-DB access.
 	seedIDs := []string{target.ID}
-	if ac.server.Engine == storage.EngineMSSQL && target.DatabaseID == "" && !strings.Contains(strings.ToUpper(target.PrincipalType), "ROLE") {
+	if ac.server.Engine == storage.EngineMSSQL && target.DatabaseID == "" && !isRolePrincipal(target) {
 		for _, p := range ac.principals {
-			if p.DatabaseID != "" && p.ID != target.ID && strings.EqualFold(p.Name, target.Name) &&
-				!strings.Contains(strings.ToUpper(p.PrincipalType), "ROLE") {
+			if loginOwnsDBUser(target, p) {
 				seedIDs = append(seedIDs, p.ID)
 			}
 		}

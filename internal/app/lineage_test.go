@@ -110,3 +110,75 @@ func TestObjectLineageShowsWhatBuildsAndWhatItFeeds(t *testing.T) {
 		t.Fatalf("GetServerActivity: err=%v activity=%+v", err, act)
 	}
 }
+
+// PostgreSQL: what is switched off is kept as a note, and function counters arrive per database.
+func TestServerActivityNotesAndPerDatabaseCounters(t *testing.T) {
+	h := newTestHarness(t)
+	srv, err := h.svc.SaveServer(SaveServerRequest{Name: "PG-CRM", Engine: storage.EnginePostgres, Host: "10.1.1.20", AuthMode: storage.AuthSQL, Username: "ro"})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	ctx := context.Background()
+	dbs := []storage.DatabaseRecord{{ID: "db-crm", ServerID: srv.ID, Name: "crm", State: "ONLINE", Accessible: true}}
+	activity := func() ServerActivity {
+		t.Helper()
+		act, err := h.svc.GetServerActivity(srv.ID)
+		if err != nil {
+			t.Fatalf("GetServerActivity: %v", err)
+		}
+		return act
+	}
+	fn := storage.ActivityStatRecord{ID: "f1", ServerID: srv.ID, Kind: "routine", DatabaseName: "crm", SchemaName: "public", Name: "fn_escalate_ticket", Enabled: true, RunCount: 7}
+
+	// Nothing enabled on the server.
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases:     dbs,
+		ActivityNotes: map[string][]string{"routine": {"pg_track_functions_off"}, "job": {"pg_cron_denied|postgres"}},
+		ScannedAt:     "2026-12-10T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	act := activity()
+	if act.RoutineCapturedAt != "" || act.JobCapturedAt != "" || len(act.RoutineNotes) != 1 || act.RoutineNotes[0] != "pg_track_functions_off" ||
+		len(act.JobNotes) != 1 || act.JobNotes[0] != "pg_cron_denied|postgres" {
+		t.Fatalf("expected both kinds unread with their reason, got %+v", act)
+	}
+
+	// Counters exist anyway (another role tracks calls): they win over the note.
+	if err := h.store.ReplaceDatabaseActivity(ctx, srv.ID, "crm", "routine", []storage.ActivityStatRecord{fn}); err != nil {
+		t.Fatalf("ReplaceDatabaseActivity: %v", err)
+	}
+	if act = activity(); act.RoutineCapturedAt == "" || len(act.RoutineNotes) != 0 || len(act.Stats) != 1 {
+		t.Fatalf("expected the counters to be shown, got %+v", act)
+	}
+
+	// Everything enabled: jobs captured with a caveat, routine rows left to the database scans.
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases:     dbs,
+		Activity:      []storage.ActivityStatRecord{{ID: "j1", Kind: "job", Name: "carga_nocturna", Enabled: true, RunCount: 30, FailCount: 3}},
+		ActivityKinds: []string{"job"},
+		ActivityPerDB: []string{"routine"},
+		ActivityNotes: map[string][]string{"job": {"pg_cron_no_history", "pg_cron_own_jobs_only"}},
+		ScannedAt:     "2026-12-10T11:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseActivity(ctx, srv.ID, "crm", "routine", []storage.ActivityStatRecord{fn}); err != nil {
+		t.Fatalf("ReplaceDatabaseActivity: %v", err)
+	}
+	act = activity()
+	if act.RoutineCapturedAt != "2026-12-10T11:00:00Z" || act.JobCapturedAt != "2026-12-10T11:00:00Z" || len(act.RoutineNotes) != 0 ||
+		len(act.JobNotes) != 2 || act.JobNotes[1] != "pg_cron_own_jobs_only" || len(act.Stats) != 2 {
+		t.Fatalf("expected jobs + per-database counters, got %+v", act)
+	}
+
+	// The database is gone: its counters go with it.
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		ActivityPerDB: []string{"routine"}, PruneMissingDatabases: true, ScannedAt: "2026-12-10T12:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if act = activity(); len(act.Stats) != 1 || act.Stats[0].Kind != "job" {
+		t.Fatalf("expected only the job to remain, got %+v", act.Stats)
+	}
+}

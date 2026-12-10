@@ -185,13 +185,20 @@ type TargetAccessEntry struct {
 	Principal  storage.PrincipalRecord  `json:"principal"`
 	Permission storage.PermissionRecord `json:"permission"`
 	ViaRole    string                   `json:"via_role,omitempty"`
+	// Scope says how the access arises: object | schema | database | server | implicit_role | superuser.
+	// For implicit_role and superuser the Permission is synthetic (no stored row backs it).
+	Scope string `json:"scope"`
+	// LinkedByName marks a SQL Server login listed because a database user of the same name holds the access.
+	LinkedByName bool `json:"linked_by_name,omitempty"`
 }
 
 // TargetAccessView answers "who can access target Y?".
 type TargetAccessView struct {
-	ServerID   string              `json:"server_id"`
-	DBName     string              `json:"db_name"`
-	ObjectName string              `json:"object_name"`
+	ServerID   string `json:"server_id"`
+	DBName     string `json:"db_name"`
+	ObjectName string `json:"object_name"`
+	// ObjectKind is "object" (table, view, synonym), "routine", or "" when only a database was asked.
+	ObjectKind string              `json:"object_kind"`
 	Entries    []TargetAccessEntry `json:"entries"`
 }
 

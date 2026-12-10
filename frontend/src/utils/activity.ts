@@ -18,12 +18,44 @@ type Translate = (key: MessageKey, params?: Record<string, string | number>) => 
 // "≈ cada 1 h · 24 ejecuciones en 2 días": the counters only cover the server's own window.
 export function describeFrequency(stat: ActivityStat, t: Translate): string {
   const every = averageInterval(stat.run_count, stat.window_seconds)
+  // PostgreSQL may not say since when it has been counting.
+  if (!every && stat.run_count > 0) return t('activity.runsUnknownSpan', { runs: stat.run_count })
   if (!every) return t('activity.neverRan')
   const span = averageInterval(1, stat.window_seconds)!
   return t('activity.frequency', {
     every: t(`activity.every.${every.unit}`, { n: every.n }),
     runs: stat.run_count,
     span: t(`activity.span.${span.unit}`, { n: span.n }),
+  })
+}
+
+export interface ActivityNote {
+  code: string
+  param: string
+  sql: string
+}
+
+// What an administrator runs to turn on what a note says is missing ({db} = pg_cron's database,
+// {role} = the scan account). Everything granted here is read access.
+const NOTE_FIX: Record<string, string> = {
+  pg_track_functions_off: "ALTER SYSTEM SET track_functions = 'pl';\nSELECT pg_reload_conf();",
+  pg_cron_missing: "shared_preload_libraries = 'pg_cron'\nCREATE EXTENSION pg_cron;",
+  pg_cron_setting_hidden: 'GRANT pg_monitor TO {role};',
+  pg_cron_not_created: 'CREATE EXTENSION pg_cron;',
+  pg_cron_no_connect: 'GRANT CONNECT ON DATABASE {db} TO {role};',
+  pg_cron_denied: 'GRANT USAGE ON SCHEMA cron TO {role};\nGRANT SELECT ON cron.job, cron.job_run_details TO {role};',
+  pg_cron_no_history: 'GRANT SELECT ON cron.job_run_details TO {role};',
+  pg_cron_own_jobs_only:
+    'CREATE POLICY tejonmap_read_jobs ON cron.job FOR SELECT TO {role} USING (true);\nCREATE POLICY tejonmap_read_runs ON cron.job_run_details FOR SELECT TO {role} USING (true);',
+}
+
+const quoteIdent = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`)
+
+export function parseActivityNotes(notes: string[] | null | undefined, role: string): ActivityNote[] {
+  return (notes ?? []).map((raw) => {
+    const [code = '', param = ''] = raw.split('|')
+    const sql = (NOTE_FIX[code] ?? '').replaceAll('{db}', quoteIdent(param || 'postgres')).replaceAll('{role}', quoteIdent(role || 'scan_account'))
+    return { code, param, sql }
   })
 }
 

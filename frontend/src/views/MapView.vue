@@ -18,7 +18,9 @@ import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import {
+  capErDiagram,
   collectFkColumnsByTable,
+  computeErScope,
   type ErCardDensity,
   type ErLayoutMode,
   type ErViewMode,
@@ -214,8 +216,43 @@ const effectiveNodeDirection = computed<LayoutDirection>(() =>
   level.value === 3 && erLayoutMode.value !== 'hierarchy' ? 'LR' : direction.value
 )
 
+// What level 3 shows versus the whole selected database, so a partial view is never mistaken for "no FK".
+const erScope = computed(() =>
+  level.value === 3 && focusId.value && dbCatalogObjects.value.length > 0
+    ? computeErScope(
+        dbCatalogObjects.value,
+        dbCatalogForeignKeys.value,
+        filteredView.value.payload.nodes,
+        filteredView.value.payload.edges
+      )
+    : null
+)
+
+const erScopeText = computed(() => {
+  const sc = erScope.value
+  if (!sc) return ''
+  const params = { tables: sc.totalTables, fks: sc.totalFks, shownTables: sc.shownTables, shownFks: sc.shownFks }
+  if (sc.state === 'no_fk') return `${t('map.erNoFkInDatabase')} ${t('map.erScopeNoFkTables', params)}`
+  return t(sc.state === 'complete' ? 'map.erScopeComplete' : 'map.erScopePartial', params)
+})
+
+// Only the diagram is capped; the Relaciones FK and Impacto tabs keep every table and relation.
+const diagramPayload = computed<GraphPayload>(() => {
+  const view = filteredView.value.payload
+  return view.level === 3
+    ? { ...view, ...capErDiagram(view.nodes, view.edges, selectedObjectIds.value) }
+    : view
+})
+
+// shortcut: loads every table with its columns from the backend; fine for a few thousand tables, build the payload from the catalog if this gets slow.
+function showWholeDatabase(): void {
+  hideIsolatedNodes.value = false
+  selectedObjectIds.value = dbCatalogObjects.value.filter((o) => !o.parent_object_id).map((o) => o.id)
+  void loadGraph()
+}
+
 function applyLayout(refit = false): void {
-  const laidOut = layoutGraphWithDagre(filteredView.value.payload, {
+  const laidOut = layoutGraphWithDagre(diagramPayload.value, {
     direction: direction.value,
     selectedNodeId: selectedNode.value?.id ?? null,
     collapseParallelEdges: true,
@@ -840,6 +877,35 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           @update:er-card-density="(v) => { erCardDensity = v }"
         />
 
+        <div
+          v-if="erScope"
+          data-testid="er-scope-status"
+          :data-state="erScope.state"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-[11px]"
+          :class="erScope.state === 'complete' ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'"
+        >
+          <span class="font-semibold">{{ erScopeText }}</span>
+          <span v-if="erScope.state !== 'no_fk' && erScope.tablesWithoutFk > 0">
+            {{ t('map.erScopeIsolated', { count: erScope.tablesWithoutFk }) }}
+          </span>
+          <button
+            v-if="erScope.shownTables < erScope.totalTables"
+            type="button"
+            data-testid="er-overview-btn"
+            class="rounded-md bg-tejon-navy px-2 py-0.5 font-semibold text-white hover:bg-slate-800"
+            @click="showWholeDatabase"
+          >
+            {{ t('map.erOverviewBtn') }}
+          </button>
+        </div>
+        <p
+          v-if="level === 3 && erViewMode === 'diagram' && diagramPayload.nodes.length < filteredView.payload.nodes.length"
+          data-testid="er-diagram-cap-banner"
+          class="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900"
+        >
+          {{ t('map.erDiagramCapBanner', { shown: diagramPayload.nodes.length, total: filteredView.payload.nodes.length }) }}
+        </p>
+
         <div class="relative min-h-0 flex-1">
           <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600">
             {{ t('map.loading') }}
@@ -857,6 +923,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
             :edges="filteredView.payload.edges"
             :selected-object-ids="selectedObjectIds"
             :selected-edge-id="selectedEdge?.id ?? null"
+            :database-fk-count="erScope?.totalFks"
             @select-edge="selectGraphEdge"
             @select-node="handleNodeSelect"
             @add-focus-object="handleAddErFocusFromNode"
@@ -868,6 +935,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
             :edges="filteredView.payload.edges"
             :selected-object-ids="selectedObjectIds"
             :selected-node-id="selectedNode?.id ?? null"
+            :database-fk-count="erScope?.totalFks"
             @select-node="handleNodeSelect"
             @add-focus-object="handleAddErFocusFromNode"
             @remove-focus-object="removeERFocusObject"

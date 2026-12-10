@@ -990,6 +990,209 @@ func TestExplorerPermissionsGraphAndVaultLock(t *testing.T) {
 	}
 }
 
+func TestQueryTargetAccessRules(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	seed := func(srv storage.ServerRecord, meta storage.ServerMetaSnapshot, snaps map[string]storage.DatabaseSnapshot) {
+		t.Helper()
+		if err := h.store.UpsertServer(ctx, srv); err != nil {
+			t.Fatalf("UpsertServer %s: %v", srv.ID, err)
+		}
+		if err := h.store.ReplaceServerMeta(ctx, srv.ID, meta); err != nil {
+			t.Fatalf("ReplaceServerMeta %s: %v", srv.ID, err)
+		}
+		for dbID, snap := range snaps {
+			if err := h.store.ReplaceDatabaseSnapshot(ctx, dbID, snap); err != nil {
+				t.Fatalf("ReplaceDatabaseSnapshot %s: %v", dbID, err)
+			}
+		}
+	}
+	prin := func(id, srvID, name, typ string, super bool) storage.PrincipalRecord {
+		return storage.PrincipalRecord{ID: id, ServerID: srvID, Name: name, PrincipalType: typ, IsSuperuserOrSysadmin: super}
+	}
+	perm := func(id, srvID, holder, scope, object, name, state string) storage.PermissionRecord {
+		return storage.PermissionRecord{ID: id, ServerID: srvID, PrincipalID: holder, ScopeType: scope, ObjectName: object, PermissionName: name, State: state}
+	}
+	member := func(srvID, memberID, roleID string) storage.MembershipRecord {
+		return storage.MembershipRecord{ID: "m-" + memberID + "-" + roleID, ServerID: srvID, MemberPrincipalID: memberID, RolePrincipalID: roleID}
+	}
+
+	const ms = "srv-ms"
+	seed(
+		storage.ServerRecord{ID: ms, Name: "SQL-ACC", Engine: storage.EngineMSSQL, Host: "10.0.0.30", Port: 1433, AuthMode: storage.AuthSQL, Username: "tejonmap_ro"},
+		storage.ServerMetaSnapshot{
+			Databases: []storage.DatabaseRecord{
+				{ID: "db-sales", ServerID: ms, Name: "Sales", State: "ONLINE", Accessible: true},
+				{ID: "db-other", ServerID: ms, Name: "Other", State: "ONLINE", Accessible: true},
+			},
+			Principals: []storage.PrincipalRecord{
+				prin("l-alice", ms, "alice", "SQL_LOGIN", false),
+				prin("l-bob", ms, "bob", "SQL_LOGIN", false),
+				prin("l-dave", ms, "dave", "SQL_LOGIN", false),
+				prin("l-sa", ms, "sa", "SQL_LOGIN", true),
+				prin("r-sysadmin", ms, "sysadmin", "SERVER_ROLE", false),
+			},
+			Memberships: []storage.MembershipRecord{member(ms, "l-sa", "r-sysadmin")},
+			Permissions: []storage.PermissionRecord{
+				perm("sp-control", ms, "l-dave", "SERVER", "", "CONTROL SERVER", "GRANT"),
+				perm("sp-connect", ms, "l-alice", "SERVER", "", "CONNECT SQL", "GRANT"),
+			},
+		},
+		map[string]storage.DatabaseSnapshot{
+			"db-sales": {
+				Objects:  []storage.DBObjectRecord{{ID: "o-orders", SchemaName: "dbo", Name: "Orders", ObjectType: "table"}},
+				Routines: []storage.RoutineRecord{{ID: "rt-create", SchemaName: "dbo", Name: "sp_CreateOrder", RoutineType: "PROCEDURE"}},
+				Principals: []storage.PrincipalRecord{
+					prin("u-alice", ms, "alice", "SQL_USER", false),
+					prin("u-bob", ms, "bob", "SQL_USER", false),
+					prin("u-carol", ms, "carol", "SQL_USER", false),
+					prin("u-erin", ms, "erin", "SQL_USER", false),
+					prin("u-dbo", ms, "dbo", "SQL_USER", true),
+					prin("dr-ventas", ms, "rol_ventas", "DATABASE_ROLE", false),
+					prin("dr-reader", ms, "db_datareader", "DATABASE_ROLE", false),
+					prin("dr-owner", ms, "db_owner", "DATABASE_ROLE", true),
+					prin("dr-secadmin", ms, "db_securityadmin", "DATABASE_ROLE", false),
+				},
+				Memberships: []storage.MembershipRecord{
+					member(ms, "u-bob", "dr-ventas"),
+					member(ms, "u-carol", "dr-reader"),
+					member(ms, "u-erin", "dr-secadmin"),
+				},
+				Permissions: []storage.PermissionRecord{
+					perm("p-obj", ms, "dr-ventas", "OBJECT_OR_COLUMN", "dbo.Orders", "SELECT", "GRANT"),
+					perm("p-deny", ms, "u-bob", "OBJECT_OR_COLUMN", "dbo.Orders", "DELETE", "DENY"),
+					perm("p-schema", ms, "u-alice", "SCHEMA", "dbo", "SELECT", "GRANT"),
+					perm("p-schema-exec", ms, "u-alice", "SCHEMA", "dbo", "EXECUTE", "GRANT"),
+					perm("p-schema-rep", ms, "u-erin", "SCHEMA", "rep", "SELECT", "GRANT"),
+					perm("p-db-select", ms, "u-erin", "DATABASE", "", "SELECT", "GRANT"),
+					perm("p-db-connect", ms, "u-erin", "DATABASE", "", "CONNECT", "GRANT"),
+					perm("p-type", ms, "u-erin", "TYPE", "Orders", "REFERENCES", "GRANT"),
+					perm("p-rt", ms, "dr-ventas", "OBJECT_OR_COLUMN", "dbo.sp_CreateOrder", "EXECUTE", "GRANT"),
+				},
+			},
+			"db-other": {
+				Principals:  []storage.PrincipalRecord{prin("u-frank", ms, "frank", "SQL_USER", false)},
+				Permissions: []storage.PermissionRecord{perm("p-other", ms, "u-frank", "OBJECT_OR_COLUMN", "dbo.Orders", "SELECT", "GRANT")},
+			},
+		},
+	)
+
+	// PostgreSQL stores each role once per database and once at server level; memberships only link the latter.
+	const pg = "srv-pg"
+	seed(
+		storage.ServerRecord{ID: pg, Name: "PG-ACC", Engine: storage.EnginePostgres, Host: "10.0.0.31", Port: 5432, AuthMode: storage.AuthSQL, Username: "tejonmap_ro"},
+		storage.ServerMetaSnapshot{
+			Databases: []storage.DatabaseRecord{{ID: "db-app", ServerID: pg, Name: "app", State: "ONLINE", Accessible: true}},
+			Principals: []storage.PrincipalRecord{
+				prin("s-postgres", pg, "postgres", "LOGIN_ROLE", true),
+				prin("s-app-ro", pg, "app_ro", "GROUP_ROLE", false),
+				prin("s-ana", pg, "ana", "LOGIN_ROLE", false),
+				prin("s-luis", pg, "luis", "LOGIN_ROLE", false),
+				prin("s-readall", pg, "pg_read_all_data", "GROUP_ROLE", false),
+			},
+			Memberships: []storage.MembershipRecord{member(pg, "s-ana", "s-app-ro"), member(pg, "s-luis", "s-readall")},
+			Permissions: []storage.PermissionRecord{perm("pg-connect", pg, "s-ana", "DATABASE", "app", "CONNECT", "GRANT")},
+		},
+		map[string]storage.DatabaseSnapshot{
+			"db-app": {
+				Objects:  []storage.DBObjectRecord{{ID: "o-pg-orders", SchemaName: "public", Name: "orders", ObjectType: "table"}},
+				Routines: []storage.RoutineRecord{{ID: "rt-total", SchemaName: "public", Name: "fn_total", RoutineType: "FUNCTION"}},
+				Principals: []storage.PrincipalRecord{
+					prin("d-postgres", pg, "postgres", "LOGIN_ROLE", true),
+					prin("d-app-ro", pg, "app_ro", "GROUP_ROLE", false),
+					prin("d-readall", pg, "pg_read_all_data", "GROUP_ROLE", false),
+					prin("d-public", pg, "PUBLIC", "PSEUDO_ROLE", false),
+				},
+				Permissions: []storage.PermissionRecord{
+					perm("pg-tbl", pg, "d-app-ro", "TABLE", "public.orders", "SELECT", "GRANT"),
+					perm("pg-rt", pg, "d-public", "ROUTINE", "public.fn_total", "EXECUTE", "GRANT"),
+				},
+			},
+		},
+	)
+
+	// Entry keys: principalID|STATE PERMISSION|scope|viaRole, plus "|linked" for a login listed through its database user.
+	cases := []struct {
+		name, server, db, object, kind string
+		has, lacks                     []string
+	}{
+		{"object grant", ms, "Sales", "dbo.Orders", "object", []string{"dr-ventas|GRANT SELECT|object|"}, []string{"u-frank"}},
+		{"role member expansion and login link", ms, "Sales", "dbo.Orders", "object",
+			[]string{"u-bob|GRANT SELECT|object|rol_ventas", "l-bob|GRANT SELECT|object|rol_ventas|linked"}, nil},
+		{"schema grant", ms, "Sales", "dbo.Orders", "object",
+			[]string{"u-alice|GRANT SELECT|schema|", "l-alice|GRANT SELECT|schema||linked"}, []string{"EXECUTE", "u-erin|GRANT SELECT|schema|"}},
+		{"database-scope SELECT", ms, "Sales", "dbo.Orders", "object", []string{"u-erin|GRANT SELECT|database|"}, nil},
+		{"CONNECT and foreign classes excluded", ms, "Sales", "dbo.Orders", "object", nil, []string{"CONNECT", "REFERENCES"}},
+		{"DENY", ms, "Sales", "dbo.Orders", "object", []string{"u-bob|DENY DELETE|object|", "l-bob|DENY DELETE|object||linked"}, nil},
+		{"implicit fixed roles", ms, "Sales", "dbo.Orders", "object",
+			[]string{
+				"dr-reader|GRANT SELECT|implicit_role|", "u-carol|GRANT SELECT|implicit_role|db_datareader",
+				"dr-owner|GRANT CONTROL|implicit_role|", "u-dbo|GRANT CONTROL|implicit_role|db_owner",
+				"r-sysadmin|GRANT CONTROL|implicit_role|", "l-sa|GRANT CONTROL|implicit_role|sysadmin",
+				"l-dave|GRANT CONTROL SERVER|server|",
+			},
+			[]string{"dr-secadmin"}},
+		{"routine target", ms, "Sales", "dbo.sp_CreateOrder", "routine",
+			[]string{
+				"dr-ventas|GRANT EXECUTE|object|", "u-bob|GRANT EXECUTE|object|rol_ventas",
+				"u-alice|GRANT EXECUTE|schema|", "dr-owner|GRANT CONTROL|implicit_role|",
+			},
+			[]string{"SELECT", "DELETE", "u-carol", "u-erin"}},
+		{"postgres table", pg, "app", "public.orders", "object",
+			[]string{
+				"s-app-ro|GRANT SELECT|object|", "s-ana|GRANT SELECT|object|app_ro",
+				"s-postgres|GRANT ALL|superuser|",
+				"s-readall|GRANT SELECT|implicit_role|", "s-luis|GRANT SELECT|implicit_role|pg_read_all_data",
+			},
+			[]string{"CONNECT", "EXECUTE", "d-app-ro", "d-postgres", "d-readall"}},
+		{"postgres routine", pg, "app", "public.fn_total", "routine",
+			[]string{"d-public|GRANT EXECUTE|object|", "s-postgres|GRANT ALL|superuser|"}, []string{"SELECT", "s-ana"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view, err := h.svc.QueryTargetAccess(tc.server, tc.db, tc.object)
+			if err != nil {
+				t.Fatalf("QueryTargetAccess: %v", err)
+			}
+			if view.ObjectKind != tc.kind {
+				t.Fatalf("object kind = %q, want %q", view.ObjectKind, tc.kind)
+			}
+			keys := make([]string, 0, len(view.Entries))
+			for _, e := range view.Entries {
+				k := e.Principal.ID + "|" + e.Permission.State + " " + e.Permission.PermissionName + "|" + e.Scope + "|" + e.ViaRole
+				if e.LinkedByName {
+					k += "|linked"
+				}
+				keys = append(keys, k)
+			}
+			all := "\n" + strings.Join(keys, "\n") + "\n"
+			for _, want := range tc.has {
+				if !strings.Contains(all, "\n"+want+"\n") {
+					t.Errorf("missing %q in:%s", want, all)
+				}
+			}
+			for _, bad := range tc.lacks {
+				if strings.Contains(all, bad) {
+					t.Errorf("unexpected %q in:%s", bad, all)
+				}
+			}
+		})
+	}
+
+	// The role tables of both directions must not drift apart.
+	for name := range adminRoleNames {
+		if _, ok := implicitRoleGrants[name]; !ok {
+			t.Errorf("admin role %q missing from implicitRoleGrants", name)
+		}
+	}
+	for name := range readRoleNames {
+		if _, ok := implicitRoleGrants[name]; !ok {
+			t.Errorf("read role %q missing from implicitRoleGrants", name)
+		}
+	}
+}
+
 func TestScanThrottleAboveThirtyDBs(t *testing.T) {
 	dbs := make([]scanner.DatabaseInfo, 0, 32)
 	snaps := make(map[string]scanner.DatabaseSnapshot, 32)

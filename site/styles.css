@@ -1419,6 +1419,68 @@ html.js-reveal .reveal.is-visible {
   color: var(--text-muted);
 }
 
+.help-card .help-toc-list {
+  margin: 8px -8px 0;
+}
+
+.help-card .help-toc-list a {
+  color: var(--accent);
+}
+
+.help-caps-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.help-caps-table {
+  width: 100%;
+  min-width: 720px;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.help-caps-table th,
+.help-caps-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  color: var(--text);
+}
+
+.help-caps-table thead th {
+  background: var(--surface-soft);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.help-caps-table tbody th strong,
+.help-caps-table tbody th span {
+  display: block;
+}
+
+.help-caps-table tbody th strong {
+  font-weight: 700;
+}
+
+.help-caps-table tbody th span {
+  color: var(--text-muted);
+}
+
+.help-caps-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
 .help-mod-stack,
 .help-proc-stack,
 .help-trouble-stack {

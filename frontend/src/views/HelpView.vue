@@ -4,6 +4,7 @@ import {
   BookOpen,
   Compass,
   HelpCircle,
+  Info,
   Keyboard,
   ListChecks,
   Search,
@@ -13,11 +14,13 @@ import {
 } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
+  HELP_CAPABILITIES,
   HELP_GLOSSARY,
   HELP_MODULES,
   HELP_PROCESSES,
   HELP_SHORTCUTS,
   HELP_START_CARDS,
+  HELP_TASKS,
   HELP_TROUBLESHOOTING,
   type HelpModuleGuide,
 } from '../data/helpContent'
@@ -51,6 +54,18 @@ function matchesQuery(...parts: string[]): boolean {
 
 const filteredStartCards = computed(() =>
   HELP_START_CARDS.filter((c) => matchesQuery(t(c.titleKey), t(c.bodyKey)))
+)
+
+const taskGroups = (['start', 'find'] as const).map((group) => ({
+  group,
+  titleKey: group === 'start' ? ('helpCenter.tasks.groupStart' as const) : ('helpCenter.tasks.groupFind' as const),
+  tasks: HELP_TASKS.filter((task) => task.group === group),
+}))
+
+const filteredCapabilities = computed(() =>
+  HELP_CAPABILITIES.filter((c) =>
+    matchesQuery(t(c.nameKey), t(c.whatKey), t(c.sqlKey), t(c.pgKey), t(c.limitsKey))
+  )
 )
 
 const filteredModules = computed(() =>
@@ -95,6 +110,7 @@ const filteredTrouble = computed(() =>
 const totalMatches = computed(
   () =>
     filteredStartCards.value.length +
+    filteredCapabilities.value.length +
     filteredModules.value.length +
     filteredProcesses.value.length +
     filteredGlossary.value.length +
@@ -206,6 +222,39 @@ onUnmounted(() => {
       </div>
     </header>
 
+    <!-- Task index: hidden while searching, when the results are the index -->
+    <nav
+      v-if="!normalizedQuery"
+      data-testid="help-task-index"
+      :aria-label="t('helpCenter.tasks.title')"
+      class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+    >
+      <h2 class="text-lg font-bold text-slate-900">{{ t('helpCenter.tasks.title') }}</h2>
+      <p class="mt-1 text-sm text-slate-600">{{ t('helpCenter.tasks.lead') }}</p>
+      <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div
+          v-for="grp in taskGroups"
+          :key="grp.group"
+          class="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4"
+        >
+          <h3 class="text-sm font-semibold text-slate-900">{{ t(grp.titleKey) }}</h3>
+          <ul class="mt-2 space-y-1">
+            <li v-for="task in grp.tasks" :key="task.id">
+              <button
+                type="button"
+                :data-testid="`help-task-${task.id}`"
+                class="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-50 hover:text-emerald-900"
+                @click="scrollToSection(task.target)"
+              >
+                <ListChecks class="mt-0.5 h-3.5 w-3.5 shrink-0 text-tejon-emerald" aria-hidden="true" />
+                <span>{{ t(task.labelKey) }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </nav>
+
     <!-- Main 2-column layout -->
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-[230px_minmax(0,1fr)]">
       <!-- Sticky Sidebar TOC -->
@@ -226,6 +275,16 @@ onUnmounted(() => {
               >
                 <Compass class="h-3.5 w-3.5 text-tejon-emerald" />
                 <span>{{ t('helpCenter.tocStart') }}</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-slate-100 hover:text-slate-900"
+                @click="scrollToSection('capabilities')"
+              >
+                <Info class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+                <span>{{ t('helpCenter.tocCapabilities') }}</span>
               </button>
             </li>
             <li>
@@ -318,6 +377,45 @@ onUnmounted(() => {
               <h3 class="text-sm font-semibold text-slate-900">{{ t(card.titleKey) }}</h3>
               <p class="mt-1.5 text-xs leading-relaxed text-slate-600">{{ t(card.bodyKey) }}</p>
             </article>
+          </div>
+        </section>
+
+        <!-- Capabilities and considerations -->
+        <section
+          v-if="filteredCapabilities.length > 0"
+          id="help-section-capabilities"
+          data-testid="help-capabilities"
+          class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        >
+          <h2 class="text-lg font-bold text-slate-900">{{ t('helpCenter.caps.title') }}</h2>
+          <p class="mt-1 text-sm text-slate-600">{{ t('helpCenter.caps.lead') }}</p>
+          <div class="mt-4 overflow-x-auto">
+            <table class="w-full min-w-[640px] border-collapse text-left text-xs">
+              <thead>
+                <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                  <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colCap') }}</th>
+                  <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colSql') }}</th>
+                  <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colPg') }}</th>
+                  <th scope="col" class="py-2">{{ t('helpCenter.caps.colLimits') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="cap in filteredCapabilities"
+                  :key="cap.id"
+                  :data-testid="`help-capability-${cap.id}`"
+                  class="border-b border-slate-100 align-top leading-relaxed last:border-b-0"
+                >
+                  <th scope="row" class="py-2.5 pr-3 font-normal">
+                    <span class="block font-semibold text-slate-900">{{ t(cap.nameKey) }}</span>
+                    <span class="mt-0.5 block text-slate-600">{{ t(cap.whatKey) }}</span>
+                  </th>
+                  <td class="py-2.5 pr-3 text-slate-700">{{ t(cap.sqlKey) }}</td>
+                  <td class="py-2.5 pr-3 text-slate-700">{{ t(cap.pgKey) }}</td>
+                  <td class="py-2.5 text-slate-700">{{ t(cap.limitsKey) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </section>
 
@@ -415,7 +513,9 @@ onUnmounted(() => {
           <div class="mt-4 space-y-4">
             <article
               v-for="proc in filteredProcesses"
+              :id="`help-section-${proc.id}`"
               :key="proc.id"
+              :data-testid="`help-process-${proc.id}`"
               class="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
             >
               <h3 class="text-sm font-bold text-slate-900">{{ t(proc.titleKey) }}</h3>

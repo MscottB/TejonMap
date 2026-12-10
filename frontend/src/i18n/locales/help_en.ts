@@ -12,6 +12,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.searchEmpty': 'No help sections matched "{query}".',
   'helpCenter.tocTitle': 'Quick index',
   'helpCenter.tocStart': 'Getting started',
+  'helpCenter.tocCapabilities': 'What it can do and what to consider',
   'helpCenter.tocModules': 'Modules (8 guides)',
   'helpCenter.tocProcesses': 'Step-by-step processes',
   'helpCenter.tocGlossary': 'A–Z Glossary',
@@ -23,6 +24,25 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.lightboxAria': 'Enlarged screenshot preview',
   'helpCenter.glossaryAll': 'All',
   'helpCenter.glossaryFilterLabel': 'Filter glossary by letter',
+
+  // Task index
+  'helpCenter.tasks.title': 'What do you want to do?',
+  'helpCenter.tasks.lead': 'Pick a task and jump straight to the steps.',
+  'helpCenter.tasks.groupStart': 'Get started and document',
+  'helpCenter.tasks.groupFind': 'Find out and review',
+  'helpCenter.tasks.t1': 'Connect and scan my first server',
+  'helpCenter.tasks.t2': 'Learn what the app can do and what it needs',
+  'helpCenter.tasks.t3': 'Document a table or a procedure',
+  'helpCenter.tasks.t4': 'Run a query with no risk of changing data',
+  'helpCenter.tasks.t5': 'Prepare context for my AI assistant',
+  'helpCenter.tasks.t6': 'Share my catalog with a colleague',
+  'helpCenter.tasks.t7': 'See what builds a table and what it feeds',
+  'helpCenter.tasks.t8': 'See which jobs fail and how often procedures run',
+  'helpCenter.tasks.t9': 'See who has access to a table, view, or procedure',
+  'helpCenter.tasks.t10': 'See a whole database on the map',
+  'helpCenter.tasks.t11': 'Find one account among thousands',
+  'helpCenter.tasks.t12': 'Understand a technical term',
+  'helpCenter.tasks.t13': 'Fix a common problem',
 
   // Getting started
   'helpCenter.start.title': 'Getting started',
@@ -41,6 +61,58 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.start.card4Body':
     'TejonMap checks GitHub Releases for new versions and verifies the SHA-256 checksum before launching the installer. Updating automatically cleans up temporary installer files.',
 
+  // Capabilities and considerations
+  'helpCenter.caps.title': 'What it can do and what to consider',
+  'helpCenter.caps.lead': 'One row per capability: what it does, whether it works on SQL Server and PostgreSQL, and what it needs or where its limits are.',
+  'helpCenter.caps.colCap': 'Capability and what it does',
+  'helpCenter.caps.colSql': 'SQL Server',
+  'helpCenter.caps.colPg': 'PostgreSQL',
+  'helpCenter.caps.colLimits': 'What it needs / limits',
+  'helpCenter.caps.yes': 'Yes',
+  'helpCenter.caps.na': 'Not engine-specific',
+  'helpCenter.caps.scan.name': 'Scan and security audit',
+  'helpCenter.caps.scan.what': 'Reads the structure of your servers and stores it on your computer. It never writes to them.',
+  'helpCenter.caps.scan.limits': 'A dedicated read-only account is recommended. Before scanning, the app audits the account and marks it green, amber, or red. Everything is read-only on the scanned servers. The catalog is stored encrypted on your computer.',
+  'helpCenter.caps.map.name': 'Architecture Map',
+  'helpCenter.caps.map.what': 'Draws how servers, databases, and tables connect, in 3 levels.',
+  'helpCenter.caps.map.limits': 'Level 3 (Focused ER) has the tabs "Diagram", "FK Relations", and "Impact". It shows a whole database ("Show whole database") or a selection ("Select all" / "Clear all"). A status line always says whether you see the whole database or a part, and whether the database has no FK relationships at all. Limit: on very large databases the diagram draws only the most connected tables and says so; the FK relations table lists them all.',
+  'helpCenter.caps.explorer.name': 'Explorer and permissions',
+  'helpCenter.caps.explorer.what': 'Searches objects, columns, and routine code. The "Dual Permission Lens" shows who can access what.',
+  'helpCenter.caps.explorer.limits': 'Searches offline, over what the last scan captured.',
+  'helpCenter.caps.lineage.name': 'Lineage (Explorer, on a table)',
+  'helpCenter.caps.lineage.what': 'Shows which procedures, functions, and triggers write to a table, where they read from, and what the table feeds.',
+  'helpCenter.caps.lineage.sql': 'Yes. It also follows references to other databases on the same server.',
+  'helpCenter.caps.lineage.pg': 'Yes, within the same database.',
+  'helpCenter.caps.lineage.limits': 'Deduced from the code of the scanned routines. It does not follow dynamic SQL (SQL built while the routine runs), synonyms, views, or loads done by applications or external load processes (ETL).',
+  'helpCenter.caps.activity.name': 'Server activity (Explorer start page)',
+  'helpCenter.caps.activity.what': 'Shows how often procedures and functions run, and which scheduled jobs (automatic tasks) fail.',
+  'helpCenter.caps.activity.sql': 'Yes. Frequency needs the VIEW SERVER STATE permission. SQL Server Agent jobs need SELECT on msdb.dbo.sysjobs, sysjobsteps, and sysjobhistory.',
+  'helpCenter.caps.activity.pg': 'Yes. Frequency needs the server setting track_functions set to pl or all. Jobs come from the pg_cron extension; to read them the scan account needs the pg_monitor role, a connection to the pg_cron database and read access to its tables. PostgreSQL does not keep the last-run time of functions.',
+  'helpCenter.caps.activity.limits': 'When something is missing, the app says exactly what and shows the command to enable it. The scan still completes.',
+  'helpCenter.caps.access.name': 'Access & Accounts',
+  'helpCenter.caps.access.what': 'Lists accounts, roles, access level, and custody (who is responsible for each account). The "By object" mode shows who can access a given table, view, or procedure.',
+  'helpCenter.caps.access.pg': 'Yes. Schema USAGE (the permission to enter a schema) is not captured.',
+  'helpCenter.caps.access.limits': 'Filters for large lists: search, type, role, only with active sessions, sort, and "Clear filters". "By object" separates direct grants, via role, on the schema or the whole database, and DENY. Limits: it only includes explicit grants captured by the last scan plus built-in admin roles; object owners are not listed.',
+  'helpCenter.caps.logbook.name': 'Logbook',
+  'helpCenter.caps.logbook.what': 'Keeps descriptions, markers, application label, and dependencies for each object.',
+  'helpCenter.caps.logbook.sql': 'Yes. Indexed views are shown as plain views.',
+  'helpCenter.caps.logbook.pg': 'Yes. Materialized views carry the "MAT" badge.',
+  'helpCenter.caps.logbook.limits': 'The catalog tree lists "Tables" and "Views" separately. Every object and routine has a "Who has access" section.',
+  'helpCenter.caps.queries.name': 'SQL Queries',
+  'helpCenter.caps.queries.what': 'Runs strictly read-only queries.',
+  'helpCenter.caps.queries.sql': 'Yes. Accepts local variables (DECLARE @x / SET @x) before the SELECT.',
+  'helpCenter.caps.queries.pg': 'Yes. No DECLARE / SET variables.',
+  'helpCenter.caps.queries.limits': 'Row limit up to 10,000. A rejected query says whether the Read-Only Shield blocked it or the server returned an error.',
+  'helpCenter.caps.context.name': 'AI Context Builder',
+  'helpCenter.caps.context.what': 'Packages schemas, relationships, routines, and notes as Markdown, JSON, or Mermaid for your AI assistant.',
+  'helpCenter.caps.context.limits': 'With 0 data rows and 0 passwords. Server names are anonymized by default.',
+  'helpCenter.caps.bundles.name': 'Team Bundles (.tejonmap) and workspaces',
+  'helpCenter.caps.bundles.what': 'Shares catalogs, maps, notes, and queries in encrypted .tejonmap files and keeps teams or clients apart in workspaces.',
+  'helpCenter.caps.bundles.limits': 'No passwords or API keys. On import you choose a separate workspace or merge into the current one.',
+  'helpCenter.caps.updates.name': 'Updates and IT governance',
+  'helpCenter.caps.updates.what': 'Checks for new versions and verifies the installer with SHA-256 before installing. Supports corporate IT policies.',
+  'helpCenter.caps.updates.limits': 'An IT policy can enforce strict TLS, block AMBER overrides, or pause AI and updates.',
+
   // Modules section header
   'helpCenter.modules.title': 'Visual module guide',
   'helpCenter.modules.lead':
@@ -57,6 +129,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'tejonmap_ro script generator: copy the minimal DDL needed for SQL Server or PostgreSQL straight from each server card.',
   'helpCenter.mod.servers.b3':
     'Safe catalog scanning with live progress, instant cancellation, and a SHA-256 hash-chained security audit log.',
+  'helpCenter.mod.servers.b4': 'Paging, filters, and sorting in Servers, Explorer, Access & Accounts, and the AI Context Builder so hundreds of servers, databases, and tables stay manageable.',
   'helpCenter.mod.servers.caption':
     'Servers & Security view showing GREEN audited instances, traffic-light filters, and tejonmap_ro script access.',
 
@@ -70,6 +143,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Clearly distinguishes engine-discovered connections (solid lines) from manually documented links (dashed lines).',
   'helpCenter.mod.map.b3':
     'Export diagrams or send key nodes straight to the AI Context Builder.',
+  'helpCenter.mod.map.b4': 'On Level 3 (Focused ER) you can see a whole database with "Show whole database" or only the tables you check, and switch between the "Diagram", "FK Relations", and "Impact" tabs. A status line says whether you see the whole database or a part.',
   'helpCenter.mod.map.caption':
     'Interactive topology map displaying SQL Server, PostgreSQL, and cross-engine relationships.',
 
@@ -83,6 +157,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Impact analysis: find every stored procedure or function that reads or writes a specific table or column.',
   'helpCenter.mod.explorer.b3':
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
+  'helpCenter.mod.explorer.b4': 'Lineage: for any table, which stored procedures, functions, and triggers build it, where they take their data from, and what it feeds, on SQL Server and PostgreSQL.',
+  'helpCenter.mod.explorer.b5': 'Server activity: how often each procedure or function runs and which scheduled jobs fail, with the last error text.',
   'helpCenter.mod.explorer.caption':
     'Catalog Explorer showing column inspection, relationships, and effective permissions tab.',
 
@@ -96,6 +172,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Importance markers (Critical, Important, Review, Deprecated), favorites, groups, and tags.',
   'helpCenter.mod.logbook.b3':
     'Manual cross-system dependencies (e.g. "Orders feeds Invoices") automatically included in AI Context exports.',
+  'helpCenter.mod.logbook.b4': 'Catalog ordered with favorites and marked items first (or alphabetically), plus a free-text application label shown in parentheses next to a server, database, or table name, e.g. ContabilidadDB (Facturación ERP).',
+  'helpCenter.mod.logbook.b5': 'Faster descriptions: Ctrl+Enter saves, and one mode lets you describe all the columns of a table in one pass.',
+  'helpCenter.mod.logbook.b6': 'The catalog tree lists "Tables" and "Views" separately (on PostgreSQL, materialized views carry the "MAT" badge) and every object or routine has a "Who has access" section.',
   'helpCenter.mod.logbook.caption':
     'Catalog Logbook showing database documentation coverage, note editor, and importance markers.',
 
@@ -109,6 +188,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Organize queries by group, tags, favorites, and recommended account, or import/export them as JSON.',
   'helpCenter.mod.queries.b3':
     'Stream results to CSV, TSV, JSON, or Markdown while selecting the exact columns you need.',
+  'helpCenter.mod.queries.b4': 'When a query is rejected, the message says whether TejonMap\'s Read-Only Shield blocked it (and why) or the database server returned an error (credential permissions, syntax, or timeout).',
+  'helpCenter.mod.queries.b5': 'Row limit selectable up to 10,000 and a database picker that shows each database\'s application label, status, and markers, with marked databases first.',
   'helpCenter.mod.queries.caption':
     'SQL Queries (read-only) view with saved library, protected SQL editor, and result grid.',
 
@@ -151,7 +232,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.updates.caption':
     'Updates modal showing an available release, curated release notes, and verified update action.',
 
-  // 5 Step-by-step processes
+  // Step-by-step processes
   'helpCenter.processes.title': 'Step-by-step processes',
   'helpCenter.processes.lead':
     'Practical playbooks for the most common workflows across data, engineering, and architecture teams.',
@@ -173,8 +254,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.3.title': 'Process 3: Run and export a safe read-only query',
   'helpCenter.proc.3.goal': 'Goal: extract operational evidence with zero risk of mutating data.',
   'helpCenter.proc.3.s1': 'Go to SQL Queries and choose the target server and database.',
-  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query; on SQL Server you may declare local variables first (DECLARE @x …; SET @x = …). AST Guard validates read-only compliance automatically.',
-  'helpCenter.proc.3.s3': 'Run with your preferred row limit, inspect the grid, and save the query with tags for reuse.',
+  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query; on SQL Server (not on PostgreSQL) you may declare local variables first (DECLARE @x …; SET @x = …). AST Guard validates read-only compliance automatically.',
+  'helpCenter.proc.3.s3': 'Run with the row limit you choose (up to 10,000), inspect the grid, and save the query with tags for reuse.',
   'helpCenter.proc.3.s4': 'Click Export to stream CSV, TSV, JSON, or Markdown with the exact columns you select.',
 
   'helpCenter.proc.4.title': 'Process 4: Build clean context for your AI assistant',
@@ -190,6 +271,54 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.5.s2': 'Set a strong temporary passphrase (share it via a separate channel) and enable "Anonymize hosts" for external recipients.',
   'helpCenter.proc.5.s3': 'The recipient opens the .tejonmap file under Import, reviews the diff preview, and selects "Separate workspace" or "Merge".',
   'helpCenter.proc.5.s4': 'Switch between workspaces using the top sidebar dropdown whenever you need to consult that catalog.',
+
+  'helpCenter.proc.6.title': 'Process 6: See what builds a table and what it feeds (lineage)',
+  'helpCenter.proc.6.goal': 'Goal: tell which databases and procedures really matter around a master table that many things depend on.',
+  'helpCenter.proc.6.s1': 'Scan the server (SQL Server or PostgreSQL), open Explorer, and select the table.',
+  'helpCenter.proc.6.s2': 'In the "Lineage" card, "Built by" lists the stored procedures, functions, and triggers that write to the table and where each one takes its data from.',
+  'helpCenter.proc.6.s3': '"Feeds" lists the routines that read the table and where they write. On SQL Server, references to other databases on the same server are followed too.',
+  'helpCenter.proc.6.s4': 'If the scan could read the scheduled jobs, each routine shows which job triggers it and how often.',
+  'helpCenter.proc.6.s5': 'Keep the scope in mind: lineage is deduced from the code of the scanned routines, so it does not follow dynamic SQL, synonyms, views, or loads done by applications or external ETL.',
+
+  'helpCenter.proc.7.title': 'Process 7: See failing jobs and how often procedures run',
+  'helpCenter.proc.7.goal': 'Goal: spot scheduled jobs that fail and learn which routines are really in use.',
+  'helpCenter.proc.7.s1': 'On SQL Server, the scan account needs VIEW SERVER STATE for procedure frequency, and SELECT on msdb.dbo.sysjobs, sysjobsteps, and sysjobhistory for SQL Server Agent jobs and their history.',
+  'helpCenter.proc.7.s2': 'On PostgreSQL, function frequency needs the server setting track_functions set to pl or all; scheduled jobs are read from the pg_cron extension when it is installed. PostgreSQL does not keep the last-run time of functions.',
+  'helpCenter.proc.7.s3': 'Scan the server and open Explorer with nothing selected: you will see the "Server activity" card. Choose the server.',
+  'helpCenter.proc.7.s4': 'Review run counts, failure counts, last run, and last error text for each job, and how often each procedure or function runs.',
+  'helpCenter.proc.7.s5': 'If a permission is missing, track_functions is off, or pg_cron is not installed, TejonMap does not show an empty list: it says exactly what is missing and shows the command to turn it on. The scan still completes.',
+
+  'helpCenter.proc.8.title': 'Process 8: See who has access to a table, view, or procedure',
+  'helpCenter.proc.8.goal': 'Goal: know which accounts can reach an object and by which path.',
+  'helpCenter.proc.8.s1': 'Open Access & Accounts and choose the server.',
+  'helpCenter.proc.8.s2': 'Switch to "By object" mode.',
+  'helpCenter.proc.8.s3': 'Choose the database.',
+  'helpCenter.proc.8.s4': 'Filter the list: choose tables, views, or procedures, or type part of the name.',
+  'helpCenter.proc.8.s5': 'Click the object to see the accounts that have access.',
+  'helpCenter.proc.8.s6': 'Read how each account gets its access: directly on the object, through a role, through a grant on the whole schema or the whole database, or DENY (an explicit prohibition).',
+  'helpCenter.proc.8.s7': 'Another way: open Logbook, select the object or routine, and look at the "Who has access" section.',
+  'helpCenter.proc.8.s8': 'Keep the scope in mind: it only includes explicit grants captured by the last scan plus built-in admin roles. Object owners are not listed and, on PostgreSQL, schema USAGE is not captured.',
+
+  'helpCenter.proc.9.title': 'Process 9: See a whole database on the map and its relationships',
+  'helpCenter.proc.9.goal': 'Goal: see every table of a database and its FK relationships (foreign keys: the links between tables).',
+  'helpCenter.proc.9.s1': 'Open Architecture Map and switch to "Level 3: Focused ER".',
+  'helpCenter.proc.9.s2': 'Choose the database under "Database:".',
+  'helpCenter.proc.9.s3': 'Click "Show whole database".',
+  'helpCenter.proc.9.s4': 'If you only want a part, use "Select all" / "Clear all" and leave checked the tables you care about.',
+  'helpCenter.proc.9.s5': 'Switch tabs as needed: "Diagram" draws the tables, "FK Relations" lists every relationship, and "Impact" shows which tables point to the chosen ones and which ones they point to.',
+  'helpCenter.proc.9.s6': 'Read the status line: it says whether you see the whole database or only a part, and whether the database has no FK relationships at all.',
+  'helpCenter.proc.9.s7': 'On very large databases the diagram draws only the most connected tables and says so. To see every relationship, use the "FK Relations" tab.',
+
+  'helpCenter.proc.10.title': 'Process 10: Find one account among thousands',
+  'helpCenter.proc.10.goal': 'Goal: get quickly to the account you are looking for on a server with many accounts.',
+  'helpCenter.proc.10.s1': 'Open Access & Accounts and choose the server.',
+  'helpCenter.proc.10.s2': 'Type in the search box part of the account, person, area, ticket, role, database, or application.',
+  'helpCenter.proc.10.s3': 'Choose the account type in the "All types" selector: logins, database users, or roles.',
+  'helpCenter.proc.10.s4': 'Type a role in "Inherited role…" to see only the accounts that inherit it.',
+  'helpCenter.proc.10.s5': 'Tick "With active sessions" to see only the accounts with sessions seen in the last scan.',
+  'helpCenter.proc.10.s6': 'Change the order in the "Sort: access level" selector: by name, most permissions, or most active sessions.',
+  'helpCenter.proc.10.s7': 'Click "Clear filters" to return to the full list.',
+  'helpCenter.proc.10.s8': 'Export the report with "Export CSV" or "Export Markdown".',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'A–Z Glossary',
@@ -213,6 +342,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.byok.term': 'BYOK (Bring Your Own Key)',
   'helpCenter.gloss.byok.def':
     'Optional mode where you connect your own OpenAI-compatible AI provider (OpenAI, Azure OpenAI, local Ollama, etc.) with your key stored via Windows DPAPI.',
+  'helpCenter.gloss.deny.term': 'DENY',
+  'helpCenter.gloss.deny.def': 'On SQL Server, an explicit prohibition of a permission: the account is barred from it even if it gets it another way, for example through a role. PostgreSQL has no DENY.',
   'helpCenter.gloss.dpapi.term': 'DPAPI (Windows Data Protection API)',
   'helpCenter.gloss.dpapi.def':
     'Native Windows encryption tied to the current OS user profile so credentials are never stored in plain text.',
@@ -225,12 +356,16 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.graphRag.term': 'Graph-RAG (Smart Context)',
   'helpCenter.gloss.graphRag.def':
     'Local search over the SQLite catalog combining text matching with 1-hop foreign-key neighbors and referencing routines to assemble optimal AI context.',
+  'helpCenter.gloss.lineage.term': 'Lineage',
+  'helpCenter.gloss.lineage.def': 'Explorer view showing which routines build a table (write to it), where they take their data from, and what the table feeds. Deduced from the code of the scanned routines.',
   'helpCenter.gloss.linkedServer.term': 'Linked Server',
   'helpCenter.gloss.linkedServer.def':
     'SQL Server object linking one instance to another database or external engine. TejonMap catalogs these links to expose hidden cross-server dependencies.',
   'helpCenter.gloss.override.term': 'AMBER Override',
   'helpCenter.gloss.override.def':
     'Controlled exception (session-only or timed for hours) allowing a scan on an AMBER server while logging mandatory reason, actor, ticket, and SHA-256 audit entry.',
+  'helpCenter.gloss.pgCron.term': 'pg_cron',
+  'helpCenter.gloss.pgCron.def': 'PostgreSQL extension that schedules jobs (tasks that run on their own at a set time) inside the database. TejonMap reads scheduled jobs and their failures from it.',
   'helpCenter.gloss.policy.term': 'Corporate IT Policy',
   'helpCenter.gloss.policy.def':
     'Admin-managed policy (GPO/JSON) that enforces non-overridable security controls (e.g. strict TLS, blocking remote AI, or disabling AMBER overrides).',
@@ -249,9 +384,13 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.tejonmapRo.term': 'tejonmap_ro',
   'helpCenter.gloss.tejonmapRo.def':
     'Conventional name for the recommended least-privilege read-only metadata account (VIEW ANY DEFINITION / pg_read_all_stats) generated by TejonMap.',
+  'helpCenter.gloss.trackFunctions.term': 'track_functions',
+  'helpCenter.gloss.trackFunctions.def': 'PostgreSQL server setting that counts how many times each function runs. It must be set to pl or all for TejonMap to show frequency; with none nothing is counted.',
   'helpCenter.gloss.vault.term': 'Local Vault (Master Passphrase)',
   'helpCenter.gloss.vault.def':
     'Optional cryptographic lock on the local SQLite catalog. When locked, no one can view servers or notes without entering the Master Passphrase.',
+  'helpCenter.gloss.matView.term': 'Materialized view',
+  'helpCenter.gloss.matView.def': 'A PostgreSQL view that stores its result like a table instead of computing it every time. In the Logbook it carries the "MAT" badge. On SQL Server, indexed views are shown as plain views.',
   'helpCenter.gloss.workspace.term': 'Workspace',
   'helpCenter.gloss.workspace.def':
     'Isolated container for servers, maps, and logbooks inside TejonMap, keeping your local environment separate from imported .tejonmap team bundles.',
@@ -264,7 +403,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.shortcuts.s2Key': 'Esc',
   'helpCenter.shortcuts.s2Desc': 'Close the active modal, enlarged screenshot lightbox, or clear filters.',
   'helpCenter.shortcuts.s3Key': 'Ctrl + Enter',
-  'helpCenter.shortcuts.s3Desc': 'Execute the active SQL query inside SQL Queries.',
+  'helpCenter.shortcuts.s3Desc': 'Execute the active query in SQL Queries; in the Logbook, save the description.',
   'helpCenter.shortcuts.s4Key': 'Wheel + Drag',
   'helpCenter.shortcuts.s4Desc': 'Zoom and pan freely across the Architecture Map canvas.',
 

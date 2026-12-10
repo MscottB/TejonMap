@@ -439,13 +439,28 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 	return PrincipalAccessView{}, fmt.Errorf("principal %q not found", principalID)
 }
 
-// QueryTargetAccess resolves all principals that hold direct or role-inherited access to a database/object.
+// accessTarget is what QueryTargetAccess was asked about. object is empty for a whole database.
+type accessTarget struct {
+	db, schema, object string
+	kind               string // "object" | "routine" | ""
+}
+
+// QueryTargetAccess resolves who reaches a table, view or routine: grants on it, on its schema,
+// database- or server-wide grants that cover its kind, fixed roles and superusers, each expanded
+// to the members of the holder. With an empty objectName it lists every permission of the database.
 func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (TargetAccessView, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return TargetAccessView{}, err
 	}
 	ctx := s.baseContext()
 	st := s.activeStore()
+	srv, err := st.GetServer(ctx, serverID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return TargetAccessView{}, fmt.Errorf("server %q not found", serverID)
+		}
+		return TargetAccessView{}, err
+	}
 	principals, err := st.ListPrincipals(ctx, serverID)
 	if err != nil {
 		return TargetAccessView{}, err
@@ -463,13 +478,37 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		return TargetAccessView{}, err
 	}
 
+	isPG := srv.Engine == storage.EnginePostgres
 	dbNameByID := make(map[string]string, len(dbs))
+	targetDBID := ""
 	for _, db := range dbs {
 		dbNameByID[db.ID] = db.Name
+		if strings.EqualFold(db.Name, dbName) {
+			targetDBID = db.ID
+		}
 	}
 	prinByID := make(map[string]storage.PrincipalRecord, len(principals))
+	// PostgreSQL roles are cluster-wide but stored once per scanned database plus once at server
+	// level, and memberships only link the server-level copies: every copy folds into that one.
+	pgServerRole := make(map[string]string)
+	// SQL Server logins by name, to list the login behind each database user.
+	loginByName := make(map[string]storage.PrincipalRecord)
 	for _, p := range principals {
 		prinByID[p.ID] = p
+		if p.DatabaseID != "" {
+			continue
+		}
+		if isPG {
+			pgServerRole[strings.ToLower(p.Name)] = p.ID
+		} else if !isRolePrincipal(p) {
+			loginByName[strings.ToLower(p.Name)] = p
+		}
+	}
+	canon := func(id string) string {
+		if sid, ok := pgServerRole[strings.ToLower(prinByID[id].Name)]; ok {
+			return sid
+		}
+		return id
 	}
 
 	membersByRole := make(map[string][]string)
@@ -477,51 +516,121 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		membersByRole[m.RolePrincipalID] = append(membersByRole[m.RolePrincipalID], m.MemberPrincipalID)
 	}
 
+	tgt := accessTarget{db: dbName, object: strings.TrimSpace(objectName)}
+	if tgt.object != "" {
+		tgt.kind = "object"
+		tgt.schema, _ = splitQualifiedName(tgt.object)
+		if targetDBID != "" {
+			// shortcut: the kind comes from the name alone, so a PostgreSQL table that shares its
+			// qualified name with a function is treated as a routine; take the kind from the caller if that shows up.
+			routines, err := st.ListRoutinesMetadata(ctx, targetDBID)
+			if err != nil {
+				return TargetAccessView{}, err
+			}
+			for _, rt := range routines {
+				if objectNameMatches(storage.QualifiedObjectName(rt.SchemaName, rt.Name), tgt.object) {
+					tgt.kind = "routine"
+					break
+				}
+			}
+		}
+	}
+
 	view := TargetAccessView{
 		ServerID:   serverID,
 		DBName:     dbName,
 		ObjectName: objectName,
+		ObjectKind: tgt.kind,
 		Entries:    make([]TargetAccessEntry, 0),
 	}
 
 	seen := make(map[string]struct{})
-	addEntry := func(p storage.PrincipalRecord, perm storage.PermissionRecord, viaRole string) {
-		key := p.ID + "|" + perm.ID + "|" + viaRole
-		if _, exists := seen[key]; exists {
+	// list adds p and, on SQL Server, the login that owns p when p is a database user.
+	list := func(p storage.PrincipalRecord, perm storage.PermissionRecord, viaRole, scope string) {
+		add := func(p storage.PrincipalRecord, linked bool) {
+			key := p.ID + "|" + perm.ID + "|" + viaRole
+			if _, exists := seen[key]; exists {
+				return
+			}
+			seen[key] = struct{}{}
+			view.Entries = append(view.Entries, TargetAccessEntry{
+				Principal:    p,
+				Permission:   perm,
+				ViaRole:      viaRole,
+				Scope:        scope,
+				LinkedByName: linked,
+			})
+		}
+		add(p, false)
+		if login, ok := loginByName[strings.ToLower(p.Name)]; ok && loginOwnsDBUser(login, p) {
+			add(login, true)
+		}
+	}
+	// grant lists the holder of perm and every transitive member of it.
+	grant := func(holderID string, perm storage.PermissionRecord, scope string) {
+		holder, ok := prinByID[canon(holderID)]
+		if !ok {
 			return
 		}
-		seen[key] = struct{}{}
-		view.Entries = append(view.Entries, TargetAccessEntry{
-			Principal:  p,
-			Permission: perm,
-			ViaRole:    viaRole,
-		})
-	}
-
-	for _, perm := range permissions {
-		if !permissionMatchesTarget(perm, dbNameByID[perm.DatabaseID], dbName, objectName) {
-			continue
-		}
-		holder, ok := prinByID[perm.PrincipalID]
-		if !ok {
-			continue
-		}
-		addEntry(holder, perm, "")
-
+		list(holder, perm, "", scope)
 		visited := map[string]bool{holder.ID: true}
 		queue := []string{holder.ID}
 		for len(queue) > 0 {
 			roleID := queue[0]
 			queue = queue[1:]
 			for _, memberID := range membersByRole[roleID] {
+				memberID = canon(memberID)
 				if visited[memberID] {
 					continue
 				}
 				visited[memberID] = true
 				queue = append(queue, memberID)
 				if member, exists := prinByID[memberID]; exists {
-					addEntry(member, perm, holder.Name)
+					list(member, perm, holder.Name, scope)
 				}
+			}
+		}
+	}
+
+	for _, perm := range permissions {
+		if scope := permissionScopeForTarget(perm, dbNameByID[perm.DatabaseID], tgt); scope != "" {
+			grant(perm.PrincipalID, perm, scope)
+		}
+	}
+
+	if tgt.object != "" {
+		implicitPerm := func(id, name string, deny bool) storage.PermissionRecord {
+			state := "GRANT"
+			if deny {
+				state = "DENY"
+			}
+			return storage.PermissionRecord{ID: "implicit:" + id, ServerID: serverID, ScopeType: "IMPLICIT", PermissionName: name, State: state}
+		}
+		for _, p := range principals {
+			if p.DatabaseID != "" && p.DatabaseID != targetDBID {
+				continue
+			}
+			low := strings.ToLower(p.Name)
+			// pg_ is reserved for PostgreSQL's own roles; on SQL Server sysadmin is the only
+			// server-level fixed role here and the db_ ones only exist inside a database.
+			isFixedRole := isRolePrincipal(p) && strings.HasPrefix(low, "pg_") == isPG &&
+				(isPG || (low == "sysadmin") == (p.DatabaseID == ""))
+			if g, ok := implicitRoleGrants[low]; ok && isFixedRole && (g.routines || tgt.kind != "routine") {
+				grant(p.ID, implicitPerm(low, g.perm, g.deny), "implicit_role")
+			}
+			if !p.IsSuperuserOrSysadmin {
+				continue
+			}
+			if isPG {
+				// The superuser attribute is not inherited by members, so no expansion.
+				list(prinByID[canon(p.ID)], implicitPerm("superuser", "ALL", false), "", "superuser")
+			} else if !isRolePrincipal(p) {
+				// The scanner flags sysadmin logins and the dbo user; both act through a fixed role.
+				role := "db_owner"
+				if p.DatabaseID == "" {
+					role = "sysadmin"
+				}
+				list(p, implicitPerm(role, implicitRoleGrants[role].perm, false), role, "implicit_role")
 			}
 		}
 	}
@@ -678,36 +787,87 @@ func (s *Service) matchingObjectAnnotations(
 	return out, nil
 }
 
-func permissionMatchesTarget(perm storage.PermissionRecord, permDBName, targetDBName, targetObjectName string) bool {
-	if targetDBName != "" {
-		if !strings.EqualFold(perm.ScopeType, "SERVER") {
-			if permDBName != "" && !strings.EqualFold(permDBName, targetDBName) {
-				return false
-			}
-			if permDBName == "" && strings.EqualFold(perm.ScopeType, "DATABASE") && !strings.EqualFold(perm.ObjectName, targetDBName) {
-				return false
-			}
+// permissionScopeForTarget says how a stored permission reaches the target: "object", "schema",
+// "database" or "server", or "" when it does not. Wide grants only count when the permission
+// itself opens objects of the target's kind, so CONNECT and the like never do.
+func permissionScopeForTarget(perm storage.PermissionRecord, permDBName string, tgt accessTarget) string {
+	scope := strings.ToUpper(strings.TrimSpace(perm.ScopeType))
+	if scope == "SERVER" {
+		if tgt.object == "" || strings.EqualFold(strings.TrimSpace(perm.PermissionName), "CONTROL SERVER") {
+			return "server"
+		}
+		return ""
+	}
+	if tgt.db != "" {
+		if permDBName != "" && !strings.EqualFold(permDBName, tgt.db) {
+			return ""
+		}
+		if permDBName == "" && scope == "DATABASE" && !strings.EqualFold(perm.ObjectName, tgt.db) {
+			return ""
 		}
 	}
-	if targetObjectName == "" {
-		return true
-	}
-	if perm.ObjectName == "" || strings.EqualFold(perm.ScopeType, "SERVER") || strings.EqualFold(perm.ScopeType, "DATABASE") {
-		return true
-	}
-	if strings.EqualFold(perm.ObjectName, targetObjectName) {
-		return true
-	}
-	// Allow bare table match against schema.table.
-	if idx := strings.LastIndexByte(perm.ObjectName, '.'); idx >= 0 {
-		if strings.EqualFold(perm.ObjectName[idx+1:], targetObjectName) {
-			return true
+	switch scope {
+	case "DATABASE":
+		if tgt.object == "" || permissionOpensKind(perm.PermissionName, tgt.kind) {
+			return "database"
 		}
-	}
-	if idx := strings.LastIndexByte(targetObjectName, '.'); idx >= 0 {
-		if strings.EqualFold(perm.ObjectName, targetObjectName[idx+1:]) {
-			return true
+		return ""
+	case "SCHEMA":
+		if tgt.object == "" || (strings.EqualFold(strings.TrimSpace(perm.ObjectName), tgt.schema) && permissionOpensKind(perm.PermissionName, tgt.kind)) {
+			return "schema"
 		}
+		return ""
+	}
+	if tgt.object == "" {
+		return "object"
+	}
+	// Other classes (TYPE, DATABASE_PRINCIPAL, ENDPOINT...) name things that are not catalog objects.
+	switch scope {
+	case "OBJECT_OR_COLUMN":
+	case "ROUTINE":
+		if tgt.kind != "routine" {
+			return ""
+		}
+	case "TABLE", "VIEW", "MATERIALIZED_VIEW", "FOREIGN_TABLE", "PARTITIONED_TABLE":
+		if tgt.kind != "object" {
+			return ""
+		}
+	default:
+		return ""
+	}
+	if !objectNameMatches(perm.ObjectName, tgt.object) {
+		return ""
+	}
+	return "object"
+}
+
+// permissionOpensKind reports whether a schema- or database-wide permission reaches objects of kind.
+func permissionOpensKind(permName, kind string) bool {
+	switch strings.ToUpper(strings.TrimSpace(permName)) {
+	case "CONTROL", "ALTER", "VIEW DEFINITION":
+		return true
+	case "SELECT", "INSERT", "UPDATE", "DELETE":
+		return kind == "object"
+	case "EXECUTE":
+		return kind == "routine"
+	}
+	return false
+}
+
+// objectNameMatches compares two object names, letting a bare name match a schema-qualified one.
+func objectNameMatches(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	if idx := strings.LastIndexByte(a, '.'); idx >= 0 && strings.EqualFold(a[idx+1:], b) {
+		return true
+	}
+	if idx := strings.LastIndexByte(b, '.'); idx >= 0 && strings.EqualFold(a, b[idx+1:]) {
+		return true
 	}
 	return false
 }

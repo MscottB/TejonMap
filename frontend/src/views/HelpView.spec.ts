@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { HELP_CAPABILITIES, HELP_TASKS } from '../data/helpContent'
 import { setLocale } from '../i18n'
 import { useAppStore } from '../stores/app'
 import HelpView from './HelpView.vue'
@@ -35,6 +36,49 @@ describe('HelpView', () => {
     await wrapper.find('[data-testid="help-search-clear"]').trigger('click')
     expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(8)
     wrapper.unmount()
+  })
+
+  it('shows one capability row per feature with what each engine needs', async () => {
+    const wrapper = mount(HelpView)
+    const section = wrapper.find('[data-testid="help-capabilities"]')
+    expect(section.findAll('[data-testid^="help-capability-"]')).toHaveLength(HELP_CAPABILITIES.length)
+
+    const activity = section.find('[data-testid="help-capability-activity"]').text()
+    expect(activity).toContain('VIEW SERVER STATE')
+    expect(activity).toContain('track_functions')
+    expect(activity).toContain('pg_cron')
+
+    await wrapper.find('[data-testid="help-search-input"]').setValue('pg_cron')
+    expect(wrapper.find('[data-testid="help-capability-activity"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="help-capability-scan"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="help-process-proc-7"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="help-process-proc-1"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers a task index whose entries jump to an existing section and hides it while searching', async () => {
+    const original = Element.prototype.scrollIntoView
+    const scrolled: string[] = []
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.id)
+    }
+    const wrapper = mount(HelpView, { attachTo: document.body })
+    try {
+      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(10)
+      expect(wrapper.findAll('[data-testid^="help-task-t"]')).toHaveLength(HELP_TASKS.length)
+      for (const task of HELP_TASKS) {
+        expect(document.getElementById(`help-section-${task.target}`), task.target).not.toBeNull()
+      }
+
+      await wrapper.find('[data-testid="help-task-t9"]').trigger('click')
+      expect(scrolled).toEqual(['help-section-proc-8'])
+
+      await wrapper.find('[data-testid="help-search-input"]').setValue('Graph-RAG')
+      expect(wrapper.find('[data-testid="help-task-index"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('opens and closes the screenshot lightbox via click and Escape key', async () => {

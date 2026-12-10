@@ -496,6 +496,89 @@ CROSS JOIN (
 ) con`
 )
 
+// Activity: optional server features (track_functions, pg_cron). All of it is catalog reads.
+const (
+	// cron.database_name only exists once pg_cron is in shared_preload_libraries, and pg_cron marks it
+	// superuser-only: current_setting() raises for a plain role, while pg_settings just hides the row.
+	// The last two columns tell "not loaded" from "this role may not look".
+	queryActivitySettings = `SELECT
+	current_setting('track_functions') AS track_functions,
+	COALESCE((SELECT s.setting FROM pg_catalog.pg_settings s WHERE s.name = 'cron.database_name'), '') AS cron_database,
+	COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false)
+		OR EXISTS (
+			SELECT 1 FROM pg_catalog.pg_roles m
+			WHERE m.rolname = 'pg_read_all_settings' AND pg_catalog.pg_has_role(current_user, m.oid, 'USAGE')
+		) AS reads_all_settings,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions e WHERE e.name = 'pg_cron') AS cron_packaged`
+
+	// One row per function name (overloads added up). With track_functions = all the view also counts
+	// SQL-language system functions, including the ones this scan calls, so system schemas are left out.
+	// PostgreSQL keeps no last-run time; the window
+	// is the age of this database's counters, 0 when the server does not say.
+	queryDBFunctionStats = `SELECT
+	f.schemaname::text AS schema_name,
+	f.funcname::text AS routine_name,
+	SUM(f.calls)::bigint AS run_count,
+	COALESCE((
+		SELECT EXTRACT(EPOCH FROM (now() - d.stats_reset))::bigint
+		FROM pg_catalog.pg_stat_database d
+		WHERE d.datname = current_database()
+	), 0) AS window_seconds
+FROM pg_catalog.pg_stat_user_functions f
+WHERE f.schemaname NOT IN ('pg_catalog', 'information_schema')
+GROUP BY f.schemaname, f.funcname
+HAVING SUM(f.calls) > 0
+ORDER BY 1, 2`
+
+	// Looks the tables up by OID so a missing schema or missing USAGE answers false, not an error.
+	queryCronProbe = `SELECT
+	EXISTS (
+		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'cron' AND c.relname = 'job'
+	) AS installed,
+	COALESCE(has_schema_privilege((SELECT n.oid FROM pg_catalog.pg_namespace n WHERE n.nspname = 'cron'), 'USAGE'), false) AS schema_usage,
+	COALESCE(has_table_privilege((
+		SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'cron' AND c.relname = 'job'), 'SELECT'), false) AS job_select,
+	COALESCE(has_table_privilege((
+		SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'cron' AND c.relname = 'job_run_details'), 'SELECT'), false) AS runs_select,
+	(
+		COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false)
+		OR NOT COALESCE((
+			SELECT c.relrowsecurity FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'cron' AND c.relname = 'job'), false)
+		OR EXISTS (
+			SELECT 1 FROM pg_catalog.pg_policies p
+			WHERE p.schemaname = 'cron' AND p.tablename = 'job' AND p.cmd IN ('SELECT', 'ALL') AND p.qual = 'true'
+				AND (current_user = ANY (p.roles) OR 'public' = ANY (p.roles)))
+	) AS sees_all_rows`
+
+	// jobname (pg_cron 1.3) and active (1.1) are read through to_jsonb so older versions still answer.
+	queryCronJobs = `SELECT
+	j.jobid,
+	COALESCE(to_jsonb(j)->>'jobname', '') AS job_name,
+	COALESCE((to_jsonb(j)->>'active')::boolean, true) AS active,
+	j.schedule,
+	j.command,
+	j.database
+FROM cron.job j
+ORDER BY j.jobid`
+
+	queryCronRunHistory = `SELECT
+	d.jobid,
+	COUNT(*)::bigint AS run_count,
+	COUNT(*) FILTER (WHERE d.status = 'failed')::bigint AS fail_count,
+	COALESCE(EXTRACT(EPOCH FROM (now() - MIN(d.start_time)))::bigint, 0) AS window_seconds,
+	COALESCE(to_char(MAX(d.start_time), 'YYYY-MM-DD HH24:MI:SS'), '') AS last_run_at,
+	COALESCE((array_agg(d.status ORDER BY d.runid DESC))[1], '') AS last_status,
+	COALESCE(to_char(MAX(d.start_time) FILTER (WHERE d.status = 'failed'), 'YYYY-MM-DD HH24:MI:SS'), '') AS last_failed_at,
+	COALESCE(LEFT((array_agg(d.return_message ORDER BY d.runid DESC) FILTER (WHERE d.status = 'failed'))[1], 500), '') AS last_error
+FROM cron.job_run_details d
+WHERE d.jobid IS NOT NULL
+GROUP BY d.jobid`
+)
+
 func allCatalogQueries() map[string]string {
 	return map[string]string{
 		"server_version":            queryServerVersion,
@@ -526,5 +609,10 @@ func allCatalogQueries() map[string]string {
 		"db_table_permissions":      queryDBTablePermissions,
 		"db_routine_permissions":    queryDBRoutinePermissions,
 		"db_schema_fingerprint":     queryDBSchemaFingerprint,
+		"activity_settings":         queryActivitySettings,
+		"db_function_stats":         queryDBFunctionStats,
+		"cron_probe":                queryCronProbe,
+		"cron_jobs":                 queryCronJobs,
+		"cron_run_history":          queryCronRunHistory,
 	}
 }
