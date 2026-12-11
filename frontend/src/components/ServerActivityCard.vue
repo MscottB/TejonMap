@@ -71,11 +71,19 @@ const capturedAt = computed(() =>
 
 const server = computed(() => servers.value.find((srv) => srv.id === serverId.value))
 const isPostgres = computed(() => server.value?.engine === 'postgres')
+const isMySQLFamily = computed(
+  () => server.value?.engine === 'mysql' || server.value?.engine === 'mariadb'
+)
 // What the last scan found switched off or unreadable, with the command that enables it.
 const notes = computed(() =>
   parseActivityNotes(tab.value === 'job' ? activity.value?.job_notes : activity.value?.routine_notes, server.value?.username ?? '')
 )
-const sourceNoteKey = computed(() => `activity.${tab.value === 'job' ? 'jobsNote' : 'routinesNote'}${isPostgres.value ? '.pg' : ''}` as MessageKey)
+const sourceNoteKey = computed(() => {
+  const base = tab.value === 'job' ? 'jobsNote' : 'routinesNote'
+  if (isPostgres.value) return `activity.${base}.pg` as MessageKey
+  if (isMySQLFamily.value) return `activity.${base}.mysql` as MessageKey
+  return `activity.${base}` as MessageKey
+})
 
 function fullName(a: ActivityStat): string {
   return a.kind === 'job' ? a.name : [a.database_name, a.schema_name, a.name].filter(Boolean).join('.')

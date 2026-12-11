@@ -21,6 +21,14 @@ describe('parseActivityNotes', () => {
     expect(unknown).toEqual({ code: 'something_new', param: '', sql: '' })
     expect(parseActivityNotes(['pg_cron_no_connect|Ops DB'], 'Scan User')[0]!.sql).toBe('GRANT CONNECT ON DATABASE "Ops DB" TO "Scan User";')
     expect(parseActivityNotes(null, 'x')).toEqual([])
+
+    const [psOff, psDenied, noHist] = parseActivityNotes(
+      ['mysql_perf_schema_off', 'mysql_perf_schema_denied', 'mysql_events_no_error_history'],
+      'tejonmap_ro'
+    )
+    expect(psOff!.sql).toContain('performance_schema = ON')
+    expect(psDenied!.sql).toContain("TO 'tejonmap_ro'@'%';")
+    expect(noHist!.sql).toBe('')
   })
 })
 

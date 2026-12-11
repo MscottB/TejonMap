@@ -21,11 +21,12 @@ type RoutineHit struct {
 	Snippets            []string `json:"snippets"`
 }
 
-const identPart = `(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_@#][A-Za-z0-9_@#$]*)`
+const identPart = "(?:`[^`]+`|\\[[^\\]]+\\]|\"[^\"]+\"|[A-Za-z_@#][A-Za-z0-9_@#$]*)"
 
 var (
-	fourPartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
-	threePartRe = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
+	fourPartRe   = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
+	threePartRe  = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
+	twoPartRe    = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)`)
 	callPrefixRe = regexp.MustCompile(`(?i)^(OPENQUERY|OPENROWSET|DBLINK(?:_EXEC|_CONNECT|_SEND_QUERY)?)\s*\(`)
 	connKVServerRe = regexp.MustCompile(`(?i)(?:^|[;\s])(?:server|data\s+source|host|hostaddr)\s*=\s*([^;\s'"]+)`)
 	connKVDBRe     = regexp.MustCompile(`(?i)(?:^|[;\s])(?:database|initial\s+catalog|dbname)\s*=\s*([^;\s'"]+)`)
@@ -38,9 +39,9 @@ func ParseCodeReferences(sourceDBID, sourceName, sourceType, sqlText string) []s
 	return ParseCodeReferencesForEngine(storage.EngineMSSQL, sourceDBID, sourceName, sourceType, sqlText)
 }
 
-// ParseCodeReferencesForEngine behaves like ParseCodeReferences with dialect-aware 3-part filtering.
+// ParseCodeReferencesForEngine behaves like ParseCodeReferences with dialect-aware 2-part/3-part filtering.
 func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceName, sourceType, sqlText string) []storage.CodeReferenceRecord {
-	cleaned := StripSQLComments(sqlText)
+	cleaned := StripSQLCommentsForEngine(engine, sqlText)
 	if strings.TrimSpace(cleaned) == "" {
 		return nil
 	}
@@ -106,7 +107,29 @@ func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceN
 		})
 	}
 
-	if engine != storage.EnginePostgres {
+	isMySQL := engine == storage.EngineMySQL || engine == storage.EngineMariaDB
+	if isMySQL {
+		twoMatches := twoPartRe.FindAllStringSubmatchIndex(neutral, -1)
+		for _, m := range twoMatches {
+			start, end := m[0], m[1]
+			if overlapsAny(start, end, fourSpans) || hasDotBoundary(neutral, start, end) {
+				continue
+			}
+			prevKw := prevKeywordBefore(neutral, start)
+			if isFollowedByOpenParen(neutral, end) && prevKw != "CALL" && prevKw != "INTO" {
+				continue
+			}
+			if !hasTSQLObjectRefContext(neutral, start) {
+				continue
+			}
+			addRef(storage.CodeReferenceRecord{
+				RefKind:         "2part",
+				TargetDBRaw:     unquoteIdent(extractGroup(neutral, m, 1)),
+				TargetSchemaRaw: "",
+				TargetObjectRaw: unquoteIdent(extractGroup(neutral, m, 2)),
+			})
+		}
+	} else if engine != storage.EnginePostgres {
 		threeMatches := threePartRe.FindAllStringSubmatchIndex(neutral, -1)
 		for _, m := range threeMatches {
 			start, end := m[0], m[1]
@@ -182,11 +205,19 @@ func hasTSQLObjectRefContext(s string, start int) bool {
 
 func isDirectTSQLRefKeyword(word string) bool {
 	switch word {
-	case "FROM", "JOIN", "INTO", "UPDATE", "EXEC", "EXECUTE", "APPLY":
+	case "FROM", "JOIN", "INTO", "UPDATE", "EXEC", "EXECUTE", "APPLY", "CALL", "TABLE":
 		return true
 	default:
 		return false
 	}
+}
+
+func prevKeywordBefore(s string, start int) string {
+	i := start
+	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\r' || s[i-1] == '\n') {
+		i--
+	}
+	return prevUpperWord(s, i)
 }
 
 func prevUpperWord(s string, end int) string {
@@ -240,9 +271,13 @@ func findLiteralAndCallSpans(s string) []sqlSpan {
 			}
 		}
 
-		// Bracketed or double-quoted identifiers can contain arbitrary text (not external calls)
+		// Bracketed, backticked, or double-quoted identifiers can contain arbitrary text (not external calls)
 		if ch == '[' {
 			i = skipBracketed(s, i)
+			continue
+		}
+		if ch == '`' {
+			i = skipBackticked(s, i)
 			continue
 		}
 		if ch == '"' {
@@ -373,6 +408,8 @@ func splitTopLevelSep(s string, sep byte) []string {
 			i = skipDoubleQuoted(s, i)
 		case '[':
 			i = skipBracketed(s, i)
+		case '`':
+			i = skipBackticked(s, i)
 		case '$':
 			if tag, ok := matchDollarTag(s[i:]); ok {
 				if endIdx := strings.Index(s[i+len(tag):], tag); endIdx >= 0 {
@@ -413,6 +450,8 @@ func findMatchingParen(s string, openIdx int) int {
 			i = skipDoubleQuoted(s, i)
 		case '[':
 			i = skipBracketed(s, i)
+		case '`':
+			i = skipBackticked(s, i)
 		case '$':
 			if tag, ok := matchDollarTag(s[i:]); ok {
 				if endIdx := strings.Index(s[i+len(tag):], tag); endIdx >= 0 {
@@ -477,6 +516,21 @@ func skipBracketed(s string, i int) int {
 	for i < len(s) {
 		if s[i] == ']' {
 			if i+1 < len(s) && s[i+1] == ']' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipBackticked(s string, i int) int {
+	i++
+	for i < len(s) {
+		if s[i] == '`' {
+			if i+1 < len(s) && s[i+1] == '`' {
 				i += 2
 				continue
 			}
@@ -557,6 +611,9 @@ func unquoteIdent(s string) string {
 		if s[0] == '"' && s[len(s)-1] == '"' {
 			return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
 		}
+		if s[0] == '`' && s[len(s)-1] == '`' {
+			return strings.ReplaceAll(s[1:len(s)-1], "``", "`")
+		}
 	}
 	return s
 }
@@ -622,15 +679,15 @@ func splitSchemaTable(raw string) (schema string, table string) {
 
 func buildWordMatchRegex(ident string) *regexp.Regexp {
 	q := regexp.QuoteMeta(ident)
-	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(?:\[` + q + `\]|"` + q + `"|` + q + `)(?:[^A-Za-z0-9_]|$)`)
+	return regexp.MustCompile("(?i)(?:^|[^A-Za-z0-9_])(?:\\[" + q + "\\]|`" + q + "`|\"" + q + "\"|" + q + ")(?:[^A-Za-z0-9_]|$)")
 }
 
 func buildTableMatchRegex(schema, table string) *regexp.Regexp {
 	qt := regexp.QuoteMeta(table)
-	tablePart := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	tablePart := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
 	if schema != "" {
 		qs := regexp.QuoteMeta(schema)
-		schemaPart := `(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)`
+		schemaPart := "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")"
 		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
 	}
 	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
@@ -699,21 +756,21 @@ func classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol string, tab
 
 func buildTableTargetRegex(verbPrefix, schemaFilter, bareTable string) *regexp.Regexp {
 	qt := regexp.QuoteMeta(bareTable)
-	tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
 	if schemaFilter != "" {
 		qs := regexp.QuoteMeta(schemaFilter)
-		return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `(?:[^A-Za-z0-9_]|$)`)
+		return regexp.MustCompile("(?i)\\b" + verbPrefix + "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "(?:[^A-Za-z0-9_]|$)")
 	}
 	return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:` + identPart + `\s*\.\s*)?` + tableExpr + `(?:[^A-Za-z0-9_]|$)`)
 }
 
 func insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol string) bool {
 	qt := regexp.QuoteMeta(bareTable)
-	tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+	tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
 	prefix := `(?i)\bINSERT\s+(?:INTO\s+)?(?:` + identPart + `\s*\.\s*)?` + tableExpr
 	if schemaFilter != "" {
 		qs := regexp.QuoteMeta(schemaFilter)
-		prefix = `(?i)\bINSERT\s+(?:INTO\s+)?(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr
+		prefix = "(?i)\\bINSERT\\s+(?:INTO\\s+)?(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr
 	}
 	re := regexp.MustCompile(prefix + `\s*\(([^)]+)\)`)
 	colRe := buildWordMatchRegex(bareCol)

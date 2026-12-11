@@ -129,4 +129,99 @@ SELECT
 FROM information_schema.TRIGGERS
 WHERE TRIGGER_SCHEMA = ?
 ORDER BY TRIGGER_NAME`
+
+	queryMySQLUsers8 = `
+SELECT
+	User, Host,
+	COALESCE(Super_priv, 'N'), COALESCE(Grant_priv, 'N'), COALESCE(account_locked, 'N'), 'N',
+	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
+	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
+	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+FROM mysql.user
+ORDER BY User, Host`
+
+	queryMySQLUsersMariaDB = `
+SELECT
+	User, Host,
+	COALESCE(Super_priv, 'N'), COALESCE(Grant_priv, 'N'), 'N', COALESCE(is_role, 'N'),
+	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
+	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
+	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+FROM mysql.user
+ORDER BY User, Host`
+
+	queryMySQLUsersLegacy = `
+SELECT
+	User, Host,
+	COALESCE(Super_priv, 'N'), COALESCE(Grant_priv, 'N'), 'N', 'N',
+	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
+	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
+	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+FROM mysql.user
+ORDER BY User, Host`
+
+	queryMySQLRoleEdges = `SELECT FROM_USER, FROM_HOST, TO_USER, TO_HOST FROM mysql.role_edges`
+
+	queryMariaDBRolesMapping = `SELECT Role, '', User, Host FROM mysql.roles_mapping`
+
+	queryMySQLDBGrants = `
+SELECT
+	Host, Db, User,
+	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
+	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
+	COALESCE(Grant_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'), COALESCE(Create_view_priv, 'N'),
+	COALESCE(Show_view_priv, 'N'), COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+FROM mysql.db`
+
+	queryMySQLTablesPriv = `
+SELECT tp.Host, tp.User, tp.Table_name, COALESCE(CAST(tp.Table_priv AS CHAR), '')
+FROM mysql.tables_priv tp
+INNER JOIN mysql.user u ON u.User = tp.User AND u.Host = tp.Host
+WHERE tp.Db = ?`
+
+	queryMySQLProcsPriv = `
+SELECT pp.Host, pp.User, pp.Routine_name, COALESCE(CAST(pp.Proc_priv AS CHAR), '')
+FROM mysql.procs_priv pp
+INNER JOIN mysql.user u ON u.User = pp.User AND u.Host = pp.Host
+WHERE pp.Db = ?`
+
+	queryInfoSchemaUserPrivs = `SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES`
+
+	queryInfoSchemaSchemaPrivs = `SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES`
+
+	queryInfoSchemaTablePrivs = `SELECT GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = ?`
+
+	queryPerfSchemaSetting = `SELECT CAST(@@performance_schema AS CHAR)`
+
+	queryServerUptime = `SHOW GLOBAL STATUS LIKE 'Uptime'`
+
+	queryPerfSchemaProgramStats = `
+SELECT
+	OBJECT_SCHEMA,
+	OBJECT_NAME,
+	COUNT_STAR
+FROM performance_schema.events_statements_summary_by_program
+WHERE OBJECT_TYPE IN ('PROCEDURE', 'FUNCTION', 'TRIGGER')
+	AND OBJECT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+	AND COUNT_STAR > 0
+ORDER BY COUNT_STAR DESC`
+
+	queryEventSchedulerSetting = `SELECT CAST(@@event_scheduler AS CHAR)`
+
+	queryScheduledEvents = `
+SELECT
+	EVENT_SCHEMA,
+	EVENT_NAME,
+	COALESCE(STATUS, ''),
+	COALESCE(EVENT_TYPE, ''),
+	COALESCE(CAST(INTERVAL_VALUE AS CHAR), ''),
+	COALESCE(INTERVAL_FIELD, ''),
+	COALESCE(CAST(LAST_EXECUTED AS CHAR), ''),
+	COALESCE(EVENT_DEFINITION, '')
+FROM information_schema.EVENTS
+WHERE EVENT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+ORDER BY EVENT_SCHEMA, EVENT_NAME`
 )

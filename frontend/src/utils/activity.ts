@@ -47,14 +47,24 @@ const NOTE_FIX: Record<string, string> = {
   pg_cron_no_history: 'GRANT SELECT ON cron.job_run_details TO {role};',
   pg_cron_own_jobs_only:
     'CREATE POLICY tejonmap_read_jobs ON cron.job FOR SELECT TO {role} USING (true);\nCREATE POLICY tejonmap_read_runs ON cron.job_run_details FOR SELECT TO {role} USING (true);',
+  mysql_perf_schema_off: '# En my.cnf / my.ini ([mysqld]):\nperformance_schema = ON',
+  mysql_perf_schema_denied: "GRANT SELECT ON performance_schema.events_statements_summary_by_program TO '{mysql_role}'@'%';",
+  mysql_event_scheduler_off: 'SET GLOBAL event_scheduler = ON;',
+  mysql_events_denied: '',
+  mysql_events_no_error_history: '',
 }
 
 const quoteIdent = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`)
+const escapeMySQLString = (s: string) => s.replaceAll("'", "''")
 
 export function parseActivityNotes(notes: string[] | null | undefined, role: string): ActivityNote[] {
+  const safeRole = role || 'tejonmap_ro'
   return (notes ?? []).map((raw) => {
     const [code = '', param = ''] = raw.split('|')
-    const sql = (NOTE_FIX[code] ?? '').replaceAll('{db}', quoteIdent(param || 'postgres')).replaceAll('{role}', quoteIdent(role || 'scan_account'))
+    const sql = (NOTE_FIX[code] ?? '')
+      .replaceAll('{db}', quoteIdent(param || 'postgres'))
+      .replaceAll('{role}', quoteIdent(role || 'scan_account'))
+      .replaceAll('{mysql_role}', escapeMySQLString(safeRole))
     return { code, param, sql }
   })
 }

@@ -85,12 +85,20 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	}
 	meta.Databases = dbs
 
+	if err := s.scanServerSecurity(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		return scanner.ServerMeta{}, err
+	}
+
 	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
 		if ctx.Err() != nil {
 			return scanner.ServerMeta{}, ctx.Err()
 		}
 		meta.SessionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql PROCESSLIST sessions skipped: %v", err))
+	}
+
+	if err := s.scanActivity(ctx, ro, cfg, serverKey, &meta); err != nil {
+		return scanner.ServerMeta{}, err
 	}
 
 	return meta, nil
@@ -307,6 +315,17 @@ func (s *Scanner) scanDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyDB
 		}
 		snap.RoutinesFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBSecurity(ctx, ro, cfg.ID, serverKey, targetDB, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, err))
 	}
 
 	return snap, nil
@@ -634,6 +653,9 @@ func (s *Scanner) scanDBTriggers(ctx context.Context, ro *scanner.ReadOnlyDB, se
 
 func appendUniqueCodeRefs(snap *scanner.DatabaseSnapshot, serverKey, dbName, sourceType, _ string, refs []storage.CodeReferenceRecord) {
 	for _, ref := range refs {
+		if ref.RefKind == "2part" && (strings.TrimSpace(ref.TargetDBRaw) == "" || strings.EqualFold(strings.TrimSpace(ref.TargetDBRaw), dbName)) {
+			continue
+		}
 		ref.ID = makeStableID("ref", serverKey, dbName, sourceType, ref.SourceRoutineOrObjectName, ref.TargetServerRaw, ref.TargetDBRaw, ref.TargetSchemaRaw, ref.TargetObjectRaw, ref.RefKind)
 		snap.CodeReferences = append(snap.CodeReferences, ref)
 	}

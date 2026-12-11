@@ -61,6 +61,7 @@ export interface HelpCapability {
   whatKey: MessageKey
   sqlKey: MessageKey
   pgKey: MessageKey
+  mysqlKey: MessageKey
   limitsKey: MessageKey
 }
 
@@ -81,17 +82,17 @@ export const HELP_TASKS: HelpTask[] = [
 ]
 
 export const HELP_CAPABILITIES: HelpCapability[] = [
-  { id: 'scan', nameKey: 'helpCenter.caps.scan.name', whatKey: 'helpCenter.caps.scan.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.scan.limits' },
-  { id: 'map', nameKey: 'helpCenter.caps.map.name', whatKey: 'helpCenter.caps.map.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.map.limits' },
-  { id: 'explorer', nameKey: 'helpCenter.caps.explorer.name', whatKey: 'helpCenter.caps.explorer.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.explorer.limits' },
-  { id: 'lineage', nameKey: 'helpCenter.caps.lineage.name', whatKey: 'helpCenter.caps.lineage.what', sqlKey: 'helpCenter.caps.lineage.sql', pgKey: 'helpCenter.caps.lineage.pg', limitsKey: 'helpCenter.caps.lineage.limits' },
-  { id: 'activity', nameKey: 'helpCenter.caps.activity.name', whatKey: 'helpCenter.caps.activity.what', sqlKey: 'helpCenter.caps.activity.sql', pgKey: 'helpCenter.caps.activity.pg', limitsKey: 'helpCenter.caps.activity.limits' },
-  { id: 'access', nameKey: 'helpCenter.caps.access.name', whatKey: 'helpCenter.caps.access.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.access.pg', limitsKey: 'helpCenter.caps.access.limits' },
-  { id: 'logbook', nameKey: 'helpCenter.caps.logbook.name', whatKey: 'helpCenter.caps.logbook.what', sqlKey: 'helpCenter.caps.logbook.sql', pgKey: 'helpCenter.caps.logbook.pg', limitsKey: 'helpCenter.caps.logbook.limits' },
-  { id: 'queries', nameKey: 'helpCenter.caps.queries.name', whatKey: 'helpCenter.caps.queries.what', sqlKey: 'helpCenter.caps.queries.sql', pgKey: 'helpCenter.caps.queries.pg', limitsKey: 'helpCenter.caps.queries.limits' },
-  { id: 'context', nameKey: 'helpCenter.caps.context.name', whatKey: 'helpCenter.caps.context.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.context.limits' },
-  { id: 'bundles', nameKey: 'helpCenter.caps.bundles.name', whatKey: 'helpCenter.caps.bundles.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.bundles.limits' },
-  { id: 'updates', nameKey: 'helpCenter.caps.updates.name', whatKey: 'helpCenter.caps.updates.what', sqlKey: 'helpCenter.caps.na', pgKey: 'helpCenter.caps.na', limitsKey: 'helpCenter.caps.updates.limits' },
+  { id: 'scan', nameKey: 'helpCenter.caps.scan.name', whatKey: 'helpCenter.caps.scan.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.scan.limits' },
+  { id: 'map', nameKey: 'helpCenter.caps.map.name', whatKey: 'helpCenter.caps.map.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.map.limits' },
+  { id: 'explorer', nameKey: 'helpCenter.caps.explorer.name', whatKey: 'helpCenter.caps.explorer.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.explorer.limits' },
+  { id: 'lineage', nameKey: 'helpCenter.caps.lineage.name', whatKey: 'helpCenter.caps.lineage.what', sqlKey: 'helpCenter.caps.lineage.sql', pgKey: 'helpCenter.caps.lineage.pg', mysqlKey: 'helpCenter.caps.lineage.mysql', limitsKey: 'helpCenter.caps.lineage.limits' },
+  { id: 'activity', nameKey: 'helpCenter.caps.activity.name', whatKey: 'helpCenter.caps.activity.what', sqlKey: 'helpCenter.caps.activity.sql', pgKey: 'helpCenter.caps.activity.pg', mysqlKey: 'helpCenter.caps.activity.mysql', limitsKey: 'helpCenter.caps.activity.limits' },
+  { id: 'access', nameKey: 'helpCenter.caps.access.name', whatKey: 'helpCenter.caps.access.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.access.pg', mysqlKey: 'helpCenter.caps.access.mysql', limitsKey: 'helpCenter.caps.access.limits' },
+  { id: 'logbook', nameKey: 'helpCenter.caps.logbook.name', whatKey: 'helpCenter.caps.logbook.what', sqlKey: 'helpCenter.caps.logbook.sql', pgKey: 'helpCenter.caps.logbook.pg', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.logbook.limits' },
+  { id: 'queries', nameKey: 'helpCenter.caps.queries.name', whatKey: 'helpCenter.caps.queries.what', sqlKey: 'helpCenter.caps.queries.sql', pgKey: 'helpCenter.caps.queries.pg', mysqlKey: 'helpCenter.caps.queries.mysql', limitsKey: 'helpCenter.caps.queries.limits' },
+  { id: 'context', nameKey: 'helpCenter.caps.context.name', whatKey: 'helpCenter.caps.context.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.context.limits' },
+  { id: 'bundles', nameKey: 'helpCenter.caps.bundles.name', whatKey: 'helpCenter.caps.bundles.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.bundles.limits' },
+  { id: 'updates', nameKey: 'helpCenter.caps.updates.name', whatKey: 'helpCenter.caps.updates.what', sqlKey: 'helpCenter.caps.na', pgKey: 'helpCenter.caps.na', mysqlKey: 'helpCenter.caps.na', limitsKey: 'helpCenter.caps.updates.limits' },
 ]
 
 export const HELP_START_CARDS: { id: string; titleKey: MessageKey; bodyKey: MessageKey }[] = [

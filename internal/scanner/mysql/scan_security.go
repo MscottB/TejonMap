@@ -1,0 +1,602 @@
+package mysql
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+type mysqlUserRow struct {
+	user             string
+	host             string
+	superPriv        string
+	grantPriv        string
+	accountLocked    string
+	isRole           string
+	selectPriv       string
+	insertPriv       string
+	updatePriv       string
+	deletePriv       string
+	createPriv       string
+	dropPriv         string
+	alterPriv        string
+	executePriv      string
+	processPriv      string
+	showViewPriv     string
+	triggerPriv      string
+	eventPriv        string
+	createRoutPriv   string
+	alterRoutPriv    string
+}
+
+func formatMySQLPrincipal(user, host string) string {
+	u := strings.TrimSpace(user)
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return u
+	}
+	return u + "@" + h
+}
+
+// parseInfoSchemaGrantee normalizes "'app_ro'@'10.0.%'" -> "app_ro@10.0.%".
+func parseInfoSchemaGrantee(grantee string) string {
+	s := strings.TrimSpace(grantee)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "'@'", "@")
+	s = strings.TrimPrefix(s, "'")
+	s = strings.TrimSuffix(s, "'")
+	return strings.TrimSpace(s)
+}
+
+func isYes(flag string) bool {
+	return strings.EqualFold(strings.TrimSpace(flag), "Y") || strings.EqualFold(strings.TrimSpace(flag), "YES")
+}
+
+func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	users, err := s.fetchMySQLUsers(ctx, ro)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql server principals skipped: account lacks SELECT on mysql.user (showing own account only via information_schema): %v", err))
+		if fbErr := s.scanInfoSchemaSecurityFallback(ctx, ro, serverID, serverKey, meta); fbErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			meta.PrincipalsFailed = true
+			meta.PermissionsFailed = true
+		}
+		return nil
+	}
+
+	prinIndex := make(map[string]int, len(users))
+	for _, u := range users {
+		name := formatMySQLPrincipal(u.user, u.host)
+		if name == "" {
+			continue
+		}
+		pid := makeStableID("prin", serverKey, name)
+		pType := "MYSQL_USER"
+		if isYes(u.isRole) {
+			pType = "MYSQL_ROLE"
+		}
+		prinIndex[pid] = len(meta.Principals)
+		meta.Principals = append(meta.Principals, storage.PrincipalRecord{
+			ID:                    pid,
+			ServerID:              serverID,
+			DatabaseID:            "",
+			Name:                  name,
+			PrincipalType:         pType,
+			IsSuperuserOrSysadmin: isYes(u.superPriv),
+			IsDisabled:            isYes(u.accountLocked),
+		})
+
+		globalPrivs := []struct {
+			flag string
+			name string
+		}{
+			{u.selectPriv, "SELECT"},
+			{u.insertPriv, "INSERT"},
+			{u.updatePriv, "UPDATE"},
+			{u.deletePriv, "DELETE"},
+			{u.createPriv, "CREATE"},
+			{u.dropPriv, "DROP"},
+			{u.alterPriv, "ALTER"},
+			{u.executePriv, "EXECUTE"},
+			{u.grantPriv, "GRANT OPTION"},
+			{u.superPriv, "SUPER"},
+			{u.processPriv, "PROCESS"},
+			{u.showViewPriv, "SHOW VIEW"},
+			{u.triggerPriv, "TRIGGER"},
+			{u.eventPriv, "EVENT"},
+			{u.createRoutPriv, "CREATE ROUTINE"},
+			{u.alterRoutPriv, "ALTER ROUTINE"},
+		}
+		for _, gp := range globalPrivs {
+			if !isYes(gp.flag) {
+				continue
+			}
+			meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+				ID:             makeStableID("perm", serverKey, "", pid, "SERVER", "*", gp.name),
+				ServerID:       serverID,
+				DatabaseID:     "",
+				PrincipalID:    pid,
+				ScopeType:      "SERVER",
+				ObjectName:     "*",
+				PermissionName: gp.name,
+				State:          "GRANT",
+			})
+		}
+	}
+
+	if err := s.scanMySQLRoleMemberships(ctx, ro, serverID, serverKey, meta, prinIndex); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql role memberships skipped: %v", err))
+	}
+
+	if err := s.scanMySQLDatabaseGrants(ctx, ro, serverID, serverKey, meta, prinIndex); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.PermissionsFailed = true
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql database grants skipped: %v", err))
+	}
+
+	return nil
+}
+
+func (s *Scanner) fetchMySQLUsers(ctx context.Context, ro *scanner.ReadOnlyDB) ([]mysqlUserRow, error) {
+	queries := []string{
+		queryMySQLUsers8,
+		queryMySQLUsersMariaDB,
+		queryMySQLUsersLegacy,
+	}
+	var lastErr error
+	for _, q := range queries {
+		qCtx, cancel := withQueryTimeout(ctx)
+		rows, err := ro.QueryContext(qCtx, q)
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = err
+			if isMySQLMissingColumnOrTable(err) {
+				continue
+			}
+			return nil, err
+		}
+		var out []mysqlUserRow
+		for rows.Next() {
+			var r mysqlUserRow
+			if scanErr := rows.Scan(
+				&r.user, &r.host, &r.superPriv, &r.grantPriv, &r.accountLocked, &r.isRole,
+				&r.selectPriv, &r.insertPriv, &r.updatePriv, &r.deletePriv,
+				&r.createPriv, &r.dropPriv, &r.alterPriv, &r.executePriv,
+				&r.processPriv, &r.showViewPriv, &r.triggerPriv, &r.eventPriv,
+				&r.createRoutPriv, &r.alterRoutPriv,
+			); scanErr != nil {
+				rows.Close()
+				cancel()
+				return nil, scanErr
+			}
+			out = append(out, r)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		cancel()
+		if rowsErr != nil {
+			return nil, rowsErr
+		}
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+func isMySQLMissingColumnOrTable(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "unknown column") ||
+		strings.Contains(low, "doesn't exist") ||
+		strings.Contains(low, "error 1054") ||
+		strings.Contains(low, "error 1146")
+}
+
+func (s *Scanner) scanMySQLRoleMemberships(
+	ctx context.Context,
+	ro *scanner.ReadOnlyDB,
+	serverID, serverKey string,
+	meta *scanner.ServerMeta,
+	prinIndex map[string]int,
+) error {
+	roleQueries := []string{queryMySQLRoleEdges, queryMariaDBRolesMapping}
+	var lastErr error
+	for _, q := range roleQueries {
+		qCtx, cancel := withQueryTimeout(ctx)
+		rows, err := ro.QueryContext(qCtx, q)
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			lastErr = err
+			if isMySQLMissingColumnOrTable(err) {
+				continue
+			}
+			return err
+		}
+		for rows.Next() {
+			var roleUser, roleHost, memberUser, memberHost string
+			if scanErr := rows.Scan(&roleUser, &roleHost, &memberUser, &memberHost); scanErr != nil {
+				rows.Close()
+				cancel()
+				return scanErr
+			}
+			roleName := formatMySQLPrincipal(roleUser, roleHost)
+			memberName := formatMySQLPrincipal(memberUser, memberHost)
+			if roleName == "" || memberName == "" {
+				continue
+			}
+			roleID := makeStableID("prin", serverKey, roleName)
+			memberID := makeStableID("prin", serverKey, memberName)
+			if idx, ok := prinIndex[roleID]; ok {
+				meta.Principals[idx].PrincipalType = "MYSQL_ROLE"
+			} else {
+				continue
+			}
+			if _, ok := prinIndex[memberID]; !ok {
+				continue
+			}
+			meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
+				ID:                makeStableID("mem", serverKey, "", memberID, roleID),
+				ServerID:          serverID,
+				DatabaseID:        "",
+				MemberPrincipalID: memberID,
+				RolePrincipalID:   roleID,
+			})
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		cancel()
+		return rowsErr
+	}
+	if isMySQLMissingColumnOrTable(lastErr) {
+		// MySQL 5.7 has neither role_edges nor roles_mapping: not an error.
+		return nil
+	}
+	return lastErr
+}
+
+func (s *Scanner) scanMySQLDatabaseGrants(
+	ctx context.Context,
+	ro *scanner.ReadOnlyDB,
+	serverID, serverKey string,
+	meta *scanner.ServerMeta,
+	prinIndex map[string]int,
+) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryMySQLDBGrants)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			host, dbPattern, user string
+			sel, ins, upd, del    string
+			cre, drp, alt, exe    string
+			gnt, trg, evt, cvw    string
+			svw, crt, art         string
+		)
+		if err := rows.Scan(
+			&host, &dbPattern, &user,
+			&sel, &ins, &upd, &del,
+			&cre, &drp, &alt, &exe,
+			&gnt, &trg, &evt, &cvw,
+			&svw, &crt, &art,
+		); err != nil {
+			return err
+		}
+		name := formatMySQLPrincipal(user, host)
+		pid := makeStableID("prin", serverKey, name)
+		if _, ok := prinIndex[pid]; !ok {
+			continue
+		}
+
+		matchedDBs := matchGrantPatternToDatabases(dbPattern, meta.Databases)
+		dbPrivs := []struct {
+			flag string
+			name string
+		}{
+			{sel, "SELECT"},
+			{ins, "INSERT"},
+			{upd, "UPDATE"},
+			{del, "DELETE"},
+			{cre, "CREATE"},
+			{drp, "DROP"},
+			{alt, "ALTER"},
+			{exe, "EXECUTE"},
+			{gnt, "GRANT OPTION"},
+			{trg, "TRIGGER"},
+			{evt, "EVENT"},
+			{cvw, "CREATE VIEW"},
+			{svw, "SHOW VIEW"},
+			{crt, "CREATE ROUTINE"},
+			{art, "ALTER ROUTINE"},
+		}
+		for _, dbName := range matchedDBs {
+			for _, p := range dbPrivs {
+				if !isYes(p.flag) {
+					continue
+				}
+				meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+					ID:             makeStableID("perm", serverKey, "", pid, "DATABASE", dbName, p.name),
+					ServerID:       serverID,
+					DatabaseID:     "",
+					PrincipalID:    pid,
+					ScopeType:      "DATABASE",
+					ObjectName:     dbName,
+					PermissionName: p.name,
+					State:          "GRANT",
+				})
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func matchGrantPatternToDatabases(pattern string, dbs []scanner.DatabaseInfo) []string {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return nil
+	}
+	var matched []string
+	for _, db := range dbs {
+		if targetMatchesDB(p, db.Name) {
+			matched = append(matched, db.Name)
+		}
+	}
+	if len(matched) == 0 && !strings.ContainsAny(p, "%_") {
+		return []string{p}
+	}
+	return matched
+}
+
+func (s *Scanner) scanInfoSchemaSecurityFallback(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	seenPrin := make(map[string]bool)
+	ensurePrin := func(name string) string {
+		pid := makeStableID("prin", serverKey, name)
+		if !seenPrin[pid] {
+			seenPrin[pid] = true
+			meta.Principals = append(meta.Principals, storage.PrincipalRecord{
+				ID:            pid,
+				ServerID:      serverID,
+				DatabaseID:    "",
+				Name:          name,
+				PrincipalType: "MYSQL_USER",
+			})
+		}
+		return pid
+	}
+
+	qCtx, cancel := withQueryTimeout(ctx)
+	rows, err := ro.QueryContext(qCtx, queryInfoSchemaUserPrivs)
+	if err != nil {
+		cancel()
+		return err
+	}
+	for rows.Next() {
+		var grantee, priv string
+		if scanErr := rows.Scan(&grantee, &priv); scanErr != nil {
+			rows.Close()
+			cancel()
+			return scanErr
+		}
+		name := parseInfoSchemaGrantee(grantee)
+		if name == "" {
+			continue
+		}
+		pid := ensurePrin(name)
+		pUpper := strings.ToUpper(strings.TrimSpace(priv))
+		if pUpper == "" || pUpper == "USAGE" {
+			continue
+		}
+		meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("perm", serverKey, "", pid, "SERVER", "*", pUpper),
+			ServerID:       serverID,
+			DatabaseID:     "",
+			PrincipalID:    pid,
+			ScopeType:      "SERVER",
+			ObjectName:     "*",
+			PermissionName: pUpper,
+			State:          "GRANT",
+		})
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	cancel()
+	if rowsErr != nil {
+		return rowsErr
+	}
+
+	qCtx2, cancel2 := withQueryTimeout(ctx)
+	sRows, err := ro.QueryContext(qCtx2, queryInfoSchemaSchemaPrivs)
+	if err != nil {
+		cancel2()
+		return nil
+	}
+	for sRows.Next() {
+		var grantee, schemaName, priv string
+		if scanErr := sRows.Scan(&grantee, &schemaName, &priv); scanErr != nil {
+			sRows.Close()
+			cancel2()
+			return scanErr
+		}
+		name := parseInfoSchemaGrantee(grantee)
+		if name == "" {
+			continue
+		}
+		pid := ensurePrin(name)
+		pUpper := strings.ToUpper(strings.TrimSpace(priv))
+		if pUpper == "" || pUpper == "USAGE" {
+			continue
+		}
+		for _, dbName := range matchGrantPatternToDatabases(schemaName, meta.Databases) {
+			meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+				ID:             makeStableID("perm", serverKey, "", pid, "DATABASE", dbName, pUpper),
+				ServerID:       serverID,
+				DatabaseID:     "",
+				PrincipalID:    pid,
+				ScopeType:      "DATABASE",
+				ObjectName:     dbName,
+				PermissionName: pUpper,
+				State:          "GRANT",
+			})
+		}
+	}
+	sRowsErr := sRows.Err()
+	sRows.Close()
+	cancel2()
+	return sRowsErr
+}
+
+// scanDBSecurity extracts table- and routine-level permissions for dbName.
+// Joins against mysql.user so every PrincipalID matches an existing server-level principal.
+func (s *Scanner) scanDBSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	rows, err := ro.QueryContext(qCtx, queryMySQLTablesPriv, dbName)
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Fallback to information_schema.TABLE_PRIVILEGES (shows only current account).
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q partial: account lacks SELECT on mysql.tables_priv/procs_priv", dbName))
+		return s.scanInfoSchemaTablePrivsFallback(ctx, ro, serverID, serverKey, dbName, snap)
+	}
+	for rows.Next() {
+		var host, user, tableName, privSet string
+		if scanErr := rows.Scan(&host, &user, &tableName, &privSet); scanErr != nil {
+			rows.Close()
+			cancel()
+			return scanErr
+		}
+		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		for _, priv := range splitMySQLPrivSet(privSet) {
+			snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+				ID:             makeStableID("perm", serverKey, dbName, pid, "TABLE", tableName, priv),
+				ServerID:       serverID,
+				PrincipalID:    pid,
+				ScopeType:      "TABLE",
+				ObjectName:     tableName,
+				PermissionName: priv,
+				State:          "GRANT",
+			})
+		}
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	cancel()
+	if rowsErr != nil {
+		return rowsErr
+	}
+
+	qCtx2, cancel2 := withQueryTimeout(ctx)
+	pRows, err := ro.QueryContext(qCtx2, queryMySQLProcsPriv, dbName)
+	if err != nil {
+		cancel2()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions in %q skipped: %v", dbName, err))
+		return nil
+	}
+	for pRows.Next() {
+		var host, user, routineName, privSet string
+		if scanErr := pRows.Scan(&host, &user, &routineName, &privSet); scanErr != nil {
+			pRows.Close()
+			cancel2()
+			return scanErr
+		}
+		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		for _, priv := range splitMySQLPrivSet(privSet) {
+			snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+				ID:             makeStableID("perm", serverKey, dbName, pid, "ROUTINE", routineName, priv),
+				ServerID:       serverID,
+				PrincipalID:    pid,
+				ScopeType:      "ROUTINE",
+				ObjectName:     routineName,
+				PermissionName: priv,
+				State:          "GRANT",
+			})
+		}
+	}
+	pRowsErr := pRows.Err()
+	pRows.Close()
+	cancel2()
+	return pRowsErr
+}
+
+func (s *Scanner) scanInfoSchemaTablePrivsFallback(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryInfoSchemaTablePrivs, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var grantee, tableName, priv string
+		if err := rows.Scan(&grantee, &tableName, &priv); err != nil {
+			return err
+		}
+		name := parseInfoSchemaGrantee(grantee)
+		if name == "" {
+			continue
+		}
+		pid := makeStableID("prin", serverKey, name)
+		pUpper := strings.ToUpper(strings.TrimSpace(priv))
+		if pUpper == "" || pUpper == "USAGE" {
+			continue
+		}
+		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("perm", serverKey, dbName, pid, "TABLE", tableName, pUpper),
+			ServerID:       serverID,
+			PrincipalID:    pid,
+			ScopeType:      "TABLE",
+			ObjectName:     tableName,
+			PermissionName: pUpper,
+			State:          "GRANT",
+		})
+	}
+	return rows.Err()
+}
+
+func splitMySQLPrivSet(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.ToUpper(strings.Join(strings.Fields(part), " "))
+		if p == "" || p == "USAGE" {
+			continue
+		}
+		if p == "GRANT" {
+			p = "GRANT OPTION"
+		}
+		out = append(out, p)
+	}
+	return out
+}

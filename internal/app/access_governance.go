@@ -617,6 +617,15 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 						Message:        iss.Message,
 						RemediationSQL: "GRANT VIEW SERVER STATE TO [tejonmap_ro];",
 					})
+				case "MISSING_PROCESS":
+					status.CanScanSessions = false
+					addLimit(AccessLimitation{
+						Code:           iss.Code,
+						Severity:       "amber",
+						Scope:          "sessions",
+						Message:        iss.Message,
+						RemediationSQL: "GRANT PROCESS ON *.* TO 'tejonmap_ro'@'%';",
+					})
 				}
 			}
 		}
@@ -626,7 +635,7 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 	for _, w := range ac.scanWarnings {
 		wl := strings.ToLower(w)
 		switch {
-		case strings.Contains(wl, "server principals skipped") || strings.Contains(wl, "postgres roles skipped"):
+		case strings.Contains(wl, "server principals skipped") || strings.Contains(wl, "postgres roles skipped") || strings.Contains(wl, "mysql server principals skipped"):
 			status.CanScanPrincipals = false
 			status.Warnings = append(status.Warnings, w)
 			addLimit(AccessLimitation{
@@ -636,7 +645,7 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 				Message:        w,
 				RemediationSQL: defaultPrincipalRemediation(ac.server.Engine),
 			})
-		case strings.Contains(wl, "server memberships skipped") || strings.Contains(wl, "postgres role memberships skipped"):
+		case strings.Contains(wl, "server memberships skipped") || strings.Contains(wl, "postgres role memberships skipped") || strings.Contains(wl, "mysql role memberships skipped"):
 			status.Warnings = append(status.Warnings, w)
 			addLimit(AccessLimitation{
 				Code:           "MEMBERSHIPS_SCAN_SKIPPED",
@@ -645,7 +654,7 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 				Message:        w,
 				RemediationSQL: defaultPrincipalRemediation(ac.server.Engine),
 			})
-		case strings.Contains(wl, "server permissions skipped") || strings.Contains(wl, "postgres database acls skipped"):
+		case strings.Contains(wl, "server permissions skipped") || strings.Contains(wl, "postgres database acls skipped") || strings.Contains(wl, "mysql database grants skipped"):
 			status.CanScanPermissions = false
 			status.Warnings = append(status.Warnings, w)
 			addLimit(AccessLimitation{
@@ -664,7 +673,7 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 				Message:        w,
 				RemediationSQL: defaultDBRemediation(ac.server.Engine),
 			})
-		case strings.Contains(wl, "active sessions skipped") || strings.Contains(wl, "pg_stat_activity"):
+		case strings.Contains(wl, "active sessions skipped") || strings.Contains(wl, "pg_stat_activity") || strings.Contains(wl, "mysql processlist sessions skipped"):
 			status.CanScanSessions = false
 			status.Warnings = append(status.Warnings, w)
 			addLimit(AccessLimitation{
@@ -714,24 +723,36 @@ func computeAccessVisibility(ac *accessCatalogContext) AccessVisibilityStatus {
 }
 
 func defaultPrincipalRemediation(engine storage.EngineKind) string {
-	if engine == storage.EnginePostgres {
+	switch engine {
+	case storage.EnginePostgres:
 		return `GRANT pg_monitor TO "tejonmap_ro";`
+	case storage.EngineMySQL, storage.EngineMariaDB:
+		return "GRANT SELECT ON mysql.* TO 'tejonmap_ro'@'%';"
+	default:
+		return "GRANT VIEW ANY DEFINITION TO [tejonmap_ro];"
 	}
-	return "GRANT VIEW ANY DEFINITION TO [tejonmap_ro];"
 }
 
 func defaultDBRemediation(engine storage.EngineKind) string {
-	if engine == storage.EnginePostgres {
+	switch engine {
+	case storage.EnginePostgres:
 		return `GRANT USAGE ON SCHEMA public TO "tejonmap_ro";`
+	case storage.EngineMySQL, storage.EngineMariaDB:
+		return "GRANT SELECT ON mysql.tables_priv, mysql.procs_priv TO 'tejonmap_ro'@'%';"
+	default:
+		return "GRANT VIEW DEFINITION TO [tejonmap_ro];"
 	}
-	return "GRANT VIEW DEFINITION TO [tejonmap_ro];"
 }
 
 func defaultSessionRemediation(engine storage.EngineKind) string {
-	if engine == storage.EnginePostgres {
+	switch engine {
+	case storage.EnginePostgres:
 		return `GRANT pg_read_all_stats TO "tejonmap_ro";`
+	case storage.EngineMySQL, storage.EngineMariaDB:
+		return "GRANT PROCESS ON *.* TO 'tejonmap_ro'@'%';"
+	default:
+		return "GRANT VIEW SERVER STATE TO [tejonmap_ro];"
 	}
-	return "GRANT VIEW SERVER STATE TO [tejonmap_ro];"
 }
 
 type principalEvaluation struct {
@@ -1105,12 +1126,20 @@ func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.Princip
 		}
 	}
 
-	// Match active session snapshots for this login.
+	// Match active session snapshots for this login (including bare user part of MySQL user@host).
 	matchedSessions := make([]storage.SessionSnapshotRecord, 0)
 	totalSessionCount := 0
 	appSet := make(map[string]bool)
+	targetLogin := strings.TrimSpace(target.Name)
+	targetBareUser := ""
+	if ac.server.Engine == storage.EngineMySQL || ac.server.Engine == storage.EngineMariaDB {
+		if userPart, _, hasAt := strings.Cut(targetLogin, "@"); hasAt {
+			targetBareUser = strings.TrimSpace(userPart)
+		}
+	}
 	for _, snap := range ac.sessions {
-		if !strings.EqualFold(strings.TrimSpace(snap.LoginName), strings.TrimSpace(target.Name)) {
+		sessLogin := strings.TrimSpace(snap.LoginName)
+		if !strings.EqualFold(sessLogin, targetLogin) && (targetBareUser == "" || !strings.EqualFold(sessLogin, targetBareUser)) {
 			continue
 		}
 		matchedSessions = append(matchedSessions, snap)
@@ -1228,7 +1257,9 @@ func isSystemPrincipalName(name string) bool {
 		strings.HasPrefix(lower, "db_") ||
 		strings.HasPrefix(lower, "##") ||
 		strings.HasPrefix(lower, `nt service\`) ||
-		strings.HasPrefix(lower, `nt authority\`)
+		strings.HasPrefix(lower, `nt authority\`) ||
+		strings.HasPrefix(lower, "mysql.") ||
+		strings.HasPrefix(lower, "mariadb.")
 }
 
 func isWritePermission(permUpper string) bool {
@@ -1236,7 +1267,8 @@ func isWritePermission(permUpper string) bool {
 	case "INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL", "CREATE", "DROP",
 		"TRUNCATE", "TAKE OWNERSHIP", "REFERENCES", "ALL", "ALL PRIVILEGES",
 		"ALTER ANY DATABASE", "ALTER ANY LOGIN", "ALTER ANY USER", "ALTER ANY ROLE",
-		"CONTROL SERVER", "IMPERSONATE":
+		"CONTROL SERVER", "IMPERSONATE", "SUPER", "FILE", "GRANT OPTION",
+		"TRIGGER", "EVENT", "LOCK TABLES", "INDEX":
 		return true
 	default:
 		return strings.HasPrefix(permUpper, "ALTER ") ||

@@ -64,7 +64,7 @@ const taskGroups = (['start', 'find'] as const).map((group) => ({
 
 const filteredCapabilities = computed(() =>
   HELP_CAPABILITIES.filter((c) =>
-    matchesQuery(t(c.nameKey), t(c.whatKey), t(c.sqlKey), t(c.pgKey), t(c.limitsKey))
+    matchesQuery(t(c.nameKey), t(c.whatKey), t(c.sqlKey), t(c.pgKey), t(c.mysqlKey), t(c.limitsKey))
   )
 )
 
@@ -390,12 +390,13 @@ onUnmounted(() => {
           <h2 class="text-lg font-bold text-slate-900">{{ t('helpCenter.caps.title') }}</h2>
           <p class="mt-1 text-sm text-slate-600">{{ t('helpCenter.caps.lead') }}</p>
           <div class="mt-4 overflow-x-auto">
-            <table class="w-full min-w-[640px] border-collapse text-left text-xs">
+            <table class="w-full min-w-[760px] border-collapse text-left text-xs">
               <thead>
                 <tr class="border-b border-slate-200 text-[11px] uppercase text-slate-500">
                   <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colCap') }}</th>
                   <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colSql') }}</th>
                   <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colPg') }}</th>
+                  <th scope="col" class="py-2 pr-3">{{ t('helpCenter.caps.colMysql') }}</th>
                   <th scope="col" class="py-2">{{ t('helpCenter.caps.colLimits') }}</th>
                 </tr>
               </thead>
@@ -412,6 +413,7 @@ onUnmounted(() => {
                   </th>
                   <td class="py-2.5 pr-3 text-slate-700">{{ t(cap.sqlKey) }}</td>
                   <td class="py-2.5 pr-3 text-slate-700">{{ t(cap.pgKey) }}</td>
+                  <td class="py-2.5 pr-3 text-slate-700">{{ t(cap.mysqlKey) }}</td>
                   <td class="py-2.5 text-slate-700">{{ t(cap.limitsKey) }}</td>
                 </tr>
               </tbody>
