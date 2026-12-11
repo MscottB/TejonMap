@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Code2, Database, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Code2, Database, History, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
   countMarkerFilters,
@@ -56,6 +57,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const serversStore = useServersStore()
 
 const servers = ref<ServerView[]>([])
@@ -364,7 +366,23 @@ watch(
         <p class="mt-0.5 text-xs text-slate-600">{{ t('explorer.quickCatalogSubtitle') }}</p>
       </div>
 
-      <div v-if="servers.length > 0" class="flex items-center gap-1.5">
+      <div v-if="servers.length > 0" class="flex flex-wrap items-center gap-1.5">
+        <button
+          v-if="selectedDb"
+          type="button"
+          data-testid="quick-catalog-capture-baseline-btn"
+          class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-tejon-navy hover:bg-slate-50"
+          @click="
+            appStore.openBaselineCapture({
+              serverId: selectedServerId,
+              databaseId: selectedDb.id,
+              databaseName: selectedDb.name,
+            })
+          "
+        >
+          <History class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+          {{ t('history.quickCaptureBtn') }}
+        </button>
         <Server class="h-3.5 w-3.5 shrink-0 text-slate-500" />
         <select
           v-model="selectedServerId"

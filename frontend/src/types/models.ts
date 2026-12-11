@@ -1237,3 +1237,154 @@ export interface ObjectLineage {
   routine_stats_captured: boolean
   job_stats_captured: boolean
 }
+
+export type BaselineCategory = 'manual' | 'pre_deploy' | 'post_deploy' | 'audit' | 'migration'
+
+export interface BaselineColumn {
+  ordinal_pos: number
+  name: string
+  data_type: string
+  is_nullable: boolean
+  is_pk: boolean
+  default_expr?: string
+  description?: string
+  check_or_enum_values?: string
+}
+
+export interface BaselineObject {
+  schema_name: string
+  name: string
+  object_type: string
+  parent_schema?: string
+  parent_name?: string
+  row_estimate: number
+  description?: string
+  is_encrypted?: boolean
+  content_hash?: string
+  columns: BaselineColumn[]
+}
+
+export interface BaselineForeignKey {
+  constraint_name: string
+  src_schema: string
+  src_table: string
+  src_column: string
+  dst_schema: string
+  dst_table: string
+  dst_column: string
+}
+
+export interface BaselineRoutine {
+  schema_name: string
+  name: string
+  routine_type: string
+  signature?: string
+  description?: string
+  definition?: string
+  is_encrypted?: boolean
+  content_hash?: string
+}
+
+export interface BaselinePermission {
+  principal_name: string
+  principal_type: string
+  is_superuser_or_sysadmin?: boolean
+  is_disabled?: boolean
+  scope_type: string
+  object_name?: string
+  permission_name: string
+  state: string
+}
+
+export interface BaselineRoleMembership {
+  member_name: string
+  role_name: string
+  scope: string
+}
+
+export interface BaselineAnnotation {
+  target_kind: string
+  target_key: string
+  relative_key: string
+  notes: string
+  source: string
+  updated_at?: string
+}
+
+export interface BaselinePayload {
+  schema_version: number
+  captured_at: string
+  server_name: string
+  engine: EngineKind | string
+  engine_version?: string
+  database_name: string
+  owner?: string
+  collation?: string
+  size_mb: number
+  objects: BaselineObject[]
+  foreign_keys: BaselineForeignKey[]
+  routines: BaselineRoutine[]
+  permissions: BaselinePermission[]
+  role_memberships: BaselineRoleMembership[]
+  annotations: BaselineAnnotation[]
+}
+
+export interface BaselineSummary {
+  tables: number
+  views: number
+  columns: number
+  foreign_keys: number
+  routines: number
+  permissions: number
+  role_memberships: number
+  annotations: number
+  uncompressed_bytes: number
+}
+
+export interface BaselineRecord {
+  id: string
+  server_id: string
+  database_id: string
+  server_name: string
+  engine: EngineKind | string
+  database_name: string
+  label: string
+  category: BaselineCategory | string
+  notes: string
+  created_at: string
+  schema_hash: string
+  content_hash: string
+  payload_bytes: number
+  summary: BaselineSummary
+}
+
+export interface BaselineDetail {
+  baseline: BaselineRecord
+  payload: BaselinePayload
+}
+
+export interface CreateBaselineRequest {
+  server_id: string
+  database_id: string
+  label: string
+  category: BaselineCategory | string
+  notes: string
+  include_annotations: boolean
+}
+
+export interface BaselineFilter {
+  server_id?: string
+  database_id?: string
+  database_name?: string
+  category?: string
+  search?: string
+  limit?: number
+  offset?: number
+}
+
+export interface UpdateBaselineMetaRequest {
+  id: string
+  label: string
+  category: BaselineCategory | string
+  notes: string
+}

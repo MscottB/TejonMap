@@ -4,8 +4,12 @@ import type {
   AnnotationRecord,
   AppStatus,
   AuditReport,
+  BaselineDetail,
+  BaselineFilter,
+  BaselineRecord,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
+  CreateBaselineRequest,
   DatabaseRecord,
   ExportBundleRequest,
   GrantAmberOverrideRequest,
@@ -16,6 +20,7 @@ import type {
   ServerView,
   TejonApi,
   UnsubscribeFn,
+  UpdateBaselineMetaRequest,
 } from './api'
 import { buildMockLogbookOverview, searchMockLogbook } from './mockLogbook'
 
@@ -50,6 +55,7 @@ export function createFallbackMockApi(): TejonApi {
   let dependencies: CatalogDependencyRecord[] = []
   let bookmarks: CatalogBookmarkRecord[] = []
   let savedQueries: SavedQueryRecord[] = []
+  let baselines: BaselineDetail[] = []
   let auditEntries: SecurityAuditRecord[] = []
   let nextAuditSeq = 1
   let aiConfig: AIConfigView = {
@@ -861,6 +867,109 @@ export function createFallbackMockApi(): TejonApi {
     },
     async cancelUpdateDownload() {},
     async openReleasePage() {},
+    async createDatabaseBaseline(req: CreateBaselineRequest): Promise<BaselineRecord> {
+      const db = databases.find((d) => d.id === req.database_id)
+      const srv = servers.find((s) => s.id === (req.server_id || db?.server_id))
+      const now = new Date().toISOString()
+      const id = `bl-${Date.now()}-${baselines.length + 1}`
+      const serverName = srv?.name || 'MockServer'
+      const dbName = db?.name || req.database_id || 'MockDB'
+      const label = req.label?.trim() || `${dbName} — ${now.slice(0, 16).replace('T', ' ')}`
+      const payload = {
+        schema_version: 1,
+        captured_at: now,
+        server_name: serverName,
+        engine: srv?.engine || 'mssql',
+        engine_version: srv?.engine_version || '',
+        database_name: dbName,
+        owner: db?.owner || '',
+        collation: db?.collation || '',
+        size_mb: db?.size_mb || 0,
+        objects: [],
+        foreign_keys: [],
+        routines: [],
+        permissions: [],
+        role_memberships: [],
+        annotations: req.include_annotations
+          ? annotations
+              .filter((a) => a.target_key.toLowerCase().includes(dbName.toLowerCase()))
+              .map((a) => ({
+                target_kind: a.target_kind,
+                target_key: a.target_key,
+                relative_key: a.target_key,
+                notes: a.notes,
+                source: a.source,
+                updated_at: a.updated_at,
+              }))
+          : [],
+      }
+      const rawLen = JSON.stringify(payload).length
+      const rec: BaselineRecord = {
+        id,
+        server_id: srv?.id || req.server_id || '',
+        database_id: db?.id || req.database_id,
+        server_name: serverName,
+        engine: srv?.engine || 'mssql',
+        database_name: dbName,
+        label,
+        category: req.category || 'manual',
+        notes: req.notes || '',
+        created_at: now,
+        schema_hash: '0'.repeat(56) + String(baselines.length + 1).padStart(8, '0'),
+        content_hash: '1'.repeat(56) + String(baselines.length + 1).padStart(8, '0'),
+        payload_bytes: Math.max(128, Math.round(rawLen * 0.4)),
+        summary: {
+          tables: payload.objects.length,
+          views: 0,
+          columns: 0,
+          foreign_keys: 0,
+          routines: 0,
+          permissions: 0,
+          role_memberships: 0,
+          annotations: payload.annotations.length,
+          uncompressed_bytes: rawLen,
+        },
+      }
+      baselines = [{ baseline: rec, payload }, ...baselines]
+      return { ...rec }
+    },
+    async listDatabaseBaselines(filter: BaselineFilter): Promise<BaselineRecord[]> {
+      return baselines
+        .map((b) => b.baseline)
+        .filter((b) => {
+          if (filter?.server_id && b.server_id !== filter.server_id) return false
+          if (filter?.database_id && b.database_id !== filter.database_id) return false
+          if (filter?.database_name && b.database_name.toLowerCase() !== filter.database_name.toLowerCase()) return false
+          if (filter?.category && b.category !== filter.category) return false
+          if (filter?.search?.trim()) {
+            const q = filter.search.trim().toLowerCase()
+            const hay = `${b.label} ${b.database_name} ${b.server_name} ${b.schema_hash}`.toLowerCase()
+            if (!hay.includes(q)) return false
+          }
+          return true
+        })
+    },
+    async getDatabaseBaseline(id: string): Promise<BaselineDetail> {
+      const found = baselines.find((b) => b.baseline.id === id)
+      if (!found) throw new Error(`Baseline not found: ${id}`)
+      return { baseline: { ...found.baseline }, payload: { ...found.payload } }
+    },
+    async updateDatabaseBaselineMeta(req: UpdateBaselineMetaRequest): Promise<BaselineRecord> {
+      const idx = baselines.findIndex((b) => b.baseline.id === req.id)
+      if (idx < 0) throw new Error(`Baseline not found: ${req.id}`)
+      const prev = baselines[idx]!
+      const updated: BaselineRecord = {
+        ...prev.baseline,
+        label: req.label.trim(),
+        category: req.category || prev.baseline.category,
+        notes: req.notes ?? '',
+      }
+      baselines = baselines.map((item, i) => (i === idx ? { ...item, baseline: updated } : item))
+      return { ...updated }
+    },
+    async deleteDatabaseBaseline(id: string): Promise<void> {
+      baselines = baselines.filter((b) => b.baseline.id !== id)
+    },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {

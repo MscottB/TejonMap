@@ -28,7 +28,22 @@ const EMPTY_ENTERPRISE_POLICY: EnterprisePolicy = {
   warning: '',
 }
 
-export type NavTab = 'servers' | 'map' | 'explorer' | 'access' | 'logbook' | 'queries' | 'context' | 'help'
+export type NavTab =
+  | 'servers'
+  | 'map'
+  | 'explorer'
+  | 'access'
+  | 'logbook'
+  | 'history'
+  | 'queries'
+  | 'context'
+  | 'help'
+
+export interface BaselineCaptureIntent {
+  serverId: string
+  databaseId: string
+  databaseName?: string
+}
 
 export interface LogbookTargetIntent {
   kind: 'server' | 'database' | 'object' | 'routine' | 'column'
@@ -90,6 +105,7 @@ export const useAppStore = defineStore('app', () => {
   let silentUpdateCheckAttempted = false
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
+  const pendingBaselineCapture = ref<BaselineCaptureIntent | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
   const pendingSavedQueryId = ref<string | null>(null)
   const workspaces = ref<WorkspaceInfo[]>([])
@@ -483,6 +499,17 @@ export const useAppStore = defineStore('app', () => {
     activeTab.value = 'help'
   }
 
+  function openBaselineCapture(intent: BaselineCaptureIntent): void {
+    pendingBaselineCapture.value = { ...intent }
+    activeTab.value = 'history'
+  }
+
+  function consumePendingBaselineCapture(): BaselineCaptureIntent | null {
+    const intent = pendingBaselineCapture.value
+    pendingBaselineCapture.value = null
+    return intent
+  }
+
   function consumePendingHelpSection(): string | null {
     const section = pendingHelpSection.value
     pendingHelpSection.value = null
@@ -510,6 +537,7 @@ export const useAppStore = defineStore('app', () => {
     updateAvailable,
     pendingQueryDraft,
     pendingLogbookTarget,
+    pendingBaselineCapture,
     pendingQueriesServerId,
     pendingSavedQueryId,
     workspaces,
@@ -540,6 +568,8 @@ export const useAppStore = defineStore('app', () => {
     consumePendingSavedQueryId,
     openHelpSection,
     consumePendingHelpSection,
+    openBaselineCapture,
+    consumePendingBaselineCapture,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

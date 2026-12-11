@@ -12,10 +12,14 @@ import type {
   AskAIRequest,
   AskAIResult,
   AuditReport,
+  BaselineDetail,
+  BaselineFilter,
+  BaselineRecord,
   BindManualLinkRequest,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
   ContextPresetRecord,
+  CreateBaselineRequest,
   DatabaseCatalogView,
   DatabaseRecord,
   ExecuteReadOnlyQueryRequest,
@@ -57,6 +61,7 @@ import type {
   TargetAccessView,
   UnsubscribeFn,
   UpdateActionResult,
+  UpdateBaselineMetaRequest,
   UpdateCheckResult,
   UpdateSettings,
   UpsertAnnotationRequest,
@@ -183,6 +188,11 @@ export interface TejonApi {
   getRoutineLineage?(routineID: string): Promise<LineageRoutine>
   getPrincipalAccessDetail?(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   savePrincipalCustody?(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
+  createDatabaseBaseline?(req: CreateBaselineRequest): Promise<BaselineRecord>
+  listDatabaseBaselines?(filter: BaselineFilter): Promise<BaselineRecord[]>
+  getDatabaseBaseline?(id: string): Promise<BaselineDetail>
+  updateDatabaseBaselineMeta?(req: UpdateBaselineMetaRequest): Promise<BaselineRecord>
+  deleteDatabaseBaseline?(id: string): Promise<void>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -300,6 +310,11 @@ interface WailsServiceProxy {
   GetRoutineLineage(routineID: string): Promise<LineageRoutine>
   GetPrincipalAccessDetail(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   SavePrincipalCustody(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
+  CreateDatabaseBaseline(req: CreateBaselineRequest): Promise<BaselineRecord>
+  ListDatabaseBaselines(filter: BaselineFilter): Promise<BaselineRecord[]>
+  GetDatabaseBaseline(id: string): Promise<BaselineDetail>
+  UpdateDatabaseBaselineMeta(req: UpdateBaselineMetaRequest): Promise<BaselineRecord>
+  DeleteDatabaseBaseline(id: string): Promise<void>
 }
 
 interface WailsWindow extends Window {
@@ -430,6 +445,11 @@ function wailsApi(): TejonApi | null {
     getRoutineLineage: (routineID) => svc.GetRoutineLineage(routineID),
     getPrincipalAccessDetail: (serverID, principalID) => svc.GetPrincipalAccessDetail(serverID, principalID),
     savePrincipalCustody: (req) => svc.SavePrincipalCustody(req),
+    createDatabaseBaseline: (req) => svc.CreateDatabaseBaseline(req),
+    listDatabaseBaselines: (filter) => svc.ListDatabaseBaselines(filter),
+    getDatabaseBaseline: (id) => svc.GetDatabaseBaseline(id),
+    updateDatabaseBaselineMeta: (req) => svc.UpdateDatabaseBaselineMeta(req),
+    deleteDatabaseBaseline: (id) => svc.DeleteDatabaseBaseline(id),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -562,5 +582,10 @@ export const api: Required<TejonApi> = {
   getPrincipalAccessDetail: (serverID, principalID) =>
     requireMethod('getPrincipalAccessDetail')(serverID, principalID),
   savePrincipalCustody: (req) => requireMethod('savePrincipalCustody')(req),
+  createDatabaseBaseline: (req) => requireMethod('createDatabaseBaseline')(req),
+  listDatabaseBaselines: (filter) => requireMethod('listDatabaseBaselines')(filter),
+  getDatabaseBaseline: (id) => requireMethod('getDatabaseBaseline')(id),
+  updateDatabaseBaselineMeta: (req) => requireMethod('updateDatabaseBaselineMeta')(req),
+  deleteDatabaseBaseline: (id) => requireMethod('deleteDatabaseBaseline')(id),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

@@ -1,0 +1,403 @@
+<script setup lang="ts">
+import { Archive, Database, Eye, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import BaselineCreateModal from '../components/BaselineCreateModal.vue'
+import BaselineEditModal from '../components/BaselineEditModal.vue'
+import BaselineInspector from '../components/BaselineInspector.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
+import { useServersStore } from '../stores/servers'
+import { api, type BaselineDetail, type BaselineRecord, type ServerView } from '../types/api'
+import {
+  BASELINE_CATEGORIES,
+  baselineCategoryBadgeClass,
+  baselineCategoryKey,
+  formatBaselineBytes,
+  formatBaselineDate,
+  shortHash,
+} from '../utils/baselines'
+
+const appStore = useAppStore()
+const serversStore = useServersStore()
+const { t } = useI18n()
+
+const servers = ref<ServerView[]>([])
+const baselines = ref<BaselineRecord[]>([])
+const loading = ref(false)
+const error = ref<string | null>(null)
+
+const filterServerId = ref('')
+const filterCategory = ref('')
+const searchQuery = ref('')
+
+const showCreateModal = ref(false)
+const createInitialServerId = ref('')
+const createInitialDatabaseId = ref('')
+
+const activeDetail = ref<BaselineDetail | null>(null)
+const loadingDetail = ref(false)
+const editTarget = ref<BaselineRecord | null>(null)
+const deleteTarget = ref<BaselineRecord | null>(null)
+const deleting = ref(false)
+
+const hasFilters = computed(() =>
+  Boolean(filterServerId.value || filterCategory.value || searchQuery.value.trim())
+)
+
+async function loadServers(): Promise<void> {
+  try {
+    servers.value = (await api.listServers()) ?? []
+  } catch {
+    servers.value = []
+  }
+}
+
+async function loadBaselines(): Promise<void> {
+  loading.value = true
+  error.value = null
+  try {
+    baselines.value =
+      (await api.listDatabaseBaselines({
+        server_id: filterServerId.value || undefined,
+        category: filterCategory.value || undefined,
+        search: searchQuery.value.trim() || undefined,
+      })) ?? []
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+function consumeCaptureIntent(): void {
+  const intent = appStore.consumePendingBaselineCapture()
+  if (!intent) return
+  createInitialServerId.value = intent.serverId
+  createInitialDatabaseId.value = intent.databaseId
+  showCreateModal.value = true
+}
+
+function openCreateFresh(): void {
+  createInitialServerId.value = filterServerId.value || ''
+  createInitialDatabaseId.value = ''
+  showCreateModal.value = true
+}
+
+async function openInspector(rec: BaselineRecord): Promise<void> {
+  loadingDetail.value = true
+  error.value = null
+  try {
+    activeDetail.value = await api.getDatabaseBaseline(rec.id)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingDetail.value = false
+  }
+}
+
+function handleCreated(rec: BaselineRecord): void {
+  showCreateModal.value = false
+  baselines.value = [rec, ...baselines.value.filter((b) => b.id !== rec.id)]
+}
+
+function handleUpdated(rec: BaselineRecord): void {
+  editTarget.value = null
+  baselines.value = baselines.value.map((b) => (b.id === rec.id ? rec : b))
+  if (activeDetail.value?.baseline.id === rec.id) {
+    activeDetail.value = { ...activeDetail.value, baseline: rec }
+  }
+}
+
+async function confirmDelete(): Promise<void> {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  error.value = null
+  const id = deleteTarget.value.id
+  try {
+    await api.deleteDatabaseBaseline(id)
+    baselines.value = baselines.value.filter((b) => b.id !== id)
+    if (activeDetail.value?.baseline.id === id) {
+      activeDetail.value = null
+    }
+    deleteTarget.value = null
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deleting.value = false
+  }
+}
+
+function clearFilters(): void {
+  filterServerId.value = ''
+  filterCategory.value = ''
+  searchQuery.value = ''
+}
+
+onMounted(async () => {
+  await loadServers()
+  await loadBaselines()
+  consumeCaptureIntent()
+})
+
+onActivated(() => {
+  void loadServers()
+  void loadBaselines()
+  consumeCaptureIntent()
+})
+
+watch([filterServerId, filterCategory, searchQuery], () => {
+  void loadBaselines()
+})
+
+watch(
+  () => appStore.pendingBaselineCapture,
+  (intent) => {
+    if (intent) {
+      void loadServers().then(() => consumeCaptureIntent())
+    }
+  }
+)
+
+watch(
+  () => [appStore.activeWorkspaceId, serversStore.catalogVersion],
+  () => {
+    activeDetail.value = null
+    void loadServers()
+    void loadBaselines()
+  }
+)
+</script>
+
+<template>
+  <section data-testid="history-view" class="space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <div class="flex items-center gap-2">
+          <History class="h-5 w-5 text-tejon-emerald-dark" />
+          <h2 class="text-xl font-bold text-tejon-navy">{{ t('history.title') }}</h2>
+        </div>
+        <p class="mt-0.5 text-sm text-slate-600">{{ t('history.subtitle') }}</p>
+      </div>
+
+      <button
+        type="button"
+        data-testid="new-baseline-btn"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800"
+        @click="openCreateFresh"
+      >
+        <Plus class="h-4 w-4" />
+        {{ t('history.newBaselineBtn') }}
+      </button>
+    </header>
+
+    <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+      {{ error }}
+    </p>
+
+    <BaselineInspector
+      v-if="activeDetail"
+      :detail="activeDetail"
+      @back="activeDetail = null"
+    />
+
+    <template v-else>
+      <div class="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
+        <div class="relative min-w-[200px] flex-1">
+          <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            data-testid="history-search-input"
+            :placeholder="t('history.searchPlaceholder')"
+            class="w-full rounded-lg border border-slate-300 py-1.5 pr-3 pl-8 text-xs focus:border-tejon-emerald focus:outline-none"
+          />
+        </div>
+
+        <select
+          v-model="filterServerId"
+          data-testid="history-filter-server"
+          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="">{{ t('history.filterServerAll') }}</option>
+          <option v-for="srv in servers" :key="srv.id" :value="srv.id">
+            {{ srv.name }}
+          </option>
+        </select>
+
+        <select
+          v-model="filterCategory"
+          data-testid="history-filter-category"
+          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="">{{ t('history.filterCategoryAll') }}</option>
+          <option v-for="cat in BASELINE_CATEGORIES" :key="cat" :value="cat">
+            {{ t(baselineCategoryKey(cat) as never) }}
+          </option>
+        </select>
+
+        <button
+          v-if="hasFilters"
+          type="button"
+          class="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          @click="clearFilters"
+        >
+          {{ t('history.clearFilters') }}
+        </button>
+      </div>
+
+      <p
+        v-if="loading && baselines.length === 0"
+        class="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500"
+      >
+        {{ t('history.loading') }}
+      </p>
+
+      <div
+        v-else-if="baselines.length === 0"
+        data-testid="history-empty-state"
+        class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center"
+      >
+        <History class="mx-auto h-8 w-8 text-slate-400" />
+        <h3 class="mt-2 text-sm font-bold text-tejon-navy">
+          {{ hasFilters ? t('history.emptyFiltered') : t('history.emptyTitle') }}
+        </h3>
+        <p v-if="!hasFilters" class="mx-auto mt-1 max-w-md text-xs text-slate-600">
+          {{ t('history.emptyBody') }}
+        </p>
+        <button
+          v-if="!hasFilters"
+          type="button"
+          class="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+          @click="openCreateFresh"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          {{ t('history.newBaselineBtn') }}
+        </button>
+      </div>
+
+      <div v-else class="space-y-2.5">
+        <article
+          v-for="rec in baselines"
+          :key="rec.id"
+          :data-testid="`baseline-card-${rec.id}`"
+          class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-slate-300"
+        >
+          <div class="min-w-0 flex-1 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-bold text-tejon-navy">{{ rec.label }}</h3>
+              <span
+                class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                :class="baselineCategoryBadgeClass(rec.category)"
+              >
+                {{ t(baselineCategoryKey(rec.category) as never) }}
+              </span>
+              <span
+                v-if="!rec.database_id"
+                class="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600"
+              >
+                <Archive class="h-3 w-3" />
+                {{ t('history.archivedBadge') }}
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+              <span class="inline-flex items-center gap-1 font-medium text-slate-800">
+                <Database class="h-3.5 w-3.5 text-sky-600" />
+                {{ rec.server_name }} / {{ rec.database_name }}
+                <span class="uppercase text-slate-500">({{ rec.engine }})</span>
+              </span>
+              <span>{{ formatBaselineDate(rec.created_at) }}</span>
+              <span class="font-mono text-[11px] text-slate-500">
+                {{ t('history.hashLabel') }}: #{{ shortHash(rec.schema_hash) }}
+              </span>
+              <span class="text-[11px] text-slate-500">
+                {{ t('history.sizeLabel', { size: formatBaselineBytes(rec.payload_bytes) }) }}
+              </span>
+            </div>
+
+            <p class="text-[11px] text-slate-500">
+              {{
+                t('history.countsSummary', {
+                  tables: rec.summary.tables,
+                  views: rec.summary.views,
+                  routines: rec.summary.routines,
+                  permissions: rec.summary.permissions,
+                })
+              }}
+            </p>
+
+            <p v-if="rec.notes" class="line-clamp-2 text-xs text-slate-700">{{ rec.notes }}</p>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              :data-testid="`baseline-inspect-${rec.id}`"
+              :disabled="loadingDetail"
+              class="inline-flex items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              @click="openInspector(rec)"
+            >
+              <Eye class="h-3.5 w-3.5" />
+              {{ t('history.inspectBtn') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`baseline-edit-${rec.id}`"
+              class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              @click="editTarget = rec"
+            >
+              <Pencil class="h-3.5 w-3.5" />
+              {{ t('history.editMetaBtn') }}
+            </button>
+            <button
+              type="button"
+              :data-testid="`baseline-delete-${rec.id}`"
+              class="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+              @click="deleteTarget = rec"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <BaselineCreateModal
+      :open="showCreateModal"
+      :servers="servers"
+      :initial-server-id="createInitialServerId"
+      :initial-database-id="createInitialDatabaseId"
+      @close="showCreateModal = false"
+      @created="handleCreated"
+    />
+
+    <BaselineEditModal
+      :baseline="editTarget"
+      @close="editTarget = null"
+      @updated="handleUpdated"
+    />
+
+    <ConfirmDialog
+      :open="Boolean(deleteTarget)"
+      :title="t('history.deleteTitle')"
+      :message="
+        deleteTarget
+          ? t('history.deleteBody', {
+              label: deleteTarget.label,
+              server: deleteTarget.server_name,
+              db: deleteTarget.database_name,
+            })
+          : ''
+      "
+      :confirm-label="t('history.deleteConfirmBtn')"
+      :loading="deleting"
+      variant="danger"
+      test-id="baseline-delete-modal"
+      confirm-test-id="confirm-delete-baseline-btn"
+      cancel-test-id="cancel-delete-baseline-btn"
+      @confirm="confirmDelete"
+      @cancel="deleteTarget = null"
+    />
+  </section>
+</template>

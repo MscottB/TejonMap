@@ -10,7 +10,7 @@
   "info": {
     "companyName": "Inkun Software",
     "productName": "TejonMap",
-    "productVersion": "2.13.1",
+    "productVersion": "2.14.0",
     "copyright": "Copyright (c) 2026 Inkun Software. All rights reserved.",
     "comments": "Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL"
   }

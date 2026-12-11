@@ -6,6 +6,7 @@ import {
   FileCode2,
   FolderTree,
   GitFork,
+  History,
   Lock,
   Pencil,
   Sparkles,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import type {
   CatalogBookmarkRecord,
   LogbookDatabaseDetail,
@@ -62,6 +64,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 
 const dbQuickFilter = ref('')
 const dbStatusFilter = ref<'all' | 'unclassified' | DatabaseStatus>('all')
@@ -365,6 +368,21 @@ function routineBadge(routineType: string): string {
               "
             >
               {{ t('logbook.overviewViewUndocumentedBtn', { count: undocumentedCount }) }}
+            </button>
+            <button
+              type="button"
+              data-testid="overview-capture-baseline-btn"
+              class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-50"
+              @click="
+                appStore.openBaselineCapture({
+                  serverId: activeDb.server_id,
+                  databaseId: activeDb.database_id,
+                  databaseName: activeDb.database_name,
+                })
+              "
+            >
+              <History class="h-3 w-3 text-tejon-emerald-dark" aria-hidden="true" />
+              {{ t('history.quickCaptureBtn') }}
             </button>
             <button
               type="button"
