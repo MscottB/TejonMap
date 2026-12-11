@@ -90,18 +90,18 @@ func (s systemProvider) Current() EnterprisePolicy {
 }
 
 // DefaultPolicyFilePath returns the read-only fallback policy JSON path
-// (%PROGRAMDATA%\Pergamio\TejonMap\policy.json on Windows).
+// (%PROGRAMDATA%\Inkun\TejonMap\policy.json on Windows).
 func DefaultPolicyFilePath() string {
 	if base := strings.TrimSpace(os.Getenv("PROGRAMDATA")); base != "" {
-		return filepath.Join(base, "Pergamio", "TejonMap", "policy.json")
+		return filepath.Join(base, "Inkun", "TejonMap", "policy.json")
 	}
 	if runtime.GOOS == "windows" {
 		if base := strings.TrimSpace(os.Getenv("ALLUSERSPROFILE")); base != "" {
-			return filepath.Join(base, "Pergamio", "TejonMap", "policy.json")
+			return filepath.Join(base, "Inkun", "TejonMap", "policy.json")
 		}
-		return filepath.Join(`C:\ProgramData`, "Pergamio", "TejonMap", "policy.json")
+		return filepath.Join(`C:\ProgramData`, "Inkun", "TejonMap", "policy.json")
 	}
-	return filepath.Join("/etc", "pergamio", "tejonmap", "policy.json")
+	return filepath.Join("/etc", "inkun", "tejonmap", "policy.json")
 }
 
 // LoadFromSources loads enterprise policy from filePath and overlays any values from regReader.

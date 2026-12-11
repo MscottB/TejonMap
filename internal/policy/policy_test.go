@@ -252,7 +252,7 @@ func TestStaticAndDefaultHelpers(t *testing.T) {
 	want := EnterprisePolicy{
 		Active:             true,
 		Source:             SourceRegistry,
-		OrganizationName:   "Pergamio QA",
+		OrganizationName:   "Inkun QA",
 		BlockAmberOverride: true,
 	}
 	if got := NewStaticProvider(want).Current(); got != want {
@@ -262,7 +262,7 @@ func TestStaticAndDefaultHelpers(t *testing.T) {
 	customBase := t.TempDir()
 	t.Setenv("PROGRAMDATA", customBase)
 	gotPath := DefaultPolicyFilePath()
-	wantPath := filepath.Join(customBase, "Pergamio", "TejonMap", "policy.json")
+	wantPath := filepath.Join(customBase, "Inkun", "TejonMap", "policy.json")
 	if gotPath != wantPath {
 		t.Fatalf("DefaultPolicyFilePath() = %q, want %q", gotPath, wantPath)
 	}

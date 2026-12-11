@@ -286,7 +286,7 @@ describe('App shell', () => {
     const aboutModal = wrapper.find('[data-testid="about-modal"]')
     expect(aboutModal.exists()).toBe(true)
     expect(aboutModal.find('[data-testid="about-version-value"]').text()).toBe('1.0.0-dev')
-    expect(aboutModal.text()).toContain('Propietaria · © 2026 Pergamio')
+    expect(aboutModal.text()).toContain('Propietaria · © 2026 Inkun Software')
     expect(aboutModal.text()).toContain('Firewall de Solo Lectura en 4 Capas')
     expect(aboutModal.text()).toContain('mscottb.github.io/TejonMap')
     await aboutModal.find('[data-testid="about-website-btn"]').trigger('click')
@@ -397,11 +397,11 @@ describe('App shell', () => {
     wrapper.unmount()
   })
 
-  it('displays Pergamio commercial EULA notice in DisclaimerModal, IT Policy badge in SidebarNav, and active policy details in AboutModal', async () => {
+  it('displays Inkun Software commercial EULA notice in DisclaimerModal, IT Policy badge in SidebarNav, and active policy details in AboutModal', async () => {
     const getAppStatus = vi.fn().mockResolvedValue({
       disclaimer_accepted: false,
       disclaimer_accepted_at: '',
-      eula_version: '2026-12-pergamio-v1',
+      eula_version: '2026-12-inkun-v1',
       passphrase_enabled: false,
       vault_unlocked: true,
       app_version: '2.2.0-dev',
@@ -425,7 +425,7 @@ describe('App shell', () => {
 
     const disclaimer = wrapper.find('[data-testid="disclaimer-modal"]')
     expect(disclaimer.exists()).toBe(true)
-    expect(disclaimer.text()).toContain('Pergamio')
+    expect(disclaimer.text()).toContain('Inkun Software')
     expect(disclaimer.text()).toContain('EULA')
     expect(disclaimer.text()).toContain('tejonmap_ro')
     expect(disclaimer.text()).toContain('SHA-256')

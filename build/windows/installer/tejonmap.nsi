@@ -25,7 +25,7 @@ ManifestDPIAware true
 !endif
 
 !define APP_NAME "TejonMap"
-!define APP_PUBLISHER "Pergamio"
+!define APP_PUBLISHER "Inkun Software"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TejonMap"
 !define WEBVIEW2_CLIENT_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 

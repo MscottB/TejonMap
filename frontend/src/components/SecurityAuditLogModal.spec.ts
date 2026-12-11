@@ -86,8 +86,8 @@ describe('SecurityAuditLogModal', () => {
         server_id: '',
         server_name: '',
         database_name: '',
-        summary: 'Accepted commercial EULA 2026-12-pergamio-v1',
-        details_json: '{"eula_version":"2026-12-pergamio-v1"}',
+        summary: 'Accepted commercial EULA 2026-12-inkun-v1',
+        details_json: '{"eula_version":"2026-12-inkun-v1"}',
       }),
     ]
 
@@ -133,7 +133,7 @@ describe('SecurityAuditLogModal', () => {
     expect(wrapper.find('[data-testid="audit-chain-valid"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="audit-chain-status"]').text()).toContain('2')
     expect(wrapper.text()).toContain('Approved temporary exception with ticket CHG-101')
-    expect(wrapper.text()).toContain('Accepted commercial EULA 2026-12-pergamio-v1')
+    expect(wrapper.text()).toContain('Accepted commercial EULA 2026-12-inkun-v1')
 
     // Apply event_type, severity, and search filters
     await wrapper.find('[data-testid="audit-filter-event-type"]').setValue('amber_override_granted')

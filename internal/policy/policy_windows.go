@@ -10,11 +10,11 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const registryPolicyPath = `SOFTWARE\Policies\Pergamio\TejonMap`
+const registryPolicyPath = `SOFTWARE\Policies\Inkun\TejonMap`
 
 type windowsRegistryReader struct{}
 
-// NewSystemProvider returns a read-only Provider reading HKLM\SOFTWARE\Policies\Pergamio\TejonMap
+// NewSystemProvider returns a read-only Provider reading HKLM\SOFTWARE\Policies\Inkun\TejonMap
 // with fallback to DefaultPolicyFilePath().
 func NewSystemProvider() Provider {
 	return systemProvider{

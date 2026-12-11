@@ -1,5 +1,5 @@
 {
-  "organization_name": "Pergamio Example Corp",
+  "organization_name": "Inkun Example Corp",
   "block_amber_override": true,
   "disable_adhoc_queries": true,
   "require_ticket_for_amber": true,
