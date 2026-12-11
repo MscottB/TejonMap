@@ -50,6 +50,8 @@ func resolveAdHocTargetDB(engine storage.EngineKind, fallbackDB, requestedDB str
 			return "master"
 		case storage.EnginePostgres:
 			return "postgres"
+		case storage.EngineMySQL, storage.EngineMariaDB:
+			return "information_schema"
 		}
 	}
 	return target

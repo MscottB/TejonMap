@@ -173,6 +173,10 @@ func preferredEngineForProvider(provider string) storage.EngineKind {
 		return ""
 	case strings.Contains(p, "postgres"), strings.Contains(p, "fdw"), strings.Contains(p, "pg"):
 		return storage.EnginePostgres
+	case strings.Contains(p, "mariadb"):
+		return storage.EngineMariaDB
+	case strings.Contains(p, "mysql"), strings.Contains(p, "federated"), strings.Contains(p, "connect"), strings.Contains(p, "spider"):
+		return storage.EngineMySQL
 	case strings.Contains(p, "sqlncli"), strings.Contains(p, "msoledbsql"), strings.Contains(p, "sqloledb"), strings.Contains(p, "mssql"):
 		return storage.EngineMSSQL
 	default:

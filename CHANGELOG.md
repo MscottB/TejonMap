@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.12.0
+
+### Español
+- **Soporte para MySQL y MariaDB:** ahora puedes registrar, auditar y escanear servidores **MySQL (5.7–8.4)** y **MariaDB (10.6–11)** desde opciones separadas en Servidores, con auditoría previa de privilegios de solo lectura, semáforo de seguridad y generador de script mínimo `tejonmap_ro` adaptado a cada versión.
+- **Escaneo completo de catálogo en solo lectura:** descubre bases de datos, tablas, vistas, particiones, columnas, llaves foráneas, procedimientos, funciones, triggers, sesiones activas y enlaces externos (`FEDERATED`, `CONNECT` y `SPIDER` sin credenciales), con huella incremental para omitir bases sin cambios y exclusión por defecto de las bases internas del sistema (`information_schema`, `mysql`, `performance_schema`, `sys`).
+- **Consultas SQL protegidas para MySQL y MariaDB:** ejecuta consultas `SELECT` y `WITH` dentro de transacciones de solo lectura con `ROLLBACK` forzado, límite configurable de filas, exportación por streaming y Escudo de Solo Lectura reforzado contra comentarios ejecutables y funciones o cláusulas bloqueantes.
+- **Filtros por motor y sitio web actualizado:** nuevos filtros para MySQL y MariaDB en Servidores y Mapa de Arquitectura, plantillas SQL con backticks y sitio web actualizado con las nuevas capacidades y límites por motor.
+
+### English
+- **MySQL and MariaDB support:** register, audit, and scan **MySQL (5.7–8.4)** and **MariaDB (10.6–11)** servers as separate engine choices in Servers, with read-only pre-flight privilege auditing, traffic-light status, and a version-aware `tejonmap_ro` least-privilege script generator.
+- **Read-only catalog discovery:** inspect databases, tables, views, partitions, columns, foreign keys, procedures, functions, triggers, active sessions, and sanitized external links (`FEDERATED`, `CONNECT`, and `SPIDER`), with incremental schema fingerprinting to skip unchanged databases and default exclusion of system catalogs (`information_schema`, `mysql`, `performance_schema`, `sys`).
+- **Protected SQL Queries for MySQL and MariaDB:** run `SELECT` and `WITH` queries inside read-only transactions with forced `ROLLBACK`, configurable row limits, streaming export, and a hardened Read-Only Shield blocking executable conditional comments and locking or administrative clauses.
+- **Engine filters and updated website:** dedicated MySQL and MariaDB filters in Servers and Architecture Map, backtick-quoted SQL templates, and an updated website reflecting the new engine support and per-engine capabilities.
+
 ## v2.11.0
 
 ### Español

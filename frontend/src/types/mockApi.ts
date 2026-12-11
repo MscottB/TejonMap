@@ -143,31 +143,63 @@ export function createFallbackMockApi(): TejonApi {
       databases = databases.filter((d) => d.server_id !== id)
     },
     async testConnectionDraft(req: SaveServerRequest) {
+      const isPg = req.engine === 'postgres'
+      const isMysql = req.engine === 'mysql'
+      const isMaria = req.engine === 'mariadb'
       return {
         status: 'green',
-        engine_version: req.engine === 'postgres' ? 'PostgreSQL 15.4' : 'Microsoft SQL Server 2019',
-        engine_major_version: 15,
-        engine_edition: req.engine === 'postgres' ? 'Community' : 'Standard Edition',
+        engine_version: isPg
+          ? 'PostgreSQL 15.4'
+          : isMysql
+            ? '8.0.36'
+            : isMaria
+              ? '11.4.2-MariaDB'
+              : 'Microsoft SQL Server 2019',
+        engine_major_version: isPg ? 15 : isMysql ? 8 : isMaria ? 11 : 15,
+        engine_edition: isPg
+          ? 'Community'
+          : isMysql
+            ? 'MySQL Community Server'
+            : isMaria
+              ? 'MariaDB Server'
+              : 'Standard Edition',
         issues: [],
         warnings: [],
-        recommended_ro_script:
-          req.engine === 'postgres'
-            ? 'GRANT pg_read_all_stats TO tejon_ro;'
+        recommended_ro_script: isPg
+          ? 'GRANT pg_read_all_stats TO tejon_ro;'
+          : isMysql || isMaria
+            ? "GRANT SELECT, SHOW VIEW, PROCESS ON *.* TO 'tejonmap_ro'@'%';"
             : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];',
       }
     },
     async testAndAuditServer(id: string) {
       const srv = servers.find((s) => s.id === id)
+      const isPg = srv?.engine === 'postgres'
+      const isMysql = srv?.engine === 'mysql'
+      const isMaria = srv?.engine === 'mariadb'
       const report: AuditReport = {
         status: 'green',
-        engine_version: srv?.engine === 'postgres' ? 'PostgreSQL 15.4' : 'Microsoft SQL Server 2019',
-        engine_major_version: 15,
-        engine_edition: srv?.engine === 'postgres' ? 'Community' : 'Standard Edition',
+        engine_version: isPg
+          ? 'PostgreSQL 15.4'
+          : isMysql
+            ? '8.0.36'
+            : isMaria
+              ? '11.4.2-MariaDB'
+              : 'Microsoft SQL Server 2019',
+        engine_major_version: isPg ? 15 : isMysql ? 8 : isMaria ? 11 : 15,
+        engine_edition: isPg
+          ? 'Community'
+          : isMysql
+            ? 'MySQL Community Server'
+            : isMaria
+              ? 'MariaDB Server'
+              : 'Standard Edition',
         issues: [],
         warnings: [],
-        recommended_ro_script:
-          srv?.engine === 'postgres'
-            ? 'GRANT pg_read_all_stats TO tejon_ro;'
+        recommended_ro_script: isPg
+          ? 'GRANT pg_read_all_stats TO tejon_ro;'
+          : isMysql || isMaria
+            ? "GRANT SELECT, SHOW VIEW, PROCESS ON *.* TO 'tejonmap_ro'@'%';"
             : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];',
       }
       servers = servers.map((s) =>
@@ -186,9 +218,11 @@ export function createFallbackMockApi(): TejonApi {
     },
     async getReadOnlyScript(id: string) {
       const srv = servers.find((s) => s.id === id)
-      return srv?.engine === 'postgres'
-        ? 'GRANT pg_read_all_stats TO tejon_ro;'
-        : 'GRANT VIEW ANY DEFINITION TO [tejon_ro];'
+      if (srv?.engine === 'postgres') return 'GRANT pg_read_all_stats TO tejon_ro;'
+      if (srv?.engine === 'mysql' || srv?.engine === 'mariadb') {
+        return "GRANT SELECT, SHOW VIEW, PROCESS ON *.* TO 'tejonmap_ro'@'%';"
+      }
+      return 'GRANT VIEW ANY DEFINITION TO [tejon_ro];'
     },
     async grantAmberOverride(req: GrantAmberOverrideRequest) {
       const srv = servers.find((s) => s.id === req.server_id)

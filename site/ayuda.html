@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.11.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.12.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -209,7 +209,7 @@
                 </article>
                 <article class="help-card" data-help-item>
                   <h3 data-i18n="help.start.c3Title">3. Cuenta dedicada tejonmap_ro</h3>
-                  <p data-i18n="help.start.c3Body">Crea un login de solo lectura (tejonmap_ro) con VIEW ANY DEFINITION en SQL Server o pg_read_all_stats en PostgreSQL usando el generador integrado en Servidores.</p>
+                  <p data-i18n="help.start.c3Body">Crea un login de solo lectura (tejonmap_ro) con VIEW ANY DEFINITION en SQL Server, pg_read_all_stats en PostgreSQL o SELECT, SHOW VIEW y PROCESS en MySQL/MariaDB usando el generador integrado en Servidores.</p>
                 </article>
                 <article class="help-card" data-help-item>
                   <h3 data-i18n="help.start.c4Title">4. Actualizaciones verificadas</h3>
@@ -221,7 +221,7 @@
             <!-- Capabilities and considerations -->
             <section id="capabilities" class="help-section" data-help-section>
               <h2 class="help-section-title" data-i18n="help.caps.title">Qué puede hacer y qué considerar</h2>
-              <p class="help-section-lead" data-i18n="help.caps.lead">Una fila por capacidad: qué hace, si funciona en SQL Server y en PostgreSQL, y qué necesita o qué límites tiene.</p>
+              <p class="help-section-lead" data-i18n="help.caps.lead">Una fila por capacidad: qué hace, si funciona en SQL Server, PostgreSQL y MySQL / MariaDB, y qué necesita o qué límites tiene.</p>
               <div class="help-caps-wrap">
                 <table class="help-caps-table">
                   <thead>
@@ -229,6 +229,7 @@
                       <th scope="col" data-i18n="help.caps.colCap">Capacidad y qué hace</th>
                       <th scope="col" data-i18n="help.caps.colSql">SQL Server</th>
                       <th scope="col" data-i18n="help.caps.colPg">PostgreSQL</th>
+                      <th scope="col" data-i18n="help.caps.colMysql">MySQL / MariaDB</th>
                       <th scope="col" data-i18n="help.caps.colLimits">Qué necesita / límites</th>
                     </tr>
                   </thead>
@@ -240,6 +241,7 @@
                       </th>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.scan.limits">Se recomienda una cuenta dedicada de solo lectura. Antes de escanear, la app audita la cuenta y la marca en verde, ámbar o rojo. Todo es de solo lectura en los servidores escaneados. El catálogo se guarda cifrado en tu equipo.</td>
                     </tr>
                     <tr data-help-item>
@@ -247,6 +249,7 @@
                         <strong data-i18n="help.caps.map.name">Mapa de Arquitectura</strong>
                         <span data-i18n="help.caps.map.what">Dibuja cómo se conectan servidores, bases de datos y tablas, en 3 niveles.</span>
                       </th>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.map.limits">El Nivel 3 (ER Enfocado) tiene las pestañas «Diagrama», «Relaciones FK» e «Impacto». Muestra una base entera («Ver toda la base») o una selección («Marcar todas» / «Desmarcar todas»). Una línea de estado dice siempre si ves toda la base o una parte, y si la base no tiene ninguna relación FK. Límite: en bases muy grandes el diagrama dibuja solo las tablas más conectadas y lo avisa; la tabla de relaciones FK las lista todas.</td>
@@ -258,6 +261,7 @@
                       </th>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.explorer.limits">Busca sin conexión, sobre lo que captó el último escaneo.</td>
                     </tr>
                     <tr data-help-item>
@@ -267,6 +271,7 @@
                       </th>
                       <td data-i18n="help.caps.lineage.sql">Sí. También sigue las referencias a otras bases del mismo servidor.</td>
                       <td data-i18n="help.caps.lineage.pg">Sí, dentro de la misma base de datos.</td>
+                      <td data-i18n="help.caps.lineage.mysql">Parcial (misma base; soporte completo entre bases en próxima versión).</td>
                       <td data-i18n="help.caps.lineage.limits">Se deduce del código de las rutinas escaneadas. No sigue SQL dinámico (SQL armado mientras corre la rutina), sinónimos, vistas ni cargas hechas por aplicaciones o procesos de carga externos (ETL).</td>
                     </tr>
                     <tr data-help-item>
@@ -276,6 +281,7 @@
                       </th>
                       <td data-i18n="help.caps.activity.sql">Sí. La frecuencia necesita el permiso VIEW SERVER STATE. Los jobs de SQL Server Agent necesitan SELECT sobre msdb.dbo.sysjobs, sysjobsteps y sysjobhistory.</td>
                       <td data-i18n="help.caps.activity.pg">Sí. La frecuencia necesita el ajuste del servidor track_functions en pl o all. Los jobs vienen de la extensión pg_cron; para leerlos la cuenta de escaneo necesita el rol pg_monitor, conexión a la base de pg_cron y permiso de lectura sobre sus tablas. PostgreSQL no guarda la fecha de la última ejecución de las funciones.</td>
+                      <td data-i18n="help.caps.activity.mysql">En preparación (próxima versión).</td>
                       <td data-i18n="help.caps.activity.limits">Si falta algo, la app dice exactamente qué y muestra el comando para activarlo. El escaneo se completa igual.</td>
                     </tr>
                     <tr data-help-item>
@@ -285,6 +291,7 @@
                       </th>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.access.pg">Sí. No se capta el USAGE de los esquemas (el permiso para entrar a un esquema).</td>
+                      <td data-i18n="help.caps.access.mysql">En preparación (próxima versión).</td>
                       <td data-i18n="help.caps.access.limits">Filtros para listas grandes: búsqueda, tipo, rol, solo con sesiones activas, orden y «Limpiar filtros». «Por objeto» separa permisos directos, vía rol, sobre el esquema o toda la base, y DENY. Límites: solo incluye los permisos explícitos captados en el último escaneo y los roles administradores integrados; no lista a los dueños de los objetos.</td>
                     </tr>
                     <tr data-help-item>
@@ -294,6 +301,7 @@
                       </th>
                       <td data-i18n="help.caps.logbook.sql">Sí. Las vistas indexadas se muestran como vistas normales.</td>
                       <td data-i18n="help.caps.logbook.pg">Sí. Las vistas materializadas llevan la marca «MAT».</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.logbook.limits">El árbol del catálogo lista «Tablas» y «Vistas» por separado. Cada objeto y cada rutina tiene una sección «Quién tiene acceso».</td>
                     </tr>
                     <tr data-help-item>
@@ -303,6 +311,7 @@
                       </th>
                       <td data-i18n="help.caps.queries.sql">Sí. Admite variables locales (DECLARE @x / SET @x) antes del SELECT.</td>
                       <td data-i18n="help.caps.queries.pg">Sí. Sin variables DECLARE / SET.</td>
+                      <td data-i18n="help.caps.queries.mysql">Sí. Sin variables DECLARE / SET.</td>
                       <td data-i18n="help.caps.queries.limits">Límite de filas de hasta 10.000. Si una consulta se rechaza, el mensaje dice si la bloqueó el Escudo de Solo Lectura o si el servidor devolvió un error.</td>
                     </tr>
                     <tr data-help-item>
@@ -310,6 +319,7 @@
                         <strong data-i18n="help.caps.context.name">Constructor de Contexto IA</strong>
                         <span data-i18n="help.caps.context.what">Empaqueta esquemas, relaciones, rutinas y notas en Markdown, JSON o Mermaid para tu asistente de IA.</span>
                       </th>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.context.limits">Con 0 filas de datos y 0 contraseñas. Los nombres de servidor se anonimizan por defecto.</td>
@@ -321,6 +331,7 @@
                       </th>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.bundles.limits">Sin contraseñas ni claves API. Al importar eliges un espacio separado o fusionar con el actual.</td>
                     </tr>
                     <tr data-help-item>
@@ -328,6 +339,7 @@
                         <strong data-i18n="help.caps.updates.name">Actualizaciones y gobernanza TI</strong>
                         <span data-i18n="help.caps.updates.what">Busca versiones nuevas y verifica el instalador con SHA-256 antes de instalar. Admite políticas corporativas de TI.</span>
                       </th>
+                      <td data-i18n="help.caps.na">No depende del motor</td>
                       <td data-i18n="help.caps.na">No depende del motor</td>
                       <td data-i18n="help.caps.na">No depende del motor</td>
                       <td data-i18n="help.caps.updates.limits">Una política TI puede exigir TLS estricto, bloquear overrides ÁMBAR o pausar la IA y las actualizaciones.</td>
@@ -350,11 +362,11 @@
                     <h3 data-i18n="help.mod.1.title">1. Servidores & Seguridad</h3>
                     <span class="help-badge" data-i18n="help.mod.1.badge">Firewall RO · Semáforo</span>
                   </div>
-                  <p class="help-mod-summary" data-i18n="help.mod.1.summary">Registra instancias SQL Server y PostgreSQL, audita privilegios RO antes de escanear y revisa el registro inmutable SHA-256.</p>
+                  <p class="help-mod-summary" data-i18n="help.mod.1.summary">Registra instancias SQL Server, PostgreSQL, MySQL y MariaDB, audita privilegios RO antes de escanear y revisa el registro inmutable SHA-256.</p>
                   <div class="help-mod-grid">
                     <ul class="help-bullets">
                       <li data-i18n="help.mod.1.b1">Semáforo VERDE (RO estricto), ÁMBAR (permisos elevados: exige override auditable) o ROJO (sysadmin/superuser bloqueado).</li>
-                      <li data-i18n="help.mod.1.b2">Generador de script tejonmap_ro listo para copiar y ejecutar en SQL Server o PostgreSQL.</li>
+                      <li data-i18n="help.mod.1.b2">Generador de script tejonmap_ro listo para copiar y ejecutar en SQL Server, PostgreSQL, MySQL o MariaDB.</li>
                       <li data-i18n="help.mod.1.b3">Escaneo seguro con progreso en vivo, cancelación inmediata y cadena de auditoría verificable.</li>
                       <li data-i18n="help.mod.1.b4">Paginación, filtros y orden en Servidores, Explorador, Accesos &amp; Cuentas y Constructor de Contexto IA para que cientos de servidores, bases y tablas sigan siendo manejables.</li>
                     </ul>
@@ -398,7 +410,7 @@
                         <img src="assets/screenshots/02-map-topology.png" loading="lazy" alt="Mapa de Arquitectura" data-i18n-attr="alt:help.mod.2.caption" />
                         <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
                       </button>
-                      <figcaption data-i18n="help.mod.2.caption">Mapa de Arquitectura mostrando relaciones topológicas entre motores SQL Server y PostgreSQL.</figcaption>
+                      <figcaption data-i18n="help.mod.2.caption">Mapa de Arquitectura mostrando relaciones topológicas entre motores SQL Server, PostgreSQL, MySQL y MariaDB.</figcaption>
                     </figure>
                   </div>
                 </article>
@@ -613,7 +625,7 @@
                   <p class="help-proc-goal" data-i18n="help.proc.3.goal">Meta: obtener evidencia operativa con cero riesgo de escritura.</p>
                   <ol class="help-steps">
                     <li data-i18n="help.proc.3.s1">Abre Consultas SQL y elige servidor y base de datos.</li>
-                    <li data-i18n="help.proc.3.s2">Escribe tu consulta SELECT o WITH; en SQL Server (no en PostgreSQL) puedes declarar antes variables locales (DECLARE @x …; SET @x = …). El AST Guard valida automáticamente.</li>
+                    <li data-i18n="help.proc.3.s2">Escribe tu consulta SELECT o WITH; en SQL Server (no en PostgreSQL, MySQL ni MariaDB) puedes declarar antes variables locales (DECLARE @x …; SET @x = …). El AST Guard valida automáticamente.</li>
                     <li data-i18n="help.proc.3.s3">Ejecuta con el límite de filas que elijas (hasta 10.000) y guarda la consulta con etiquetas.</li>
                     <li data-i18n="help.proc.3.s4">Exporta el resultado a CSV, TSV, JSON o Markdown seleccionando las columnas.</li>
                   </ol>
@@ -928,7 +940,7 @@
           </p>
           <p class="footer-meta">
             <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-            <code id="footer-version-meta">2.11.0</code>
+            <code id="footer-version-meta">2.12.0</code>
           </p>
         </div>
       </div>

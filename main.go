@@ -21,6 +21,7 @@ import (
 	"tejonmap/internal/buildinfo"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/scanner/mssql"
+	"tejonmap/internal/scanner/mysql"
 	"tejonmap/internal/scanner/postgres"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
@@ -191,6 +192,8 @@ func main() {
 	registry := scanner.NewRegistry()
 	registry.Register(mssql.New())
 	registry.Register(postgres.New())
+	registry.Register(mysql.New(storage.EngineMySQL))
+	registry.Register(mysql.New(storage.EngineMariaDB))
 
 	svc := app.NewService(store, vault, registry)
 	var appCtx atomic.Pointer[context.Context]

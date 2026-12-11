@@ -100,5 +100,7 @@ describe('queryExport utilities', () => {
 
     expect(buildSelectTableSQL('mssql', 'dbo', 'Orders')).toBe('SELECT TOP 100 * FROM [dbo].[Orders];')
     expect(buildSelectTableSQL('postgres', 'public', 'orders')).toBe('SELECT * FROM "public"."orders" LIMIT 100;')
+    expect(buildSelectTableSQL('mysql', '', 'orders')).toBe('SELECT * FROM `orders` LIMIT 100;')
+    expect(buildSelectTableSQL('mariadb', 'sales', 'order`items')).toBe('SELECT * FROM `sales`.`order``items` LIMIT 100;')
   })
 })

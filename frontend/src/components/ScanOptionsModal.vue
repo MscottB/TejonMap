@@ -33,6 +33,10 @@ const catalogDBs = ref<DatabaseRecord[]>([])
 const selectedDBNames = ref<string[]>([])
 
 const isMSSQL = computed(() => props.server?.engine === 'mssql')
+const isMySQLFamily = computed(
+  () => props.server?.engine === 'mysql' || props.server?.engine === 'mariadb'
+)
+const supportsSystemDBToggle = computed(() => isMSSQL.value || isMySQLFamily.value)
 
 const filteredDBs = computed(() => {
   const q = dbSearch.value
@@ -108,7 +112,7 @@ function handleSubmit(): void {
     server_id: props.server.id,
     ephemeral_password: props.ephemeralPassword,
     load_profile: loadProfile.value,
-    include_system_dbs: isMSSQL.value ? includeSystemDBs.value : false,
+    include_system_dbs: supportsSystemDBToggle.value ? includeSystemDBs.value : false,
     target_databases: scopeMode.value === 'selected' ? [...selectedDBNames.value] : [],
     force_full_scan: !incremental.value,
   })
@@ -285,7 +289,7 @@ function handleSubmit(): void {
             </div>
           </label>
 
-          <label v-if="isMSSQL" class="flex cursor-pointer items-start gap-2 pt-1">
+          <label v-if="supportsSystemDBToggle" class="flex cursor-pointer items-start gap-2 pt-1">
             <input
               v-model="includeSystemDBs"
               type="checkbox"
@@ -293,8 +297,20 @@ function handleSubmit(): void {
               class="mt-0.5"
             />
             <div>
-              <span class="font-semibold text-slate-800">{{ t('servers.scanOptsIncludeSystemTitle') }}</span>
-              <p class="text-[11px] text-slate-500">{{ t('servers.scanOptsIncludeSystemDesc') }}</p>
+              <span class="font-semibold text-slate-800">
+                {{
+                  isMySQLFamily
+                    ? t('servers.scanOptsIncludeSystemMysqlTitle')
+                    : t('servers.scanOptsIncludeSystemTitle')
+                }}
+              </span>
+              <p class="text-[11px] text-slate-500">
+                {{
+                  isMySQLFamily
+                    ? t('servers.scanOptsIncludeSystemMysqlDesc')
+                    : t('servers.scanOptsIncludeSystemDesc')
+                }}
+              </p>
             </div>
           </label>
         </div>

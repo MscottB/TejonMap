@@ -104,6 +104,42 @@ var mssqlForbiddenStatements = map[string]struct{}{
 	"REPEATABLEREAD": {},
 }
 
+var mysqlForbiddenStatements = map[string]struct{}{
+	"HANDLER":    {},
+	"LOAD":       {},
+	"OUTFILE":    {},
+	"DUMPFILE":   {},
+	"RENAME":     {},
+	"OPTIMIZE":   {},
+	"REPAIR":     {},
+	"FLUSH":      {},
+	"RESET":      {},
+	"PURGE":      {},
+	"INSTALL":    {},
+	"UNINSTALL":  {},
+	"PREPARE":    {},
+	"DEALLOCATE": {},
+	"START":      {},
+	"STOP":       {},
+	"CHANGE":     {},
+	"SET":        {},
+	"USE":        {},
+	"UNLOCK":     {},
+	"CHECKSUM":   {},
+	"CACHE":      {},
+	"IMPORT":     {},
+	"CLONE":      {},
+	"XA":         {},
+	"SAVEPOINT":  {},
+	"ROLLBACK":   {},
+	"COMMIT":     {},
+	"BEGIN":      {},
+}
+
+func isMySQLFamily(engine storage.EngineKind) bool {
+	return engine == storage.EngineMySQL || engine == storage.EngineMariaDB
+}
+
 var forbiddenFunctions = map[string]struct{}{
 	"SP_EXECUTESQL":           {},
 	"PG_TERMINATE_BACKEND":    {},
@@ -147,6 +183,17 @@ var forbiddenFunctions = map[string]struct{}{
 	"CONNECTBY":               {},
 	"XPATH_TABLE":             {},
 	"GIN_CLEAN_PENDING_LIST":  {},
+	"SLEEP":                      {},
+	"BENCHMARK":                  {},
+	"GET_LOCK":                   {},
+	"RELEASE_LOCK":               {},
+	"RELEASE_ALL_LOCKS":          {},
+	"LOAD_FILE":                  {},
+	"SYS_EXEC":                   {},
+	"SYS_EVAL":                   {},
+	"WAIT_FOR_EXECUTED_GTID_SET": {},
+	"MASTER_POS_WAIT":            {},
+	"SOURCE_POS_WAIT":            {},
 }
 
 // Prefixes cover families that run SQL passed as text or touch state outside the transaction.
@@ -297,6 +344,38 @@ func (r *ReadOnlyDB) QueryInRollbackTx(ctx context.Context, query string, args .
 	return rows, cleanup, nil
 }
 
+// QueryInReadOnlyRollbackTx validates query and runs it inside a read-only transaction
+// (START TRANSACTION READ ONLY on MySQL/MariaDB) that always rolls back.
+func (r *ReadOnlyDB) QueryInReadOnlyRollbackTx(ctx context.Context, query string, args ...any) (*sql.Rows, func(), error) {
+	var engine storage.EngineKind
+	if r != nil {
+		engine = r.engine
+	}
+	if err := ValidateReadOnlyQueryForEngine(engine, query); err != nil {
+		return nil, func() {}, err
+	}
+	if r == nil || r.db == nil {
+		return nil, func() {}, errors.New("read-only db is nil")
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, func() {}, err
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, func() {}, err
+	}
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			_ = rows.Close()
+			_ = tx.Rollback()
+		})
+	}
+	return rows, cleanup, nil
+}
+
 // Close closes the underlying *sql.DB.
 func (r *ReadOnlyDB) Close() error {
 	if r == nil || r.db == nil {
@@ -407,6 +486,7 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 	tokens := tokenizeSQLWords(stmt)
 	enforceMSSQL := engine == storage.EngineMSSQL || engine == ""
 	enforcePG := engine == storage.EnginePostgres || engine == ""
+	enforceMySQL := isMySQLFamily(engine) || engine == ""
 	if enforcePG {
 		for _, m := range pgSystemFunctionCall.FindAllStringSubmatch(strings.ToUpper(stmt), -1) {
 			if !isAllowedPGSystemFunction(m[1]) {
@@ -416,7 +496,7 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 	}
 	for i, tok := range tokens {
 		// Row-locking clauses; FOR UPDATE variants are already caught by the UPDATE keyword.
-		if enforcePG && tok == "FOR" && i+1 < len(tokens) && (tokens[i+1] == "SHARE" || tokens[i+1] == "KEY") {
+		if (enforcePG || enforceMySQL) && tok == "FOR" && i+1 < len(tokens) && (tokens[i+1] == "SHARE" || tokens[i+1] == "KEY") {
 			return fmt.Errorf("%w: row-locking clause FOR %s", ErrWriteQueryBlocked, tokens[i+1])
 		}
 		if _, bad := forbiddenStatements[tok]; bad {
@@ -424,6 +504,11 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 		}
 		if isForbiddenFunction(tok) {
 			return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, tok)
+		}
+		if enforceMySQL {
+			if _, bad := mysqlForbiddenStatements[tok]; bad {
+				return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, tok)
+			}
 		}
 		if enforceMSSQL {
 			if _, bad := mssqlForbiddenStatements[tok]; bad {
@@ -450,6 +535,8 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 	allowEBackslash := engine == storage.EnginePostgres
 	allowBrackets := engine == storage.EngineMSSQL || engine == ""
 	rejectUnicodeEscape := engine == storage.EnginePostgres || engine == ""
+	isMySQL := isMySQLFamily(engine)
+	allowMySQLSyntax := isMySQL || engine == ""
 
 	n := len(s)
 	for i := 0; i < n; {
@@ -465,8 +552,23 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			continue
 		}
 
+		// MySQL/MariaDB line comment # ...
+		if ch == '#' && allowMySQLSyntax {
+			i++
+			for i < n && s[i] != '\n' && s[i] != '\r' && !isUnicodeLineBreak(s[i:]) {
+				i++
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
 		// Block comment /* ... */ (supports nesting as in T-SQL and PostgreSQL)
 		if ch == '/' && i+1 < n && s[i+1] == '*' {
+			if allowMySQLSyntax && i+2 < n {
+				if s[i+2] == '!' || ((s[i+2] == 'M' || s[i+2] == 'm') && i+3 < n && s[i+3] == '!') {
+					return "", errors.New("executable MySQL/MariaDB conditional comments (/*!...*/ / /*M!...*/) are not allowed")
+				}
+			}
 			depth := 1
 			i += 2
 			for i < n && depth > 0 {
@@ -495,6 +597,17 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			i++
 			closed := false
 			for i < n {
+				if isMySQL && s[i] == '\\' {
+					j := i
+					for j < n && s[j] == '\\' {
+						j++
+					}
+					if j < n && s[j] == '\'' {
+						return "", errors.New("backslash-escaped quotes are not allowed in MySQL/MariaDB read-only queries; use '' to escape single quotes")
+					}
+					i = j
+					continue
+				}
 				if escapeBackslash && s[i] == '\\' && i+1 < n {
 					i += 2
 					continue
@@ -577,12 +690,61 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			continue
 		}
 
+		// Backtick-quoted identifier `...` (MySQL/MariaDB)
+		if ch == '`' && allowMySQLSyntax {
+			i++
+			var identBuf strings.Builder
+			closed := false
+			for i < n {
+				if s[i] == '`' {
+					if i+1 < n && s[i+1] == '`' {
+						identBuf.WriteByte('`')
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				identBuf.WriteByte(s[i])
+				i++
+			}
+			if !closed {
+				return "", errors.New("unterminated backtick identifier")
+			}
+			ident := identBuf.String()
+			if engine == "" && strings.Contains(ident, ";") {
+				return "", errors.New("semicolon inside backtick identifier is not allowed in strict mode")
+			}
+			upperIdent := strings.ToUpper(ident)
+			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
+				b.WriteByte(' ')
+				b.WriteString(upperIdent)
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(" _ident_ ")
+			}
+			continue
+		}
+
 		// Double-quoted identifier "..."
 		if ch == '"' {
 			i++
 			var identBuf strings.Builder
 			closed := false
 			for i < n {
+				if isMySQL && s[i] == '\\' {
+					j := i
+					for j < n && s[j] == '\\' {
+						j++
+					}
+					if j < n && s[j] == '"' {
+						return "", errors.New(`backslash-escaped quotes are not allowed in MySQL/MariaDB read-only queries; use "" to escape double quotes`)
+					}
+					identBuf.WriteString(s[i:j])
+					i = j
+					continue
+				}
 				if s[i] == '"' {
 					if i+1 < n && s[i+1] == '"' {
 						identBuf.WriteByte('"')

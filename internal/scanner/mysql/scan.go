@@ -1,0 +1,640 @@
+package mysql
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"tejonmap/internal/analyzer"
+	"tejonmap/internal/scanner"
+	"tejonmap/internal/storage"
+)
+
+var connectionOptionRe = regexp.MustCompile(`(?i)\bCONNECTION\s*=\s*'([^']+)'`)
+
+// ListDatabases returns databases visible in information_schema.SCHEMATA.
+func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) ([]scanner.DatabaseInfo, error) {
+	ro, err := s.openReadOnly(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	defer ro.Close()
+	return s.listDatabasesWithRO(ctx, ro, cfg.LowImpact)
+}
+
+func (s *Scanner) listDatabasesWithRO(ctx context.Context, ro *scanner.ReadOnlyDB, lowImpact bool) ([]scanner.DatabaseInfo, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	q := queryDatabases
+	if lowImpact {
+		q = queryDatabasesLowImpact
+	}
+	rows, err := ro.QueryContext(qCtx, q)
+	if err != nil {
+		return nil, fmt.Errorf("list mysql databases: %w", err)
+	}
+	defer rows.Close()
+
+	var out []scanner.DatabaseInfo
+	for rows.Next() {
+		var (
+			name, collation, charset string
+			sizeMB                   float64
+		)
+		if err := rows.Scan(&name, &collation, &charset, &sizeMB); err != nil {
+			return nil, fmt.Errorf("scan mysql database row: %w", err)
+		}
+		metaBytes, _ := json.Marshal(map[string]any{
+			"charset": charset,
+		})
+		out = append(out, scanner.DatabaseInfo{
+			Name:         name,
+			State:        "ONLINE",
+			Accessible:   true,
+			Collation:    collation,
+			SizeMB:       sizeMB,
+			MetadataJSON: string(metaBytes),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate mysql databases: %w", err)
+	}
+	return out, nil
+}
+
+// ScanServerMeta extracts visible databases and active client sessions from PROCESSLIST.
+func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
+	ro, err := s.openReadOnly(cfg, "")
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	defer ro.Close()
+
+	var meta scanner.ServerMeta
+	serverKey := effectiveServerKey(cfg)
+
+	dbs, err := s.listDatabasesWithRO(ctx, ro, cfg.LowImpact)
+	if err != nil {
+		return scanner.ServerMeta{}, err
+	}
+	meta.Databases = dbs
+
+	if err := s.scanSessions(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
+		if ctx.Err() != nil {
+			return scanner.ServerMeta{}, ctx.Err()
+		}
+		meta.SessionsFailed = true
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql PROCESSLIST sessions skipped: %v", err))
+	}
+
+	return meta, nil
+}
+
+func (s *Scanner) scanSessions(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, querySessions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			id                                  int64
+			user, host, dbName, command, status string
+		)
+		if err := rows.Scan(&id, &user, &host, &dbName, &command, &status); err != nil {
+			return err
+		}
+		clientHost := stripHostPort(host)
+		meta.Sessions = append(meta.Sessions, storage.SessionSnapshotRecord{
+			ID:           makeStableID("sess", serverKey, strconv.FormatInt(id, 10), user, clientHost, dbName),
+			ServerID:     serverID,
+			CapturedAt:   s.utcNow().Format(time.RFC3339),
+			DatabaseName: strings.TrimSpace(dbName),
+			LoginName:    strings.TrimSpace(user),
+			ClientHost:   clientHost,
+			ClientIP:     strings.TrimSpace(host),
+			AppName:      strings.TrimSpace(command),
+			SessionCount: 1,
+		})
+	}
+	return rows.Err()
+}
+
+func stripHostPort(host string) string {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.LastIndexByte(trimmed, ':'); idx > 0 && !strings.Contains(trimmed[idx+1:], "]") {
+		return trimmed[:idx]
+	}
+	return trimmed
+}
+
+// ScanDatabase extracts tables, views, partitions, columns, foreign keys, routines,
+// triggers, and FEDERATED/CONNECT external links for dbName using SchemaName="".
+func (s *Scanner) ScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string) (scanner.DatabaseSnapshot, error) {
+	targetDB := strings.TrimSpace(dbName)
+	ro, err := s.openReadOnly(cfg, targetDB)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	defer ro.Close()
+	return s.scanDatabaseWithRO(ctx, ro, cfg, targetDB, scanner.ScanDatabaseOptions{})
+}
+
+// AuditAndScanDatabase audits per-DB privileges, checks incremental schema fingerprint,
+// and scans the database catalog over a single read-only session.
+func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerConfig, dbName string, opts scanner.ScanDatabaseOptions) (scanner.AuditReport, scanner.DatabaseSnapshot, error) {
+	targetDB := strings.TrimSpace(dbName)
+	ro, err := s.openReadOnly(cfg, targetDB)
+	if err != nil {
+		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
+	}
+	defer ro.Close()
+
+	report, err := s.auditDatabaseWithRO(ctx, ro, cfg, targetDB)
+	if err != nil {
+		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
+	}
+
+	for _, iss := range report.Issues {
+		if iss.Code == "MISSING_DB_CONNECT" {
+			return report, scanner.DatabaseSnapshot{}, nil
+		}
+	}
+	if report.Status == storage.AuditAmber && !opts.AllowAmber {
+		return report, scanner.DatabaseSnapshot{}, nil
+	}
+
+	closeIdle := func() { ro.CloseIdle() }
+	if err := waitBeforeStep(ctx, opts, false, closeIdle); err != nil {
+		return report, scanner.DatabaseSnapshot{}, err
+	}
+
+	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro, targetDB)
+	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
+		return report, scanner.DatabaseSnapshot{
+			Unchanged:         true,
+			SchemaFingerprint: fp,
+		}, nil
+	}
+
+	snap, err := s.scanDatabaseWithRO(ctx, ro, cfg, targetDB, opts)
+	if err != nil {
+		return report, scanner.DatabaseSnapshot{}, err
+	}
+	if fpErr == nil && fp != "" {
+		snap.SchemaFingerprint = fp
+	}
+	return report, snap, nil
+}
+
+func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadOnlyDB, dbName string) (string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	var (
+		objCount, colCount, rtCount, trigCount int64
+		maxTblTS, maxRtTS                      string
+	)
+	if err := ro.QueryRowContext(
+		qCtx,
+		queryDBSchemaFingerprint,
+		dbName, dbName, dbName, dbName, dbName, dbName,
+	).Scan(&objCount, &colCount, &rtCount, &trigCount, &maxTblTS, &maxRtTS); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("myv1:%d:%d:%d:%d:%s:%s", objCount, colCount, rtCount, trigCount, strings.TrimSpace(maxTblTS), strings.TrimSpace(maxRtTS)), nil
+}
+
+func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {
+	if opts.WaitIfPausedWithHook != nil {
+		return opts.WaitIfPausedWithHook(ctx, closeIdle)
+	}
+	if opts.WaitIfPaused != nil {
+		return opts.WaitIfPaused(ctx)
+	}
+	return nil
+}
+
+func waitBeforeStep(ctx context.Context, opts scanner.ScanDatabaseOptions, delay bool, closeIdle func()) error {
+	if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+		return err
+	}
+	if delay && opts.InterQueryDelay > 0 {
+		select {
+		case <-time.After(opts.InterQueryDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if err := waitIfPausedStep(ctx, opts, closeIdle); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Scanner) scanDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyDB, cfg scanner.ServerConfig, targetDB string, opts scanner.ScanDatabaseOptions) (scanner.DatabaseSnapshot, error) {
+	var snap scanner.DatabaseSnapshot
+	serverKey := effectiveServerKey(cfg)
+	seenAt := s.utcNow().Format(time.RFC3339)
+	closeIdle := func() { ro.CloseIdle() }
+
+	if err := waitBeforeStep(ctx, opts, false, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	objIDs, err := s.scanDBObjects(ctx, ro, cfg.ID, serverKey, targetDB, seenAt, &snap)
+	if err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBPartitions(ctx, ro, serverKey, targetDB, seenAt, objIDs, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("partitions in %q skipped: %v", targetDB, err))
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBColumns(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBForeignKeys(ctx, ro, serverKey, targetDB, objIDs, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.ConstraintsFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("foreign keys in %q skipped: %v", targetDB, err))
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBRoutines(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.RoutinesFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routines in %q skipped: %v", targetDB, err))
+	}
+
+	if err := waitBeforeStep(ctx, opts, true, closeIdle); err != nil {
+		return scanner.DatabaseSnapshot{}, err
+	}
+	if err := s.scanDBTriggers(ctx, ro, serverKey, targetDB, seenAt, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+		snap.RoutinesFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("triggers in %q skipped: %v", targetDB, err))
+	}
+
+	return snap, nil
+}
+
+func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBObjects, dbName)
+	if err != nil {
+		return nil, fmt.Errorf("scan mysql objects in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	objIDs := make(map[string]string)
+	for rows.Next() {
+		var (
+			name, tableType, engine, comment, createOpts, viewDef string
+			rowEst                                                int64
+		)
+		if err := rows.Scan(&name, &tableType, &engine, &rowEst, &comment, &createOpts, &viewDef); err != nil {
+			return nil, fmt.Errorf("scan mysql object row: %w", err)
+		}
+		objType := mapMySQLObjectType(tableType)
+		id := makeStableID("obj", serverKey, dbName, "", name)
+		objIDs[objectMapKey(name)] = id
+
+		cleanComment := scanner.SanitizeSecrets(strings.TrimSpace(comment))
+		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
+			ID:          id,
+			SchemaName:  "",
+			Name:        name,
+			ObjectType:  objType,
+			RowEstimate: rowEst,
+			Description: cleanComment,
+			ContentHash: hashStrings("", name, objType, engine, strconv.FormatInt(rowEst, 10), cleanComment),
+			LastSeenAt:  seenAt,
+		})
+
+		if cleanDef := scanner.SanitizeSecrets(strings.TrimSpace(viewDef)); cleanDef != "" {
+			refs := analyzer.ParseCodeReferencesForEngine(s.EngineType(), "", name, objType, cleanDef)
+			appendUniqueCodeRefs(snap, serverKey, dbName, objType, "", refs)
+		}
+
+		if extLink, ok := buildFederatedExternalLink(serverID, serverKey, dbName, name, engine, createOpts, comment); ok {
+			snap.ExternalLinks = append(snap.ExternalLinks, extLink)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate mysql objects: %w", err)
+	}
+	return objIDs, nil
+}
+
+func mapMySQLObjectType(tableType string) string {
+	switch strings.ToUpper(strings.TrimSpace(tableType)) {
+	case "VIEW":
+		return "VIEW"
+	default:
+		return "TABLE"
+	}
+}
+
+func buildFederatedExternalLink(serverID, serverKey, dbName, tableName, engine, createOpts, comment string) (storage.ExternalLinkRecord, bool) {
+	engUpper := strings.ToUpper(strings.TrimSpace(engine))
+	switch engUpper {
+	case "FEDERATED", "CONNECT", "SPIDER":
+	default:
+		return storage.ExternalLinkRecord{}, false
+	}
+
+	rawConn := ""
+	if m := connectionOptionRe.FindStringSubmatch(createOpts); len(m) >= 2 {
+		rawConn = m[1]
+	} else if m := connectionOptionRe.FindStringSubmatch(comment); len(m) >= 2 {
+		rawConn = m[1]
+	} else if strings.Contains(comment, "://") {
+		rawConn = strings.TrimSpace(comment)
+	}
+
+	targetHost := ""
+	targetCatalog := ""
+	safeConn := scanner.SanitizeSecrets(rawConn)
+	if rawConn != "" {
+		if u, err := url.Parse(rawConn); err == nil && u.Host != "" {
+			targetHost = u.Host
+			pathParts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(pathParts) >= 1 && pathParts[0] != "" {
+				targetCatalog = pathParts[0]
+			}
+			// Explicitly strip userinfo credentials before storing metadata.
+			u.User = nil
+			safeConn = scanner.SanitizeSecrets(u.String())
+		}
+	}
+
+	metaBytes, _ := json.Marshal(map[string]any{
+		"table":      tableName,
+		"database":   dbName,
+		"engine":     engUpper,
+		"connection": safeConn,
+	})
+
+	return storage.ExternalLinkRecord{
+		ID:             makeStableID("ext", serverKey, dbName, "federated", tableName),
+		SourceServerID: serverID,
+		LinkType:       "federated_table",
+		Name:           dbName + "." + tableName,
+		Provider:       engUpper,
+		TargetRaw:      safeConn,
+		TargetHost:     targetHost,
+		TargetDB:       targetCatalog,
+		MetadataJSON:   string(metaBytes),
+	}, true
+}
+
+func (s *Scanner) scanDBPartitions(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBPartitions, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			tableName, partName, comment string
+			rowEst                       int64
+		)
+		if err := rows.Scan(&tableName, &partName, &rowEst, &comment); err != nil {
+			return err
+		}
+		parentID := objIDs[objectMapKey(tableName)]
+		if parentID == "" {
+			continue
+		}
+		name := fmt.Sprintf("%s__p_%s", tableName, partName)
+		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
+			ID:             makeStableID("obj", serverKey, dbName, "partition", name),
+			SchemaName:     "",
+			Name:           name,
+			ObjectType:     "PARTITION",
+			ParentObjectID: parentID,
+			RowEstimate:    rowEst,
+			Description:    scanner.SanitizeSecrets(strings.TrimSpace(comment)),
+			ContentHash:    hashStrings("PARTITION", tableName, partName, strconv.FormatInt(rowEst, 10)),
+			LastSeenAt:     seenAt,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBColumns(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBColumns, dbName)
+	if err != nil {
+		return fmt.Errorf("scan mysql columns in %q: %w", dbName, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			tableName, colName, dataType, defaultExpr, extra, comment string
+			ordinalPos                                                int
+			isNullable, isPK                                          bool
+		)
+		if err := rows.Scan(&tableName, &ordinalPos, &colName, &dataType, &isNullable, &isPK, &defaultExpr, &extra, &comment); err != nil {
+			return fmt.Errorf("scan mysql column row: %w", err)
+		}
+		objID := objIDs[objectMapKey(tableName)]
+		if objID == "" {
+			continue
+		}
+		fullDefault := strings.TrimSpace(defaultExpr)
+		if ex := strings.TrimSpace(extra); ex != "" {
+			if fullDefault == "" {
+				fullDefault = ex
+			} else {
+				fullDefault = fullDefault + " (" + ex + ")"
+			}
+		}
+		snap.Columns = append(snap.Columns, storage.ColumnRecord{
+			ID:          makeStableID("col", serverKey, dbName, "", tableName, colName),
+			ObjectID:    objID,
+			OrdinalPos:  ordinalPos,
+			Name:        colName,
+			DataType:    dataType,
+			IsNullable:  isNullable,
+			IsPK:        isPK,
+			DefaultExpr: fullDefault,
+			Description: scanner.SanitizeSecrets(strings.TrimSpace(comment)),
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName string, objIDs map[string]string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBForeignKeys, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			fkName, srcTable, srcCol, refSchema, refTable, refCol, deleteRule, updateRule string
+		)
+		if err := rows.Scan(&fkName, &srcTable, &srcCol, &refSchema, &refTable, &refCol, &deleteRule, &updateRule); err != nil {
+			return err
+		}
+		srcObjID := objIDs[objectMapKey(srcTable)]
+		if srcObjID == "" {
+			continue
+		}
+
+		// Cross-database FK in MySQL/MariaDB: record as a cross-DB code reference for Map Level 2.
+		if refSchema != "" && !strings.EqualFold(refSchema, dbName) {
+			snap.CodeReferences = append(snap.CodeReferences, storage.CodeReferenceRecord{
+				ID:                        makeStableID("ref", serverKey, dbName, "fk", fkName, srcTable, refSchema, refTable),
+				SourceRoutineOrObjectName: srcTable,
+				SourceType:                "TABLE",
+				TargetDBRaw:               refSchema,
+				TargetObjectRaw:           refTable,
+				RefKind:                   "cross_db_fk",
+			})
+			continue
+		}
+
+		tgtObjID := objIDs[objectMapKey(refTable)]
+		if tgtObjID == "" {
+			continue
+		}
+		snap.ForeignKeys = append(snap.ForeignKeys, storage.ForeignKeyRecord{
+			ID:             makeStableID("fk", serverKey, dbName, fkName, srcTable, srcCol, refTable, refCol),
+			ConstraintName: fkName,
+			SrcObjectID:    srcObjID,
+			SrcColumn:      srcCol,
+			DstObjectID:    tgtObjID,
+			DstColumn:      refCol,
+		})
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBRoutines(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBRoutines, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var name, rtType, def, comment string
+		if err := rows.Scan(&name, &rtType, &def, &comment); err != nil {
+			return err
+		}
+		cleanDef := scanner.SanitizeSecrets(def)
+		rType := strings.ToUpper(strings.TrimSpace(rtType))
+		if rType == "" {
+			rType = "PROCEDURE"
+		}
+		rtID := makeStableID("rt", serverKey, dbName, rType, name)
+		snap.Routines = append(snap.Routines, storage.RoutineRecord{
+			ID:          rtID,
+			SchemaName:  "",
+			Name:        name,
+			RoutineType: rType,
+			Definition:  cleanDef,
+			ContentHash: hashStrings("", name, rType, cleanDef),
+			LastSeenAt:  seenAt,
+		})
+		if strings.TrimSpace(cleanDef) != "" {
+			refs := analyzer.ParseCodeReferencesForEngine(s.EngineType(), "", name, rType, cleanDef)
+			appendUniqueCodeRefs(snap, serverKey, dbName, rType, rtID, refs)
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Scanner) scanDBTriggers(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBTriggers, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var name, tableName, timing, event, body string
+		if err := rows.Scan(&name, &tableName, &timing, &event, &body); err != nil {
+			return err
+		}
+		header := fmt.Sprintf("-- %s %s ON %s\n", strings.TrimSpace(timing), strings.TrimSpace(event), strings.TrimSpace(tableName))
+		cleanDef := scanner.SanitizeSecrets(header + body)
+		rtID := makeStableID("rt", serverKey, dbName, "TRIGGER", name)
+		snap.Routines = append(snap.Routines, storage.RoutineRecord{
+			ID:          rtID,
+			SchemaName:  "",
+			Name:        name,
+			RoutineType: "TRIGGER",
+			Definition:  cleanDef,
+			ContentHash: hashStrings("", name, "TRIGGER", cleanDef),
+			LastSeenAt:  seenAt,
+		})
+		if strings.TrimSpace(body) != "" {
+			refs := analyzer.ParseCodeReferencesForEngine(s.EngineType(), "", name, "TRIGGER", cleanDef)
+			appendUniqueCodeRefs(snap, serverKey, dbName, "TRIGGER", rtID, refs)
+		}
+	}
+	return rows.Err()
+}
+
+func appendUniqueCodeRefs(snap *scanner.DatabaseSnapshot, serverKey, dbName, sourceType, _ string, refs []storage.CodeReferenceRecord) {
+	for _, ref := range refs {
+		ref.ID = makeStableID("ref", serverKey, dbName, sourceType, ref.SourceRoutineOrObjectName, ref.TargetServerRaw, ref.TargetDBRaw, ref.TargetSchemaRaw, ref.TargetObjectRaw, ref.RefKind)
+		snap.CodeReferences = append(snap.CodeReferences, ref)
+	}
+}

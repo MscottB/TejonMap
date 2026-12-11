@@ -634,6 +634,8 @@ function addServerToBasket(srv: ServerView): void {
           <option value="all">{{ t('servers.engineAll') }}</option>
           <option value="mssql">{{ t('servers.engineMssql') }}</option>
           <option value="postgres">{{ t('serverForm.enginePostgres') }}</option>
+          <option value="mysql">{{ t('serverForm.engineMysql') }}</option>
+          <option value="mariadb">{{ t('serverForm.engineMariadb') }}</option>
         </select>
 
         <select

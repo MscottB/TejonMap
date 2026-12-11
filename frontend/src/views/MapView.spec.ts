@@ -732,7 +732,8 @@ describe('Task 11: MapView', () => {
 
     expect(wrapper.text()).toContain('SQL Server')
     expect(wrapper.text()).toContain('PostgreSQL')
-    expect(wrapper.text()).not.toContain('MySQL')
+    expect(wrapper.text()).toContain('MySQL')
+    expect(wrapper.text()).toContain('MariaDB')
     expect(wrapper.text()).not.toContain('Oracle')
 
     const edgeButton = wrapper.findAll('button').find((b) => b.text().includes('Manual Bridge'))

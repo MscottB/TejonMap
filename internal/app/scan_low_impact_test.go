@@ -425,3 +425,19 @@ func TestShutdownCancelsInFlightTestAndAuditServer(t *testing.T) {
 		t.Fatal("TestAndAuditServer did not abort on Shutdown")
 	}
 }
+
+func TestMySQLAndMariaDBSystemDBAndAdHocTargetDefaults(t *testing.T) {
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, sysDB := range []string{"information_schema", "mysql", "performance_schema", "sys", "INFORMATION_SCHEMA"} {
+			if !isSystemDatabaseName(eng, sysDB) {
+				t.Errorf("expected %s.%s to be treated as system database", eng, sysDB)
+			}
+		}
+		if isSystemDatabaseName(eng, "sales") {
+			t.Errorf("expected %s.sales not to be a system database", eng)
+		}
+		if got := resolveAdHocTargetDB(eng, "", ""); got != "information_schema" {
+			t.Errorf("resolveAdHocTargetDB(%s, empty) = %q, want information_schema", eng, got)
+		}
+	}
+}
