@@ -442,9 +442,99 @@ func TestValidateReadOnlyQueryMSSQLLocalVariables(t *testing.T) {
 		}
 	}
 	// Variables stay blocked where the engine has no such syntax, and in engine-agnostic checks.
-	for _, engine := range []storage.EngineKind{storage.EnginePostgres, ""} {
+	for _, engine := range []storage.EngineKind{storage.EnginePostgres, storage.EngineMySQL, storage.EngineMariaDB, ""} {
 		if err := ValidateReadOnlyQueryForEngine(engine, "DECLARE @a INT = 1; SELECT @a"); err == nil {
 			t.Errorf("expected DECLARE blocked for engine %q", engine)
 		}
+	}
+}
+
+func TestValidateReadOnlyQueryMySQLAndMariaDBHardening(t *testing.T) {
+	engines := []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB}
+
+	allowed := []struct{ name, sql string }{
+		{"backtick_identifiers", "SELECT `id`, `name`, `start` FROM `orders` LIMIT 10"},
+		{"escaped_backtick", "SELECT `col``name` FROM `my``table`"},
+		{"with_cte", "WITH cte AS (SELECT 1 AS n) SELECT * FROM cte"},
+		{"show_grants", "SHOW GRANTS"},
+		{"hash_line_comment", "# header comment\nSELECT 1 AS ok # inline comment"},
+		{"windows_path_literal", `SELECT 'C:\temp\file.csv' AS path`},
+		{"doubled_single_quote", "SELECT 'it''s fine' AS msg"},
+		{"replace_string_fn", "SELECT REPLACE(name, 'a', 'b') FROM customers"},
+	}
+
+	blocked := []struct{ name, sql string }{
+		{"mysql_exec_comment", "SELECT /*!50000 SLEEP(5)*/ 1"},
+		{"mysql_exec_comment_plain", "SELECT /*! 1 */"},
+		{"mariadb_exec_comment", "SELECT /*M!100201 1*/ 1"},
+		{"into_outfile", "SELECT 1 INTO OUTFILE '/tmp/x'"},
+		{"into_dumpfile", "SELECT 1 INTO DUMPFILE '/tmp/x'"},
+		{"sleep_fn", "SELECT SLEEP(1)"},
+		{"benchmark_fn", "SELECT BENCHMARK(1000, 1)"},
+		{"get_lock_fn", "SELECT GET_LOCK('a', 1)"},
+		{"release_lock_fn", "SELECT RELEASE_LOCK('a')"},
+		{"load_file_fn", "SELECT LOAD_FILE('/etc/passwd')"},
+		{"backtick_sleep_fn", "SELECT `SLEEP`(5)"},
+		{"for_share", "SELECT * FROM t FOR SHARE"},
+		{"lock_in_share_mode", "SELECT * FROM t LOCK IN SHARE MODE"},
+		{"for_update", "SELECT * FROM t FOR UPDATE"},
+		{"backslash_single_quote", `SELECT 'a\' ; DROP TABLE t -- '`},
+		{"double_backslash_single_quote", `SELECT 'a\\' ; DROP TABLE t -- '`},
+		{"backslash_double_quote", `SELECT "a\" ; DROP TABLE t -- "`},
+		{"handler_open", "HANDLER t OPEN"},
+		{"call_proc", "CALL sp_x()"},
+		{"set_var", "SET @x = 1; SELECT 1"},
+		{"use_db", "USE other_db; SELECT 1"},
+		{"load_data", "LOAD DATA INFILE '/tmp/a' INTO TABLE t"},
+		{"prepare_stmt", "PREPARE s FROM 'SELECT 1'"},
+		{"flush_tables", "FLUSH TABLES"},
+	}
+
+	for _, engine := range engines {
+		for _, tc := range allowed {
+			t.Run(string(engine)+"_allowed_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(engine, tc.sql); err != nil {
+					t.Fatalf("expected nil for %q on %s, got %v", tc.sql, engine, err)
+				}
+			})
+		}
+		for _, tc := range blocked {
+			t.Run(string(engine)+"_blocked_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(engine, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+					t.Fatalf("expected ErrWriteQueryBlocked for %q on %s, got %v", tc.sql, engine, err)
+				}
+			})
+		}
+	}
+}
+
+func TestReadOnlyDBQueryInReadOnlyRollbackTx(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	ro := WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT 1").WillReturnRows(sqlmock.NewRows([]string{"one"}).AddRow(1))
+	mock.ExpectRollback()
+
+	rows, cleanup, err := ro.QueryInReadOnlyRollbackTx(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatalf("QueryInReadOnlyRollbackTx: %v", err)
+	}
+	if !rows.Next() {
+		t.Fatalf("expected a row")
+	}
+	var v int
+	if err := rows.Scan(&v); err != nil || v != 1 {
+		t.Fatalf("unexpected row scan: v=%d err=%v", v, err)
+	}
+	cleanup()
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations: %v", err)
 	}
 }

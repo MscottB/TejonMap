@@ -25,6 +25,10 @@ const SYSTEM_DB_NAMES = new Set([
   'postgres',
   'template0',
   'template1',
+  'information_schema',
+  'mysql',
+  'performance_schema',
+  'sys',
 ])
 
 const emit = defineEmits<{

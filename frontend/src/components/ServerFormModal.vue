@@ -163,6 +163,9 @@ const authModesForEngine = computed<Array<{ value: AuthMode; label: string }>>((
   if (form.engine === 'postgres') {
     return [{ value: 'pg_password', label: t('serverForm.authPgPassword') }]
   }
+  if (form.engine === 'mysql' || form.engine === 'mariadb') {
+    return [{ value: 'sql', label: t('serverForm.authSql') }]
+  }
   return [
     { value: 'sql', label: t('serverForm.authSql') },
     { value: 'windows_sspi', label: t('serverForm.authSspi') },
@@ -170,21 +173,33 @@ const authModesForEngine = computed<Array<{ value: AuthMode; label: string }>>((
   ]
 })
 
-const tlsModes = computed<Array<{ value: TLSMode; label: string }>>(() => [
-  { value: 'disable', label: t('serverForm.tlsDisable') },
-  { value: 'true', label: t('serverForm.tlsTrue') },
-  { value: 'strict', label: t('serverForm.tlsStrict') },
-  { value: 'legacy_tls10', label: t('serverForm.tlsLegacy') },
-])
+const tlsModes = computed<Array<{ value: TLSMode; label: string }>>(() => {
+  const base: Array<{ value: TLSMode; label: string }> = [
+    { value: 'disable', label: t('serverForm.tlsDisable') },
+    { value: 'true', label: t('serverForm.tlsTrue') },
+    { value: 'strict', label: t('serverForm.tlsStrict') },
+  ]
+  if (form.engine === 'mssql') {
+    base.push({ value: 'legacy_tls10', label: t('serverForm.tlsLegacy') })
+  }
+  return base
+})
 
 function onEngineChange(engine: EngineKind): void {
   form.engine = engine
+  if (engine !== 'mssql' && form.tls_mode === 'legacy_tls10') {
+    form.tls_mode = 'true'
+  }
   if (engine === 'postgres') {
-    if (form.port === 1433 || !form.port) form.port = 5432
+    if (form.port === 1433 || form.port === 3306 || !form.port) form.port = 5432
     if (!form.default_db || form.default_db === 'master') form.default_db = 'postgres'
     form.auth_mode = 'pg_password'
+  } else if (engine === 'mysql' || engine === 'mariadb') {
+    if (form.port === 1433 || form.port === 5432 || !form.port) form.port = 3306
+    if (form.default_db === 'master' || form.default_db === 'postgres') form.default_db = ''
+    form.auth_mode = 'sql'
   } else {
-    if (form.port === 5432 || !form.port) form.port = form.instance_name.trim() ? 0 : 1433
+    if (form.port === 5432 || form.port === 3306 || !form.port) form.port = form.instance_name.trim() ? 0 : 1433
     if (!form.default_db || form.default_db === 'postgres') form.default_db = 'master'
     if (form.auth_mode === 'pg_password') form.auth_mode = 'sql'
   }
@@ -306,6 +321,8 @@ function submit(): void {
           >
             <option value="mssql">{{ t('serverForm.engineMssql') }}</option>
             <option value="postgres">{{ t('serverForm.enginePostgres') }}</option>
+            <option value="mysql">{{ t('serverForm.engineMysql') }}</option>
+            <option value="mariadb">{{ t('serverForm.engineMariadb') }}</option>
           </select>
         </div>
 
@@ -346,7 +363,7 @@ function submit(): void {
               id="server-form-default-db"
               v-model="form.default_db"
               class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-              placeholder="master / postgres"
+              placeholder="master / postgres / mi_bd"
             />
           </div>
         </div>

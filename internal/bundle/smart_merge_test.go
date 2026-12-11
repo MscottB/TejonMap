@@ -286,3 +286,16 @@ func TestBundleRejectsDuplicateServerMappingAndUnsafeSavedQuery(t *testing.T) {
 		t.Fatal("expected ValidateServerMapping to reject two bundle servers mapped to same local ID")
 	}
 }
+
+func TestMySQLAndMariaDBBundleRemapDefaults(t *testing.T) {
+	for _, sysDB := range []string{"information_schema", "mysql", "performance_schema", "sys"} {
+		if !isSystemDBName(sysDB) {
+			t.Errorf("expected %q to be a system DB in bundle remap", sysDB)
+		}
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		if got := effectiveServerPort(storage.ServerRecord{Engine: eng}); got != 3306 {
+			t.Errorf("effectiveServerPort(%s) = %d, want 3306", eng, got)
+		}
+	}
+}

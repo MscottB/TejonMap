@@ -130,8 +130,14 @@ export function buildSelectTableSQL(
 ): string {
   const s = schemaName.trim()
   const t = tableName.trim()
-  if ((engine || '').trim().toLowerCase() === 'postgres') {
+  const eng = (engine || '').trim().toLowerCase()
+  if (eng === 'postgres') {
     const q = (id: string) => `"${id.replaceAll('"', '""')}"`
+    const target = s ? `${q(s)}.${q(t)}` : q(t)
+    return `SELECT * FROM ${target} LIMIT 100;`
+  }
+  if (eng === 'mysql' || eng === 'mariadb') {
+    const q = (id: string) => `\`${id.replaceAll('`', '``')}\``
     const target = s ? `${q(s)}.${q(t)}` : q(t)
     return `SELECT * FROM ${target} LIMIT 100;`
   }

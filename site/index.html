@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TejonMap — Descubrimiento y mapeo de solo lectura para SQL Server y PostgreSQL</title>
+    <title>TejonMap — Descubrimiento y mapeo de solo lectura para SQL Server, PostgreSQL, MySQL y MariaDB</title>
     <meta
       name="description"
-      content="Aplicación de escritorio Windows 10/11 para descubrir, mapear y documentar en solo lectura bases SQL Server y PostgreSQL con Knowledge Hub FTS5 offline, políticas empresariales, instalador verificado con SHA-256 y exportación segura para IA."
+      content="Aplicación de escritorio Windows 10/11 para descubrir, mapear y documentar en solo lectura bases SQL Server, PostgreSQL, MySQL y MariaDB con Knowledge Hub FTS5 offline, políticas empresariales, instalador verificado con SHA-256 y exportación segura para IA."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/png" href="assets/appicon.png" />
@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.11.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.12.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -131,7 +131,7 @@
             </p>
 
             <h1 class="hero-headline">
-              <span data-i18n="hero.titleLead">Mapea SQL Server y PostgreSQL</span>
+              <span data-i18n="hero.titleLead">Mapea SQL Server, PostgreSQL, MySQL y MariaDB</span>
               <span class="hero-accent" data-i18n="hero.titleAccent">sin tocar tus datos.</span>
             </h1>
 
@@ -165,14 +165,14 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.11.0</code>
+                <code id="site-version-badge">2.12.0</code>
               </span>
             </div>
 
             <dl class="hero-specs">
               <div>
-                <dt data-i18n="hero.spec1Title">SQL Server &amp; PostgreSQL</dt>
-                <dd data-i18n="hero.spec1Sub">2008 R2–2022 · 9.5–17</dd>
+                <dt data-i18n="hero.spec1Title">SQL Server, PostgreSQL, MySQL &amp; MariaDB</dt>
+                <dd data-i18n="hero.spec1Sub">2008 R2–2022 · 9.5–17 · 5.7–8.4 · 10.6–11</dd>
               </div>
               <div>
                 <dt data-i18n="hero.spec2Title">Escudo RO en 4 capas</dt>
@@ -351,7 +351,7 @@
                 <span class="spotlight-tag" data-i18n="tour.s1Tag">TOPOLOGÍA EN 3 NIVELES</span>
                 <h3 data-i18n="tour.s1Title">De Linked Servers y FDW hasta diagramas ER de 1 salto</h3>
                 <p data-i18n="tour.s1Body">
-                  Visualiza cómo se conectan tus servidores SQL Server y PostgreSQL, distingue vínculos detectados del motor frente a enlaces manuales y profundiza hasta las columnas clave.
+                  Visualiza cómo se conectan tus servidores SQL Server, PostgreSQL, MySQL y MariaDB, distingue vínculos detectados del motor frente a enlaces manuales y profundiza hasta las columnas clave.
                 </p>
                 <ul class="spotlight-bullets">
                   <li data-i18n="tour.s1B1">Nivel 1: Servidores, Linked Servers, FDW y nodos externos.</li>
@@ -685,7 +685,7 @@
             <details class="faq-item" open>
               <summary data-i18n="faq.q1">¿Puede TejonMap ejecutar DELETE o modificar datos por error?</summary>
               <p data-i18n="faq.a1">
-                Las consultas de inventario son plantillas fijas y las del módulo opcional Consultas SQL pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.
+                Las consultas de inventario son plantillas fijas y las del módulo opcional Consultas SQL pasan por el filtro léxico de mejor esfuerzo ReadOnlyGuard, exigen auditoría previa sin permisos de escritura (bloqueadas en servidores sin auditar o ÁMBAR), corren en transacción READ ONLY (PostgreSQL, MySQL y MariaDB) o con ROLLBACK forzado (SQL Server) y se apoyan en una cuenta dedicada de privilegios mínimos (tejonmap_ro) como defensa real.
               </p>
             </details>
             <details class="faq-item">
@@ -788,7 +788,7 @@
           </p>
           <p class="footer-meta">
             <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-            <code id="footer-version-meta">2.11.0</code>
+            <code id="footer-version-meta">2.12.0</code>
           </p>
         </div>
       </div>

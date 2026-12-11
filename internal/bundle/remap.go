@@ -12,13 +12,17 @@ import (
 )
 
 var systemDatabaseNames = map[string]bool{
-	"master":    true,
-	"model":     true,
-	"msdb":      true,
-	"tempdb":    true,
-	"postgres":  true,
-	"template0": true,
-	"template1": true,
+	"master":             true,
+	"model":              true,
+	"msdb":               true,
+	"tempdb":             true,
+	"postgres":           true,
+	"template0":          true,
+	"template1":          true,
+	"information_schema": true,
+	"mysql":              true,
+	"performance_schema": true,
+	"sys":                true,
 }
 
 func isSystemDBName(name string) bool {
@@ -42,6 +46,8 @@ func effectiveServerPort(srv storage.ServerRecord) int {
 		return 1433
 	case storage.EnginePostgres:
 		return 5432
+	case storage.EngineMySQL, storage.EngineMariaDB:
+		return 3306
 	default:
 		return 0
 	}

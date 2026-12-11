@@ -45,15 +45,20 @@ func normalizeScanLoadProfile(raw string) string {
 }
 
 func isSystemDatabaseName(engine storage.EngineKind, name string) bool {
-	if engine != storage.EngineMSSQL {
-		return false
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch engine {
+	case storage.EngineMSSQL:
+		switch low {
+		case "master", "model", "msdb", "tempdb":
+			return true
+		}
+	case storage.EngineMySQL, storage.EngineMariaDB:
+		switch low {
+		case "information_schema", "mysql", "performance_schema", "sys":
+			return true
+		}
 	}
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "master", "model", "msdb", "tempdb":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 func extractMetadataString(rawJSON, key string) string {
