@@ -8,6 +8,7 @@ import {
   FileArchive,
   FileCode2,
   HelpCircle,
+  History,
   Info,
   Lock,
   MoreHorizontal,
@@ -73,6 +74,7 @@ const allNavItems = computed<NavItem[]>(() => [
   { id: 'explorer', group: 'catalog', label: t('nav.explorer'), icon: Search },
   { id: 'access', group: 'catalog', label: t('nav.access'), icon: UserCheck },
   { id: 'logbook', group: 'knowledge', label: t('nav.logbook'), icon: BookOpen },
+  { id: 'history', group: 'knowledge', label: t('nav.history'), icon: History },
   { id: 'queries', group: 'knowledge', label: t('nav.queries'), icon: FileCode2 },
   { id: 'context', group: 'knowledge', label: t('nav.context'), icon: Sparkles },
 ])

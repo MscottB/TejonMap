@@ -17,6 +17,7 @@ import AccessGovernanceView from './views/AccessGovernanceView.vue'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
 import HelpView from './views/HelpView.vue'
+import HistoryView from './views/HistoryView.vue'
 import LogbookView from './views/LogbookView.vue'
 import MapView from './views/MapView.vue'
 import QueriesView from './views/QueriesView.vue'
@@ -35,6 +36,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   explorer: ExplorerView,
   access: AccessGovernanceView,
   logbook: LogbookView,
+  history: HistoryView,
   queries: QueriesView,
   context: ContextBuilderView,
   help: HelpView,

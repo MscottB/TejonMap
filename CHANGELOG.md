@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.14.0
+
+### Español
+- **Nuevo módulo «Historial & Cambios» (Líneas base inmutables de bases de datos):** ahora puedes congelar fotografías de metadatos de cualquier base de datos analizada (tablas, vistas, columnas, claves foráneas, procedimientos, funciones, triggers, permisos, roles y notas de Bitácora; siempre con cero filas de datos), cifradas y comprimidas dentro de tu bóveda local y completamente aisladas del catálogo actual y de futuros escaneos.
+- **Captura instantánea o con re-escaneo focalizado:** crea líneas base al instante desde el catálogo local sin tocar el servidor, o elige re-escanear únicamente esa base de datos en modo solo lectura justo antes de congelarla, con categorías (`Pre-despliegue`, `Post-despliegue`, `Auditoría`, `Migración`, `Manual`) y accesos directos **Guardar línea base** desde el Explorador y la Bitácora.
+- **Visor histórico de solo lectura y conservación ante eliminaciones:** inspecciona cualquier línea base con un aviso claro de vista histórica, revisa columnas, claves foráneas, código SQL de rutinas, permisos y notas congeladas, y conserva tus líneas base intactas incluso si la base o el servidor se re-escanean o eliminan del catálogo.
+
+### English
+- **New "History & Drift" module (immutable database baselines):** freeze metadata snapshots of any scanned database (tables, views, columns, foreign keys, procedures, functions, triggers, permissions, roles, and Logbook notes; always zero data rows), compressed and encrypted inside your local vault and completely isolated from the live catalog and future scans.
+- **Instant local capture or focused single-DB re-scan:** save baselines immediately from the local catalog without querying the server, or re-scan only that single database in read-only mode right before freezing it, with categories (`Pre-deploy`, `Post-deploy`, `Audit`, `Migration`, `Manual`) and **Save baseline** quick buttons in Explorer and Logbook.
+- **Read-only historical viewer and archival preservation:** inspect any baseline under a clear read-only historical banner, browse columns, foreign keys, routine SQL definitions, permissions, and frozen notes, and keep historical baselines intact even if the database or server is re-scanned or removed from the catalog.
+
 ## v2.13.1
 
 ### Español
