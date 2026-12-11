@@ -53,15 +53,15 @@ export const en: Record<MessageKey, string> = {
   'nav.itPolicyOrg': 'IT Policy · {org}',
   'nav.itPolicyWarning': 'Invalid policy file: fail-safe mode active',
 
-  // Disclaimer modal (Pergamio Commercial EULA)
-  'disclaimer.title': 'Commercial EULA & Responsible Use Notice — TejonMap (Pergamio)',
-  'disclaimer.subtitle': 'Required before first use · Pergamio proprietary license',
+  // Disclaimer modal (Inkun Software Commercial EULA)
+  'disclaimer.title': 'Commercial EULA & Responsible Use Notice — TejonMap (Inkun Software)',
+  'disclaimer.subtitle': 'Required before first use · Inkun Software proprietary license',
   'disclaimer.eulaVersionBadge': 'EULA {version}',
   'disclaimer.roTitle': 'Least-privilege principle (tejonmap_ro) & Read-Only Safeguards',
   'disclaimer.roDesc':
     'TejonMap runs fixed catalog templates and optional read-only queries protected by a best-effort dialect lexical filter, Pre-Flight audit gating, and READ ONLY or forced-ROLLBACK transactions. Always using a dedicated least-privilege database account (tejonmap_ro) remains the primary defense in production.',
-  'disclaimer.eulaTitle': 'Pergamio Commercial EULA & Limitation of Liability',
-  'disclaimer.bodyBefore': 'Proprietary commercial software owned by Pergamio (© 2026 Pergamio), provided',
+  'disclaimer.eulaTitle': 'Inkun Software Commercial EULA & Limitation of Liability',
+  'disclaimer.bodyBefore': 'Proprietary commercial software owned by Inkun Software (© 2026 Inkun Software), provided',
   'disclaimer.bodyStrong': 'AS IS ("AS-IS")',
   'disclaimer.bodyAfter':
     ', without express or implied warranties and subject to limitation of liability to the maximum extent permitted by applicable law. You and your organization assume full responsibility when authorizing temporary privileged-account overrides (AMBER), inspecting production servers, and safeguarding local exports or team bundles.',
@@ -69,7 +69,7 @@ export const en: Record<MessageKey, string> = {
   'disclaimer.auditDesc':
     'Acceptance of this EULA, Pre-Flight audits, AMBER override approvals/revocations, RO queries, and IT policy blocks are recorded locally in an encrypted SHA-256 hash-chained audit log (zero telemetry).',
   'disclaimer.checkbox':
-    'I accept the Pergamio commercial EULA and AS-IS / limitation of liability terms, confirm authorization to inspect metadata on the servers I register, and assume responsibility for any privileged account overrides.',
+    'I accept the Inkun Software commercial EULA and AS-IS / limitation of liability terms, confirm authorization to inspect metadata on the servers I register, and assume responsibility for any privileged account overrides.',
   'disclaimer.acceptBtn': 'Accept and continue',
 
   // Unlock modal
@@ -93,7 +93,7 @@ export const en: Record<MessageKey, string> = {
   'about.title': 'About TejonMap',
   'about.versionPrefix': 'Version',
   'about.licenseLabel': 'License',
-  'about.licenseValue': 'Proprietary · © 2026 Pergamio',
+  'about.licenseValue': 'Proprietary · © 2026 Inkun Software',
   'about.commitLabel': 'Commit',
   'about.buildDateLabel': 'Build',
   'about.firewallTitle': '4-Layer Read-Only Firewall',
@@ -105,9 +105,9 @@ export const en: Record<MessageKey, string> = {
   'about.layer3Detail': 'Halts scans on over-privileged accounts unless explicitly overridden per server (live RO queries remain blocked on AMBER and unaudited servers).',
   'about.layer4Title': '4. Zero rows in catalog & encrypted credentials',
   'about.layer4Detail': 'Catalog scans store metadata only (optional live RO queries never persist rows to SQLite or AI); secrets protected with DPAPI/Argon2id/AES-GCM.',
-  'about.asisTitle': 'Commercial EULA & AS-IS Notice (Pergamio)',
+  'about.asisTitle': 'Commercial EULA & AS-IS Notice (Inkun Software)',
   'about.asisBody':
-    'Proprietary commercial software by Pergamio provided "AS IS", without express or implied warranties and subject to limitation of liability. Users are responsible for authorization to inspect registered servers and any temporary privileged-account overrides.',
+    'Proprietary commercial software by Inkun Software provided "AS IS", without express or implied warranties and subject to limitation of liability. Users are responsible for authorization to inspect registered servers and any temporary privileged-account overrides.',
   'about.policyTitle': 'Active IT Enterprise Policy',
   'about.policyOrgLabel': 'Organization',
   'about.policySourceLabel': 'Source',
@@ -1045,7 +1045,7 @@ export const en: Record<MessageKey, string> = {
   'amberModal.reasonPlaceholder': 'Describe why scanning temporarily with this account is required...',
   'amberModal.charCounter': '{count}/{max} chars',
   'amberModal.responsibilityCheckbox':
-    'I assume responsibility for catalog-only usage with this elevated-privilege account; I understand Pergamio is not liable for incidents arising from privileged credentials and that this approval is recorded in the SHA-256 audit log.',
+    'I assume responsibility for catalog-only usage with this elevated-privilege account; I understand Inkun Software is not liable for incidents arising from privileged credentials and that this approval is recorded in the SHA-256 audit log.',
   'amberModal.confirmNameLabel': 'Typed confirmation: enter "{name}" exactly',
   'amberModal.confirmNamePlaceholder': 'Type {name}',
   'amberModal.confirmBtn': 'Authorize temporary override',

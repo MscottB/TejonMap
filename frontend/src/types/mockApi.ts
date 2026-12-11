@@ -23,7 +23,7 @@ export function createFallbackMockApi(): TejonApi {
   let appStatus: AppStatus = {
     disclaimer_accepted: true,
     disclaimer_accepted_at: '',
-    eula_version: '2026-12-pergamio-v1',
+    eula_version: '2026-12-inkun-v1',
     passphrase_enabled: false,
     vault_unlocked: true,
     app_version: '1.0.0-dev',

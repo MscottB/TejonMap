@@ -595,7 +595,7 @@ export function createCaptureDemoApi(): TejonApi {
   const appStatus: AppStatus = {
     disclaimer_accepted: true,
     disclaimer_accepted_at: NOW,
-    eula_version: '2026-12-pergamio-v1',
+    eula_version: '2026-12-inkun-v1',
     passphrase_enabled: true,
     vault_unlocked: true,
     app_version: '2.5.0',

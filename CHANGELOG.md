@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.13.1
+
+### Español
+- **Nueva identidad corporativa (Inkun Software):** actualización del nombre del fabricante, aviso legal, licencia comercial, instalador de Windows, Centro de Ayuda y sitio web oficial a **Inkun Software**, incorporando el nuevo logotipo oficial.
+- **Políticas TI corporativas bajo Inkun:** las rutas de política corporativa de máquina y Registro de Windows pasan a **Inkun** (`%PROGRAMDATA%\Inkun\TejonMap\policy.json` y `HKLM\SOFTWARE\Policies\Inkun\TejonMap`), junto con la revisión actualizada del EULA comercial.
+
+### English
+- **New corporate identity (Inkun Software):** updated publisher branding, legal notices, commercial license, Windows installer, Help Center, and official website to **Inkun Software**, featuring the new official logo.
+- **Enterprise IT policies under Inkun:** machine-level policy and Windows Registry paths now use **Inkun** (`%PROGRAMDATA%\Inkun\TejonMap\policy.json` and `HKLM\SOFTWARE\Policies\Inkun\TejonMap`), alongside the updated commercial EULA revision.
+
 ## v2.13.0
 
 ### Español

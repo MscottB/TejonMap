@@ -52,15 +52,15 @@ export const es = {
   'nav.itPolicyOrg': 'Política TI · {org}',
   'nav.itPolicyWarning': 'Archivo de política inválido: modo fail-safe activo',
 
-  // Disclaimer modal (Pergamio Commercial EULA)
-  'disclaimer.title': 'Aviso Legal, EULA Comercial y Uso Responsable — TejonMap (Pergamio)',
-  'disclaimer.subtitle': 'Requerido antes del primer uso · Licencia propietaria Pergamio',
+  // Disclaimer modal (Inkun Software Commercial EULA)
+  'disclaimer.title': 'Aviso Legal, EULA Comercial y Uso Responsable — TejonMap (Inkun Software)',
+  'disclaimer.subtitle': 'Requerido antes del primer uso · Licencia propietaria Inkun Software',
   'disclaimer.eulaVersionBadge': 'EULA {version}',
   'disclaimer.roTitle': 'Principio de privilegios mínimos (tejonmap_ro) y Solo Lectura',
   'disclaimer.roDesc':
     'TejonMap ejecuta plantillas fijas de catálogo y consultas solo lectura opcionales protegidas por filtro léxico por dialecto de mejor esfuerzo, auditoría Pre-Flight y transacciones READ ONLY o con ROLLBACK forzado. Operar siempre con una cuenta dedicada de privilegios mínimos (tejonmap_ro) es la defensa principal ante el motor.',
-  'disclaimer.eulaTitle': 'EULA Comercial de Pergamio y limitación de responsabilidad',
-  'disclaimer.bodyBefore': 'Software comercial propietario de Pergamio (© 2026 Pergamio), proporcionado',
+  'disclaimer.eulaTitle': 'EULA Comercial de Inkun Software y limitación de responsabilidad',
+  'disclaimer.bodyBefore': 'Software comercial propietario de Inkun Software (© 2026 Inkun Software), proporcionado',
   'disclaimer.bodyStrong': 'TAL CUAL ("AS-IS")',
   'disclaimer.bodyAfter':
     ', sin garantías expresas ni implícitas y con exclusión y tope de responsabilidad en la máxima medida permitida por la ley aplicable. Usted y su organización asumen toda responsabilidad al autorizar excepciones temporales con cuentas privilegiadas (ÁMBAR), inspeccionar entornos productivos y custodiar exportaciones o paquetes locales.',
@@ -68,7 +68,7 @@ export const es = {
   'disclaimer.auditDesc':
     'La aceptación de este EULA, auditorías Pre-Flight, aprobaciones/revocaciones ÁMBAR, consultas RO y bloqueos por política TI se registran localmente en una cadena cifrada SHA-256 verificable (cero telemetría).',
   'disclaimer.checkbox':
-    'Acepto el EULA comercial de Pergamio, los términos AS-IS y limitación de responsabilidad, confirmo autorización para descubrir metadatos en los servidores que registre y asumo responsabilidad por cualquier excepción privilegiada.',
+    'Acepto el EULA comercial de Inkun Software, los términos AS-IS y limitación de responsabilidad, confirmo autorización para descubrir metadatos en los servidores que registre y asumo responsabilidad por cualquier excepción privilegiada.',
   'disclaimer.acceptBtn': 'Aceptar y continuar',
 
   // Unlock modal
@@ -92,7 +92,7 @@ export const es = {
   'about.title': 'Acerca de TejonMap',
   'about.versionPrefix': 'Versión',
   'about.licenseLabel': 'Licencia',
-  'about.licenseValue': 'Propietaria · © 2026 Pergamio',
+  'about.licenseValue': 'Propietaria · © 2026 Inkun Software',
   'about.commitLabel': 'Commit',
   'about.buildDateLabel': 'Compilación',
   'about.firewallTitle': 'Firewall de Solo Lectura en 4 Capas',
@@ -104,9 +104,9 @@ export const es = {
   'about.layer3Detail': 'Detiene escaneos con cuentas privilegiadas salvo autorización explícita por servidor (las consultas RO en vivo siguen bloqueadas en ÁMBAR y sin auditar).',
   'about.layer4Title': '4. Cero filas en catálogo y credenciales cifradas',
   'about.layer4Detail': 'El catálogo solo guarda metadatos (las consultas RO opcionales no persisten filas en SQLite ni IA); secretos protegidos con DPAPI/Argon2id/AES-GCM.',
-  'about.asisTitle': 'EULA Comercial y Aviso AS-IS (Pergamio)',
+  'about.asisTitle': 'EULA Comercial y Aviso AS-IS (Inkun Software)',
   'about.asisBody':
-    'Software comercial propietario de Pergamio entregado "TAL CUAL" ("AS-IS"), sin garantías expresas ni implícitas y con limitación de responsabilidad. El operador es responsable de contar con autorización para inspeccionar los servidores registrados y del uso temporal de cuentas privilegiadas.',
+    'Software comercial propietario de Inkun Software entregado "TAL CUAL" ("AS-IS"), sin garantías expresas ni implícitas y con limitación de responsabilidad. El operador es responsable de contar con autorización para inspeccionar los servidores registrados y del uso temporal de cuentas privilegiadas.',
   'about.policyTitle': 'Política TI Corporativa Activa',
   'about.policyOrgLabel': 'Organización',
   'about.policySourceLabel': 'Origen',
@@ -1045,7 +1045,7 @@ export const es = {
   'amberModal.reasonPlaceholder': 'Describe por qué se requiere escanear temporalmente con esta cuenta...',
   'amberModal.charCounter': '{count}/{max} caracteres',
   'amberModal.responsibilityCheckbox':
-    'Asumo la responsabilidad por el uso de esta cuenta con privilegios elevados en solo catálogo; entiendo que Pergamio no es responsable de incidentes derivados de credenciales privilegiadas y que esta aprobación quedará registrada en la cadena SHA-256.',
+    'Asumo la responsabilidad por el uso de esta cuenta con privilegios elevados en solo catálogo; entiendo que Inkun Software no es responsable de incidentes derivados de credenciales privilegiadas y que esta aprobación quedará registrada en la cadena SHA-256.',
   'amberModal.confirmNameLabel': 'Confirmación tipada: escribe exactamente "{name}"',
   'amberModal.confirmNamePlaceholder': 'Escribe {name}',
   'amberModal.confirmBtn': 'Autorizar excepción temporal',

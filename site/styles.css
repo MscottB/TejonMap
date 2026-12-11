@@ -1200,6 +1200,26 @@ a {
   margin: 0;
 }
 
+.footer-copy {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #f6f5f0;
+}
+
+.footer-brand-logo {
+  display: block;
+  height: 42px;
+  width: auto;
+}
+
 .footer-meta code {
   font-family: var(--font-mono);
   font-weight: 600;

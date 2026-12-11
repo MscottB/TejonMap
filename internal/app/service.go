@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	// CurrentEULAVersion identifies the active Pergamio commercial EULA revision.
-	CurrentEULAVersion        = "2026-12-pergamio-v1"
+	// CurrentEULAVersion identifies the active Inkun Software commercial EULA revision.
+	CurrentEULAVersion        = "2026-12-inkun-v1"
 	settingDisclaimerAccepted = "disclaimer_accepted"
 	settingAIConfig           = "ai_provider_config"
 	settingUILocale           = "ui_locale"

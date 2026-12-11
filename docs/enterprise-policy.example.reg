@@ -3,20 +3,20 @@ Windows Registry Editor Version 5.00
 ; TejonMap Machine-Level Enterprise Policy Template (Read-Only GPO / IT Governance)
 ;
 ; Precedence:
-;   1. Machine JSON file: %PROGRAMDATA%\Pergamio\TejonMap\policy.json
-;   2. Windows Registry:  HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Pergamio\TejonMap
+;   1. Machine JSON file: %PROGRAMDATA%\Inkun\TejonMap\policy.json
+;   2. Windows Registry:  HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Inkun\TejonMap
 ;      (Any value defined here overrides the corresponding field in policy.json.)
 ;
 ; Notes for IT Administrators:
 ;   - TejonMap opens this key strictly read-only (KEY_QUERY_VALUE) and never writes to HKLM or %PROGRAMDATA%.
 ;   - Boolean policy values must be REG_DWORD (0 = disabled / allowed, non-zero = enforced).
 ;   - OrganizationName must be REG_SZ.
-;   - If %PROGRAMDATA%\Pergamio\TejonMap\policy.json exists but is malformed JSON, TejonMap activates
+;   - If %PROGRAMDATA%\Inkun\TejonMap\policy.json exists but is malformed JSON, TejonMap activates
 ;     fail-safe mode (block_amber_override=true, disable_adhoc_queries=true) before applying Registry overrides.
 
-[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Pergamio\TejonMap]
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Inkun\TejonMap]
 ; Display name shown in TejonMap's IT Policy indicator and About dialog (JSON: "organization_name").
-"OrganizationName"="Pergamio Example Corp"
+"OrganizationName"="Inkun Example Corp"
 
 ; Block temporary AMBER overrides; require strict read-only database accounts (JSON: "block_amber_override").
 "BlockAmberOverride"=dword:00000001

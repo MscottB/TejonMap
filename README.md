@@ -76,7 +76,7 @@ Si detectas una vulnerabilidad de seguridad (aislamiento de solo lectura, cifrad
 
 ## Licencia
 
-Copyright © 2026 **Pergamio**. Todos los derechos reservados.
+Copyright © 2026 **Inkun Software**. Todos los derechos reservados.
 
 Consulta [`LICENSE`](./LICENSE) para los términos completos de licencia.
 
@@ -85,3 +85,9 @@ Consulta [`LICENSE`](./LICENSE) para los términos completos de licencia.
 **TEJONMAP SE ENTREGA "TAL CUAL" (*AS-IS*), SIN GARANTÍAS DE NINGÚN TIPO, EXPRESAS O IMPLÍCITAS.**
 
 El usuario es responsable de contar con autorización explícita antes de inspeccionar cualquier servidor o base de datos, operar preferentemente con credenciales dedicadas de solo lectura (`tejonmap_ro`) y custodiar cualquier exportación o paquete `.tejonmap` conforme a las políticas de su organización.
+
+---
+
+<p align="center">
+  <img src="docs/assets/inkun-software-logo.png" alt="Inkun Software — Código preciso. Criterio humano." width="260" />
+</p>
