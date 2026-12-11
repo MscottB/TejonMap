@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.15.0
+
+### Español
+- **Comparador de cambios en «Historial & Cambios»:** ahora puedes comparar cualquier línea base contra el estado actual de la base de datos (en un clic desde **Comparar con actual**), dos líneas base entre sí o dos bases de datos distintas (por ejemplo **DESA vs. PROD**), todo 100 % local y sin conectarse a los servidores.
+- **Clasificación automática de cambios críticos (Breaking Changes):** destaca con severidad **Crítico**, **Atención** o **Informativo** tablas o columnas eliminadas, cambios de tipo de dato, endurecimiento a `NOT NULL`, cambios de clave primaria, claves foráneas removidas, cambios de firma en procedimientos y permisos revocados o denegados.
+- **Diff SQL línea a línea y opciones para cruces entre ambientes:** revisa diferencias exactas en procedimientos, funciones y triggers con líneas agregadas y eliminadas coloreadas, pudiendo ignorar espacios, comentarios SQL, nombres de esquema o normalizar el nombre propio de cada base de datos en cruces entre ambientes.
+
+### English
+- **Change comparator in "History & Drift":** compare any saved baseline against the database's live catalog state (one click via **Compare with current**), two baselines against each other, or two distinct databases (such as **DEV vs. PROD**), 100% locally without querying target servers.
+- **Automatic Breaking Changes classification:** highlights dropped tables or columns, data-type changes, `NOT NULL` tightening, primary-key changes, removed foreign keys, routine signature changes, and revoked or denied permissions across **Breaking**, **Warning**, and **Info** severities.
+- **Line-by-line SQL diff and cross-environment options:** inspect exact changes in stored procedures, functions, and triggers with color-coded added/removed lines, with options to ignore whitespace, SQL comments, schema names, or normalize each database's own name during cross-environment comparisons.
+
 ## v2.14.0
 
 ### Español

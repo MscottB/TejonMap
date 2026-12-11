@@ -1388,3 +1388,159 @@ export interface UpdateBaselineMetaRequest {
   category: BaselineCategory | string
   notes: string
 }
+
+export type DiffSideKind = 'baseline' | 'current_db'
+export type DiffChangeKind = 'added' | 'removed' | 'modified'
+export type DiffSeverity = 'breaking' | 'warning' | 'info'
+
+export interface DiffSideRef {
+  kind: DiffSideKind | string
+  id: string
+  label: string
+  server_name: string
+  engine: EngineKind | string
+  database_name: string
+  captured_at: string
+  schema_hash: string
+  category?: string
+}
+
+export interface DiffOptions {
+  ignore_schema: boolean
+  ignore_whitespace: boolean
+  ignore_comments: boolean
+  normalize_self_db_name: boolean
+  include_permissions: boolean
+}
+
+export interface ColumnDiff {
+  column_name: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+  reasons: string[]
+  before?: BaselineColumn
+  after?: BaselineColumn
+}
+
+export interface ObjectDiff {
+  key: string
+  schema_name: string
+  name: string
+  object_type: string
+  before_schema?: string
+  after_schema?: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+  reasons: string[]
+  column_diffs: ColumnDiff[]
+  before_col_count: number
+  after_col_count: number
+}
+
+export interface ForeignKeyDiff {
+  key: string
+  constraint_name: string
+  src_table: string
+  src_column: string
+  dst_table: string
+  dst_column: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+  before?: BaselineForeignKey
+  after?: BaselineForeignKey
+}
+
+export interface DiffLine {
+  kind: 'context' | 'add' | 'remove' | string
+  old_line: number
+  new_line: number
+  text: string
+}
+
+export interface RoutineDiff {
+  key: string
+  schema_name: string
+  name: string
+  routine_type: string
+  before_schema?: string
+  after_schema?: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+  reasons: string[]
+  signature_before?: string
+  signature_after?: string
+  added_lines: number
+  removed_lines: number
+  diff_truncated?: boolean
+  hunks: DiffLine[]
+}
+
+export interface PermissionDiff {
+  principal_name: string
+  principal_type: string
+  scope_type: string
+  object_name: string
+  permission_name: string
+  state_before?: string
+  state_after?: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+}
+
+export interface RoleMembershipDiff {
+  member_name: string
+  role_name: string
+  scope: string
+  change: DiffChangeKind | string
+  severity: DiffSeverity | string
+}
+
+export interface BaselineDiffSummary {
+  total_changes: number
+  breaking_count: number
+  warning_count: number
+  info_count: number
+  objects_added: number
+  objects_removed: number
+  objects_modified: number
+  objects_unchanged: number
+  columns_added: number
+  columns_removed: number
+  columns_modified: number
+  foreign_keys_added: number
+  foreign_keys_removed: number
+  routines_added: number
+  routines_removed: number
+  routines_modified: number
+  routines_unchanged: number
+  permissions_added: number
+  permissions_removed: number
+  permissions_modified: number
+  memberships_added: number
+  memberships_removed: number
+  same_schema_hash: boolean
+  cross_database: boolean
+  cross_engine: boolean
+}
+
+export interface DiffReport {
+  left: DiffSideRef
+  right: DiffSideRef
+  options: DiffOptions
+  generated_at: string
+  summary: BaselineDiffSummary
+  objects: ObjectDiff[]
+  foreign_keys: ForeignKeyDiff[]
+  routines: RoutineDiff[]
+  permissions: PermissionDiff[]
+  role_memberships: RoleMembershipDiff[]
+  notes: string[]
+}
+
+export interface CompareBaselinesRequest {
+  left_kind: DiffSideKind | string
+  left_id: string
+  right_kind: DiffSideKind | string
+  right_id: string
+  options: DiffOptions
+}
