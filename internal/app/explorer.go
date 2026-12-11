@@ -479,6 +479,7 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 	}
 
 	isPG := srv.Engine == storage.EnginePostgres
+	isMySQL := srv.Engine == storage.EngineMySQL || srv.Engine == storage.EngineMariaDB
 	dbNameByID := make(map[string]string, len(dbs))
 	targetDBID := ""
 	for _, db := range dbs {
@@ -613,7 +614,8 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 			low := strings.ToLower(p.Name)
 			// pg_ is reserved for PostgreSQL's own roles; on SQL Server sysadmin is the only
 			// server-level fixed role here and the db_ ones only exist inside a database.
-			isFixedRole := isRolePrincipal(p) && strings.HasPrefix(low, "pg_") == isPG &&
+			// MySQL and MariaDB have no built-in fixed data roles.
+			isFixedRole := !isMySQL && isRolePrincipal(p) && strings.HasPrefix(low, "pg_") == isPG &&
 				(isPG || (low == "sysadmin") == (p.DatabaseID == ""))
 			if g, ok := implicitRoleGrants[low]; ok && isFixedRole && (g.routines || tgt.kind != "routine") {
 				grant(p.ID, implicitPerm(low, g.perm, g.deny), "implicit_role")
@@ -621,8 +623,8 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 			if !p.IsSuperuserOrSysadmin {
 				continue
 			}
-			if isPG {
-				// The superuser attribute is not inherited by members, so no expansion.
+			if isPG || isMySQL {
+				// The superuser/SUPER attribute is not inherited by members, so no expansion.
 				list(prinByID[canon(p.ID)], implicitPerm("superuser", "ALL", false), "", "superuser")
 			} else if !isRolePrincipal(p) {
 				// The scanner flags sysadmin logins and the dbo user; both act through a fixed role.
@@ -793,7 +795,7 @@ func (s *Service) matchingObjectAnnotations(
 func permissionScopeForTarget(perm storage.PermissionRecord, permDBName string, tgt accessTarget) string {
 	scope := strings.ToUpper(strings.TrimSpace(perm.ScopeType))
 	if scope == "SERVER" {
-		if tgt.object == "" || strings.EqualFold(strings.TrimSpace(perm.PermissionName), "CONTROL SERVER") {
+		if tgt.object == "" || strings.EqualFold(strings.TrimSpace(perm.PermissionName), "CONTROL SERVER") || permissionOpensKind(perm.PermissionName, tgt.kind) {
 			return "server"
 		}
 		return ""
@@ -844,7 +846,7 @@ func permissionScopeForTarget(perm storage.PermissionRecord, permDBName string, 
 // permissionOpensKind reports whether a schema- or database-wide permission reaches objects of kind.
 func permissionOpensKind(permName, kind string) bool {
 	switch strings.ToUpper(strings.TrimSpace(permName)) {
-	case "CONTROL", "ALTER", "VIEW DEFINITION":
+	case "CONTROL", "ALTER", "VIEW DEFINITION", "ALL", "ALL PRIVILEGES", "SUPER":
 		return true
 	case "SELECT", "INSERT", "UPDATE", "DELETE":
 		return kind == "object"

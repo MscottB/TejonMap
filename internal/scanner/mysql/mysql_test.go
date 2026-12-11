@@ -279,9 +279,21 @@ func TestScanServerMetaAndLowImpact(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"name", "collation", "charset", "size"}).
 			AddRow("sales", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0).
 			AddRow("information_schema", "utf8mb3_general_ci", "utf8mb3", 0.0))
+	mock.ExpectQuery(`FROM mysql\.user`).
+		WillReturnError(errors.New("SELECT command denied to user 'tejonmap_ro' for table 'user'"))
+	mock.ExpectQuery(`FROM information_schema\.USER_PRIVILEGES`).
+		WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "PRIVILEGE_TYPE"}).AddRow("'tejonmap_ro'@'%'", "SELECT"))
+	mock.ExpectQuery(`FROM information_schema\.SCHEMA_PRIVILEGES`).
+		WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "TABLE_SCHEMA", "PRIVILEGE_TYPE"}))
 	mock.ExpectQuery(`FROM information_schema\.PROCESSLIST`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user", "host", "db", "cmd", "state"}).
 			AddRow(int64(42), "app_user", "10.0.1.5:51234", "sales", "Query", "executing"))
+	mock.ExpectQuery(`SELECT CAST\(@@performance_schema AS CHAR\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"ps"}).AddRow("0"))
+	mock.ExpectQuery(`SELECT CAST\(@@event_scheduler AS CHAR\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"es"}).AddRow("OFF"))
+	mock.ExpectQuery(`FROM information_schema\.EVENTS`).
+		WillReturnRows(sqlmock.NewRows([]string{"s", "n", "st", "et", "iv", "if", "le", "def"}))
 
 	sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
 	meta, err := sc.ScanServerMeta(context.Background(), scanner.ServerConfig{
@@ -358,6 +370,14 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 			WithArgs("sales").
 			WillReturnRows(sqlmock.NewRows([]string{"name", "tbl", "timing", "event", "body"}).
 				AddRow("trg_orders_audit", "orders", "AFTER", "INSERT", "BEGIN INSERT INTO audit_log VALUES (NEW.id); END"))
+		mock.ExpectQuery(`FROM mysql\.tables_priv`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "t", "p"}).
+				AddRow("%", "app_ro", "orders", "Select"))
+		mock.ExpectQuery(`FROM mysql\.procs_priv`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "r", "p"}).
+				AddRow("%", "app_ro", "sp_sync", "Execute"))
 
 		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
 		sc.now = func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }

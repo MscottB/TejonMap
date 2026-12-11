@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.13.0
+
+### Español
+- **Accesos y Cuentas para MySQL y MariaDB:** ahora se escanean cuentas `usuario@host`, roles, membresías, permisos globales, por base (incluyendo comodines), por tabla y por rutina, junto con el modo **Por objeto** («Quién tiene acceso») y avisos claros con SQL recomendado cuando la cuenta no puede leer el catálogo de usuarios del servidor.
+- **Linaje completo entre bases en MySQL y MariaDB:** el análisis de código reconoce identificadores entre backticks, comentarios `#` y referencias entre bases del mismo servidor (`otra_bd.tabla` y llamadas `CALL`), enlazando también los eventos programados con los procedimientos que invocan.
+- **Actividad del servidor para MySQL y MariaDB:** muestra la frecuencia de ejecución de procedimientos, funciones y triggers desde `performance_schema` y los eventos programados con su última ejecución desde el catálogo de eventos, indicando exactamente qué activar cuando alguna métrica está apagada o restringida.
+- **Ayuda integrada y sitio web completos:** la tabla de capacidades dentro de la aplicación y en el sitio web ahora incluye la columna completa de **MySQL / MariaDB** con sus requisitos y límites reales.
+
+### English
+- **Access & Accounts for MySQL and MariaDB:** scans `user@host` accounts, roles, memberships, global, database (including wildcards), table, and routine grants, plus **By object** ("Who has access") inspection and clear guidance when the scan account cannot read server-wide user tables.
+- **Cross-database lineage for MySQL and MariaDB:** code analysis now understands backtick identifiers, `#` comments, and cross-database references on the same server (`other_db.table` and `CALL` statements), linking scheduled events to the procedures they invoke.
+- **Server activity for MySQL and MariaDB:** displays procedure, function, and trigger execution counts from `performance_schema` alongside scheduled events and their last run time, explaining what to enable whenever statistics are turned off or restricted.
+- **Complete in-app Help and website:** both the offline Help Center and the website capabilities matrix now include the full **MySQL / MariaDB** column with real requirements and limits.
+
 ## v2.12.0
 
 ### Español

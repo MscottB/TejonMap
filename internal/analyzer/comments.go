@@ -1,11 +1,23 @@
 package analyzer
 
-import "strings"
+import (
+	"strings"
+
+	"tejonmap/internal/storage"
+)
 
 // StripSQLComments removes -- line comments and /* ... */ block comments (including nested)
 // while preserving single-quoted string literals ('...'), PostgreSQL dollar-quoted literals
-// ($$...$$ / $tag$...$tag$), double-quoted identifiers ("..."), and bracketed identifiers ([...]).
+// ($$...$$ / $tag$...$tag$), double-quoted identifiers ("..."), bracketed identifiers ([...]),
+// and backticked identifiers (`...`).
 func StripSQLComments(sqlText string) string {
+	return StripSQLCommentsForEngine("", sqlText)
+}
+
+// StripSQLCommentsForEngine behaves like StripSQLComments and additionally strips MySQL/MariaDB
+// # line comments when engine is mysql or mariadb.
+func StripSQLCommentsForEngine(engine storage.EngineKind, sqlText string) string {
+	stripHashComments := engine == storage.EngineMySQL || engine == storage.EngineMariaDB
 	var b strings.Builder
 	b.Grow(len(sqlText))
 
@@ -16,6 +28,15 @@ func StripSQLComments(sqlText string) string {
 		// Line comment: -- ... until newline (preserve newline)
 		if ch == '-' && i+1 < n && sqlText[i+1] == '-' {
 			i += 2
+			for i < n && sqlText[i] != '\n' && sqlText[i] != '\r' {
+				i++
+			}
+			continue
+		}
+
+		// MySQL/MariaDB line comment: # ... until newline (preserve newline)
+		if stripHashComments && ch == '#' {
+			i++
 			for i < n && sqlText[i] != '\n' && sqlText[i] != '\r' {
 				i++
 			}
@@ -95,6 +116,25 @@ func StripSQLComments(sqlText string) string {
 			for i < n {
 				if sqlText[i] == ']' {
 					if i+1 < n && sqlText[i+1] == ']' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			b.WriteString(sqlText[start:i])
+			continue
+		}
+
+		// Backticked identifier `...`
+		if ch == '`' {
+			start := i
+			i++
+			for i < n {
+				if sqlText[i] == '`' {
+					if i+1 < n && sqlText[i+1] == '`' {
 						i += 2
 						continue
 					}

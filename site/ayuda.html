@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.12.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.13.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -271,7 +271,7 @@
                       </th>
                       <td data-i18n="help.caps.lineage.sql">Sí. También sigue las referencias a otras bases del mismo servidor.</td>
                       <td data-i18n="help.caps.lineage.pg">Sí, dentro de la misma base de datos.</td>
-                      <td data-i18n="help.caps.lineage.mysql">Parcial (misma base; soporte completo entre bases en próxima versión).</td>
+                      <td data-i18n="help.caps.lineage.mysql">Sí. También sigue referencias entre bases del mismo servidor (otra_bd.tabla) y enlaza eventos programados.</td>
                       <td data-i18n="help.caps.lineage.limits">Se deduce del código de las rutinas escaneadas. No sigue SQL dinámico (SQL armado mientras corre la rutina), sinónimos, vistas ni cargas hechas por aplicaciones o procesos de carga externos (ETL).</td>
                     </tr>
                     <tr data-help-item>
@@ -281,7 +281,7 @@
                       </th>
                       <td data-i18n="help.caps.activity.sql">Sí. La frecuencia necesita el permiso VIEW SERVER STATE. Los jobs de SQL Server Agent necesitan SELECT sobre msdb.dbo.sysjobs, sysjobsteps y sysjobhistory.</td>
                       <td data-i18n="help.caps.activity.pg">Sí. La frecuencia necesita el ajuste del servidor track_functions en pl o all. Los jobs vienen de la extensión pg_cron; para leerlos la cuenta de escaneo necesita el rol pg_monitor, conexión a la base de pg_cron y permiso de lectura sobre sus tablas. PostgreSQL no guarda la fecha de la última ejecución de las funciones.</td>
-                      <td data-i18n="help.caps.activity.mysql">En preparación (próxima versión).</td>
+                      <td data-i18n="help.caps.activity.mysql">Sí. La frecuencia usa performance_schema (requiere performance_schema=ON y SELECT sobre events_statements_summary_by_program). Los eventos programados se leen desde information_schema.EVENTS (MySQL y MariaDB no guardan historial de fallos ni conteo de ejecuciones por evento en catálogo).</td>
                       <td data-i18n="help.caps.activity.limits">Si falta algo, la app dice exactamente qué y muestra el comando para activarlo. El escaneo se completa igual.</td>
                     </tr>
                     <tr data-help-item>
@@ -291,7 +291,7 @@
                       </th>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.access.pg">Sí. No se capta el USAGE de los esquemas (el permiso para entrar a un esquema).</td>
-                      <td data-i18n="help.caps.access.mysql">En preparación (próxima versión).</td>
+                      <td data-i18n="help.caps.access.mysql">Sí. Lista cuentas usuario@host, roles, permisos y modo «Por objeto». Para ver cuentas de terceros necesita SELECT sobre mysql.* (sin ese permiso solo muestra la cuenta conectada).</td>
                       <td data-i18n="help.caps.access.limits">Filtros para listas grandes: búsqueda, tipo, rol, solo con sesiones activas, orden y «Limpiar filtros». «Por objeto» separa permisos directos, vía rol, sobre el esquema o toda la base, y DENY. Límites: solo incluye los permisos explícitos captados en el último escaneo y los roles administradores integrados; no lista a los dueños de los objetos.</td>
                     </tr>
                     <tr data-help-item>
@@ -426,7 +426,7 @@
                       <li data-i18n="help.mod.3.b1">Búsqueda instantánea offline por tablas, columnas y código SQL de procedimientos.</li>
                       <li data-i18n="help.mod.3.b2">Análisis de impacto para saber qué SPs o funciones leen o escriben una tabla.</li>
                       <li data-i18n="help.mod.3.b3">Auditoría de accesos efectivos incluyendo herencia de roles de servidor y base.</li>
-                      <li data-i18n="help.mod.3.b4">Linaje: para cada tabla, qué procedimientos, funciones y triggers la forman, de dónde toman los datos y a qué alimenta, en SQL Server y PostgreSQL.</li>
+                      <li data-i18n="help.mod.3.b4">Linaje: para cada tabla, qué procedimientos, funciones y triggers la forman, de dónde toman los datos y a qué alimenta, en SQL Server, PostgreSQL, MySQL y MariaDB.</li>
                       <li data-i18n="help.mod.3.b5">Actividad del servidor: cada cuánto corre cada procedimiento o función y qué jobs programados fallan, con el texto del último error.</li>
                     </ul>
                     <figure class="help-figure">
@@ -657,9 +657,9 @@
                   <h3 data-i18n="help.proc.6.title">Proceso 6: Ver qué forma una tabla y qué alimenta (linaje)</h3>
                   <p class="help-proc-goal" data-i18n="help.proc.6.goal">Meta: saber qué bases y procedimientos importan de verdad alrededor de una tabla maestra (la «sábana»).</p>
                   <ol class="help-steps">
-                    <li data-i18n="help.proc.6.s1">Escanea el servidor (SQL Server o PostgreSQL), abre Explorador y selecciona la tabla.</li>
+                    <li data-i18n="help.proc.6.s1">Escanea el servidor (SQL Server, PostgreSQL, MySQL o MariaDB), abre Explorador y selecciona la tabla.</li>
                     <li data-i18n="help.proc.6.s2">En la tarjeta «Linaje», «Se forma por» lista los procedimientos, funciones y triggers que escriben en la tabla y de dónde toma los datos cada uno.</li>
-                    <li data-i18n="help.proc.6.s3">«Alimenta a» lista las rutinas que leen de la tabla y dónde escriben. En SQL Server también se siguen las referencias a otras bases del mismo servidor.</li>
+                    <li data-i18n="help.proc.6.s3">«Alimenta a» lista las rutinas que leen de la tabla y dónde escriben. En SQL Server, MySQL y MariaDB también se siguen las referencias a otras bases del mismo servidor.</li>
                     <li data-i18n="help.proc.6.s4">Si el escaneo pudo leer los jobs programados, cada rutina muestra qué job la dispara y cada cuánto.</li>
                     <li data-i18n="help.proc.6.s5">Ten presente el alcance: el linaje se deduce del código de las rutinas escaneadas, así que no sigue SQL dinámico, sinónimos, vistas ni cargas hechas por aplicaciones o ETL externos.</li>
                   </ol>
@@ -940,7 +940,7 @@
           </p>
           <p class="footer-meta">
             <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-            <code id="footer-version-meta">2.12.0</code>
+            <code id="footer-version-meta">2.13.0</code>
           </p>
         </div>
       </div>

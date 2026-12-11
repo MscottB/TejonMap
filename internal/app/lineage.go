@@ -135,7 +135,7 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 	if err != nil {
 		return ObjectLineage{}, err
 	}
-	target := obj.SchemaName + "." + obj.Name
+	target := storage.QualifiedObjectName(obj.SchemaName, obj.Name)
 	sameName := 0
 	for _, o := range objects {
 		if strings.EqualFold(o.Name, obj.Name) {
@@ -178,7 +178,7 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 		}
 		var subset []storage.RoutineRecord
 		for _, rt := range all {
-			if sources[strings.ToLower(rt.SchemaName+"."+rt.Name)] || sources[strings.ToLower(rt.Name)] {
+			if sources[strings.ToLower(storage.QualifiedObjectName(rt.SchemaName, rt.Name))] || sources[strings.ToLower(rt.Name)] {
 				subset = append(subset, rt)
 			}
 		}

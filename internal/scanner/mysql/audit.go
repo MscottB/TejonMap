@@ -224,9 +224,17 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 
 	if isMySQL8020Plus(verInfo, isMariaDB) {
 		b.WriteString("GRANT SHOW_ROUTINE ON *.* TO 'tejonmap_ro'@'%';\n")
+		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
+		b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv, mysql.role_edges TO 'tejonmap_ro'@'%';\n")
 	} else {
 		b.WriteString("-- Needed on MySQL 5.7 / MariaDB to read stored routine definitions:\n")
 		b.WriteString("GRANT SELECT ON mysql.proc TO 'tejonmap_ro'@'%';\n")
+		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
+		if isMariaDB {
+			b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv, mysql.roles_mapping TO 'tejonmap_ro'@'%';\n")
+		} else {
+			b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv TO 'tejonmap_ro'@'%';\n")
+		}
 	}
 
 	if report.Status == storage.AuditAmber {
