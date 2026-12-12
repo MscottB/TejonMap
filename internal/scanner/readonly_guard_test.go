@@ -538,3 +538,36 @@ func TestReadOnlyDBQueryInReadOnlyRollbackTx(t *testing.T) {
 		t.Fatalf("sqlmock expectations: %v", err)
 	}
 }
+
+func TestReadOnlyDBQueryInRollbackTxCancelBeforeCleanup(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	ro := WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT 1").WillReturnRows(sqlmock.NewRows([]string{"one"}).AddRow(1).AddRow(2))
+	mock.ExpectRollback()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	rows, cleanup, err := ro.QueryInReadOnlyRollbackTx(ctx, "SELECT 1")
+	if err != nil {
+		cancel()
+		t.Fatalf("QueryInReadOnlyRollbackTx: %v", err)
+	}
+	if !rows.Next() {
+		cancel()
+		cleanup()
+		t.Fatalf("expected first row")
+	}
+	// Simulate early truncation cancelling ctx before cleanup() runs.
+	cancel()
+	cleanup()
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations after cancel+cleanup: %v", err)
+	}
+}
