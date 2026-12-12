@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  Download,
   GitFork,
   Info,
   Layers,
   Search,
   ShieldCheck,
+  Sparkles,
   Table2,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
@@ -21,6 +23,12 @@ const PAGE_SIZE = 50
 
 const props = defineProps<{
   report: DiffReport
+  exporting?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'export', format: 'markdown' | 'html' | 'json'): void
+  (e: 'send-to-ai'): void
 }>()
 
 const { t } = useI18n()
@@ -144,6 +152,54 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
 
 <template>
   <section data-testid="baseline-diff-report" class="space-y-4">
+    <!-- Export & AI actions toolbar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs shadow-xs">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="font-semibold text-slate-600">{{ t('history.exportLabel') }}</span>
+        <button
+          type="button"
+          data-testid="diff-export-md"
+          :disabled="exporting"
+          class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          @click="emit('export', 'markdown')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ t('history.exportMdBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="diff-export-html"
+          :disabled="exporting"
+          class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          @click="emit('export', 'html')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ t('history.exportHtmlBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="diff-export-json"
+          :disabled="exporting"
+          class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          @click="emit('export', 'json')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ t('history.exportJsonBtn') }}
+        </button>
+      </div>
+
+      <button
+        type="button"
+        data-testid="diff-send-ai-btn"
+        :disabled="exporting"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1 font-semibold text-white hover:bg-[#07663E] disabled:opacity-50"
+        @click="emit('send-to-ai')"
+      >
+        <Sparkles class="h-3.5 w-3.5" />
+        {{ t('history.sendToAiBtn') }}
+      </button>
+    </div>
+
     <!-- Cross-DB / Cross-engine / Collision notices -->
     <div v-if="report.summary.cross_database || report.summary.cross_engine || hasCollisionNote" class="space-y-2 text-xs">
       <div

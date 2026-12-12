@@ -16,7 +16,7 @@ export interface HelpModuleGuide {
   summaryKey: MessageKey
   bulletKeys: MessageKey[]
   captionKey: MessageKey
-  screenshot: string
+  screenshot?: string
   targetTab?: Exclude<NavTab, 'help'>
   targetModal?: 'bundle' | 'updates'
 }
@@ -77,6 +77,7 @@ export const HELP_TASKS: HelpTask[] = [
   { id: 't9', group: 'find', labelKey: 'helpCenter.tasks.t9', target: 'proc-8' },
   { id: 't10', group: 'find', labelKey: 'helpCenter.tasks.t10', target: 'proc-9' },
   { id: 't11', group: 'find', labelKey: 'helpCenter.tasks.t11', target: 'proc-10' },
+  { id: 't14', group: 'find', labelKey: 'helpCenter.tasks.t14', target: 'proc-11' },
   { id: 't12', group: 'find', labelKey: 'helpCenter.tasks.t12', target: 'glossary' },
   { id: 't13', group: 'find', labelKey: 'helpCenter.tasks.t13', target: 'troubleshooting' },
 ]
@@ -89,6 +90,7 @@ export const HELP_CAPABILITIES: HelpCapability[] = [
   { id: 'activity', nameKey: 'helpCenter.caps.activity.name', whatKey: 'helpCenter.caps.activity.what', sqlKey: 'helpCenter.caps.activity.sql', pgKey: 'helpCenter.caps.activity.pg', mysqlKey: 'helpCenter.caps.activity.mysql', limitsKey: 'helpCenter.caps.activity.limits' },
   { id: 'access', nameKey: 'helpCenter.caps.access.name', whatKey: 'helpCenter.caps.access.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.access.pg', mysqlKey: 'helpCenter.caps.access.mysql', limitsKey: 'helpCenter.caps.access.limits' },
   { id: 'logbook', nameKey: 'helpCenter.caps.logbook.name', whatKey: 'helpCenter.caps.logbook.what', sqlKey: 'helpCenter.caps.logbook.sql', pgKey: 'helpCenter.caps.logbook.pg', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.logbook.limits' },
+  { id: 'history', nameKey: 'helpCenter.caps.history.name', whatKey: 'helpCenter.caps.history.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.history.limits' },
   { id: 'queries', nameKey: 'helpCenter.caps.queries.name', whatKey: 'helpCenter.caps.queries.what', sqlKey: 'helpCenter.caps.queries.sql', pgKey: 'helpCenter.caps.queries.pg', mysqlKey: 'helpCenter.caps.queries.mysql', limitsKey: 'helpCenter.caps.queries.limits' },
   { id: 'context', nameKey: 'helpCenter.caps.context.name', whatKey: 'helpCenter.caps.context.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.context.limits' },
   { id: 'bundles', nameKey: 'helpCenter.caps.bundles.name', whatKey: 'helpCenter.caps.bundles.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.bundles.limits' },
@@ -212,6 +214,20 @@ export const HELP_MODULES: HelpModuleGuide[] = [
     screenshot: shotUpdates,
     targetModal: 'updates',
   },
+  {
+    id: 'history',
+    titleKey: 'helpCenter.mod.history.title',
+    badgeKey: 'helpCenter.mod.history.badge',
+    summaryKey: 'helpCenter.mod.history.summary',
+    bulletKeys: [
+      'helpCenter.mod.history.b1',
+      'helpCenter.mod.history.b2',
+      'helpCenter.mod.history.b3',
+      'helpCenter.mod.history.b4',
+    ],
+    captionKey: 'helpCenter.mod.history.caption',
+    targetTab: 'history',
+  },
 ]
 
 export const HELP_PROCESSES: HelpProcessGuide[] = [
@@ -313,6 +329,18 @@ export const HELP_PROCESSES: HelpProcessGuide[] = [
       'helpCenter.proc.10.s8',
     ],
   },
+  {
+    id: 'proc-11',
+    titleKey: 'helpCenter.proc.11.title',
+    goalKey: 'helpCenter.proc.11.goal',
+    stepKeys: [
+      'helpCenter.proc.11.s1',
+      'helpCenter.proc.11.s2',
+      'helpCenter.proc.11.s3',
+      'helpCenter.proc.11.s4',
+      'helpCenter.proc.11.s5',
+    ],
+  },
 ]
 
 export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
@@ -320,6 +348,7 @@ export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
   { id: 'argon2id', letter: 'A', termKey: 'helpCenter.gloss.argon2id.term', defKey: 'helpCenter.gloss.argon2id.def' },
   { id: 'ast-guard', letter: 'A', termKey: 'helpCenter.gloss.astGuard.term', defKey: 'helpCenter.gloss.astGuard.def' },
   { id: 'bitacora', letter: 'B', termKey: 'helpCenter.gloss.bitacora.term', defKey: 'helpCenter.gloss.bitacora.def' },
+  { id: 'breaking-change', letter: 'B', termKey: 'helpCenter.gloss.breakingChange.term', defKey: 'helpCenter.gloss.breakingChange.def' },
   { id: 'bundle', letter: 'B', termKey: 'helpCenter.gloss.bundle.term', defKey: 'helpCenter.gloss.bundle.def' },
   { id: 'byok', letter: 'B', termKey: 'helpCenter.gloss.byok.term', defKey: 'helpCenter.gloss.byok.def' },
   { id: 'deny', letter: 'D', termKey: 'helpCenter.gloss.deny.term', defKey: 'helpCenter.gloss.deny.def' },
@@ -328,6 +357,7 @@ export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
   { id: 'firewall', letter: 'F', termKey: 'helpCenter.gloss.firewall.term', defKey: 'helpCenter.gloss.firewall.def' },
   { id: 'graph-rag', letter: 'G', termKey: 'helpCenter.gloss.graphRag.term', defKey: 'helpCenter.gloss.graphRag.def' },
   { id: 'lineage', letter: 'L', termKey: 'helpCenter.gloss.lineage.term', defKey: 'helpCenter.gloss.lineage.def' },
+  { id: 'baseline', letter: 'L', termKey: 'helpCenter.gloss.baseline.term', defKey: 'helpCenter.gloss.baseline.def' },
   { id: 'linked-server', letter: 'L', termKey: 'helpCenter.gloss.linkedServer.term', defKey: 'helpCenter.gloss.linkedServer.def' },
   { id: 'override', letter: 'O', termKey: 'helpCenter.gloss.override.term', defKey: 'helpCenter.gloss.override.def' },
   { id: 'pg-cron', letter: 'P', termKey: 'helpCenter.gloss.pgCron.term', defKey: 'helpCenter.gloss.pgCron.def' },

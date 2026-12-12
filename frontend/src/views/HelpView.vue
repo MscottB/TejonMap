@@ -136,6 +136,7 @@ function openModule(mod: HelpModuleGuide): void {
 }
 
 function openLightbox(mod: HelpModuleGuide): void {
+  if (!mod.screenshot) return
   lightboxShot.value = {
     src: mod.screenshot,
     title: t(mod.titleKey),
@@ -474,7 +475,7 @@ onUnmounted(() => {
                 </li>
               </ul>
 
-              <figure class="space-y-1.5">
+              <figure v-if="mod.screenshot" class="space-y-1.5">
                 <button
                   type="button"
                   :data-testid="`help-shot-${mod.id}`"

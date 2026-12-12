@@ -55,7 +55,7 @@ func (s *Service) exportTeamBundleToPath(req ExportBundleRequest, targetPath str
 	if strings.TrimSpace(req.Passphrase) == "" || len([]rune(req.Passphrase)) < secrets.MinBundlePassphraseLength {
 		return "", errors.New(msg(s.currentLocale(), "bundle.passphrase_min"))
 	}
-	ds, err := s.buildBundleDataset(s.baseContext())
+	ds, err := s.buildBundleDataset(s.baseContext(), req.IncludeBaselines)
 	if err != nil {
 		return "", err
 	}
@@ -292,7 +292,7 @@ func (s *Service) promptSavePath(opts runtime.SaveDialogOptions) (string, error)
 	return "", errors.New("targetPath is required when no UI dialog context is active")
 }
 
-func (s *Service) buildBundleDataset(ctx context.Context) (bundle.BundleDataset, error) {
+func (s *Service) buildBundleDataset(ctx context.Context, includeBaselines bool) (bundle.BundleDataset, error) {
 	expDS, err := s.buildExportDataset(ctx)
 	if err != nil {
 		return bundle.BundleDataset{}, err
@@ -331,6 +331,24 @@ func (s *Service) buildBundleDataset(ctx context.Context) (bundle.BundleDataset,
 		}
 	}
 
+	var baselines []storage.BaselineDetail
+	if includeBaselines {
+		blMeta, err := st.ListBaselines(ctx, storage.BaselineFilter{Limit: 500})
+		if err != nil {
+			return bundle.BundleDataset{}, err
+		}
+		if len(blMeta) > 0 {
+			baselines = make([]storage.BaselineDetail, 0, len(blMeta))
+			for _, bm := range blMeta {
+				det, err := st.GetBaseline(ctx, bm.ID)
+				if err != nil {
+					return bundle.BundleDataset{}, err
+				}
+				baselines = append(baselines, det)
+			}
+		}
+	}
+
 	return bundle.BundleDataset{
 		Servers:        expDS.Servers,
 		Databases:      expDS.Databases,
@@ -346,6 +364,7 @@ func (s *Service) buildBundleDataset(ctx context.Context) (bundle.BundleDataset,
 		Dependencies:   expDS.Dependencies,
 		Bookmarks:      bookmarks,
 		SavedQueries:   savedQueries,
+		Baselines:      baselines,
 		ScanTimestamps: scanTS,
 	}, nil
 }
@@ -460,20 +479,32 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		existingQueries[sq.ID] = sq
 	}
 
+	blList, err := st.ListBaselines(ctx, storage.BaselineFilter{Limit: 500})
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	existingBaselineHashes := make(map[string]bool, len(blList))
+	for _, bm := range blList {
+		if h := strings.ToLower(strings.TrimSpace(bm.ContentHash)); h != "" {
+			existingBaselineHashes[h] = true
+		}
+	}
+
 	return bundle.LocalState{
-		ImportedHashes:       hashes,
-		ServerScanTimes:      scanTimes,
-		Annotations:          annMap,
-		Dependencies:         depMap,
-		ExistingServers:      existingServers,
-		ExistingDatabases:    existingDBs,
-		ExistingObjectsByDB:  existingObjsByDB,
-		ExistingRoutinesByDB: existingRtsByDB,
-		ExistingObjects:      existingObjs,
-		ExistingRoutines:     existingRts,
-		ExistingManualLinks:  existingManuals,
-		ExistingPresets:      existingPresets,
-		ExistingBookmarks:    existingBookmarks,
-		ExistingSavedQueries: existingQueries,
+		ImportedHashes:         hashes,
+		ServerScanTimes:        scanTimes,
+		Annotations:            annMap,
+		Dependencies:           depMap,
+		ExistingServers:        existingServers,
+		ExistingDatabases:      existingDBs,
+		ExistingObjectsByDB:    existingObjsByDB,
+		ExistingRoutinesByDB:   existingRtsByDB,
+		ExistingObjects:        existingObjs,
+		ExistingRoutines:       existingRts,
+		ExistingManualLinks:    existingManuals,
+		ExistingPresets:        existingPresets,
+		ExistingBookmarks:      existingBookmarks,
+		ExistingSavedQueries:   existingQueries,
+		ExistingBaselineHashes: existingBaselineHashes,
 	}, nil
 }

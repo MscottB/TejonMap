@@ -11,7 +11,7 @@ export const helpEs = {
   'helpCenter.tocTitle': 'Índice rápido',
   'helpCenter.tocStart': 'Primeros pasos',
   'helpCenter.tocCapabilities': 'Qué puede hacer y qué considerar',
-  'helpCenter.tocModules': 'Módulos (8 guías)',
+  'helpCenter.tocModules': 'Módulos (9 guías)',
   'helpCenter.tocProcesses': 'Procesos paso a paso',
   'helpCenter.tocGlossary': 'Glosario A–Z',
   'helpCenter.tocShortcuts': 'Atajos de teclado',
@@ -39,6 +39,7 @@ export const helpEs = {
   'helpCenter.tasks.t9': 'Ver quién tiene acceso a una tabla, vista o procedimiento',
   'helpCenter.tasks.t10': 'Ver toda una base de datos en el mapa',
   'helpCenter.tasks.t11': 'Encontrar una cuenta entre miles',
+  'helpCenter.tasks.t14': 'Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)',
   'helpCenter.tasks.t12': 'Entender un término técnico',
   'helpCenter.tasks.t13': 'Resolver un problema frecuente',
 
@@ -100,6 +101,9 @@ export const helpEs = {
   'helpCenter.caps.logbook.sql': 'Sí. Las vistas indexadas se muestran como vistas normales.',
   'helpCenter.caps.logbook.pg': 'Sí. Las vistas materializadas llevan la marca «MAT».',
   'helpCenter.caps.logbook.limits': 'El árbol del catálogo lista «Tablas» y «Vistas» por separado. Cada objeto y cada rutina tiene una sección «Quién tiene acceso».',
+  'helpCenter.caps.history.name': 'Historial & Cambios (Líneas base y Diff)',
+  'helpCenter.caps.history.what': 'Congela fotografías inmutables de metadatos (0 filas), compara cambios críticos y cruza ambientes como DESA vs. PROD.',
+  'helpCenter.caps.history.limits': '100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).',
   'helpCenter.caps.queries.name': 'Consultas SQL',
   'helpCenter.caps.queries.what': 'Ejecuta consultas estrictamente de solo lectura.',
   'helpCenter.caps.queries.sql': 'Sí. Admite variables locales (DECLARE @x / SET @x) antes del SELECT.',
@@ -235,6 +239,21 @@ export const helpEs = {
   'helpCenter.mod.updates.caption':
     'Modal de Actualizaciones mostrando nueva versión disponible, notas de release y actualización verificada.',
 
+  'helpCenter.mod.history.title': '9. Historial & Cambios',
+  'helpCenter.mod.history.badge': 'Líneas base · Diff · DESA vs. PROD',
+  'helpCenter.mod.history.summary':
+    'Congela líneas base inmutables de cualquier base de datos (tablas, columnas, FK, rutinas, permisos y notas; 0 filas de datos), compáralas contra el estado actual o cruza dos bases distintas.',
+  'helpCenter.mod.history.b1':
+    'Captura instantánea desde el catálogo local o re-escaneo solo lectura focalizado en esa única BD antes de congelarla.',
+  'helpCenter.mod.history.b2':
+    'Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.',
+  'helpCenter.mod.history.b3':
+    'Exporta reportes a Markdown, HTML autocontenido o JSON, o envía un resumen anonimizado directamente al Constructor de Contexto IA.',
+  'helpCenter.mod.history.b4':
+    'Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.',
+  'helpCenter.mod.history.caption':
+    'Módulo Historial & Cambios con líneas base inmutables, visor histórico de solo lectura y comparador de cambios.',
+
   // Step-by-step processes
   'helpCenter.processes.title': 'Procesos paso a paso',
   'helpCenter.processes.lead':
@@ -323,6 +342,14 @@ export const helpEs = {
   'helpCenter.proc.10.s7': 'Pulsa «Limpiar filtros» para volver a la lista completa.',
   'helpCenter.proc.10.s8': 'Exporta el reporte con «Exportar CSV» o «Exportar Markdown».',
 
+  'helpCenter.proc.11.title': 'Proceso 11: Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)',
+  'helpCenter.proc.11.goal': 'Meta: detectar cambios críticos antes o después de un despliegue sin tocar las bases productivas.',
+  'helpCenter.proc.11.s1': 'Desde «Historial & Cambios» (o usando «Guardar línea base» en Explorador/Bitácora), elige servidor y BD, asigna etiqueta y categoría (ej. Pre-despliegue) y congela la línea base.',
+  'helpCenter.proc.11.s2': 'Tras un despliegue o re-escaneo, haz clic en «Comparar con actual» sobre la línea base (o usa «Cruzar dos BDs (DESA vs. PROD)» para comparar dos bases distintas).',
+  'helpCenter.proc.11.s3': 'Ajusta opciones según el caso: ignorar espacios, comentarios SQL, nombre de esquema o normalizar el nombre propio de cada BD.',
+  'helpCenter.proc.11.s4': 'Revisa los KPIs clickables (Críticos, Atención, Informativos), el desglose por columna y el diff SQL línea a línea en Rutinas.',
+  'helpCenter.proc.11.s5': 'Exporta el reporte en Markdown, HTML autocontenido o JSON, o pulsa «Enviar cambios al Constructor IA» para analizar el impacto con tu asistente.',
+
   // Glossary A-Z
   'helpCenter.glossary.title': 'Glosario A–Z',
   'helpCenter.glossary.lead':
@@ -339,6 +366,9 @@ export const helpEs = {
   'helpCenter.gloss.bitacora.term': 'Bitácora de Catálogo',
   'helpCenter.gloss.bitacora.def':
     'Módulo central donde el equipo documenta propósito de negocio, reglas, marcadores de criticidad y dependencias manuales sobre servidores, bases, tablas, columnas y rutinas.',
+  'helpCenter.gloss.breakingChange.term': 'Breaking Change (Cambio crítico)',
+  'helpCenter.gloss.breakingChange.def':
+    'Cambio en el esquema, firma de rutina o permisos capaz de romper aplicaciones existentes (ej. eliminar una tabla/columna, cambiar un tipo de dato, endurecer a NOT NULL o revocar un permiso).',
   'helpCenter.gloss.bundle.term': 'Bundle (.tejonmap)',
   'helpCenter.gloss.bundle.def':
     'Archivo cifrado (AES-256-GCM + Argon2id) con verificación SHA-256 que empaqueta catálogos, mapas, notas y consultas para compartir entre colegas. Nunca incluye contraseñas ni API keys.',
@@ -361,6 +391,9 @@ export const helpEs = {
     'Búsqueda local sobre el catálogo SQLite que combina coincidencia textual con saltos de 1 nivel por llaves foráneas (FK) y rutinas referenciadas para armar el mejor contexto IA.',
   'helpCenter.gloss.lineage.term': 'Linaje',
   'helpCenter.gloss.lineage.def': 'Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.',
+  'helpCenter.gloss.baseline.term': 'Línea base (Baseline)',
+  'helpCenter.gloss.baseline.def':
+    'Fotografía inmutable, comprimida y cifrada de los metadatos de una base de datos (0 filas de datos), completamente aislada del catálogo actual para auditar o comparar cambios en el tiempo.',
   'helpCenter.gloss.linkedServer.term': 'Linked Server',
   'helpCenter.gloss.linkedServer.def':
     'Objeto de SQL Server que conecta una instancia con otra base o motor externo. TejonMap cataloga sus vínculos para revelar dependencias ocultas entre servidores.',

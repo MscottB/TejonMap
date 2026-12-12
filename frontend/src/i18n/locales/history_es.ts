@@ -180,4 +180,17 @@ export const historyEs = {
   'history.reason_signature_changed': 'Firma modificada',
   'history.reason_definition_changed': 'Código SQL modificado',
   'history.reason_encryption_changed': 'Cifrado cambiado',
+
+  'history.exportLabel': 'Exportar reporte:',
+  'history.exportMdBtn': 'Markdown (.md)',
+  'history.exportHtmlBtn': 'HTML',
+  'history.exportJsonBtn': 'JSON',
+  'history.sendToAiBtn': 'Enviar cambios al Constructor IA',
+  'history.exportSavedNotice': 'Reporte guardado en {path}',
+  'history.attachedDiffBanner': 'Diff de cambios adjunto (0 filas, hosts anonimizados): {title}',
+  'history.clearAttachedDiffBtn': 'Quitar diff',
+
+  'bundle.includeBaselinesCheckbox':
+    'Incluir líneas base de «Historial & Cambios» (cifradas; deduplicadas por SHA-256 al importar sin sobrescribir locales)',
+  'bundle.diffBaselines': 'Líneas base',
 } as const

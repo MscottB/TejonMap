@@ -420,6 +420,33 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			sqSigs[sig] = true
 		}
 
+		for _, bl := range p.Baselines {
+			contentHash := strings.TrimSpace(bl.Baseline.ContentHash)
+			if contentHash != "" {
+				exists, err := txStore.HasBaselineWithContentHash(ctx, contentHash)
+				if err != nil {
+					return fmt.Errorf("check baseline hash %s: %w", contentHash, err)
+				}
+				if exists {
+					// Deduplicate by SHA-256: never overwrite or duplicate local baselines.
+					continue
+				}
+			}
+			rec := bl.Baseline
+			rec.ID = uuid.NewString()
+			if rec.ServerID != "" {
+				if _, ok := srvEngines[rec.ServerID]; !ok {
+					rec.ServerID = ""
+				}
+			}
+			if rec.DatabaseID != "" && !validDBs[rec.DatabaseID] {
+				rec.DatabaseID = ""
+			}
+			if _, err := txStore.CreateBaseline(ctx, rec, bl.Payload); err != nil {
+				return fmt.Errorf("apply baseline %q: %w", rec.Label, err)
+			}
+		}
+
 		summaryBytes, err := json.Marshal(preview.DiffSummary)
 		if err != nil {
 			return fmt.Errorf("marshal diff summary: %w", err)

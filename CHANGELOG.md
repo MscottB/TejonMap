@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.16.0
+
+### Español
+- **Exportación de reportes de cambios (Markdown, HTML autocontenido y JSON):** descarga cualquier comparación de «Historial & Cambios» como reporte listo para auditoría, tickets o revisiones de equipo, con cero filas de datos y anonimización automática de servidores cuando aplica política TI.
+- **Envío directo de cambios al Constructor de Contexto IA:** pulsa **Enviar cambios al Constructor IA** para adjuntar un resumen anonimizado de los cambios (0 filas de datos) y revisar riesgos críticos o planes de despliegue con tu asistente de IA.
+- **Líneas base opcionales en Paquetes de Equipo (`.tejonmap`):** ahora puedes incluir tus líneas base cifradas al exportar un paquete `.tejonmap`; al importar, TejonMap las deduplica automáticamente por huella SHA-256 para nunca duplicar ni sobrescribir tus líneas base locales.
+- **Centro de Ayuda, sitio web y documentación actualizados:** guías completas de «Historial & Cambios», proceso paso a paso para líneas base y cruces `DESA` vs. `PROD`, y términos nuevos en el glosario offline y en la web oficial.
+
+### English
+- **Change report exports (Markdown, standalone HTML, and JSON):** save any "History & Drift" comparison as a shareable report for audits, change tickets, or team reviews, with zero data rows and automatic server anonymization when enforced by IT policy.
+- **Send changes straight to AI Context Builder:** click **Send changes to AI Context Builder** to attach an anonymized change brief (0 data rows) and review breaking risks or rollout plans with your AI assistant.
+- **Optional baselines in Team Bundles (`.tejonmap`):** include your encrypted baselines when exporting a `.tejonmap` package; on import, TejonMap deduplicates them by SHA-256 digest so local baselines are never duplicated or overwritten.
+- **Updated Help Center, website, and documentation:** complete guides for "History & Drift", a step-by-step workflow for baselines and `DEV` vs. `PROD` comparisons, and new glossary entries in both the offline Help Center and official website.
+
 ## v2.15.0
 
 ### Español

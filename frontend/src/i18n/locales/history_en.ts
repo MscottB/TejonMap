@@ -182,4 +182,17 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
   'history.reason_signature_changed': 'Signature changed',
   'history.reason_definition_changed': 'SQL body modified',
   'history.reason_encryption_changed': 'Encryption changed',
+
+  'history.exportLabel': 'Export report:',
+  'history.exportMdBtn': 'Markdown (.md)',
+  'history.exportHtmlBtn': 'HTML',
+  'history.exportJsonBtn': 'JSON',
+  'history.sendToAiBtn': 'Send changes to AI Context Builder',
+  'history.exportSavedNotice': 'Report saved to {path}',
+  'history.attachedDiffBanner': 'Attached change diff (0 rows, hosts anonymized): {title}',
+  'history.clearAttachedDiffBtn': 'Remove diff',
+
+  'bundle.includeBaselinesCheckbox':
+    'Include "History & Drift" baselines (encrypted; deduplicated by SHA-256 on import without overwriting local baselines)',
+  'bundle.diffBaselines': 'Baselines',
 }

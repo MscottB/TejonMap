@@ -320,6 +320,13 @@ function handleImport(): void {
           <div class="rounded border border-slate-200 bg-white px-2 py-1">{{ t('bundle.diffAnnotations') }}: {{ preview.package_summary.annotations }}</div>
           <div class="rounded border border-slate-200 bg-white px-2 py-1">{{ t('bundle.diffBookmarks') }}: {{ preview.package_summary.bookmarks }}</div>
           <div class="rounded border border-slate-200 bg-white px-2 py-1">{{ t('bundle.diffSavedQueries') }}: {{ preview.package_summary.saved_queries }}</div>
+          <div
+            v-if="(preview.package_summary.baselines ?? 0) > 0"
+            data-testid="bundle-summary-baselines"
+            class="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-semibold text-emerald-900"
+          >
+            {{ t('bundle.diffBaselines') }}: {{ preview.package_summary.baselines }}
+          </div>
         </div>
       </div>
 

@@ -55,6 +55,7 @@ type BundleDataset struct {
 	Dependencies   []storage.CatalogDependencyRecord
 	Bookmarks      []storage.CatalogBookmarkRecord
 	SavedQueries   []storage.SavedQueryRecord
+	Baselines      []storage.BaselineDetail
 	ScanTimestamps map[string]string
 }
 
@@ -82,6 +83,7 @@ type BundlePayload struct {
 	Dependencies    []storage.CatalogDependencyRecord `json:"dependencies,omitempty"`
 	Bookmarks       []storage.CatalogBookmarkRecord   `json:"bookmarks,omitempty"`
 	SavedQueries    []storage.SavedQueryRecord        `json:"saved_queries,omitempty"`
+	Baselines       []storage.BaselineDetail          `json:"baselines,omitempty"`
 	ScanTimestamps  map[string]string                 `json:"scan_timestamps"`
 }
 
@@ -113,6 +115,8 @@ type DiffSummary struct {
 	BookmarksUpdated    int `json:"bookmarks_updated,omitempty"`
 	SavedQueriesAdded   int `json:"saved_queries_added,omitempty"`
 	SavedQueriesUpdated int `json:"saved_queries_updated,omitempty"`
+	BaselinesAdded      int `json:"baselines_added,omitempty"`
+	BaselinesSkipped    int `json:"baselines_skipped,omitempty"`
 }
 
 // PackageSummary captures the raw contents inside a .tejonmap package regardless of target workspace.
@@ -127,6 +131,7 @@ type PackageSummary struct {
 	Presets      int `json:"presets"`
 	Bookmarks    int `json:"bookmarks"`
 	SavedQueries int `json:"saved_queries"`
+	Baselines    int `json:"baselines,omitempty"`
 }
 
 // ServerMatchCandidate describes an incoming bundle server and its suggested local match.
@@ -181,8 +186,9 @@ type LocalState struct {
 	ExistingRoutines     map[string]bool
 	ExistingManualLinks  map[string]bool
 	ExistingPresets      map[string]bool
-	ExistingBookmarks    map[string]storage.CatalogBookmarkRecord
-	ExistingSavedQueries map[string]storage.SavedQueryRecord
+	ExistingBookmarks      map[string]storage.CatalogBookmarkRecord
+	ExistingSavedQueries   map[string]storage.SavedQueryRecord
+	ExistingBaselineHashes map[string]bool
 }
 
 // PreviewOptions configures server remapping and annotation conflict handling during preview.
@@ -306,6 +312,7 @@ func PreviewImportWithOptions(raw []byte, passphrase string, local LocalState, o
 		Presets:      len(env.Payload.Presets),
 		Bookmarks:    len(env.Payload.Bookmarks),
 		SavedQueries: len(env.Payload.SavedQueries),
+		Baselines:    len(env.Payload.Baselines),
 	}
 
 	preview := ImportPreview{
@@ -503,6 +510,15 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 			summary.SavedQueriesUpdated++
 		} else {
 			summary.SavedQueriesAdded++
+		}
+	}
+
+	for _, bl := range p.Baselines {
+		hash := strings.ToLower(strings.TrimSpace(bl.Baseline.ContentHash))
+		if hash != "" && local.ExistingBaselineHashes != nil && local.ExistingBaselineHashes[hash] {
+			summary.BaselinesSkipped++
+		} else {
+			summary.BaselinesAdded++
 		}
 	}
 

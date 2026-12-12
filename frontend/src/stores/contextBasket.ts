@@ -38,6 +38,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const routineIds = ref<string[]>([])
   const linkIds = ref<string[]>([])
   const savedQueryIds = ref<string[]>([])
+  const attachedDiffContext = ref<{ title: string; markdown: string } | null>(null)
   const labels = ref<Record<string, string>>({})
   const includePermissions = ref(false)
   const format = ref<ExportFormat>('markdown')
@@ -234,6 +235,15 @@ async function readClipboardText(): Promise<string | null> {
     routineIds.value = []
     linkIds.value = []
     savedQueryIds.value = []
+    attachedDiffContext.value = null
+  }
+
+  function setAttachedDiffContext(title: string, markdown: string): void {
+    attachedDiffContext.value = { title: title.trim(), markdown }
+  }
+
+  function clearAttachedDiffContext(): void {
+    attachedDiffContext.value = null
   }
 
   function applySmartSelection(res: SmartContextResult, mode: 'replace' | 'merge'): void {
@@ -308,6 +318,7 @@ async function readClipboardText(): Promise<string | null> {
     routineIds,
     linkIds,
     savedQueryIds,
+    attachedDiffContext,
     labels,
     includePermissions,
     format,
@@ -336,6 +347,8 @@ async function readClipboardText(): Promise<string | null> {
     addSavedQueries,
     removeSavedQuery,
     clearBasket,
+    setAttachedDiffContext,
+    clearAttachedDiffContext,
     applySmartSelection,
     toExportRequest,
     serializeSelection,

@@ -527,6 +527,15 @@ func RemapPayload(p BundlePayload, serverMapping map[string]string, local LocalS
 		}
 	}
 
+	if len(p.Baselines) > 0 {
+		out.Baselines = make([]storage.BaselineDetail, len(p.Baselines))
+		for i, bl := range p.Baselines {
+			bl.Baseline.ServerID = remapOptional(srvMap, bl.Baseline.ServerID)
+			bl.Baseline.DatabaseID = remapOptional(dbMap, bl.Baseline.DatabaseID)
+			out.Baselines[i] = bl
+		}
+	}
+
 	out.Presets = make([]storage.ContextPresetRecord, len(p.Presets))
 	for i, pr := range p.Presets {
 		pr.SelectionJSON = remapPresetSelectionJSON(pr.SelectionJSON, srvMap, dbMap, objMap, rtMap, linkMap)

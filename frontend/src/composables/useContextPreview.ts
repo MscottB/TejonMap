@@ -28,9 +28,13 @@ export function useContextPreview(
   let inFlightPreview: Promise<void> | null = null
   let previewRequestSeq = 0
 
-  const formattedPreviewContent = computed(() =>
-    formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
-  )
+  const formattedPreviewContent = computed(() => {
+    const base = formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
+    const diffMd = basket.attachedDiffContext?.markdown?.trim()
+    if (!diffMd) return base
+    if (!base.trim()) return diffMd
+    return `${base}\n\n---\n\n${diffMd}`
+  })
 
   // Measured on what Copy actually sends (prompt template included), not on the backend's raw export.
   const contextSize = computed(() => {
@@ -105,9 +109,12 @@ export function useContextPreview(
   async function handleCopyContext(): Promise<void> {
     error.value = null
     try {
-      const fresh = await ensureFreshPreview()
-      if (!fresh) return
-      const payloadText = formatContextWithTemplate(fresh.content, selectedTemplate.value, t)
+      if (basket.totalCount > 0) {
+        const fresh = await ensureFreshPreview()
+        if (!fresh) return
+      }
+      const payloadText = formattedPreviewContent.value
+      if (!payloadText.trim()) return
       await copyTextWithOptionalClear(payloadText, t('context.contextLabel'))
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
@@ -117,6 +124,22 @@ export function useContextPreview(
   async function handleSaveFile(): Promise<void> {
     error.value = null
     try {
+      if (basket.attachedDiffContext) {
+        if (basket.totalCount > 0) {
+          const fresh = await ensureFreshPreview()
+          if (!fresh) return
+        }
+        const path = await api.saveTextExportFile(
+          'tejonmap-ai-diff-context.md',
+          'Markdown (*.md)',
+          '*.md',
+          formattedPreviewContent.value
+        )
+        if (path) {
+          statusNotice.value = t('context.fileSavedNotice', { path })
+        }
+        return
+      }
       const fresh = await ensureFreshPreview()
       if (!fresh) return
       const req = {

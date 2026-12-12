@@ -9,6 +9,7 @@ import BaselineInspector from '../components/BaselineInspector.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
+import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import {
   api,
@@ -28,6 +29,7 @@ import {
 } from '../utils/baselines'
 
 const appStore = useAppStore()
+const basketStore = useContextBasketStore()
 const serversStore = useServersStore()
 const { t } = useI18n()
 
@@ -52,8 +54,11 @@ const deleting = ref(false)
 
 const activeMode = ref<'baselines' | 'compare'>('baselines')
 const comparePreset = ref<ComparePreset | null>(null)
+const lastCompareReq = ref<CompareBaselinesRequest | null>(null)
 const diffReport = ref<DiffReport | null>(null)
 const comparing = ref(false)
+const exportingDiff = ref(false)
+const notice = ref<string | null>(null)
 
 const hasFilters = computed(() =>
   Boolean(filterServerId.value || filterCategory.value || searchQuery.value.trim())
@@ -122,12 +127,68 @@ function compareBaselineWithCurrent(rec: BaselineRecord): void {
 async function handleRunCompare(req: CompareBaselinesRequest): Promise<void> {
   comparing.value = true
   error.value = null
+  notice.value = null
+  lastCompareReq.value = { ...req, options: { ...req.options } }
   try {
     diffReport.value = await api.compareDatabaseStates(req)
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
     comparing.value = false
+  }
+}
+
+async function handleExportDiff(format: 'markdown' | 'html' | 'json'): Promise<void> {
+  if (!lastCompareReq.value || !diffReport.value) return
+  exportingDiff.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const content = await api.formatDiffReport({
+      ...lastCompareReq.value,
+      format,
+      redact_hosts: appStore.enterprisePolicy.enforce_host_redaction,
+    })
+    const ext = format === 'markdown' ? 'md' : format
+    const filterName =
+      format === 'markdown' ? 'Markdown (*.md)' : format === 'html' ? 'HTML Report (*.html)' : 'JSON (*.json)'
+    const slug = `${diffReport.value.left.database_name}-vs-${diffReport.value.right.database_name}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 64)
+    const savedPath = await api.saveTextExportFile(
+      `tejonmap-diff-${slug}.${ext}`,
+      filterName,
+      `*.${ext}`,
+      content
+    )
+    if (savedPath) {
+      notice.value = t('history.exportSavedNotice', { path: savedPath })
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    exportingDiff.value = false
+  }
+}
+
+async function handleSendDiffToAI(): Promise<void> {
+  if (!lastCompareReq.value || !diffReport.value) return
+  exportingDiff.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const snippet = await api.formatDiffReport({
+      ...lastCompareReq.value,
+      format: 'ai_markdown',
+      redact_hosts: true,
+    })
+    const title = `${diffReport.value.left.database_name} → ${diffReport.value.right.database_name}`
+    basketStore.setAttachedDiffContext(title, snippet)
+    appStore.setActiveTab('context')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    exportingDiff.value = false
   }
 }
 
@@ -274,6 +335,10 @@ watch(
       {{ error }}
     </p>
 
+    <p v-if="notice" data-testid="history-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+      {{ notice }}
+    </p>
+
     <template v-if="activeMode === 'compare'">
       <BaselineComparePanel
         :servers="servers"
@@ -282,7 +347,13 @@ watch(
         :preset="comparePreset"
         @run="handleRunCompare"
       />
-      <BaselineDiffReport v-if="diffReport" :report="diffReport" />
+      <BaselineDiffReport
+        v-if="diffReport"
+        :report="diffReport"
+        :exporting="exportingDiff"
+        @export="handleExportDiff"
+        @send-to-ai="handleSendDiffToAI"
+      />
       <p
         v-else
         data-testid="compare-empty-prompt"
