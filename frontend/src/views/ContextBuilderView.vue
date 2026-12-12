@@ -703,8 +703,8 @@ async function runQuickSearch(): Promise<void> {
               <button
                 type="button"
                 data-testid="copy-context-btn"
-                :disabled="basket.totalCount === 0"
-                :title="basket.totalCount === 0 ? t('context.actionNeedsSelection') : undefined"
+                :disabled="basket.totalCount === 0 && !basket.attachedDiffContext"
+                :title="basket.totalCount === 0 && !basket.attachedDiffContext ? t('context.actionNeedsSelection') : undefined"
                 class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
                 @click="handleCopyContext"
               >
@@ -714,8 +714,8 @@ async function runQuickSearch(): Promise<void> {
               <button
                 type="button"
                 data-testid="save-context-file-btn"
-                :disabled="basket.totalCount === 0"
-                :title="basket.totalCount === 0 ? t('context.actionNeedsSelection') : undefined"
+                :disabled="basket.totalCount === 0 && !basket.attachedDiffContext"
+                :title="basket.totalCount === 0 && !basket.attachedDiffContext ? t('context.actionNeedsSelection') : undefined"
                 class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
                 @click="handleSaveFile"
               >
@@ -723,6 +723,24 @@ async function runQuickSearch(): Promise<void> {
                 {{ t('context.saveFileBtn') }}
               </button>
             </div>
+          </div>
+
+          <div
+            v-if="basket.attachedDiffContext"
+            data-testid="attached-diff-banner"
+            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-950"
+          >
+            <span class="font-semibold">
+              {{ t('history.attachedDiffBanner', { title: basket.attachedDiffContext.title }) }}
+            </span>
+            <button
+              type="button"
+              data-testid="clear-attached-diff-btn"
+              class="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
+              @click="basket.clearAttachedDiffContext()"
+            >
+              {{ t('history.clearAttachedDiffBtn') }}
+            </button>
           </div>
 
           <div class="mt-3 flex flex-wrap gap-2">

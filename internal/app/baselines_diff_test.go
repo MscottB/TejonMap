@@ -158,6 +158,22 @@ func TestCompareDatabaseStatesBaselineVsCurrentAndCrossDB(t *testing.T) {
 		t.Fatalf("expected CrossDatabase=true and 0 changes, got %+v", repCross.Summary)
 	}
 
+	// 4b. FormatDiffReport (markdown, json, html, ai_markdown)
+	for _, fmtName := range []string{"markdown", "json", "html", "ai_markdown"} {
+		out, err := h.svc.FormatDiffReport(FormatDiffReportRequest{
+			LeftKind:    diff.SideKindBaseline,
+			LeftID:      blA.ID,
+			RightKind:   diff.SideKindCurrentDB,
+			RightID:     dbID,
+			Options:     diff.DiffOptions{IncludePermissions: true},
+			Format:      fmtName,
+			RedactHosts: true,
+		})
+		if err != nil || len(out) < 50 {
+			t.Fatalf("FormatDiffReport(%s) failed: len=%d err=%v", fmtName, len(out), err)
+		}
+	}
+
 	// 5. Locked vault returns ErrVaultLocked
 	if err := h.svc.SetMasterPassphrase("SecretPass!9876"); err != nil {
 		t.Fatalf("SetMasterPassphrase: %v", err)

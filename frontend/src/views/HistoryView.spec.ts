@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HistoryView from './HistoryView.vue'
 import { resetI18nForTests } from '../i18n'
 import { useAppStore } from '../stores/app'
+import { useContextBasketStore } from '../stores/contextBasket'
 import {
   resetApiOverride,
   setApiOverride,
@@ -445,5 +446,31 @@ describe('HistoryView', () => {
     await wrapper.find('[data-testid="compare-run-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="diff-cross-db-badge"]').exists()).toBe(true)
+
+    // Export Markdown & send anonymized diff to AI Context Builder
+    const formatSpy = vi.fn(async () => '# Anonymized AI Diff\n0 data rows')
+    const saveFileSpy = vi.fn(async () => 'C:/Exports/tejonmap-diff.md')
+    setApiOverride({
+      ...base,
+      listServers: async () => [sampleServer],
+      listServerDatabases: async () => [sampleDb],
+      listDatabaseBaselines: async () => [sample.baseline],
+      compareDatabaseStates: compareSpy,
+      formatDiffReport: formatSpy,
+      saveTextExportFile: saveFileSpy,
+    })
+
+    await wrapper.find('[data-testid="diff-export-md"]').trigger('click')
+    await flushPromises()
+    expect(formatSpy).toHaveBeenCalledWith(expect.objectContaining({ format: 'markdown' }))
+    expect(saveFileSpy).toHaveBeenCalled()
+
+    const appStore = useAppStore()
+    const basket = useContextBasketStore()
+    await wrapper.find('[data-testid="diff-send-ai-btn"]').trigger('click')
+    await flushPromises()
+    expect(formatSpy).toHaveBeenCalledWith(expect.objectContaining({ format: 'ai_markdown', redact_hosts: true }))
+    expect(basket.attachedDiffContext?.markdown).toContain('0 data rows')
+    expect(appStore.activeTab).toBe('context')
   })
 })

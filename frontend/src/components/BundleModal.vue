@@ -32,6 +32,7 @@ const exportForm = reactive({
   passphrase: '',
   confirm_passphrase: '',
   anonymize_hosts: true,
+  include_baselines: true,
 })
 const exporting = ref(false)
 const exportResultPath = ref<string | null>(null)
@@ -93,6 +94,7 @@ async function handleExport(): Promise<void> {
       exported_by: exportForm.exported_by,
       passphrase: pass,
       anonymize_hosts: enforceHostRedaction.value ? true : exportForm.anonymize_hosts,
+      include_baselines: exportForm.include_baselines,
     })
     if (outPath) {
       exportResultPath.value = outPath
@@ -232,6 +234,20 @@ async function handleExport(): Promise<void> {
             class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
           />
           <span>{{ t('bundle.anonymizeCheckbox') }}</span>
+        </label>
+
+        <label
+          for="bundle-include-baselines-checkbox"
+          class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800"
+        >
+          <input
+            id="bundle-include-baselines-checkbox"
+            v-model="exportForm.include_baselines"
+            data-testid="bundle-include-baselines"
+            type="checkbox"
+            class="h-4 w-4 rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+          />
+          <span>{{ t('bundle.includeBaselinesCheckbox') }}</span>
         </label>
 
         <p class="text-xs text-slate-500">

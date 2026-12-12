@@ -315,38 +315,16 @@ func (r *ReadOnlyDB) QueryRowContext(ctx context.Context, query string, args ...
 
 // QueryInRollbackTx validates query and runs it in a local transaction that always rolls back; sequences and linked-server side effects are blocked by readonly_guard.go.
 func (r *ReadOnlyDB) QueryInRollbackTx(ctx context.Context, query string, args ...any) (*sql.Rows, func(), error) {
-	var engine storage.EngineKind
-	if r != nil {
-		engine = r.engine
-	}
-	if err := ValidateReadOnlyQueryForEngine(engine, query); err != nil {
-		return nil, func() {}, err
-	}
-	if r == nil || r.db == nil {
-		return nil, func() {}, errors.New("read-only db is nil")
-	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, func() {}, err
-	}
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, func() {}, err
-	}
-	var once sync.Once
-	cleanup := func() {
-		once.Do(func() {
-			_ = rows.Close()
-			_ = tx.Rollback()
-		})
-	}
-	return rows, cleanup, nil
+	return r.queryInRollbackTx(ctx, nil, query, args...)
 }
 
 // QueryInReadOnlyRollbackTx validates query and runs it inside a read-only transaction
 // (START TRANSACTION READ ONLY on MySQL/MariaDB) that always rolls back.
 func (r *ReadOnlyDB) QueryInReadOnlyRollbackTx(ctx context.Context, query string, args ...any) (*sql.Rows, func(), error) {
+	return r.queryInRollbackTx(ctx, &sql.TxOptions{ReadOnly: true}, query, args...)
+}
+
+func (r *ReadOnlyDB) queryInRollbackTx(ctx context.Context, opts *sql.TxOptions, query string, args ...any) (*sql.Rows, func(), error) {
 	var engine storage.EngineKind
 	if r != nil {
 		engine = r.engine
@@ -357,13 +335,30 @@ func (r *ReadOnlyDB) QueryInReadOnlyRollbackTx(ctx context.Context, query string
 	if r == nil || r.db == nil {
 		return nil, func() {}, errors.New("read-only db is nil")
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err := ctx.Err(); err != nil {
+		return nil, func() {}, err
+	}
+	// Detach tx lifecycle from ctx after BeginTx so cancelling ctx on row-limit truncation
+	// aborts unread packets without racing database/sql's async Tx.awaitDone against tx.Rollback.
+	txCtx, txCancel := context.WithCancel(context.WithoutCancel(ctx))
+	stopBeginCancel := context.AfterFunc(ctx, txCancel)
+	tx, err := r.db.BeginTx(txCtx, opts)
+	if !stopBeginCancel() {
+		if err == nil {
+			_ = tx.Rollback()
+			err = ctx.Err()
+		}
+		txCancel()
+		return nil, func() {}, err
+	}
 	if err != nil {
+		txCancel()
 		return nil, func() {}, err
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		_ = tx.Rollback()
+		txCancel()
 		return nil, func() {}, err
 	}
 	var once sync.Once
@@ -371,6 +366,7 @@ func (r *ReadOnlyDB) QueryInReadOnlyRollbackTx(ctx context.Context, query string
 		once.Do(func() {
 			_ = rows.Close()
 			_ = tx.Rollback()
+			txCancel()
 		})
 	}
 	return rows, cleanup, nil

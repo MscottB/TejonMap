@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.15.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.16.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -140,7 +140,7 @@
             <ul class="help-toc-list">
               <li><a href="#start" data-i18n="help.toc.start">Primeros pasos</a></li>
               <li><a href="#capabilities" data-i18n="help.toc.capabilities">Qué puede hacer y qué considerar</a></li>
-              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (8 guías)</a></li>
+              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (9 guías)</a></li>
               <li class="help-toc-sub"><a href="#mod-1" data-i18n="help.mod.1.title">1. Servidores & Seguridad</a></li>
               <li class="help-toc-sub"><a href="#mod-2" data-i18n="help.mod.2.title">2. Mapa de Arquitectura</a></li>
               <li class="help-toc-sub"><a href="#mod-3" data-i18n="help.mod.3.title">3. Explorador & Permisos</a></li>
@@ -149,6 +149,7 @@
               <li class="help-toc-sub"><a href="#mod-6" data-i18n="help.mod.6.title">6. Constructor de Contexto IA</a></li>
               <li class="help-toc-sub"><a href="#mod-7" data-i18n="help.mod.7.title">7. Paquetes de Equipo y Espacios</a></li>
               <li class="help-toc-sub"><a href="#mod-8" data-i18n="help.mod.8.title">8. Actualizaciones y Gobernanza TI</a></li>
+              <li class="help-toc-sub"><a href="#mod-9" data-i18n="help.mod.9.title">9. Historial &amp; Cambios</a></li>
               <li><a href="#processes" data-i18n="help.toc.processes">Procesos paso a paso</a></li>
               <li><a href="#glossary" data-i18n="help.toc.glossary">Glosario A–Z</a></li>
               <li><a href="#shortcuts" data-i18n="help.toc.shortcuts">Atajos de teclado</a></li>
@@ -185,6 +186,7 @@
                     <li data-help-item><a href="#proc-8" data-i18n="help.tasks.t9">Ver quién tiene acceso a una tabla, vista o procedimiento</a></li>
                     <li data-help-item><a href="#proc-9" data-i18n="help.tasks.t10">Ver toda una base de datos en el mapa</a></li>
                     <li data-help-item><a href="#proc-10" data-i18n="help.tasks.t11">Encontrar una cuenta entre miles</a></li>
+                    <li data-help-item><a href="#proc-11" data-i18n="help.tasks.t14">Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)</a></li>
                     <li data-help-item><a href="#glossary" data-i18n="help.tasks.t12">Entender un término técnico</a></li>
                     <li data-help-item><a href="#troubleshooting" data-i18n="help.tasks.t13">Resolver un problema frecuente</a></li>
                   </ul>
@@ -303,6 +305,16 @@
                       <td data-i18n="help.caps.logbook.pg">Sí. Las vistas materializadas llevan la marca «MAT».</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.logbook.limits">El árbol del catálogo lista «Tablas» y «Vistas» por separado. Cada objeto y cada rutina tiene una sección «Quién tiene acceso».</td>
+                    </tr>
+                    <tr data-help-item>
+                      <th scope="row">
+                        <strong data-i18n="help.caps.history.name">Historial &amp; Cambios (Líneas base y Diff)</strong>
+                        <span data-i18n="help.caps.history.what">Congela fotografías inmutables de metadatos (0 filas), compara cambios críticos y cruza ambientes como DESA vs. PROD.</span>
+                      </th>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.history.limits">100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).</td>
                     </tr>
                     <tr data-help-item>
                       <th scope="row">
@@ -589,6 +601,20 @@
                     </figure>
                   </div>
                 </article>
+
+                <article id="mod-9" class="help-mod-card" data-help-item>
+                  <div class="help-mod-head">
+                    <h3 data-i18n="help.mod.9.title">9. Historial &amp; Cambios</h3>
+                    <span class="help-badge" data-i18n="help.mod.9.badge">Líneas base · Diff · DESA vs. PROD</span>
+                  </div>
+                  <p class="help-mod-summary" data-i18n="help.mod.9.summary">Congela líneas base inmutables de cualquier base de datos (tablas, columnas, FK, rutinas, permisos y notas; 0 filas de datos), compáralas contra el estado actual o cruza dos bases distintas.</p>
+                  <ul class="help-bullets">
+                    <li data-i18n="help.mod.9.b1">Captura instantánea desde el catálogo local o re-escaneo solo lectura focalizado en esa única BD antes de congelarla.</li>
+                    <li data-i18n="help.mod.9.b2">Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.</li>
+                    <li data-i18n="help.mod.9.b3">Exporta reportes a Markdown, HTML autocontenido o JSON, o envía un resumen anonimizado directamente al Constructor de Contexto IA.</li>
+                    <li data-i18n="help.mod.9.b4">Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.</li>
+                  </ul>
+                </article>
               </div>
             </section>
 
@@ -720,6 +746,18 @@
                     <li data-i18n="help.proc.10.s8">Exporta el reporte con «Exportar CSV» o «Exportar Markdown».</li>
                   </ol>
                 </article>
+
+                <article id="proc-11" class="help-process-card" data-help-item>
+                  <h3 data-i18n="help.proc.11.title">Proceso 11: Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)</h3>
+                  <p class="help-proc-goal" data-i18n="help.proc.11.goal">Meta: detectar cambios críticos antes o después de un despliegue sin tocar las bases productivas.</p>
+                  <ol class="help-steps">
+                    <li data-i18n="help.proc.11.s1">Desde «Historial &amp; Cambios» (o usando «Guardar línea base» en Explorador/Bitácora), elige servidor y BD, asigna etiqueta y categoría (ej. Pre-despliegue) y congela la línea base.</li>
+                    <li data-i18n="help.proc.11.s2">Tras un despliegue o re-escaneo, haz clic en «Comparar con actual» sobre la línea base (o usa «Cruzar dos BDs (DESA vs. PROD)» para comparar dos bases distintas).</li>
+                    <li data-i18n="help.proc.11.s3">Ajusta opciones según el caso: ignorar espacios, comentarios SQL, nombre de esquema o normalizar el nombre propio de cada BD.</li>
+                    <li data-i18n="help.proc.11.s4">Revisa los KPIs clickables (Críticos, Atención, Informativos), el desglose por columna y el diff SQL línea a línea en Rutinas.</li>
+                    <li data-i18n="help.proc.11.s5">Exporta el reporte en Markdown, HTML autocontenido o JSON, o pulsa «Enviar cambios al Constructor IA» para analizar el impacto con tu asistente.</li>
+                  </ol>
+                </article>
               </div>
             </section>
 
@@ -770,6 +808,10 @@
                   <dd data-i18n="help.gloss.bundle.d">Archivo cifrado (AES-256-GCM + Argon2id) con hash SHA-256 para compartir catálogos y notas sin incluir contraseñas.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="B">
+                  <dt data-i18n="help.gloss.breaking.t">Breaking Change (Cambio crítico)</dt>
+                  <dd data-i18n="help.gloss.breaking.d">Cambio en el esquema, firma de rutina o permisos capaz de romper aplicaciones existentes (ej. eliminar una tabla/columna, cambiar un tipo de dato o revocar un permiso).</dd>
+                </div>
+                <div class="help-gloss-card" data-help-item data-letter="B">
                   <dt data-i18n="help.gloss.byok.t">BYOK (Bring Your Own Key)</dt>
                   <dd data-i18n="help.gloss.byok.d">Modo opcional para conectar tu propio proveedor IA compatible con OpenAI (nube o local como Ollama) guardando la clave con DPAPI.</dd>
                 </div>
@@ -796,6 +838,10 @@
                 <div class="help-gloss-card" data-help-item data-letter="L">
                   <dt data-i18n="help.gloss.lineage.t">Linaje</dt>
                   <dd data-i18n="help.gloss.lineage.d">Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.</dd>
+                </div>
+                <div class="help-gloss-card" data-help-item data-letter="L">
+                  <dt data-i18n="help.gloss.baseline.t">Línea base (Baseline)</dt>
+                  <dd data-i18n="help.gloss.baseline.d">Fotografía inmutable, comprimida y cifrada de los metadatos de una base de datos (0 filas de datos), completamente aislada del catálogo actual para auditar o comparar cambios.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="L">
                   <dt data-i18n="help.gloss.linked.t">Linked Server</dt>
@@ -941,7 +987,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.15.0</code>
+              <code id="footer-version-meta">2.16.0</code>
             </p>
           </div>
           <div class="footer-brand">

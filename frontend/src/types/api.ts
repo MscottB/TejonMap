@@ -30,6 +30,7 @@ import type {
   ExportReadOnlyQueryResult,
   ExportRequest,
   ExportResult,
+  FormatDiffReportRequest,
   GrantAmberOverrideRequest,
   GraphFilter,
   GraphPayload,
@@ -196,6 +197,7 @@ export interface TejonApi {
   updateDatabaseBaselineMeta?(req: UpdateBaselineMetaRequest): Promise<BaselineRecord>
   deleteDatabaseBaseline?(id: string): Promise<void>
   compareDatabaseStates?(req: CompareBaselinesRequest): Promise<DiffReport>
+  formatDiffReport?(req: FormatDiffReportRequest): Promise<string>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -319,6 +321,7 @@ interface WailsServiceProxy {
   UpdateDatabaseBaselineMeta(req: UpdateBaselineMetaRequest): Promise<BaselineRecord>
   DeleteDatabaseBaseline(id: string): Promise<void>
   CompareDatabaseStates(req: CompareBaselinesRequest): Promise<DiffReport>
+  FormatDiffReport(req: FormatDiffReportRequest): Promise<string>
 }
 
 interface WailsWindow extends Window {
@@ -455,6 +458,7 @@ function wailsApi(): TejonApi | null {
     updateDatabaseBaselineMeta: (req) => svc.UpdateDatabaseBaselineMeta(req),
     deleteDatabaseBaseline: (id) => svc.DeleteDatabaseBaseline(id),
     compareDatabaseStates: (req) => svc.CompareDatabaseStates(req),
+    formatDiffReport: (req) => svc.FormatDiffReport(req),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -593,5 +597,6 @@ export const api: Required<TejonApi> = {
   updateDatabaseBaselineMeta: (req) => requireMethod('updateDatabaseBaselineMeta')(req),
   deleteDatabaseBaseline: (id) => requireMethod('deleteDatabaseBaseline')(id),
   compareDatabaseStates: (req) => requireMethod('compareDatabaseStates')(req),
+  formatDiffReport: (req) => requireMethod('formatDiffReport')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

@@ -122,3 +122,47 @@ func (s *Service) CompareDatabaseStates(req CompareBaselinesRequest) (diff.DiffR
 
 	return diff.Compare(leftRef, leftPayload, rightRef, rightPayload, req.Options), nil
 }
+
+// FormatDiffReportRequest selects two database states and an output format (markdown, json, html, ai_markdown).
+type FormatDiffReportRequest struct {
+	LeftKind    string           `json:"left_kind"`
+	LeftID      string           `json:"left_id"`
+	RightKind   string           `json:"right_kind"`
+	RightID     string           `json:"right_id"`
+	Options     diff.DiffOptions `json:"options"`
+	Format      string           `json:"format"`
+	RedactHosts bool             `json:"redact_hosts"`
+}
+
+// FormatDiffReport computes a diff report and formats it as Markdown, JSON, standalone HTML,
+// or an anonymized AI context brief, enforcing enterprise host-redaction policy when active.
+func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) {
+	rep, err := s.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind:  req.LeftKind,
+		LeftID:    req.LeftID,
+		RightKind: req.RightKind,
+		RightID:   req.RightID,
+		Options:   req.Options,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	renderOpts := diff.RenderOptions{
+		Locale:      s.currentLocale(),
+		RedactHosts: req.RedactHosts || s.currentPolicy().EnforceHostRedaction,
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Format)) {
+	case "", "markdown", "md":
+		return diff.RenderMarkdown(rep, renderOpts), nil
+	case "json":
+		return diff.RenderJSON(rep, renderOpts)
+	case "html":
+		return diff.RenderHTML(rep, renderOpts), nil
+	case "ai_markdown", "ai":
+		return diff.BuildAIContextSnippet(rep, renderOpts), nil
+	default:
+		return "", fmt.Errorf("unsupported diff export format %q", req.Format)
+	}
+}

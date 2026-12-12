@@ -12,11 +12,11 @@ describe('HelpView', () => {
     setLocale('es')
   })
 
-  it('renders all 8 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
+  it('renders all 9 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
     const wrapper = mount(HelpView)
     expect(wrapper.find('[data-testid="help-view"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(8)
-    expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(18)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(9)
+    expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(20)
     expect(wrapper.text()).toContain('tejonmap_ro')
     wrapper.unmount()
   })
@@ -34,7 +34,7 @@ describe('HelpView', () => {
     expect(wrapper.find('[data-testid="help-search-empty"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="help-search-clear"]').trigger('click')
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(8)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(9)
     wrapper.unmount()
   })
 
@@ -64,7 +64,7 @@ describe('HelpView', () => {
     }
     const wrapper = mount(HelpView, { attachTo: document.body })
     try {
-      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(10)
+      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(11)
       expect(wrapper.findAll('[data-testid^="help-task-t"]')).toHaveLength(HELP_TASKS.length)
       for (const task of HELP_TASKS) {
         expect(document.getElementById(`help-section-${task.target}`), task.target).not.toBeNull()

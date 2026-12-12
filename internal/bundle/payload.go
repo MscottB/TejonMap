@@ -1,6 +1,8 @@
 package bundle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -165,6 +167,69 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		}
 	}
 
+	var baselines []storage.BaselineDetail
+	if len(ds.Baselines) > 0 {
+		baselines = make([]storage.BaselineDetail, len(ds.Baselines))
+		for i, bl := range ds.Baselines {
+			bCopy := bl.Baseline
+			pCopy := bl.Payload
+			bCopy.Notes = scrubText(bCopy.Notes)
+			if redactor != nil {
+				bCopy.ServerName = redactor.AnonymizeHost(bCopy.ServerName)
+				pCopy.ServerName = redactor.AnonymizeHost(pCopy.ServerName)
+			} else {
+				bCopy.ServerName = scrubText(bCopy.ServerName)
+				pCopy.ServerName = scrubText(pCopy.ServerName)
+			}
+			pCopy.Owner = scrubLogin(pCopy.Owner)
+
+			if len(pCopy.Objects) > 0 {
+				objs := make([]storage.BaselineObject, len(pCopy.Objects))
+				for j, o := range pCopy.Objects {
+					o.Description = scrubText(o.Description)
+					if len(o.Columns) > 0 {
+						cols := make([]storage.BaselineColumn, len(o.Columns))
+						for k, c := range o.Columns {
+							c.DefaultExpr = scrubText(c.DefaultExpr)
+							c.Description = scrubText(c.Description)
+							c.CheckOrEnumValues = scrubText(c.CheckOrEnumValues)
+							cols[k] = c
+						}
+						o.Columns = cols
+					}
+					objs[j] = o
+				}
+				pCopy.Objects = objs
+			}
+			if len(pCopy.Routines) > 0 {
+				rts := make([]storage.BaselineRoutine, len(pCopy.Routines))
+				for j, r := range pCopy.Routines {
+					r.Description = scrubText(r.Description)
+					r.Definition = scrubText(r.Definition)
+					rts[j] = r
+				}
+				pCopy.Routines = rts
+			}
+			if len(pCopy.Annotations) > 0 {
+				anns := make([]storage.BaselineAnnotation, len(pCopy.Annotations))
+				for j, a := range pCopy.Annotations {
+					a.Notes = scrubText(a.Notes)
+					anns[j] = a
+				}
+				pCopy.Annotations = anns
+			}
+			storage.CanonicalizeBaselinePayload(&pCopy)
+			if sh, err := storage.ComputeBaselineSchemaHash(pCopy); err == nil {
+				bCopy.SchemaHash = sh
+			}
+			if rawP, err := json.Marshal(pCopy); err == nil {
+				sum := sha256.Sum256(rawP)
+				bCopy.ContentHash = hex.EncodeToString(sum[:])
+			}
+			baselines[i] = storage.BaselineDetail{Baseline: bCopy, Payload: pCopy}
+		}
+	}
+
 	return BundlePayload{
 		AnonymizedHosts: anonymizeHosts,
 		Servers:         servers,
@@ -181,6 +246,7 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		Dependencies:    dependencies,
 		Bookmarks:       bookmarks,
 		SavedQueries:    savedQueries,
+		Baselines:       baselines,
 		ScanTimestamps:  scanTS,
 	}
 }
@@ -232,6 +298,25 @@ func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 				return cp.SavedQueries[i].ServerID < cp.SavedQueries[j].ServerID
 			}
 			return cp.SavedQueries[i].ID < cp.SavedQueries[j].ID
+		})
+	}
+	if len(p.Baselines) > 0 {
+		cp.Baselines = nonNilSlice(p.Baselines)
+		sort.Slice(cp.Baselines, func(i, j int) bool {
+			a, b := cp.Baselines[i].Baseline, cp.Baselines[j].Baseline
+			if a.CreatedAt != b.CreatedAt {
+				return a.CreatedAt < b.CreatedAt
+			}
+			if a.ServerName != b.ServerName {
+				return a.ServerName < b.ServerName
+			}
+			if a.DatabaseName != b.DatabaseName {
+				return a.DatabaseName < b.DatabaseName
+			}
+			if a.Label != b.Label {
+				return a.Label < b.Label
+			}
+			return a.ContentHash < b.ContentHash
 		})
 	}
 	if cp.ScanTimestamps == nil {

@@ -13,7 +13,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tocTitle': 'Quick index',
   'helpCenter.tocStart': 'Getting started',
   'helpCenter.tocCapabilities': 'What it can do and what to consider',
-  'helpCenter.tocModules': 'Modules (8 guides)',
+  'helpCenter.tocModules': 'Modules (9 guides)',
   'helpCenter.tocProcesses': 'Step-by-step processes',
   'helpCenter.tocGlossary': 'A–Z Glossary',
   'helpCenter.tocShortcuts': 'Keyboard shortcuts',
@@ -41,6 +41,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tasks.t9': 'See who has access to a table, view, or procedure',
   'helpCenter.tasks.t10': 'See a whole database on the map',
   'helpCenter.tasks.t11': 'Find one account among thousands',
+  'helpCenter.tasks.t14': 'Freeze a baseline and compare changes (or cross-check DEV vs. PROD)',
   'helpCenter.tasks.t12': 'Understand a technical term',
   'helpCenter.tasks.t13': 'Fix a common problem',
 
@@ -102,6 +103,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.logbook.sql': 'Yes. Indexed views are shown as plain views.',
   'helpCenter.caps.logbook.pg': 'Yes. Materialized views carry the "MAT" badge.',
   'helpCenter.caps.logbook.limits': 'The catalog tree lists "Tables" and "Views" separately. Every object and routine has a "Who has access" section.',
+  'helpCenter.caps.history.name': 'History & Drift (Baselines & Diff)',
+  'helpCenter.caps.history.what': 'Freezes immutable metadata snapshots (0 rows), flags breaking changes, and compares environments like DEV vs. PROD.',
+  'helpCenter.caps.history.limits': '100% local and encrypted (gzip + AES-256-GCM). Survives catalog rescans or server deletions. Exports to Markdown, standalone HTML, JSON, or AI Context Builder, and optionally travels in .tejonmap bundles (SHA-256 deduplicated).',
   'helpCenter.caps.queries.name': 'SQL Queries',
   'helpCenter.caps.queries.what': 'Runs strictly read-only queries.',
   'helpCenter.caps.queries.sql': 'Yes. Accepts local variables (DECLARE @x / SET @x) before the SELECT.',
@@ -237,6 +241,21 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.updates.caption':
     'Updates modal showing an available release, curated release notes, and verified update action.',
 
+  'helpCenter.mod.history.title': '9. History & Drift',
+  'helpCenter.mod.history.badge': 'Baselines · Diff · DEV vs. PROD',
+  'helpCenter.mod.history.summary':
+    'Freeze immutable baselines of any database (tables, columns, FKs, routines, permissions, and notes; 0 data rows), compare them against live state, or cross-check two distinct databases.',
+  'helpCenter.mod.history.b1':
+    'Instant capture from the local catalog or focused read-only single-database re-scan right before freezing.',
+  'helpCenter.mod.history.b2':
+    'Automatic Breaking Changes classification (Breaking / Warning / Info) and line-by-line SQL diff with options to ignore whitespace, comments, schema names, or normalize each database name.',
+  'helpCenter.mod.history.b3':
+    'Export change reports to Markdown, standalone HTML, or JSON, or send an anonymized change brief straight to the AI Context Builder.',
+  'helpCenter.mod.history.b4':
+    'Baselines survive rescans and server deletions and can optionally be shared in .tejonmap bundles deduplicated by SHA-256.',
+  'helpCenter.mod.history.caption':
+    'History & Drift module with immutable baselines, read-only historical inspector, and change comparator.',
+
   // Step-by-step processes
   'helpCenter.processes.title': 'Step-by-step processes',
   'helpCenter.processes.lead':
@@ -325,6 +344,14 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.10.s7': 'Click "Clear filters" to return to the full list.',
   'helpCenter.proc.10.s8': 'Export the report with "Export CSV" or "Export Markdown".',
 
+  'helpCenter.proc.11.title': 'Process 11: Freeze a baseline and compare changes (or cross-check DEV vs. PROD)',
+  'helpCenter.proc.11.goal': 'Goal: catch breaking changes before or after a release without touching production databases.',
+  'helpCenter.proc.11.s1': 'From "History & Drift" (or "Save baseline" in Explorer/Logbook), pick a server and DB, enter a label and category (e.g., Pre-deploy), and freeze the baseline.',
+  'helpCenter.proc.11.s2': 'After a release or rescan, click "Compare with current" on the baseline (or use "Cross-DB (DEV vs. PROD)" to compare two separate databases).',
+  'helpCenter.proc.11.s3': 'Toggle comparison options as needed: ignore whitespace, SQL comments, schema name, or normalize each DB name.',
+  'helpCenter.proc.11.s4': 'Inspect clickable KPIs (Breaking, Warning, Info), per-column deltas, and colored line-by-line SQL diffs in Routines.',
+  'helpCenter.proc.11.s5': 'Export the report to Markdown, standalone HTML, or JSON, or click "Send changes to AI Context Builder" to review impact with your AI assistant.',
+
   // Glossary A-Z
   'helpCenter.glossary.title': 'A–Z Glossary',
   'helpCenter.glossary.lead':
@@ -341,6 +368,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.bitacora.term': 'Knowledge Logbook',
   'helpCenter.gloss.bitacora.def':
     'Central module where teams record business purpose, rules, criticality markers, and manual dependencies for servers, databases, tables, columns, and routines.',
+  'helpCenter.gloss.breakingChange.term': 'Breaking Change',
+  'helpCenter.gloss.breakingChange.def':
+    'A schema, routine signature, or permission change that can break existing applications (e.g., dropping a table/column, changing a data type, tightening to NOT NULL, or revoking a grant).',
   'helpCenter.gloss.bundle.term': 'Bundle (.tejonmap)',
   'helpCenter.gloss.bundle.def':
     'Encrypted archive (AES-256-GCM + Argon2id) with SHA-256 verification that packages catalogs, maps, notes, and queries for teammates. Never includes passwords or API keys.',
@@ -363,6 +393,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Local search over the SQLite catalog combining text matching with 1-hop foreign-key neighbors and referencing routines to assemble optimal AI context.',
   'helpCenter.gloss.lineage.term': 'Lineage',
   'helpCenter.gloss.lineage.def': 'Explorer view showing which routines build a table (write to it), where they take their data from, and what the table feeds. Deduced from the code of the scanned routines.',
+  'helpCenter.gloss.baseline.term': 'Baseline',
+  'helpCenter.gloss.baseline.def':
+    'An immutable, compressed, encrypted snapshot of a database’s metadata (0 data rows), strictly isolated from the live catalog for auditing or tracking changes over time.',
   'helpCenter.gloss.linkedServer.term': 'Linked Server',
   'helpCenter.gloss.linkedServer.def':
     'SQL Server object linking one instance to another database or external engine. TejonMap catalogs these links to expose hidden cross-server dependencies.',

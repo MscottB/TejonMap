@@ -224,9 +224,10 @@ type AIConfigView struct {
 
 // ExportBundleRequest configures team knowledge package export options.
 type ExportBundleRequest struct {
-	ExportedBy     string `json:"exported_by"`
-	Passphrase     string `json:"passphrase"`
-	AnonymizeHosts bool   `json:"anonymize_hosts"`
+	ExportedBy       string `json:"exported_by"`
+	Passphrase       string `json:"passphrase"`
+	AnonymizeHosts   bool   `json:"anonymize_hosts"`
+	IncludeBaselines bool   `json:"include_baselines,omitempty"`
 }
 
 // PreviewBundleRequest configures .tejonmap package decryption and merge preview options.

@@ -252,6 +252,7 @@ export interface ExportBundleRequest {
   exported_by: string
   passphrase: string
   anonymize_hosts: boolean
+  include_baselines?: boolean
 }
 
 export interface DiffSummary {
@@ -271,6 +272,8 @@ export interface DiffSummary {
   bookmarks_updated?: number
   saved_queries_added?: number
   saved_queries_updated?: number
+  baselines_added?: number
+  baselines_skipped?: number
 }
 
 export interface PackageSummary {
@@ -284,6 +287,7 @@ export interface PackageSummary {
   presets: number
   bookmarks: number
   saved_queries: number
+  baselines?: number
 }
 
 export interface ServerMatchCandidate {
@@ -1543,4 +1547,11 @@ export interface CompareBaselinesRequest {
   right_kind: DiffSideKind | string
   right_id: string
   options: DiffOptions
+}
+
+export type DiffExportFormat = 'markdown' | 'json' | 'html' | 'ai_markdown'
+
+export interface FormatDiffReportRequest extends CompareBaselinesRequest {
+  format: DiffExportFormat | string
+  redact_hosts: boolean
 }

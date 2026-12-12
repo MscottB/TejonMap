@@ -14,6 +14,7 @@ import type {
   DatabaseRecord,
   DiffReport,
   ExportBundleRequest,
+  FormatDiffReportRequest,
   GrantAmberOverrideRequest,
   SaveServerRequest,
   SavedQueryRecord,
@@ -1046,6 +1047,15 @@ export function createFallbackMockApi(): TejonApi {
         role_memberships: [],
         notes: [],
       }
+    },
+    async formatDiffReport(req: FormatDiffReportRequest): Promise<string> {
+      if (req.format === 'json') {
+        return JSON.stringify({ left_id: req.left_id, right_id: req.right_id, redact_hosts: req.redact_hosts }, null, 2)
+      }
+      if (req.format === 'html') {
+        return '<!DOCTYPE html><html><body><h1>TejonMap Diff Report</h1></body></html>'
+      }
+      return `# TejonMap Diff Report\n- 0 data rows included · Hosts anonymized: ${req.redact_hosts}\n`
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
