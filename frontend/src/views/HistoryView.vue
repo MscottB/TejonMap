@@ -1,14 +1,23 @@
 <script setup lang="ts">
-import { Archive, Database, Eye, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
+import { Archive, Database, Eye, GitCompareArrows, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import BaselineComparePanel, { type ComparePreset } from '../components/BaselineComparePanel.vue'
 import BaselineCreateModal from '../components/BaselineCreateModal.vue'
+import BaselineDiffReport from '../components/BaselineDiffReport.vue'
 import BaselineEditModal from '../components/BaselineEditModal.vue'
 import BaselineInspector from '../components/BaselineInspector.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
-import { api, type BaselineDetail, type BaselineRecord, type ServerView } from '../types/api'
+import {
+  api,
+  type BaselineDetail,
+  type BaselineRecord,
+  type CompareBaselinesRequest,
+  type DiffReport,
+  type ServerView,
+} from '../types/api'
 import {
   BASELINE_CATEGORIES,
   baselineCategoryBadgeClass,
@@ -40,6 +49,11 @@ const loadingDetail = ref(false)
 const editTarget = ref<BaselineRecord | null>(null)
 const deleteTarget = ref<BaselineRecord | null>(null)
 const deleting = ref(false)
+
+const activeMode = ref<'baselines' | 'compare'>('baselines')
+const comparePreset = ref<ComparePreset | null>(null)
+const diffReport = ref<DiffReport | null>(null)
+const comparing = ref(false)
 
 const hasFilters = computed(() =>
   Boolean(filterServerId.value || filterCategory.value || searchQuery.value.trim())
@@ -82,6 +96,39 @@ function openCreateFresh(): void {
   createInitialServerId.value = filterServerId.value || ''
   createInitialDatabaseId.value = ''
   showCreateModal.value = true
+}
+
+function compareBaselineWithCurrent(rec: BaselineRecord): void {
+  activeDetail.value = null
+  activeMode.value = 'compare'
+  comparePreset.value = rec.database_id
+    ? {
+        leftKind: 'baseline',
+        leftId: rec.id,
+        rightKind: 'current_db',
+        rightServerId: rec.server_id,
+        rightId: rec.database_id,
+        autoRun: true,
+      }
+    : {
+        leftKind: 'baseline',
+        leftId: rec.id,
+        rightKind: 'current_db',
+        rightId: '',
+        autoRun: false,
+      }
+}
+
+async function handleRunCompare(req: CompareBaselinesRequest): Promise<void> {
+  comparing.value = true
+  error.value = null
+  try {
+    diffReport.value = await api.compareDatabaseStates(req)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    comparing.value = false
+  }
 }
 
 async function openInspector(rec: BaselineRecord): Promise<void> {
@@ -163,6 +210,7 @@ watch(
   () => [appStore.activeWorkspaceId, serversStore.catalogVersion],
   () => {
     activeDetail.value = null
+    diffReport.value = null
     void loadServers()
     void loadBaselines()
   }
@@ -180,23 +228,72 @@ watch(
         <p class="mt-0.5 text-sm text-slate-600">{{ t('history.subtitle') }}</p>
       </div>
 
-      <button
-        type="button"
-        data-testid="new-baseline-btn"
-        class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800"
-        @click="openCreateFresh"
-      >
-        <Plus class="h-4 w-4" />
-        {{ t('history.newBaselineBtn') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <div
+          role="tablist"
+          class="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-xs"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="history-mode-baselines"
+            :aria-selected="activeMode === 'baselines'"
+            class="rounded-lg px-3 py-1.5 font-semibold transition"
+            :class="activeMode === 'baselines' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
+            @click="activeMode = 'baselines'"
+          >
+            {{ t('history.modeBaselines') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="history-mode-compare"
+            :aria-selected="activeMode === 'compare'"
+            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+            :class="activeMode === 'compare' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-100'"
+            @click="activeDetail = null; activeMode = 'compare'"
+          >
+            <GitCompareArrows class="h-3.5 w-3.5" />
+            {{ t('history.modeCompare') }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="new-baseline-btn"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-slate-800"
+          @click="openCreateFresh"
+        >
+          <Plus class="h-4 w-4" />
+          {{ t('history.newBaselineBtn') }}
+        </button>
+      </div>
     </header>
 
     <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
       {{ error }}
     </p>
 
+    <template v-if="activeMode === 'compare'">
+      <BaselineComparePanel
+        :servers="servers"
+        :baselines="baselines"
+        :loading="comparing"
+        :preset="comparePreset"
+        @run="handleRunCompare"
+      />
+      <BaselineDiffReport v-if="diffReport" :report="diffReport" />
+      <p
+        v-else
+        data-testid="compare-empty-prompt"
+        class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500"
+      >
+        {{ t('history.comparePromptEmpty') }}
+      </p>
+    </template>
+
     <BaselineInspector
-      v-if="activeDetail"
+      v-else-if="activeDetail"
       :detail="activeDetail"
       @back="activeDetail = null"
     />
@@ -330,7 +427,16 @@ watch(
             <p v-if="rec.notes" class="line-clamp-2 text-xs text-slate-700">{{ rec.notes }}</p>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              :data-testid="`baseline-compare-current-${rec.id}`"
+              class="inline-flex items-center gap-1 rounded-lg border border-tejon-emerald/60 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-semibold text-tejon-emerald-dark hover:bg-emerald-100/80"
+              @click="compareBaselineWithCurrent(rec)"
+            >
+              <GitCompareArrows class="h-3.5 w-3.5" />
+              {{ rec.database_id ? t('history.compareWithCurrentBtn') : t('history.compareBtn') }}
+            </button>
             <button
               type="button"
               :data-testid="`baseline-inspect-${rec.id}`"

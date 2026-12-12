@@ -9,8 +9,10 @@ import type {
   BaselineRecord,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
+  CompareBaselinesRequest,
   CreateBaselineRequest,
   DatabaseRecord,
+  DiffReport,
   ExportBundleRequest,
   GrantAmberOverrideRequest,
   SaveServerRequest,
@@ -969,6 +971,81 @@ export function createFallbackMockApi(): TejonApi {
     },
     async deleteDatabaseBaseline(id: string): Promise<void> {
       baselines = baselines.filter((b) => b.baseline.id !== id)
+    },
+    async compareDatabaseStates(req: CompareBaselinesRequest): Promise<DiffReport> {
+      const resolveRef = (kind: string, id: string) => {
+        if (kind === 'baseline') {
+          const found = baselines.find((b) => b.baseline.id === id)
+          if (found) {
+            return {
+              kind: 'baseline',
+              id: found.baseline.id,
+              label: found.baseline.label,
+              server_name: found.baseline.server_name,
+              engine: found.baseline.engine,
+              database_name: found.baseline.database_name,
+              captured_at: found.baseline.created_at,
+              schema_hash: found.baseline.schema_hash,
+              category: found.baseline.category,
+            }
+          }
+        }
+        const db = databases.find((d) => d.id === id)
+        const srv = servers.find((s) => s.id === db?.server_id)
+        return {
+          kind,
+          id,
+          label: '',
+          server_name: srv?.name || 'MockServer',
+          engine: srv?.engine || 'mssql',
+          database_name: db?.name || id,
+          captured_at: db?.last_seen_at || new Date().toISOString(),
+          schema_hash: '0'.repeat(64),
+        }
+      }
+      const left = resolveRef(req.left_kind, req.left_id)
+      const right = resolveRef(req.right_kind, req.right_id)
+      return {
+        left,
+        right,
+        options: { ...req.options },
+        generated_at: new Date().toISOString(),
+        summary: {
+          total_changes: 0,
+          breaking_count: 0,
+          warning_count: 0,
+          info_count: 0,
+          objects_added: 0,
+          objects_removed: 0,
+          objects_modified: 0,
+          objects_unchanged: 0,
+          columns_added: 0,
+          columns_removed: 0,
+          columns_modified: 0,
+          foreign_keys_added: 0,
+          foreign_keys_removed: 0,
+          routines_added: 0,
+          routines_removed: 0,
+          routines_modified: 0,
+          routines_unchanged: 0,
+          permissions_added: 0,
+          permissions_removed: 0,
+          permissions_modified: 0,
+          memberships_added: 0,
+          memberships_removed: 0,
+          same_schema_hash: left.schema_hash === right.schema_hash,
+          cross_database:
+            left.database_name.toLowerCase() !== right.database_name.toLowerCase() ||
+            left.server_name.toLowerCase() !== right.server_name.toLowerCase(),
+          cross_engine: left.engine !== right.engine,
+        },
+        objects: [],
+        foreign_keys: [],
+        routines: [],
+        permissions: [],
+        role_memberships: [],
+        notes: [],
+      }
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)

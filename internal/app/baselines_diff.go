@@ -1,0 +1,124 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"tejonmap/internal/diff"
+	"tejonmap/internal/storage"
+)
+
+// CompareBaselinesRequest selects any two database states (baseline or live catalog DB) to compare.
+type CompareBaselinesRequest struct {
+	LeftKind  string           `json:"left_kind"`
+	LeftID    string           `json:"left_id"`
+	RightKind string           `json:"right_kind"`
+	RightID   string           `json:"right_id"`
+	Options   diff.DiffOptions `json:"options"`
+}
+
+func normalizeDiffSideKind(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case diff.SideKindBaseline:
+		return diff.SideKindBaseline, nil
+	case diff.SideKindCurrentDB:
+		return diff.SideKindCurrentDB, nil
+	default:
+		return "", fmt.Errorf("invalid diff side kind %q (expected baseline or current_db)", raw)
+	}
+}
+
+func (s *Service) resolveDiffSide(
+	ctx context.Context,
+	st *storage.Store,
+	kind string,
+	id string,
+) (diff.DiffSideRef, storage.BaselinePayload, error) {
+	normKind, err := normalizeDiffSideKind(kind)
+	if err != nil {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("%s id is required", normKind)
+	}
+
+	if normKind == diff.SideKindBaseline {
+		detail, err := st.GetBaseline(ctx, id)
+		if err != nil {
+			return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load baseline %s: %w", id, err)
+		}
+		ref := diff.DiffSideRef{
+			Kind:         diff.SideKindBaseline,
+			ID:           detail.Baseline.ID,
+			Label:        detail.Baseline.Label,
+			ServerName:   detail.Baseline.ServerName,
+			Engine:       detail.Baseline.Engine,
+			DatabaseName: detail.Baseline.DatabaseName,
+			CapturedAt:   detail.Baseline.CreatedAt,
+			SchemaHash:   detail.Baseline.SchemaHash,
+			Category:     detail.Baseline.Category,
+		}
+		return ref, detail.Payload, nil
+	}
+
+	dbRec, err := st.GetDatabase(ctx, id)
+	if err != nil {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load database %s: %w", id, err)
+	}
+	srv, err := st.GetServer(ctx, dbRec.ServerID)
+	if err != nil {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load server %s: %w", dbRec.ServerID, err)
+	}
+	capturedAt := dbRec.LastSeenAt
+	if capturedAt == "" {
+		capturedAt = s.currentTime().UTC().Format(time.RFC3339Nano)
+	}
+	payload, err := buildBaselinePayloadFromStore(ctx, st, srv, dbRec, false, capturedAt)
+	if err != nil {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+	}
+	schemaHash, err := storage.ComputeBaselineSchemaHash(payload)
+	if err != nil {
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+	}
+	ref := diff.DiffSideRef{
+		Kind:         diff.SideKindCurrentDB,
+		ID:           dbRec.ID,
+		Label:        "",
+		ServerName:   srv.Name,
+		Engine:       srv.Engine,
+		DatabaseName: dbRec.Name,
+		CapturedAt:   capturedAt,
+		SchemaHash:   schemaHash,
+	}
+	return ref, payload, nil
+}
+
+// CompareDatabaseStates performs a 100% local, read-only comparison between any combination of
+// saved baselines and currently cataloged databases (including cross-DB DESA vs. PROD comparisons).
+func (s *Service) CompareDatabaseStates(req CompareBaselinesRequest) (diff.DiffReport, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return diff.DiffReport{}, err
+	}
+	if strings.TrimSpace(req.LeftID) == "" || strings.TrimSpace(req.RightID) == "" {
+		return diff.DiffReport{}, errors.New("left_id and right_id are required")
+	}
+
+	ctx := s.baseContext()
+	st := s.activeStore()
+
+	leftRef, leftPayload, err := s.resolveDiffSide(ctx, st, req.LeftKind, req.LeftID)
+	if err != nil {
+		return diff.DiffReport{}, fmt.Errorf("resolve left side: %w", err)
+	}
+	rightRef, rightPayload, err := s.resolveDiffSide(ctx, st, req.RightKind, req.RightID)
+	if err != nil {
+		return diff.DiffReport{}, fmt.Errorf("resolve right side: %w", err)
+	}
+
+	return diff.Compare(leftRef, leftPayload, rightRef, rightPayload, req.Options), nil
+}

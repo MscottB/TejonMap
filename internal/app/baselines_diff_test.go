@@ -1,0 +1,174 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"tejonmap/internal/diff"
+	"tejonmap/internal/secrets"
+	"tejonmap/internal/storage"
+)
+
+func TestCompareDatabaseStatesBaselineVsCurrentAndCrossDB(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+	defer h.svc.Shutdown(ctx)
+
+	srv, dbID := seedBaselineCatalog(t, h)
+
+	// 1. Freeze baseline A before mutating SalesDB.
+	blA, err := h.svc.CreateDatabaseBaseline(CreateBaselineRequest{
+		ServerID:           srv.ID,
+		DatabaseID:         dbID,
+		Label:              "Before release",
+		Category:           storage.BaselineCategoryPreDeploy,
+		IncludeAnnotations: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseBaseline A: %v", err)
+	}
+
+	// 2. Mutate live SalesDB: drop vw_OrderTotals, add Status column to Orders, modify usp_ListOrders, revoke SELECT.
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, dbID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-cust", DatabaseID: dbID, SchemaName: "dbo", Name: "Customers", ObjectType: "table"},
+			{ID: "obj-ord", DatabaseID: dbID, SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "col-c1", ObjectID: "obj-cust", OrdinalPos: 1, Name: "CustomerID", DataType: "int", IsPK: true},
+			{ID: "col-o1", ObjectID: "obj-ord", OrdinalPos: 1, Name: "OrderID", DataType: "bigint", IsPK: true},
+			{ID: "col-o2", ObjectID: "obj-ord", OrdinalPos: 2, Name: "CustomerID", DataType: "bigint", IsNullable: false},
+			{ID: "col-o3", ObjectID: "obj-ord", OrdinalPos: 3, Name: "Status", DataType: "varchar(20)", IsNullable: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-1", DatabaseID: dbID, ConstraintName: "FK_Orders_Customers", SrcObjectID: "obj-ord", SrcColumn: "CustomerID", DstObjectID: "obj-cust", DstColumn: "CustomerID"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-1", DatabaseID: dbID, SchemaName: "dbo", Name: "usp_ListOrders", RoutineType: "procedure", Signature: "@TopN int", Definition: "CREATE PROCEDURE dbo.usp_ListOrders AS SELECT OrderID, Status FROM dbo.Orders;"},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "pr-db-user", ServerID: srv.ID, DatabaseID: dbID, Name: "app_sales", PrincipalType: "SQL_USER"},
+			{ID: "pr-db-role", ServerID: srv.ID, DatabaseID: dbID, Name: "db_datareader", PrincipalType: "DATABASE_ROLE"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "mem-db-1", ServerID: srv.ID, DatabaseID: dbID, MemberPrincipalID: "pr-db-user", RolePrincipalID: "pr-db-role"},
+		},
+		Permissions: nil,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot mutated: %v", err)
+	}
+
+	// Compare Baseline A vs Current live SalesDB
+	rep, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind:  diff.SideKindBaseline,
+		LeftID:    blA.ID,
+		RightKind: diff.SideKindCurrentDB,
+		RightID:   dbID,
+		Options: diff.DiffOptions{
+			IgnoreWhitespace:   true,
+			IgnoreComments:     true,
+			IncludePermissions: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompareDatabaseStates baseline vs current: %v", err)
+	}
+	if rep.Summary.ObjectsRemoved != 1 || rep.Summary.ObjectsModified != 1 || rep.Summary.RoutinesModified != 1 || rep.Summary.PermissionsRemoved != 1 {
+		t.Fatalf("unexpected diff summary: %+v", rep.Summary)
+	}
+	if rep.Summary.BreakingCount < 3 {
+		t.Fatalf("expected >=3 breaking changes (removed view, altered column type, revoked SELECT), got %+v", rep.Summary)
+	}
+
+	// 3. Freeze Baseline B and compare Baseline A vs Baseline B
+	blB, err := h.svc.CreateDatabaseBaseline(CreateBaselineRequest{
+		ServerID:   srv.ID,
+		DatabaseID: dbID,
+		Label:      "After release",
+		Category:   storage.BaselineCategoryPostDeploy,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseBaseline B: %v", err)
+	}
+	repAB, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind:  diff.SideKindBaseline,
+		LeftID:    blA.ID,
+		RightKind: diff.SideKindBaseline,
+		RightID:   blB.ID,
+		Options:   diff.DiffOptions{IncludePermissions: true},
+	})
+	if err != nil {
+		t.Fatalf("CompareDatabaseStates A vs B: %v", err)
+	}
+	if repAB.Summary.TotalChanges != rep.Summary.TotalChanges {
+		t.Fatalf("expected A vs B to match A vs current, got %d vs %d", repAB.Summary.TotalChanges, rep.Summary.TotalChanges)
+	}
+
+	// 4. Cross-DB live comparison: add a second DB (SalesDB_DESA) with same schema under different schema name + self-DB ref
+	dbDesaID := "db-sales-desa"
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: dbID, ServerID: srv.ID, Name: "SalesDB", State: "ONLINE", Accessible: true},
+			{ID: dbDesaID, ServerID: srv.ID, Name: "SalesDB_DESA", State: "ONLINE", Accessible: true},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta add DESA: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, dbDesaID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-d-cust", DatabaseID: dbDesaID, SchemaName: "desa", Name: "Customers", ObjectType: "table"},
+			{ID: "obj-d-ord", DatabaseID: dbDesaID, SchemaName: "desa", Name: "Orders", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "col-dc1", ObjectID: "obj-d-cust", OrdinalPos: 1, Name: "CustomerID", DataType: "int", IsPK: true},
+			{ID: "col-do1", ObjectID: "obj-d-ord", OrdinalPos: 1, Name: "OrderID", DataType: "bigint", IsPK: true},
+			{ID: "col-do2", ObjectID: "obj-d-ord", OrdinalPos: 2, Name: "CustomerID", DataType: "bigint", IsNullable: false},
+			{ID: "col-do3", ObjectID: "obj-d-ord", OrdinalPos: 3, Name: "Status", DataType: "varchar(20)", IsNullable: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-d1", DatabaseID: dbDesaID, ConstraintName: "FK_DESA_Orders_Cust", SrcObjectID: "obj-d-ord", SrcColumn: "CustomerID", DstObjectID: "obj-d-cust", DstColumn: "CustomerID"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-d1", DatabaseID: dbDesaID, SchemaName: "desa", Name: "usp_ListOrders", RoutineType: "procedure", Signature: "@TopN int", Definition: "-- desa copy\nCREATE PROCEDURE dbo.usp_ListOrders AS SELECT OrderID, Status FROM dbo.Orders;"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot DESA: %v", err)
+	}
+
+	repCross, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind:  diff.SideKindCurrentDB,
+		LeftID:    dbDesaID,
+		RightKind: diff.SideKindCurrentDB,
+		RightID:   dbID,
+		Options: diff.DiffOptions{
+			IgnoreSchema:        true,
+			IgnoreWhitespace:    true,
+			IgnoreComments:      true,
+			NormalizeSelfDBName: true,
+			IncludePermissions:  false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompareDatabaseStates cross-DB: %v", err)
+	}
+	if !repCross.Summary.CrossDatabase || repCross.Summary.TotalChanges != 0 {
+		t.Fatalf("expected CrossDatabase=true and 0 changes, got %+v", repCross.Summary)
+	}
+
+	// 5. Locked vault returns ErrVaultLocked
+	if err := h.svc.SetMasterPassphrase("SecretPass!9876"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	if err := h.svc.LockVault(); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	if _, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind: diff.SideKindBaseline, LeftID: blA.ID,
+		RightKind: diff.SideKindBaseline, RightID: blB.ID,
+	}); !errors.Is(err, secrets.ErrVaultLocked) {
+		t.Fatalf("expected ErrVaultLocked, got %v", err)
+	}
+}

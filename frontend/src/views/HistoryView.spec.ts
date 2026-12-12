@@ -298,4 +298,152 @@ describe('HistoryView', () => {
     expect((wrapper.find('[data-testid="baseline-create-server"]').element as HTMLSelectElement).value).toBe('srv-1')
     expect((wrapper.find('[data-testid="baseline-create-database"]').element as HTMLSelectElement).value).toBe('db-1')
   })
+
+  it('compares a baseline against current DB, filters breaking changes, and renders SQL routine diff & cross-DB mode', async () => {
+    const sample = makeSampleDetail()
+    const base = createFallbackMockApi()
+    const compareSpy = vi.fn(async (req) => ({
+      left: {
+        kind: req.left_kind,
+        id: req.left_id,
+        label: 'Pre-deploy v4.2',
+        server_name: 'PROD-SQL',
+        engine: 'mssql',
+        database_name: 'SalesDB',
+        captured_at: '2026-12-11T14:30:00Z',
+        schema_hash: 'aaaa',
+      },
+      right: {
+        kind: req.right_kind,
+        id: req.right_id,
+        label: '',
+        server_name: 'PROD-SQL',
+        engine: 'mssql',
+        database_name: req.left_kind === 'current_db' ? 'SalesDB_PROD' : 'SalesDB',
+        captured_at: '2026-12-11T15:00:00Z',
+        schema_hash: 'bbbb',
+      },
+      options: req.options,
+      generated_at: '2026-12-11T15:01:00Z',
+      summary: {
+        total_changes: 3,
+        breaking_count: 1,
+        warning_count: 1,
+        info_count: 1,
+        objects_added: 0,
+        objects_removed: 0,
+        objects_modified: 1,
+        objects_unchanged: 0,
+        columns_added: 0,
+        columns_removed: 1,
+        columns_modified: 0,
+        foreign_keys_added: 0,
+        foreign_keys_removed: 0,
+        routines_added: 0,
+        routines_removed: 0,
+        routines_modified: 1,
+        routines_unchanged: 0,
+        permissions_added: 1,
+        permissions_removed: 0,
+        permissions_modified: 0,
+        memberships_added: 0,
+        memberships_removed: 0,
+        same_schema_hash: false,
+        cross_database: req.left_kind === 'current_db',
+        cross_engine: false,
+      },
+      objects: [
+        {
+          key: 'dbo.Orders',
+          schema_name: 'dbo',
+          name: 'Orders',
+          object_type: 'table',
+          change: 'modified',
+          severity: 'breaking',
+          reasons: ['columns_changed'],
+          before_col_count: 2,
+          after_col_count: 1,
+          column_diffs: [
+            {
+              column_name: 'LegacyCode',
+              change: 'removed',
+              severity: 'breaking',
+              reasons: ['column_removed'],
+              before: { ordinal_pos: 2, name: 'LegacyCode', data_type: 'varchar(20)', is_nullable: true, is_pk: false },
+            },
+          ],
+        },
+      ],
+      foreign_keys: [],
+      routines: [
+        {
+          key: 'dbo.usp_GetOrders',
+          schema_name: 'dbo',
+          name: 'usp_GetOrders',
+          routine_type: 'procedure',
+          change: 'modified',
+          severity: 'warning',
+          reasons: ['definition_changed'],
+          added_lines: 1,
+          removed_lines: 1,
+          hunks: [
+            { kind: 'remove', old_line: 2, new_line: 0, text: 'SELECT OrderID FROM dbo.Orders;' },
+            { kind: 'add', old_line: 0, new_line: 2, text: 'SELECT OrderID, Status FROM dbo.Orders;' },
+          ],
+        },
+      ],
+      permissions: [
+        {
+          principal_name: 'bi_reader',
+          principal_type: 'SQL_USER',
+          scope_type: 'OBJECT',
+          object_name: 'dbo.Orders',
+          permission_name: 'SELECT',
+          state_after: 'GRANT',
+          change: 'added',
+          severity: 'info',
+        },
+      ],
+      role_memberships: [],
+      notes: [],
+    }))
+
+    setApiOverride({
+      ...base,
+      listServers: async () => [sampleServer],
+      listServerDatabases: async () => [sampleDb],
+      listDatabaseBaselines: async () => [sample.baseline],
+      compareDatabaseStates: compareSpy,
+    })
+
+    const wrapper = mount(HistoryView)
+    await flushPromises()
+
+    // Click "Compare with current" on baseline card bl-1
+    await wrapper.find('[data-testid="baseline-compare-current-bl-1"]').trigger('click')
+    await flushPromises()
+
+    expect(compareSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ left_kind: 'baseline', left_id: 'bl-1', right_kind: 'current_db', right_id: 'db-1' })
+    )
+    expect(wrapper.find('[data-testid="baseline-diff-report"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="kpi-breaking"]').text()).toContain('1')
+    expect(wrapper.text()).toContain('LegacyCode')
+
+    // Switch to Routines tab and check line-by-line SQL diff
+    await wrapper.find('[data-testid="diff-tab-routines"]').trigger('click')
+    expect(wrapper.find('[data-testid="routine-sql-diff"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('SELECT OrderID, Status FROM dbo.Orders;')
+
+    // Switch to Permissions tab
+    await wrapper.find('[data-testid="diff-tab-permissions"]').trigger('click')
+    expect(wrapper.text()).toContain('bi_reader')
+
+    // Activate Cross-DB preset and re-run
+    await wrapper.find('[data-testid="compare-cross-db-preset"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="compare-run-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diff-cross-db-badge"]').exists()).toBe(true)
+  })
 })
