@@ -13,7 +13,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tocTitle': 'Quick index',
   'helpCenter.tocStart': 'Getting started',
   'helpCenter.tocCapabilities': 'What it can do and what to consider',
-  'helpCenter.tocModules': 'Modules (9 guides)',
+  'helpCenter.tocModules': 'Modules (10 guides)',
   'helpCenter.tocProcesses': 'Step-by-step processes',
   'helpCenter.tocGlossary': 'A–Z Glossary',
   'helpCenter.tocShortcuts': 'Keyboard shortcuts',
@@ -241,7 +241,22 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.updates.caption':
     'Updates modal showing an available release, curated release notes, and verified update action.',
 
-  'helpCenter.mod.history.title': '9. History & Drift',
+  'helpCenter.mod.access.title': '9. Access & Accounts',
+  'helpCenter.mod.access.badge': 'Governance · Custody · By object',
+  'helpCenter.mod.access.summary':
+    'Audit who can access every server, database, table, view, or procedure across SQL Server, PostgreSQL, MySQL, and MariaDB, and record encrypted custody ownership for each account.',
+  'helpCenter.mod.access.b1':
+    'Automatic access-level classification (Admin, Write, SP Execute, Read-only) with filters for inherited roles, active sessions, account type, and search across thousands of principals.',
+  'helpCenter.mod.access.b2':
+    '"By object" ("Who has access") mode showing exactly which accounts can reach any table, view, or routine (direct, via role, schema/DB grant, or DENY).',
+  'helpCenter.mod.access.b3':
+    'Encrypted custody and handover log (owner/team, area, ticket, grant date, purpose, and notes), shareable in .tejonmap team bundles with zero passwords.',
+  'helpCenter.mod.access.b4':
+    'Explicit visibility diagnostics with recommended least-privilege SQL whenever catalog permissions are missing, plus CSV and Markdown exports.',
+  'helpCenter.mod.access.caption':
+    'Access & Accounts module showing account inventory, access levels, custody records, and permission details.',
+
+  'helpCenter.mod.history.title': '10. History & Drift',
   'helpCenter.mod.history.badge': 'Baselines · Diff · DEV vs. PROD',
   'helpCenter.mod.history.summary':
     'Freeze immutable baselines of any database (tables, columns, FKs, routines, permissions, and notes; 0 data rows), compare them against live state, or cross-check two distinct databases.',
@@ -264,7 +279,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.1.title': 'Process 1: Register, audit, and scan your first server',
   'helpCenter.proc.1.goal': 'Goal: build a complete catalog without risking production.',
   'helpCenter.proc.1.s1': 'Open Servers & Security and click "+ Add server".',
-  'helpCenter.proc.1.s2': 'Enter engine (SQL Server or PostgreSQL), host, port, TLS settings, and your tejonmap_ro account.',
+  'helpCenter.proc.1.s2': 'Enter engine (SQL Server, PostgreSQL, MySQL, or MariaDB), host, port, TLS settings, and your tejonmap_ro account.',
   'helpCenter.proc.1.s3': 'Click "Audit (RO)": confirm GREEN status (if AMBER, review the recommended RO script or log a justified override).',
   'helpCenter.proc.1.s4': 'Click "Scan" and wait for databases, tables, columns, FKs, and routines to finish indexing locally.',
 
@@ -278,7 +293,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.3.title': 'Process 3: Run and export a safe read-only query',
   'helpCenter.proc.3.goal': 'Goal: extract operational evidence with zero risk of mutating data.',
   'helpCenter.proc.3.s1': 'Go to SQL Queries and choose the target server and database.',
-  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query; on SQL Server (not on PostgreSQL) you may declare local variables first (DECLARE @x …; SET @x = …). AST Guard validates read-only compliance automatically.',
+  'helpCenter.proc.3.s2': 'Write your SELECT or WITH query; on SQL Server (not on PostgreSQL, MySQL, or MariaDB) you may declare local variables first (DECLARE @x …; SET @x = …). AST Guard validates read-only compliance automatically.',
   'helpCenter.proc.3.s3': 'Run with the row limit you choose (up to 10,000), inspect the grid, and save the query with tags for reuse.',
   'helpCenter.proc.3.s4': 'Click Export to stream CSV, TSV, JSON, or Markdown with the exact columns you select.',
 
@@ -298,16 +313,16 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
 
   'helpCenter.proc.6.title': 'Process 6: See what builds a table and what it feeds (lineage)',
   'helpCenter.proc.6.goal': 'Goal: tell which databases and procedures really matter around a master table that many things depend on.',
-  'helpCenter.proc.6.s1': 'Scan the server (SQL Server or PostgreSQL), open Explorer, and select the table.',
+  'helpCenter.proc.6.s1': 'Scan the server (SQL Server, PostgreSQL, MySQL, or MariaDB), open Explorer, and select the table.',
   'helpCenter.proc.6.s2': 'In the "Lineage" card, "Built by" lists the stored procedures, functions, and triggers that write to the table and where each one takes its data from.',
-  'helpCenter.proc.6.s3': '"Feeds" lists the routines that read the table and where they write. On SQL Server, references to other databases on the same server are followed too.',
+  'helpCenter.proc.6.s3': '"Feeds" lists the routines that read the table and where they write. On SQL Server, MySQL, and MariaDB, references to other databases on the same server are followed too.',
   'helpCenter.proc.6.s4': 'If the scan could read the scheduled jobs, each routine shows which job triggers it and how often.',
   'helpCenter.proc.6.s5': 'Keep the scope in mind: lineage is deduced from the code of the scanned routines, so it does not follow dynamic SQL, synonyms, views, or loads done by applications or external ETL.',
 
   'helpCenter.proc.7.title': 'Process 7: See failing jobs and how often procedures run',
   'helpCenter.proc.7.goal': 'Goal: spot scheduled jobs that fail and learn which routines are really in use.',
   'helpCenter.proc.7.s1': 'On SQL Server, the scan account needs VIEW SERVER STATE for procedure frequency, and SELECT on msdb.dbo.sysjobs, sysjobsteps, and sysjobhistory for SQL Server Agent jobs and their history.',
-  'helpCenter.proc.7.s2': 'On PostgreSQL, function frequency needs the server setting track_functions set to pl or all; scheduled jobs are read from the pg_cron extension when it is installed. PostgreSQL does not keep the last-run time of functions.',
+  'helpCenter.proc.7.s2': 'On PostgreSQL, function frequency needs track_functions set to pl or all and jobs come from pg_cron (last-run time for functions is not stored). On MySQL and MariaDB, frequency uses performance_schema (performance_schema=ON) and scheduled events come from information_schema.EVENTS.',
   'helpCenter.proc.7.s3': 'Scan the server and open Explorer with nothing selected: you will see the "Server activity" card. Choose the server.',
   'helpCenter.proc.7.s4': 'Review run counts, failure counts, last run, and last error text for each job, and how often each procedure or function runs.',
   'helpCenter.proc.7.s5': 'If a permission is missing, track_functions is off, or pg_cron is not installed, TejonMap does not show an empty list: it says exactly what is missing and shows the command to turn it on. The scan still completes.',
@@ -378,7 +393,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.byok.def':
     'Optional mode where you connect your own OpenAI-compatible AI provider (OpenAI, Azure OpenAI, local Ollama, etc.) with your key stored via Windows DPAPI.',
   'helpCenter.gloss.deny.term': 'DENY',
-  'helpCenter.gloss.deny.def': 'On SQL Server, an explicit prohibition of a permission: the account is barred from it even if it gets it another way, for example through a role. PostgreSQL has no DENY.',
+  'helpCenter.gloss.deny.def': 'On SQL Server, an explicit prohibition of a permission: the account is barred from it even if it gets it another way, for example through a role. PostgreSQL, MySQL, and MariaDB have no DENY.',
   'helpCenter.gloss.dpapi.term': 'DPAPI (Windows Data Protection API)',
   'helpCenter.gloss.dpapi.def':
     'Native Windows encryption tied to the current OS user profile so credentials are never stored in plain text.',
@@ -412,7 +427,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Saved selection of tables, routines, output format (Markdown/JSON/Mermaid), and anonymization flags you can regenerate in one click after schema changes.',
   'helpCenter.gloss.principal.term': 'Principal (Login / User / Role)',
   'helpCenter.gloss.principal.def':
-    'Security identity in SQL Server or PostgreSQL (server login, database user, or role) whose direct and inherited permissions are audited in the Explorer.',
+    'Security identity in SQL Server, PostgreSQL, MySQL, or MariaDB (server login, user@host account, database user, or role) whose direct and inherited permissions are audited in Access & Accounts and Explorer.',
   'helpCenter.gloss.rojo.term': 'RED (Strict block)',
   'helpCenter.gloss.rojo.def':
     'Audit status assigned to top-privilege accounts (sysadmin, superuser, global db_owner). TejonMap blocks scanning with zero exceptions to protect production.',
@@ -421,7 +436,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Cryptographic digest used both to detect tampering in the local security audit log and to verify installer integrity before updating.',
   'helpCenter.gloss.tejonmapRo.term': 'tejonmap_ro',
   'helpCenter.gloss.tejonmapRo.def':
-    'Conventional name for the recommended least-privilege read-only metadata account (VIEW ANY DEFINITION / pg_read_all_stats) generated by TejonMap.',
+    'Conventional name for the recommended least-privilege read-only metadata account (VIEW ANY DEFINITION on SQL Server, pg_read_all_stats on PostgreSQL, or SELECT, SHOW VIEW, and PROCESS on MySQL/MariaDB) generated by TejonMap.',
   'helpCenter.gloss.trackFunctions.term': 'track_functions',
   'helpCenter.gloss.trackFunctions.def': 'PostgreSQL server setting that counts how many times each function runs. It must be set to pl or all for TejonMap to show frequency; with none nothing is counted.',
   'helpCenter.gloss.vault.term': 'Local Vault (Master Passphrase)',
@@ -462,5 +477,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'For security, the Master Passphrase is never stored and cannot be recovered. Without it or a .tejonmap backup, you will need to back up or remove the catalog file in %APPDATA%\\TejonMap to initialize a fresh vault.',
   'helpCenter.trouble.q5': 'Unable to check for updates or the button is disabled',
   'helpCenter.trouble.a5':
-    'Check whether an IT enterprise policy disables update checks or if a corporate proxy/firewall blocks api.github.com. You can always download the official installer manually from GitHub Releases.',
+    'If a corporate VPN hits GitHub API rate limits (HTTP 403), TejonMap automatically switches to an official fallback check while preserving SHA-256 verification. If it remains blocked, check for an IT Policy or proxy blocking github.com and download the official installer from GitHub Releases.',
+  'helpCenter.trouble.q6': 'Access & Accounts only shows my own account or reports partial visibility',
+  'helpCenter.trouble.a6':
+    'This happens when the read-only account lacks server metadata permissions: SQL Server requires VIEW ANY DEFINITION (and VIEW SERVER STATE for sessions), while MySQL/MariaDB requires SELECT on mysql.*. TejonMap displays the exact least-privilege SQL inside the visibility banner.',
 }

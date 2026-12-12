@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.16.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.16.1</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -136,7 +136,7 @@
             </h1>
 
             <p class="hero-lead" data-i18n="hero.subtitle">
-              Aplicación de escritorio offline para descubrir topología en 3 niveles, auditar permisos, documentar tu catálogo con FTS5 y exportar contexto anonimizado para IA.
+              Aplicación de escritorio offline para descubrir topología en 3 niveles, auditar accesos y cuentas, documentar tu catálogo con FTS5, congelar líneas base para detectar Breaking Changes (o cruzar DESA vs. PROD) y exportar contexto anonimizado para IA.
             </p>
 
             <div class="hero-cta-row">
@@ -165,7 +165,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.16.0</code>
+                <code id="site-version-badge">2.16.1</code>
               </span>
             </div>
 
@@ -245,6 +245,19 @@
                   >
                     Contexto IA
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab"
+                    aria-selected="false"
+                    data-stage-tab
+                    data-src="assets/screenshots/10-history-drift.png"
+                    data-title-key="help.mod.10.title"
+                    data-caption-key="help.mod.10.caption"
+                    data-i18n="hero.tabHistory"
+                  >
+                    Historial &amp; Cambios
+                  </button>
                 </div>
               </div>
 
@@ -312,9 +325,9 @@
               </p>
             </article>
             <article class="vault-step reveal">
-              <h3 data-i18n="security.l3Title">03 · Sesión READ ONLY / ROLLBACK</h3>
+              <h3 data-i18n="security.l3Title">03 · Sesión READ ONLY y Carga Mínima</h3>
               <p data-i18n="security.l3Body">
-                Transacciones de solo lectura o ROLLBACK forzado con MaxOpenConns=2, prioridad baja y timeouts estrictos.
+                Transacciones READ ONLY o ROLLBACK forzado, perfil Ultra-ligero (MaxOpenConns=1, MAXDOP 1), escaneo incremental, pausa/reanudar y cierre inmediato de sesiones inactivas.
               </p>
             </article>
             <article class="vault-step reveal">
@@ -354,8 +367,8 @@
                   Visualiza cómo se conectan tus servidores SQL Server, PostgreSQL, MySQL y MariaDB, distingue vínculos detectados del motor frente a enlaces manuales y profundiza hasta las columnas clave.
                 </p>
                 <ul class="spotlight-bullets">
-                  <li data-i18n="tour.s1B1">Nivel 1: Servidores, Linked Servers, FDW y nodos externos.</li>
-                  <li data-i18n="tour.s1B2">Nivel 2 y 3: Bases de datos, tablas, vistas y relaciones FK.</li>
+                  <li data-i18n="tour.s1B1">Nivel 1: Servidores, Linked Servers, FDW, enlaces FEDERATED/CONNECT/SPIDER y nodos externos.</li>
+                  <li data-i18n="tour.s1B2">Nivel 2 y 3 (ER Enfocado): pestañas Diagrama (Jerárquico, Radial o Por esquema), Relaciones FK e Impacto, con «Ver toda la base».</li>
                   <li data-i18n="tour.s1B3">Envía cualquier nodo directo a Bitácora o al Constructor de Contexto IA.</li>
                 </ul>
               </div>
@@ -385,7 +398,7 @@
                   <li data-i18n="tour.s2B1">Matriz de accesos por principal o por objeto con herencia de roles.</li>
                   <li data-i18n="tour.s2B2">Notas humanas protegidas frente a borradores IA y marcadores de criticidad.</li>
                   <li data-i18n="tour.s2B3">Índice SQLite FTS5/BM25 en memoria que se limpia al bloquear la bóveda.</li>
-                  <li data-i18n="tour.s2B4">Catálogo de Bitácora con favoritos y marcados primero (o alfabético), etiqueta de aplicación junto al nombre, p. ej. ContabilidadDB (Facturación ERP), y descripciones rápidas con Ctrl+Enter.</li>
+                  <li data-i18n="tour.s2B4">Bitácora con paneles de desplazamiento independiente, estado operativo de cada BD (Activa, QA, Respaldo, Sin uso, Obsoleta, Dada de baja), vistas materializadas (MAT) y sección «Quién tiene acceso».</li>
                   <li data-i18n="tour.s2B5">Paginación, filtros y orden en Servidores, Explorador, Accesos &amp; Cuentas y Constructor de Contexto IA para manejar cientos de servidores, bases y tablas.</li>
                 </ul>
                 <div class="shot-switcher" role="group">
@@ -439,7 +452,7 @@
                 <ul class="spotlight-bullets">
                   <li data-i18n="tour.s3B1">Graph-RAG local sugiere tablas + vecinos FK (1 salto) + SPs dentro de tu presupuesto de tokens.</li>
                   <li data-i18n="tour.s3B2">Exportación de consultas a CSV, TSV, JSON o Markdown sin guardar filas en SQLite.</li>
-                  <li data-i18n="tour.s3B3">Proveedor IA opcional (BYOK): OpenAI, Gemini, Anthropic u Ollama local.</li>
+                  <li data-i18n="tour.s3B3">Proveedor IA opcional (BYOK): OpenAI, Gemini, Anthropic u Ollama local, más envío directo de resúmenes de cambios desde Historial &amp; Cambios.</li>
                   <li data-i18n="tour.s3B4">En SQL Server acepta variables locales (DECLARE @x …; SET @x = …) antes del SELECT; todo lo que escribe o ejecuta SQL dinámico sigue bloqueado.</li>
                   <li data-i18n="tour.s3B5">Límite de filas seleccionable hasta 10.000 y, si una consulta se rechaza, el mensaje dice si la bloqueó el Escudo de Solo Lectura (y por qué) o si fue un error del servidor.</li>
                 </ul>
@@ -493,9 +506,9 @@
                 </p>
                 <ul class="spotlight-bullets">
                   <li data-i18n="tour.s4B1">Importación con diff previo: fusiona o abre en un espacio de trabajo aislado.</li>
-                  <li data-i18n="tour.s4B2">Políticas TI (JSON / Registro Windows HKLM) para TLS estricto, bloqueo de IA o updates.</li>
-                  <li data-i18n="tour.s4B3">Actualizador integrado con notas bilingües y limpieza automática de temporales.</li>
-                  <li data-i18n="tour.s4B4">Historial &amp; Cambios: congela líneas base inmutables (0 filas), detecta Breaking Changes, cruza DESA vs. PROD, exporta a Markdown/HTML/JSON y compártelas en .tejonmap (deduplicadas por SHA-256).</li>
+                  <li data-i18n="tour.s4B2">Políticas TI corporativas Inkun (JSON / Registro Windows HKLM) para TLS estricto, bloqueo de IA o updates.</li>
+                  <li data-i18n="tour.s4B3">Actualizador SHA-256 con notas bilingües, respaldo automático ante límites VPN (HTTP 403) y limpieza de temporales.</li>
+                  <li data-i18n="tour.s4B4">Incluye opcionalmente tus líneas base cifradas dentro de paquetes .tejonmap con deduplicación automática por huella SHA-256 al importar.</li>
                 </ul>
                 <div class="shot-switcher" role="group">
                   <button
@@ -572,10 +585,66 @@
                 </div>
               </div>
             </article>
+
+            <!-- Spotlight 6 (Reversed: Access & Accounts) -->
+            <article class="spotlight-row spotlight-reverse reveal">
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s6Tag">ACCESOS, CUENTAS &amp; CUSTODIA</span>
+                <h3 data-i18n="tour.s6Title">Audita quién accede a cada BD y registra a quién se entregó cada cuenta</h3>
+                <p data-i18n="tour.s6Body">
+                  Centraliza el inventario de logins, usuarios y roles en SQL Server, PostgreSQL, MySQL y MariaDB, clasifica el nivel real de acceso y responde en segundos «¿quién puede tocar esta tabla o SP?».
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s6B1">Modo «Por cuenta» y «Por objeto» con filtros por rol heredado, sesiones activas y búsqueda en miles de cuentas.</li>
+                  <li data-i18n="tour.s6B2">Registro cifrado de custodia y entrega (responsable, área, ticket, fecha y propósito) compartible en paquetes .tejonmap sin contraseñas.</li>
+                  <li data-i18n="tour.s6B3">Diagnóstico explícito de visibilidad con SQL mínimo recomendado y exportación directa a CSV o Markdown.</li>
+                </ul>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-lightbox-src="assets/screenshots/09-access-governance.png"
+                  data-lightbox-title-key="help.mod.9.title"
+                  data-lightbox-caption-key="help.mod.9.caption"
+                >
+                  <img src="assets/screenshots/09-access-governance.png" loading="lazy" alt="Accesos y Cuentas" data-i18n-attr="alt:help.mod.9.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
+
+            <!-- Spotlight 7 (History & Drift) -->
+            <article class="spotlight-row reveal">
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s7Tag">HISTORIAL &amp; CAMBIOS (LÍNEAS BASE)</span>
+                <h3 data-i18n="tour.s7Title">Congela líneas base inmutables, detecta Breaking Changes y cruza DESA vs. PROD</h3>
+                <p data-i18n="tour.s7Body">
+                  Guarda fotografías cifradas de metadatos (0 filas de datos) completamente aisladas del catálogo actual para auditar despliegues, comparar dos fechas o cruzar dos bases distintas sin tocar producción.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s7B1">Captura instantánea local o con re-escaneo solo lectura focalizado en esa única BD; sobrevive a re-escaneos o eliminaciones.</li>
+                  <li data-i18n="tour.s7B2">Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con normalización entre ambientes.</li>
+                  <li data-i18n="tour.s7B3">Exporta reportes en Markdown, HTML autocontenido o JSON, o envía los cambios anonimizados directo al Constructor de Contexto IA.</li>
+                </ul>
+              </div>
+              <div class="spotlight-media">
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-lightbox-src="assets/screenshots/10-history-drift.png"
+                  data-lightbox-title-key="help.mod.10.title"
+                  data-lightbox-caption-key="help.mod.10.caption"
+                >
+                  <img src="assets/screenshots/10-history-drift.png" loading="lazy" alt="Historial y Cambios" data-i18n-attr="alt:help.mod.10.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
+              </div>
+            </article>
           </div>
 
           <div class="tour-footer-banner reveal">
-            <p data-i18n="tour.allModulesTitle">¿Quieres ver los 8 módulos, procesos paso a paso y el glosario A–Z?</p>
+            <p data-i18n="tour.allModulesTitle">¿Quieres ver los 10 módulos, procesos paso a paso y el glosario A–Z?</p>
             <a class="btn btn-primary btn-sm" href="ayuda.html" data-i18n="tour.allModulesBtn">
               Abrir Centro de Ayuda completo →
             </a>
@@ -707,10 +776,22 @@
                 Licencia comercial propietaria de Inkun Software (© 2026 Inkun Software, todos los derechos reservados). El software se entrega "TAL CUAL" (AS-IS); verifica siempre contar con autorización antes de escanear servidores.
               </p>
             </details>
-            <details class="faq-item faq-wide">
+            <details class="faq-item">
               <summary data-i18n="faq.q5">¿Pueden los administradores restringir consultas ad-hoc, IA o actualizaciones?</summary>
               <p data-i18n="faq.a5">
                 Sí. Mediante políticas corporativas a nivel de máquina (archivo JSON o Registro de Windows) es posible desactivar consultas ad-hoc, bloquear proveedores IA remotos, deshabilitar comprobaciones de actualización y forzar el enmascaramiento de hosts, registrando eventos sensibles en un log local encadenado con SHA-256.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q6">¿El escaneo genera carga o bloqueos en servidores de producción con muchas BDs?</summary>
+              <p data-i18n="faq.a6">
+                No. Por defecto usa el perfil Ultra-ligero (1 conexión simultánea, MAXDOP 1 en SQL Server, exclusión de bases de sistema y huella incremental para omitir bases sin cambios), permite pausar y reanudar escaneos largos, y cierra inmediatamente toda sesión al quedar inactivo o suspender el equipo.
+              </p>
+            </details>
+            <details class="faq-item faq-wide">
+              <summary data-i18n="faq.q7">¿Las líneas base de «Historial &amp; Cambios» copian filas o alteran el catálogo actual?</summary>
+              <p data-i18n="faq.a7">
+                Nunca. Cada línea base congela únicamente metadatos (tablas, columnas, FKs, rutinas, permisos y notas; 0 filas de datos), comprimidos y cifrados con AES-256-GCM en un almacenamiento histórico aislado que no se cruza con futuros escaneos y permite comparar contra el estado actual o cruzar dos bases distintas (ej. DESA vs. PROD) 100 % offline.
               </p>
             </details>
           </div>
@@ -790,7 +871,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.16.0</code>
+              <code id="footer-version-meta">2.16.1</code>
             </p>
           </div>
           <div class="footer-brand">

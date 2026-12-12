@@ -12,10 +12,10 @@ describe('HelpView', () => {
     setLocale('es')
   })
 
-  it('renders all 9 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
+  it('renders all 10 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
     const wrapper = mount(HelpView)
     expect(wrapper.find('[data-testid="help-view"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(9)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(10)
     expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(20)
     expect(wrapper.text()).toContain('tejonmap_ro')
     wrapper.unmount()
@@ -34,7 +34,7 @@ describe('HelpView', () => {
     expect(wrapper.find('[data-testid="help-search-empty"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="help-search-clear"]').trigger('click')
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(9)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(10)
     wrapper.unmount()
   })
 

@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.16.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.16.1</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -140,7 +140,7 @@
             <ul class="help-toc-list">
               <li><a href="#start" data-i18n="help.toc.start">Primeros pasos</a></li>
               <li><a href="#capabilities" data-i18n="help.toc.capabilities">Qué puede hacer y qué considerar</a></li>
-              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (9 guías)</a></li>
+              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (10 guías)</a></li>
               <li class="help-toc-sub"><a href="#mod-1" data-i18n="help.mod.1.title">1. Servidores & Seguridad</a></li>
               <li class="help-toc-sub"><a href="#mod-2" data-i18n="help.mod.2.title">2. Mapa de Arquitectura</a></li>
               <li class="help-toc-sub"><a href="#mod-3" data-i18n="help.mod.3.title">3. Explorador & Permisos</a></li>
@@ -149,7 +149,8 @@
               <li class="help-toc-sub"><a href="#mod-6" data-i18n="help.mod.6.title">6. Constructor de Contexto IA</a></li>
               <li class="help-toc-sub"><a href="#mod-7" data-i18n="help.mod.7.title">7. Paquetes de Equipo y Espacios</a></li>
               <li class="help-toc-sub"><a href="#mod-8" data-i18n="help.mod.8.title">8. Actualizaciones y Gobernanza TI</a></li>
-              <li class="help-toc-sub"><a href="#mod-9" data-i18n="help.mod.9.title">9. Historial &amp; Cambios</a></li>
+              <li class="help-toc-sub"><a href="#mod-9" data-i18n="help.mod.9.title">9. Accesos &amp; Cuentas</a></li>
+              <li class="help-toc-sub"><a href="#mod-10" data-i18n="help.mod.10.title">10. Historial &amp; Cambios</a></li>
               <li><a href="#processes" data-i18n="help.toc.processes">Procesos paso a paso</a></li>
               <li><a href="#glossary" data-i18n="help.toc.glossary">Glosario A–Z</a></li>
               <li><a href="#shortcuts" data-i18n="help.toc.shortcuts">Atajos de teclado</a></li>
@@ -604,16 +605,60 @@
 
                 <article id="mod-9" class="help-mod-card" data-help-item>
                   <div class="help-mod-head">
-                    <h3 data-i18n="help.mod.9.title">9. Historial &amp; Cambios</h3>
-                    <span class="help-badge" data-i18n="help.mod.9.badge">Líneas base · Diff · DESA vs. PROD</span>
+                    <h3 data-i18n="help.mod.9.title">9. Accesos &amp; Cuentas</h3>
+                    <span class="help-badge" data-i18n="help.mod.9.badge">Gobernanza · Custodia · Por objeto</span>
                   </div>
-                  <p class="help-mod-summary" data-i18n="help.mod.9.summary">Congela líneas base inmutables de cualquier base de datos (tablas, columnas, FK, rutinas, permisos y notas; 0 filas de datos), compáralas contra el estado actual o cruza dos bases distintas.</p>
-                  <ul class="help-bullets">
-                    <li data-i18n="help.mod.9.b1">Captura instantánea desde el catálogo local o re-escaneo solo lectura focalizado en esa única BD antes de congelarla.</li>
-                    <li data-i18n="help.mod.9.b2">Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.</li>
-                    <li data-i18n="help.mod.9.b3">Exporta reportes a Markdown, HTML autocontenido o JSON, o envía un resumen anonimizado directamente al Constructor de Contexto IA.</li>
-                    <li data-i18n="help.mod.9.b4">Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.</li>
-                  </ul>
+                  <p class="help-mod-summary" data-i18n="help.mod.9.summary">Audita quién tiene acceso a cada servidor, base de datos, tabla, vista o procedimiento (SQL Server, PostgreSQL, MySQL y MariaDB) y registra la custodia cifrada de cada cuenta.</p>
+                  <div class="help-mod-grid">
+                    <ul class="help-bullets">
+                      <li data-i18n="help.mod.9.b1">Clasificación automática por nivel de acceso (Admin, Escritura, Ejecución SP, Solo lectura) con filtros por rol heredado, sesiones activas y búsqueda en miles de cuentas.</li>
+                      <li data-i18n="help.mod.9.b2">Modo «Por objeto» («Quién tiene acceso») para ver qué cuentas alcanzan una tabla, vista o rutina (directo, vía rol, esquema/BD o DENY).</li>
+                      <li data-i18n="help.mod.9.b3">Registro cifrado de custodia y entrega (persona/equipo, área, ticket, fecha y propósito), compartible en paquetes .tejonmap sin contraseñas.</li>
+                      <li data-i18n="help.mod.9.b4">Diagnóstico explícito de visibilidad con SQL mínimo recomendado cuando faltan permisos de catálogo, más exportación a CSV y Markdown.</li>
+                    </ul>
+                    <figure class="help-figure">
+                      <button
+                        type="button"
+                        class="help-shot-btn"
+                        data-lightbox-src="assets/screenshots/09-access-governance.png"
+                        data-lightbox-title-key="help.mod.9.title"
+                        data-lightbox-caption-key="help.mod.9.caption"
+                      >
+                        <img src="assets/screenshots/09-access-governance.png" loading="lazy" alt="Accesos y Cuentas" data-i18n-attr="alt:help.mod.9.caption" />
+                        <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                      </button>
+                      <figcaption data-i18n="help.mod.9.caption">Módulo Accesos &amp; Cuentas con inventario de cuentas, nivel de acceso, registro de custodia y detalle de permisos.</figcaption>
+                    </figure>
+                  </div>
+                </article>
+
+                <article id="mod-10" class="help-mod-card" data-help-item>
+                  <div class="help-mod-head">
+                    <h3 data-i18n="help.mod.10.title">10. Historial &amp; Cambios</h3>
+                    <span class="help-badge" data-i18n="help.mod.10.badge">Líneas base · Diff · DESA vs. PROD</span>
+                  </div>
+                  <p class="help-mod-summary" data-i18n="help.mod.10.summary">Congela líneas base inmutables de cualquier base de datos (tablas, columnas, FK, rutinas, permisos y notas; 0 filas de datos), compáralas contra el estado actual o cruza dos bases distintas.</p>
+                  <div class="help-mod-grid">
+                    <ul class="help-bullets">
+                      <li data-i18n="help.mod.10.b1">Captura instantánea desde el catálogo local o re-escaneo solo lectura focalizado en esa única BD antes de congelarla.</li>
+                      <li data-i18n="help.mod.10.b2">Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.</li>
+                      <li data-i18n="help.mod.10.b3">Exporta reportes a Markdown, HTML autocontenido o JSON, o envía un resumen anonimizado directamente al Constructor de Contexto IA.</li>
+                      <li data-i18n="help.mod.10.b4">Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.</li>
+                    </ul>
+                    <figure class="help-figure">
+                      <button
+                        type="button"
+                        class="help-shot-btn"
+                        data-lightbox-src="assets/screenshots/10-history-drift.png"
+                        data-lightbox-title-key="help.mod.10.title"
+                        data-lightbox-caption-key="help.mod.10.caption"
+                      >
+                        <img src="assets/screenshots/10-history-drift.png" loading="lazy" alt="Historial y Cambios" data-i18n-attr="alt:help.mod.10.caption" />
+                        <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                      </button>
+                      <figcaption data-i18n="help.mod.10.caption">Módulo Historial &amp; Cambios con líneas base inmutables, visor histórico de solo lectura y comparador de cambios.</figcaption>
+                    </figure>
+                  </div>
                 </article>
               </div>
             </section>
@@ -945,7 +990,11 @@
                 </details>
                 <details class="help-trouble-item" data-help-item>
                   <summary data-i18n="help.tr.q5">No puedo comprobar actualizaciones</summary>
-                  <p data-i18n="help.tr.a5">Verifica si existe una Política TI que deshabilita actualizaciones o un proxy bloqueando api.github.com. Siempre puedes descargar el instalador oficial desde GitHub Releases.</p>
+                  <p data-i18n="help.tr.a5">Si una VPN corporativa provoca límite de API (HTTP 403), TejonMap usa automáticamente una vía oficial de respaldo sin perder la verificación SHA-256. Si sigue bloqueado, revisa si existe una Política TI o proxy y descarga el instalador oficial desde GitHub Releases.</p>
+                </details>
+                <details class="help-trouble-item" data-help-item>
+                  <summary data-i18n="help.tr.q6">Accesos &amp; Cuentas solo muestra mi cuenta o indica visibilidad parcial</summary>
+                  <p data-i18n="help.tr.a6">Ocurre cuando la cuenta de solo lectura no tiene permiso de metadatos de servidor: en SQL Server requiere VIEW ANY DEFINITION (y VIEW SERVER STATE para sesiones), y en MySQL/MariaDB requiere SELECT sobre mysql.*. TejonMap muestra el SQL mínimo exacto dentro del aviso de visibilidad.</p>
                 </details>
               </div>
             </section>
@@ -987,7 +1036,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.16.0</code>
+              <code id="footer-version-meta">2.16.1</code>
             </p>
           </div>
           <div class="footer-brand">

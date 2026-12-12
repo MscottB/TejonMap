@@ -6,6 +6,8 @@ import shotQueries from '../assets/help/05-queries-ro.png'
 import shotContext from '../assets/help/06-context-ai.png'
 import shotBundles from '../assets/help/07-bundle-workspaces.png'
 import shotUpdates from '../assets/help/08-updates-governance.png'
+import shotAccess from '../assets/help/09-access-governance.png'
+import shotHistory from '../assets/help/10-history-drift.png'
 import type { MessageKey } from '../i18n/locales/es'
 import type { NavTab } from '../stores/app'
 
@@ -215,6 +217,21 @@ export const HELP_MODULES: HelpModuleGuide[] = [
     targetModal: 'updates',
   },
   {
+    id: 'access',
+    titleKey: 'helpCenter.mod.access.title',
+    badgeKey: 'helpCenter.mod.access.badge',
+    summaryKey: 'helpCenter.mod.access.summary',
+    bulletKeys: [
+      'helpCenter.mod.access.b1',
+      'helpCenter.mod.access.b2',
+      'helpCenter.mod.access.b3',
+      'helpCenter.mod.access.b4',
+    ],
+    captionKey: 'helpCenter.mod.access.caption',
+    screenshot: shotAccess,
+    targetTab: 'access',
+  },
+  {
     id: 'history',
     titleKey: 'helpCenter.mod.history.title',
     badgeKey: 'helpCenter.mod.history.badge',
@@ -226,6 +243,7 @@ export const HELP_MODULES: HelpModuleGuide[] = [
       'helpCenter.mod.history.b4',
     ],
     captionKey: 'helpCenter.mod.history.caption',
+    screenshot: shotHistory,
     targetTab: 'history',
   },
 ]
@@ -386,4 +404,5 @@ export const HELP_TROUBLESHOOTING: HelpTroubleEntry[] = [
   { id: 'tr-3', questionKey: 'helpCenter.trouble.q3', answerKey: 'helpCenter.trouble.a3' },
   { id: 'tr-4', questionKey: 'helpCenter.trouble.q4', answerKey: 'helpCenter.trouble.a4' },
   { id: 'tr-5', questionKey: 'helpCenter.trouble.q5', answerKey: 'helpCenter.trouble.a5' },
+  { id: 'tr-6', questionKey: 'helpCenter.trouble.q6', answerKey: 'helpCenter.trouble.a6' },
 ]
