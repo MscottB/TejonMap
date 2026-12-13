@@ -165,7 +165,7 @@ jobs:
         shell: bash
         run: |
           for i in 1 2 3; do
-            go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1 && exit 0
+            go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2 && exit 0
             echo "go install wails attempt $i failed, retrying..."
             sleep 5
           done
