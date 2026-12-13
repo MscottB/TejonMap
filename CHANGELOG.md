@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.17.0
+
+### Español
+- **Motor de cascada multi-salto para triggers, procedimientos y tablas (SQL Server, PostgreSQL, MySQL y MariaDB):** ahora TejonMap analiza cadenas completas de efecto dominó (por ejemplo, modificar una tabla dispara un trigger que llama a uno o varios procedimientos y termina modificando otras tablas, incluso entre bases de datos del mismo servidor), con profundidad configurable, modo solo escrituras, dirección hacia adelante o hacia atrás y detección automática de ciclos.
+- **Análisis de triggers y llamadas entre rutinas mejorado:** identifica explícitamente qué tabla y evento (`INSERT`, `UPDATE`, `DELETE`) dispara cada trigger en los 4 motores, separa los triggers del listado de lectores en el linaje, rastrea llamadas directas (`EXEC`, `CALL`, `PERFORM`, `EXECUTE FUNCTION` y funciones) y señala con claridad rutinas cifradas o con SQL dinámico no trazable estáticamente.
+
+### English
+- **Multi-hop execution cascade engine for triggers, stored procedures, and tables (SQL Server, PostgreSQL, MySQL, and MariaDB):** TejonMap now traces full domino chains (such as editing a table that fires a trigger calling one or more procedures that modify other tables, including across databases on the same server), with configurable depth, writes-only mode, downstream/upstream traversal, and automatic cycle detection.
+- **Enhanced trigger and routine-call lineage:** explicitly identifies each trigger's owner table and DML event (`INSERT`, `UPDATE`, `DELETE`) across all 4 engines, separates triggers from regular table readers in lineage, extracts direct routine calls (`EXEC`, `CALL`, `PERFORM`, `EXECUTE FUNCTION`, and catalog functions), and flags encrypted routines or dynamic SQL that cannot be traced statically.
+
 ## v2.16.1
 
 ### Español

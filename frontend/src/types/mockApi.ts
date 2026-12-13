@@ -7,6 +7,8 @@ import type {
   BaselineDetail,
   BaselineFilter,
   BaselineRecord,
+  CascadeRequest,
+  CascadeResult,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
   CompareBaselinesRequest,
@@ -1056,6 +1058,33 @@ export function createFallbackMockApi(): TejonApi {
         return '<!DOCTYPE html><html><body><h1>TejonMap Diff Report</h1></body></html>'
       }
       return `# TejonMap Diff Report\n- 0 data rows included · Hosts anonymized: ${req.redact_hosts}\n`
+    },
+    async getExecutionCascade(req: CascadeRequest): Promise<CascadeResult> {
+      return {
+        root_id: req.root_id,
+        root_kind: req.root_kind,
+        server_id: servers[0]?.id || '',
+        server_name: servers[0]?.name || 'MockServer',
+        engine: servers[0]?.engine || 'mssql',
+        direction: req.direction || 'downstream',
+        max_depth: req.max_depth || 4,
+        writes_only: Boolean(req.writes_only),
+        nodes: [],
+        edges: [],
+        summary: {
+          total_nodes: 0,
+          total_edges: 0,
+          max_depth_reached: 0,
+          tables_affected: 0,
+          triggers_hit: 0,
+          routines_hit: 0,
+          cross_db_hops: 0,
+          cycles_detected: 0,
+          dynamic_sql_count: 0,
+          encrypted_count: 0,
+          truncated: false,
+        },
+      }
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)

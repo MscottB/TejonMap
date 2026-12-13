@@ -1226,7 +1226,11 @@ export interface LineageRoutine {
   reads: string[]
   writes: string[]
   external: string[]
+  calls?: string[]
   called_by: string[]
+  triggered_by?: string
+  trigger_event?: string
+  has_dynamic_sql?: boolean
   jobs: LineageJob[]
   activity: ActivityStat | null
 }
@@ -1238,8 +1242,78 @@ export interface ObjectLineage {
   name: string
   writers: LineageRoutine[]
   readers: LineageRoutine[]
+  triggers?: LineageRoutine[]
   routine_stats_captured: boolean
   job_stats_captured: boolean
+}
+
+export type CascadeDirection = 'downstream' | 'upstream' | 'both'
+export type CascadeEdgeKind = 'triggers' | 'calls' | 'writes' | 'reads'
+
+export interface CascadeRequest {
+  root_kind: 'object' | 'routine' | string
+  root_id: string
+  direction?: CascadeDirection | string
+  max_depth?: number
+  writes_only?: boolean
+  max_nodes?: number
+}
+
+export interface CascadeNode {
+  id: string
+  kind: 'object' | 'routine' | 'external' | string
+  entity_id: string
+  database_id: string
+  database_name: string
+  schema_name: string
+  name: string
+  sub_type: string
+  depth: number
+  direction: 'root' | 'downstream' | 'upstream' | string
+  cross_db: boolean
+  has_dynamic_sql?: boolean
+  is_encrypted?: boolean
+  trigger_event?: string
+  activity?: ActivityStat | null
+}
+
+export interface CascadeEdge {
+  id: string
+  source: string
+  target: string
+  edge_kind: CascadeEdgeKind | string
+  label: string
+  cross_db: boolean
+  is_cycle?: boolean
+}
+
+export interface CascadeSummary {
+  total_nodes: number
+  total_edges: number
+  max_depth_reached: number
+  tables_affected: number
+  triggers_hit: number
+  routines_hit: number
+  cross_db_hops: number
+  cycles_detected: number
+  dynamic_sql_count: number
+  encrypted_count: number
+  truncated: boolean
+}
+
+export interface CascadeResult {
+  root_id: string
+  root_kind: string
+  server_id: string
+  server_name: string
+  engine: string
+  direction: string
+  max_depth: number
+  writes_only: boolean
+  nodes: CascadeNode[]
+  edges: CascadeEdge[]
+  summary: CascadeSummary
+  truncated_reason?: string
 }
 
 export type BaselineCategory = 'manual' | 'pre_deploy' | 'post_deploy' | 'audit' | 'migration'

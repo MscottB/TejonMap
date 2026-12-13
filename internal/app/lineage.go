@@ -27,12 +27,16 @@ type LineageRoutine struct {
 	SchemaName   string                      `json:"schema_name"`
 	Name         string                      `json:"name"`
 	RoutineType  string                      `json:"routine_type"`
-	Reads        []string                    `json:"reads"`
-	Writes       []string                    `json:"writes"`
-	External     []string                    `json:"external"`
-	CalledBy     []string                    `json:"called_by"`
-	Jobs         []LineageJob                `json:"jobs"`
-	Activity     *storage.ActivityStatRecord `json:"activity"`
+	Reads         []string                    `json:"reads"`
+	Writes        []string                    `json:"writes"`
+	External      []string                    `json:"external"`
+	Calls         []string                    `json:"calls"`
+	CalledBy      []string                    `json:"called_by"`
+	TriggeredBy   string                      `json:"triggered_by,omitempty"`
+	TriggerEvent  string                      `json:"trigger_event,omitempty"`
+	HasDynamicSQL bool                        `json:"has_dynamic_sql,omitempty"`
+	Jobs          []LineageJob                `json:"jobs"`
+	Activity      *storage.ActivityStatRecord `json:"activity"`
 }
 
 // ObjectLineage answers "what builds this table and what does it feed".
@@ -43,6 +47,7 @@ type ObjectLineage struct {
 	Name         string           `json:"name"`
 	Writers      []LineageRoutine `json:"writers"`
 	Readers      []LineageRoutine `json:"readers"`
+	Triggers     []LineageRoutine `json:"triggers"`
 	// False when the last scan could not read that kind of statistics (permissions or engine).
 	RoutineStatsCaptured bool `json:"routine_stats_captured"`
 	JobStatsCaptured     bool `json:"job_stats_captured"`
@@ -108,7 +113,7 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 	}
 	out := ObjectLineage{
 		ObjectID: obj.ID, DatabaseName: db.Name, SchemaName: obj.SchemaName, Name: obj.Name,
-		Writers: []LineageRoutine{}, Readers: []LineageRoutine{},
+		Writers: []LineageRoutine{}, Readers: []LineageRoutine{}, Triggers: []LineageRoutine{},
 		RoutineStatsCaptured: lc.routineStats, JobStatsCaptured: lc.jobStats,
 	}
 
@@ -149,7 +154,37 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 	if err != nil {
 		return ObjectLineage{}, err
 	}
-	if err := add(db, analyzer.FindRoutinesReferencing(target, "", routines)); err != nil {
+	// Separate triggers attached to obj and analyze trigger bodies without their ON <table> header.
+	triggerOnObj := map[string]bool{}
+	scanRoutines := make([]storage.RoutineRecord, 0, len(routines))
+	for _, rt := range routines {
+		if analyzer.IsTriggerRoutine(rt) {
+			meta := analyzer.ParseTriggerMetadata(lc.engine, rt)
+			if meta.TargetTable != "" && strings.EqualFold(meta.TargetTable, obj.Name) &&
+				(meta.TargetSchema == "" || obj.SchemaName == "" || strings.EqualFold(meta.TargetSchema, obj.SchemaName)) {
+				triggerOnObj[rt.ID] = true
+				lr, err := lc.describe(db, rt, obj.ID)
+				if err != nil {
+					return ObjectLineage{}, err
+				}
+				out.Triggers = append(out.Triggers, lr)
+			}
+			rtCopy := rt
+			rtCopy.Definition = meta.Body
+			scanRoutines = append(scanRoutines, rtCopy)
+			continue
+		}
+		scanRoutines = append(scanRoutines, rt)
+	}
+	hits := analyzer.FindRoutinesReferencing(target, "", scanRoutines)
+	filteredHits := make([]analyzer.RoutineHit, 0, len(hits))
+	for _, h := range hits {
+		if triggerOnObj[h.RoutineID] && h.AccessKind != "WRITE" {
+			continue
+		}
+		filteredHits = append(filteredHits, h)
+	}
+	if err := add(db, filteredHits); err != nil {
 		return ObjectLineage{}, err
 	}
 
@@ -219,6 +254,7 @@ type lineageJobStep struct {
 type lineageContext struct {
 	ctx          context.Context
 	st           *storage.Store
+	engine       storage.EngineKind
 	dbs          []storage.DatabaseRecord
 	objectsByDB  map[string][]storage.DBObjectRecord
 	routinesByDB map[string][]storage.RoutineRecord
@@ -238,6 +274,9 @@ func newLineageContext(ctx context.Context, st *storage.Store, serverID string) 
 		refsByDB:     map[string][]storage.CodeReferenceRecord{},
 		routineStat:  map[string]*storage.ActivityStatRecord{},
 		jobStat:      map[string]*storage.ActivityStatRecord{},
+	}
+	if srv, err := st.GetServer(ctx, serverID); err == nil {
+		lc.engine = srv.Engine
 	}
 	var err error
 	if lc.dbs, err = st.ListDatabases(ctx, serverID); err != nil {
@@ -346,14 +385,51 @@ func (lc *lineageContext) jobsCalling(db storage.DatabaseRecord, routineName, vi
 func (lc *lineageContext) describe(db storage.DatabaseRecord, rt storage.RoutineRecord, focusObjectID string) (LineageRoutine, error) {
 	out := LineageRoutine{
 		RoutineID: rt.ID, DatabaseID: db.ID, DatabaseName: db.Name, SchemaName: rt.SchemaName, Name: rt.Name, RoutineType: rt.RoutineType,
-		Reads: []string{}, Writes: []string{}, External: []string{}, CalledBy: []string{}, Jobs: []LineageJob{},
+		Reads: []string{}, Writes: []string{}, External: []string{}, Calls: []string{}, CalledBy: []string{}, Jobs: []LineageJob{},
 		Activity: lc.routineStat[strings.ToLower(db.Name+"|"+rt.SchemaName+"|"+rt.Name)],
 	}
 	objects, err := lc.objects(db.ID)
 	if err != nil {
 		return out, err
 	}
-	reads, writes := analyzer.TableAccess(rt.Definition, objects)
+	all, err := lc.routines(db.ID)
+	if err != nil {
+		return out, err
+	}
+	var catalogFuncs []storage.RoutineRecord
+	for _, r := range all {
+		if strings.Contains(strings.ToUpper(r.RoutineType), "FUNCTION") {
+			catalogFuncs = append(catalogFuncs, r)
+		}
+	}
+	an := analyzer.AnalyzeRoutineExecution(lc.engine, rt, catalogFuncs)
+	out.HasDynamicSQL = an.HasDynamicSQL
+	if an.Trigger.IsTrigger {
+		if an.Trigger.TargetTable != "" {
+			out.TriggeredBy = storage.QualifiedObjectName(an.Trigger.TargetSchema, an.Trigger.TargetTable)
+		}
+		out.TriggerEvent = an.Trigger.EventLabel
+	}
+	callSeen := map[string]bool{}
+	for _, c := range an.Calls {
+		parts := []string{}
+		for _, p := range []string{c.TargetDB, c.TargetSchema, c.TargetName} {
+			if p != "" {
+				parts = append(parts, p)
+			}
+		}
+		label := strings.Join(parts, ".")
+		if label != "" && !callSeen[strings.ToLower(label)] {
+			callSeen[strings.ToLower(label)] = true
+			out.Calls = append(out.Calls, label)
+		}
+	}
+
+	accessBody := rt.Definition
+	if an.Trigger.IsTrigger {
+		accessBody = an.Trigger.Body
+	}
+	reads, writes := analyzer.TableAccess(accessBody, objects)
 	for _, o := range reads {
 		if o.ID != focusObjectID {
 			out.Reads = append(out.Reads, storage.QualifiedObjectName(o.SchemaName, o.Name))
@@ -389,10 +465,6 @@ func (lc *lineageContext) describe(db storage.DatabaseRecord, rt storage.Routine
 	}
 
 	out.Jobs = lc.jobsCalling(db, rt.Name, "")
-	all, err := lc.routines(db.ID)
-	if err != nil {
-		return out, err
-	}
 	for _, caller := range all {
 		if caller.ID == rt.ID || !analyzer.Mentions(analyzer.StripSQLComments(caller.Definition), rt.Name) {
 			continue
@@ -404,6 +476,7 @@ func (lc *lineageContext) describe(db storage.DatabaseRecord, rt storage.Routine
 	}
 	sort.Strings(out.Reads)
 	sort.Strings(out.Writes)
+	sort.Strings(out.Calls)
 	sort.Strings(out.CalledBy)
 	return out, nil
 }
