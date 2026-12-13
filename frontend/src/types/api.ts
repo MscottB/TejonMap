@@ -16,6 +16,8 @@ import type {
   BaselineFilter,
   BaselineRecord,
   BindManualLinkRequest,
+  CascadeRequest,
+  CascadeResult,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
   CompareBaselinesRequest,
@@ -189,6 +191,7 @@ export interface TejonApi {
   getServerActivity?(serverID: string): Promise<ServerActivity>
   getObjectLineage?(objectID: string): Promise<ObjectLineage>
   getRoutineLineage?(routineID: string): Promise<LineageRoutine>
+  getExecutionCascade?(req: CascadeRequest): Promise<CascadeResult>
   getPrincipalAccessDetail?(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   savePrincipalCustody?(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
   createDatabaseBaseline?(req: CreateBaselineRequest): Promise<BaselineRecord>
@@ -313,6 +316,7 @@ interface WailsServiceProxy {
   GetServerActivity(serverID: string): Promise<ServerActivity>
   GetObjectLineage(objectID: string): Promise<ObjectLineage>
   GetRoutineLineage(routineID: string): Promise<LineageRoutine>
+  GetExecutionCascade(req: CascadeRequest): Promise<CascadeResult>
   GetPrincipalAccessDetail(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
   SavePrincipalCustody(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
   CreateDatabaseBaseline(req: CreateBaselineRequest): Promise<BaselineRecord>
@@ -450,6 +454,7 @@ function wailsApi(): TejonApi | null {
     getServerActivity: (serverID) => svc.GetServerActivity(serverID),
     getObjectLineage: (objectID) => svc.GetObjectLineage(objectID),
     getRoutineLineage: (routineID) => svc.GetRoutineLineage(routineID),
+    getExecutionCascade: (req) => svc.GetExecutionCascade(req),
     getPrincipalAccessDetail: (serverID, principalID) => svc.GetPrincipalAccessDetail(serverID, principalID),
     savePrincipalCustody: (req) => svc.SavePrincipalCustody(req),
     createDatabaseBaseline: (req) => svc.CreateDatabaseBaseline(req),
@@ -588,6 +593,7 @@ export const api: Required<TejonApi> = {
   getServerActivity: (serverID) => requireMethod('getServerActivity')(serverID),
   getObjectLineage: (objectID) => requireMethod('getObjectLineage')(objectID),
   getRoutineLineage: (routineID) => requireMethod('getRoutineLineage')(routineID),
+  getExecutionCascade: (req) => requireMethod('getExecutionCascade')(req),
   getPrincipalAccessDetail: (serverID, principalID) =>
     requireMethod('getPrincipalAccessDetail')(serverID, principalID),
   savePrincipalCustody: (req) => requireMethod('savePrincipalCustody')(req),
