@@ -12,7 +12,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^1.1.4",
+    "@dagrejs/dagre": "^3.1.4",
     "@vue-flow/core": "^1.42.0",
     "lucide-vue-next": "^1.0.0",
     "pinia": "^4.1.0",
