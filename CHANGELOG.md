@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.16.1
+
+### Español
+- **Sitio web oficial renovado con las funciones recientes:** recorridos dedicados para **Accesos & Cuentas** y **Historial & Cambios**, pestaña de «Historial & Cambios» en la vista previa principal, detalles actualizados de escaneo de carga mínima en producción (`MaxOpenConns=1`, `MAXDOP 1`, incremental y pausa/reanudar), Mapa ER con 3 vistas y preguntas frecuentes ampliadas en español e inglés.
+- **Capturas reales actualizadas (10 módulos) en el sitio web y en el Centro de Ayuda:** nuevas capturas con SQL Server, PostgreSQL, MySQL y MariaDB, incluyendo pantallas reales de **Accesos & Cuentas** y **Historial & Cambios**.
+- **Centro de Ayuda y glosario más completos:** guía dedicada de 10 módulos en la aplicación y en la web, proceso de Actividad del servidor ampliado a MySQL/MariaDB, glosario actualizado para los 4 motores y soluciones frecuentes para VPN corporativa (`HTTP 403`) y visibilidad parcial de accesos.
+
+### English
+- **Refreshed official website covering recent releases:** dedicated product spotlights for **Access & Accounts** and **History & Drift**, a new "History & Drift" tab in the hero preview, updated production low-impact scanning details (`MaxOpenConns=1`, `MAXDOP 1`, incremental scans, pause/resume), 3-view Focused ER highlights, and expanded bilingual FAQs.
+- **Updated real UI screenshots (10 modules) across website and Help Center:** freshly captured screens showcasing SQL Server, PostgreSQL, MySQL, and MariaDB, including real **Access & Accounts** and **History & Drift** views.
+- **Expanded Help Center and glossary:** 10 visual module guides in both the desktop app and website, Server Activity steps updated for MySQL/MariaDB, 4-engine glossary definitions, and troubleshooting entries for corporate VPN updates (`HTTP 403`) and partial access visibility.
+
 ## v2.16.0
 
 ### Español
