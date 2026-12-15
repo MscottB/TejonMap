@@ -44,6 +44,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tasks.t14': 'Freeze a baseline and compare changes (or cross-check DEV vs. PROD)',
   'helpCenter.tasks.t15': 'Trace a multi-hop SQL cascade and domino effect (triggers, SPs, and tables)',
   'helpCenter.tasks.t16': 'Rule out unused DBs and identify a database from source code',
+  'helpCenter.tasks.t17': 'Categorize which DBs, tables, SPs, and accounts each application or service uses',
   'helpCenter.tasks.t12': 'Understand a technical term',
   'helpCenter.tasks.t13': 'Fix a common problem',
 
@@ -108,6 +109,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.history.name': 'History & Drift (Baselines & Diff)',
   'helpCenter.caps.history.what': 'Freezes immutable metadata snapshots (0 rows), flags breaking changes, and compares environments like DEV vs. PROD.',
   'helpCenter.caps.history.limits': '100% local and encrypted (gzip + AES-256-GCM). Survives catalog rescans or server deletions. Exports to Markdown, standalone HTML, JSON, or AI Context Builder, and optionally travels in .tejonmap bundles (SHA-256 deduplicated).',
+  'helpCenter.caps.applications.name': 'Applications & Services',
+  'helpCenter.caps.applications.what': 'Maps which databases, tables, views, routines, accounts, and external services belong to each application or platform, suggests assets offline from notes/custody/sessions, and highlights shared assets and unmapped databases.',
+  'helpCenter.caps.applications.limits': '100% offline and encrypted at rest. Asset references use stable canonical keys that survive rescans and automatically remap when importing .tejonmap team bundles.',
   'helpCenter.caps.queries.name': 'SQL Queries',
   'helpCenter.caps.queries.what': 'Runs strictly read-only queries.',
   'helpCenter.caps.queries.sql': 'Yes. Accepts local variables (DECLARE @x / SET @x) before the SELECT.',
@@ -272,6 +276,20 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Baselines survive rescans and server deletions and can optionally be shared in .tejonmap bundles deduplicated by SHA-256.',
   'helpCenter.mod.history.caption':
     'History & Drift module with immutable baselines, read-only historical inspector, and change comparator.',
+  'helpCenter.mod.applications.title': 'Applications & Services',
+  'helpCenter.mod.applications.badge': 'Portfolio · Multi-DB',
+  'helpCenter.mod.applications.summary':
+    'Group in one place every server, database, table, view, routine, account, and external system used by each application, platform, or service.',
+  'helpCenter.mod.applications.b1':
+    'Classify applications by type, environment, criticality, lifecycle, owner, repository, and tags, with sensitive metadata encrypted locally.',
+  'helpCenter.mod.applications.b2':
+    'Link multi-server assets with usage roles (owner, read/write, executes, authentication) using canonical keys that survive rescans.',
+  'helpCenter.mod.applications.b3':
+    '100% offline "Discover suggestions" tab proposes candidate DBs, tables, SPs, and accounts from catalog names, Logbook notes, account custody, and captured sessions.',
+  'helpCenter.mod.applications.b4':
+    '"Shared Assets & Coverage" view highlights shared blast radius (2+ apps), surfaces unmapped databases, sends the footprint to AI Context Builder, or exports a Markdown sheet.',
+  'helpCenter.mod.applications.caption':
+    'Applications & Services module with multi-DB portfolio, offline suggestions, and shared-assets coverage matrix.',
 
   // Step-by-step processes
   'helpCenter.processes.title': 'Step-by-step processes',
@@ -382,6 +400,13 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.13.s3': 'Check "Cross off" on databases you rule out (or click any DB name to inspect table-level last-use timestamps).',
   'helpCenter.proc.13.s4': 'Switch to the "Identify DB from code" tab in Explorer and paste table, column (or table.column), and SP names from your source repository.',
   'helpCenter.proc.13.s5': 'Review ranked candidate databases by coverage (%), last-use dates, and exact column data types (PK, NULL, DEFAULT, CHECK/ENUM), hiding crossed-off DBs.',
+  'helpCenter.proc.14.title': 'Process 14: Map multi-DB applications & services and detect shared assets',
+  'helpCenter.proc.14.goal': 'Goal: know exactly which databases, tables, SPs, and accounts belong to each application and which assets are shared across apps.',
+  'helpCenter.proc.14.s1': 'Open "Applications & Services" and click "+ New application" to enter name, type, environment, criticality, owner, and tags.',
+  'helpCenter.proc.14.s2': 'Click "+ Link assets" to pick servers, databases, tables/views, routines, accounts, or external systems with their usage role.',
+  'helpCenter.proc.14.s3': 'Switch to "Discover suggestions" and click "Analyze catalog" to import matches from your Logbook notes, account custody, and captured sessions.',
+  'helpCenter.proc.14.s4': 'Switch to "Shared Assets & Coverage" to review tables/DBs shared by 2+ applications and databases still missing an owner.',
+  'helpCenter.proc.14.s5': 'Click "+ AI Context" to load the full application footprint into AI Context Builder or "Export MD" to save its technical sheet.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'A–Z Glossary',
@@ -431,6 +456,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.graphRag.term': 'Graph-RAG (Smart Context)',
   'helpCenter.gloss.graphRag.def':
     'Local search over the SQLite catalog combining text matching with 1-hop foreign-key neighbors and referencing routines to assemble optimal AI context.',
+  'helpCenter.gloss.appFootprint.term': 'Application footprint',
+  'helpCenter.gloss.appFootprint.def':
+    'The set of servers, databases, tables, views, routines, accounts, and external systems mapped to an application or service in TejonMap, including visibility into assets shared with other apps.',
   'helpCenter.gloss.lineage.term': 'Lineage',
   'helpCenter.gloss.lineage.def': 'Explorer view showing which routines build a table (write to it), where they take their data from, and what the table feeds. Deduced from the code of the scanned routines.',
   'helpCenter.gloss.baseline.term': 'Baseline',

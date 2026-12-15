@@ -2,6 +2,12 @@ import type {
   AIConfigView,
   AIProviderConfig,
   AnnotationRecord,
+  ApplicationAssetRecord,
+  ApplicationAssetSuggestion,
+  ApplicationCoverageReport,
+  ApplicationDetailView,
+  ApplicationFilter,
+  ApplicationRecord,
   AppStatus,
   AuditReport,
   BaselineDetail,
@@ -20,6 +26,8 @@ import type {
   GrantAmberOverrideRequest,
   MatchDatabasesRequest,
   MatchDatabasesResult,
+  SaveApplicationAssetsRequest,
+  SaveApplicationRequest,
   SaveServerRequest,
   SavedQueryRecord,
   SecurityAuditFilter,
@@ -1097,6 +1105,102 @@ export function createFallbackMockApi(): TejonApi {
         terms,
         candidates: [],
       }
+    },
+    async listApplications(_filter: ApplicationFilter): Promise<ApplicationRecord[]> {
+      return []
+    },
+    async saveApplication(req: SaveApplicationRequest): Promise<ApplicationRecord> {
+      const now = new Date().toISOString()
+      return {
+        id: req.id || `app-${Date.now()}`,
+        name: req.name,
+        slug: req.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        kind: req.kind || 'application',
+        environment: req.environment || '',
+        criticality: req.criticality || 'medium',
+        lifecycle: req.lifecycle || 'active',
+        owner: req.owner || '',
+        repo_url: req.repo_url || '',
+        tags: req.tags || [],
+        notes: req.notes || '',
+        asset_count: 0,
+        created_at: now,
+        updated_at: now,
+      }
+    },
+    async deleteApplication(_id: string): Promise<void> {},
+    async getApplicationDetail(id: string): Promise<ApplicationDetailView> {
+      const now = new Date().toISOString()
+      return {
+        application: {
+          id,
+          name: 'Mock App',
+          slug: 'mock-app',
+          kind: 'application',
+          environment: 'production',
+          criticality: 'medium',
+          lifecycle: 'active',
+          owner: '',
+          repo_url: '',
+          tags: [],
+          notes: '',
+          asset_count: 0,
+          created_at: now,
+          updated_at: now,
+        },
+        assets: [],
+        summary: {
+          total_assets: 0,
+          server_count: 0,
+          database_count: 0,
+          object_count: 0,
+          routine_count: 0,
+          principal_count: 0,
+          external_count: 0,
+          unresolved_count: 0,
+          shared_asset_count: 0,
+        },
+      }
+    },
+    async saveApplicationAssets(req: SaveApplicationAssetsRequest): Promise<ApplicationAssetRecord[]> {
+      const now = new Date().toISOString()
+      return req.items.map((it, idx) => ({
+        id: `aa-${idx}`,
+        application_id: req.application_id,
+        asset_kind: it.asset_kind,
+        asset_key: it.asset_key,
+        display_name: it.display_name || it.asset_key,
+        usage_role: it.usage_role || 'uses',
+        notes: it.notes || '',
+        created_at: now,
+        updated_at: now,
+      }))
+    },
+    async deleteApplicationAsset(_id: string): Promise<void> {},
+    async listApplicationsForAsset(_assetKind: string, _assetKey: string): Promise<ApplicationRecord[]> {
+      return []
+    },
+    async suggestApplicationAssets(_appID: string): Promise<ApplicationAssetSuggestion[]> {
+      return []
+    },
+    async getApplicationCoverageMatrix(): Promise<ApplicationCoverageReport> {
+      return {
+        total_applications: 0,
+        total_mapped_assets: 0,
+        shared_assets_count: 0,
+        total_user_databases: 0,
+        covered_user_databases: 0,
+        uncovered_user_databases: 0,
+        by_kind: {},
+        by_environment: {},
+        by_criticality: {},
+        by_lifecycle: {},
+        shared_assets: [],
+        unmapped_databases: [],
+      }
+    },
+    async formatApplicationReport(appID: string, format: string): Promise<string> {
+      return format === 'json' ? JSON.stringify({ id: appID }, null, 2) : `# Application ${appID}\n`
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)

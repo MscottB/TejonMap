@@ -230,6 +230,30 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		}
 	}
 
+	var applications []storage.ApplicationBundleEntry
+	if len(ds.Applications) > 0 {
+		applications = make([]storage.ApplicationBundleEntry, len(ds.Applications))
+		for i, entry := range ds.Applications {
+			appCopy := entry.Application
+			appCopy.Owner = scrubText(appCopy.Owner)
+			appCopy.RepoURL = scrubText(appCopy.RepoURL)
+			appCopy.Notes = scrubText(appCopy.Notes)
+			assetsCopy := make([]storage.ApplicationAssetRecord, len(entry.Assets))
+			for j, a := range entry.Assets {
+				a.Notes = scrubText(a.Notes)
+				if strings.EqualFold(a.AssetKind, "external") {
+					a.AssetKey = scrubText(a.AssetKey)
+					a.DisplayName = scrubText(a.DisplayName)
+				}
+				assetsCopy[j] = a
+			}
+			applications[i] = storage.ApplicationBundleEntry{
+				Application: appCopy,
+				Assets:      assetsCopy,
+			}
+		}
+	}
+
 	return BundlePayload{
 		AnonymizedHosts: anonymizeHosts,
 		Servers:         servers,
@@ -247,6 +271,7 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		Bookmarks:       bookmarks,
 		SavedQueries:    savedQueries,
 		Baselines:       baselines,
+		Applications:    applications,
 		ScanTimestamps:  scanTS,
 	}
 }
@@ -317,6 +342,25 @@ func marshalCanonicalPayload(p BundlePayload) ([]byte, error) {
 				return a.Label < b.Label
 			}
 			return a.ContentHash < b.ContentHash
+		})
+	}
+	if len(p.Applications) > 0 {
+		cp.Applications = make([]storage.ApplicationBundleEntry, len(p.Applications))
+		for i, entry := range p.Applications {
+			assetsCopy := nonNilSlice(entry.Assets)
+			sort.Slice(assetsCopy, func(a, b int) bool {
+				if assetsCopy[a].AssetKind != assetsCopy[b].AssetKind {
+					return assetsCopy[a].AssetKind < assetsCopy[b].AssetKind
+				}
+				return assetsCopy[a].AssetKey < assetsCopy[b].AssetKey
+			})
+			cp.Applications[i] = storage.ApplicationBundleEntry{
+				Application: entry.Application,
+				Assets:      assetsCopy,
+			}
+		}
+		sort.Slice(cp.Applications, func(i, j int) bool {
+			return cp.Applications[i].Application.Slug < cp.Applications[j].Application.Slug
 		})
 	}
 	if cp.ScanTimestamps == nil {

@@ -1,0 +1,636 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { Database, Globe, KeyRound, Plus, Search, X } from 'lucide-vue-next'
+import { useI18n } from '../i18n'
+import {
+  api,
+  type ApplicationAssetInput,
+  type DatabaseCatalogView,
+  type DatabaseRecord,
+  type PrincipalRecord,
+  type ServerView,
+} from '../types/api'
+import {
+  annotationKeyDatabase,
+  annotationKeyObject,
+  annotationKeyRoutine,
+} from '../utils/annotations'
+
+const props = defineProps<{
+  open: boolean
+  applicationId: string
+  applicationName: string
+  servers: ServerView[]
+}>()
+
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'linked'): void
+}>()
+
+const { t } = useI18n()
+
+const pickerTab = ref<'catalog' | 'principals' | 'external'>('catalog')
+const selectedServerId = ref('')
+const databases = ref<DatabaseRecord[]>([])
+const selectedDatabaseId = ref('')
+const catalog = ref<DatabaseCatalogView | null>(null)
+const principals = ref<PrincipalRecord[]>([])
+const loadingList = ref(false)
+const searchText = ref('')
+const usageRole = ref('uses')
+const notes = ref('')
+const saving = ref(false)
+const error = ref<string | null>(null)
+
+const externalName = ref('')
+const selectedItems = ref<Record<string, ApplicationAssetInput>>({})
+
+const selectedCount = computed(() => Object.keys(selectedItems.value).length)
+
+const selectedServer = computed(() =>
+  props.servers.find((s) => s.id === selectedServerId.value) ?? null
+)
+const selectedDatabase = computed(() =>
+  databases.value.find((d) => d.id === selectedDatabaseId.value) ?? null
+)
+
+function principalKey(serverId: string, dbName: string, principalName: string): string {
+  const scope = dbName.trim() || '_server'
+  return `${serverId}/${scope}/${principalName.trim()}`
+}
+
+function toggleItem(item: ApplicationAssetInput): void {
+  const sig = `${item.asset_kind}|${item.asset_key}`.toLowerCase()
+  if (selectedItems.value[sig]) {
+    const next = { ...selectedItems.value }
+    delete next[sig]
+    selectedItems.value = next
+  } else {
+    selectedItems.value = { ...selectedItems.value, [sig]: item }
+  }
+}
+
+function isSelected(kind: string, key: string): boolean {
+  return Boolean(selectedItems.value[`${kind}|${key}`.toLowerCase()])
+}
+
+const filteredObjects = computed(() => {
+  const list = catalog.value?.objects ?? []
+  const q = searchText.value.trim().toLowerCase()
+  if (!q) return list.slice(0, 120)
+  return list
+    .filter((o) => `${o.schema_name}.${o.name} ${o.object_type}`.toLowerCase().includes(q))
+    .slice(0, 120)
+})
+
+const filteredRoutines = computed(() => {
+  const list = catalog.value?.routines ?? []
+  const q = searchText.value.trim().toLowerCase()
+  if (!q) return list.slice(0, 120)
+  return list
+    .filter((r) => `${r.schema_name}.${r.name} ${r.routine_type}`.toLowerCase().includes(q))
+    .slice(0, 120)
+})
+
+const filteredPrincipals = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  const list = principals.value
+  if (!q) return list.slice(0, 120)
+  return list
+    .filter((p) => `${p.name} ${p.principal_type}`.toLowerCase().includes(q))
+    .slice(0, 120)
+})
+
+async function loadServerData(): Promise<void> {
+  if (!selectedServerId.value) {
+    databases.value = []
+    selectedDatabaseId.value = ''
+    catalog.value = null
+    principals.value = []
+    return
+  }
+  loadingList.value = true
+  error.value = null
+  try {
+    const [dbs, prins] = await Promise.all([
+      api.listServerDatabases(selectedServerId.value).catch(() => []),
+      api.listPrincipals(selectedServerId.value, '').catch(() => []),
+    ])
+    databases.value = dbs ?? []
+    principals.value = prins ?? []
+    selectedDatabaseId.value = ''
+    catalog.value = null
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingList.value = false
+  }
+}
+
+async function loadDatabaseCatalog(): Promise<void> {
+  if (!selectedDatabaseId.value) {
+    catalog.value = null
+    return
+  }
+  loadingList.value = true
+  error.value = null
+  try {
+    catalog.value = await api.listDatabaseCatalog(selectedDatabaseId.value)
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingList.value = false
+  }
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) return
+    error.value = null
+    searchText.value = ''
+    notes.value = ''
+    externalName.value = ''
+    selectedItems.value = {}
+    pickerTab.value = 'catalog'
+    usageRole.value = 'uses'
+    if (props.servers.length > 0) {
+      selectedServerId.value = props.servers[0]?.id ?? ''
+      void loadServerData()
+    } else {
+      selectedServerId.value = ''
+      databases.value = []
+      principals.value = []
+      catalog.value = null
+    }
+  }
+)
+
+watch(pickerTab, (tab) => {
+  if (tab === 'principals' && usageRole.value === 'uses') {
+    usageRole.value = 'auth'
+  }
+})
+
+function addExternalToSelection(): void {
+  const name = externalName.value.trim()
+  if (!name) return
+  toggleItem({
+    asset_kind: 'external',
+    asset_key: name,
+    display_name: name,
+    usage_role: usageRole.value,
+    notes: notes.value.trim(),
+  })
+  externalName.value = ''
+}
+
+async function handleSave(): Promise<void> {
+  const items = Object.values(selectedItems.value).map((it) => ({
+    ...it,
+    usage_role: it.usage_role || usageRole.value,
+    notes: it.notes || notes.value.trim(),
+  }))
+  if (pickerTab.value === 'external' && externalName.value.trim()) {
+    const ext = externalName.value.trim()
+    items.push({
+      asset_kind: 'external',
+      asset_key: ext,
+      display_name: ext,
+      usage_role: usageRole.value,
+      notes: notes.value.trim(),
+    })
+  }
+  if (items.length === 0) return
+
+  saving.value = true
+  error.value = null
+  try {
+    await api.saveApplicationAssets({
+      application_id: props.applicationId,
+      items,
+    })
+    emit('linked')
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <div
+    v-if="open"
+    data-testid="app-asset-picker-modal"
+    role="dialog"
+    aria-modal="true"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+  >
+    <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-xl">
+      <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">{{ t('apps.picker.title') }}</h2>
+          <p class="text-[11px] text-slate-500">{{ applicationName }}</p>
+        </div>
+        <button
+          type="button"
+          class="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+          :aria-label="t('common.close')"
+          @click="emit('close')"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      <!-- Tabs -->
+      <div class="flex gap-1 border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs">
+        <button
+          type="button"
+          data-testid="picker-tab-catalog"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+          :class="pickerTab === 'catalog' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-200/70'"
+          @click="pickerTab = 'catalog'"
+        >
+          <Database class="h-3.5 w-3.5" />
+          {{ t('apps.picker.tabCatalog') }}
+        </button>
+        <button
+          type="button"
+          data-testid="picker-tab-principals"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+          :class="pickerTab === 'principals' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-200/70'"
+          @click="pickerTab = 'principals'"
+        >
+          <KeyRound class="h-3.5 w-3.5" />
+          {{ t('apps.picker.tabPrincipals') }}
+        </button>
+        <button
+          type="button"
+          data-testid="picker-tab-external"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+          :class="pickerTab === 'external' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:bg-slate-200/70'"
+          @click="pickerTab = 'external'"
+        >
+          <Globe class="h-3.5 w-3.5" />
+          {{ t('apps.picker.tabExternal') }}
+        </button>
+      </div>
+
+      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 text-xs">
+        <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-3 py-2 text-red-700">
+          {{ error }}
+        </p>
+
+        <!-- Role + Note defaults -->
+        <div class="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2">
+          <div>
+            <label for="picker-role" class="block text-[11px] font-semibold text-slate-600">
+              {{ t('apps.picker.roleLabel') }}
+            </label>
+            <select
+              id="picker-role"
+              v-model="usageRole"
+              data-testid="picker-role-select"
+              class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+            >
+              <option value="uses">{{ t('apps.role.uses') }}</option>
+              <option value="owner">{{ t('apps.role.owner') }}</option>
+              <option value="read_write">{{ t('apps.role.read_write') }}</option>
+              <option value="read">{{ t('apps.role.read') }}</option>
+              <option value="write">{{ t('apps.role.write') }}</option>
+              <option value="execute">{{ t('apps.role.execute') }}</option>
+              <option value="auth">{{ t('apps.role.auth') }}</option>
+            </select>
+          </div>
+          <div>
+            <label for="picker-note" class="block text-[11px] font-semibold text-slate-600">
+              {{ t('apps.picker.noteLabel') }}
+            </label>
+            <input
+              id="picker-note"
+              v-model="notes"
+              type="text"
+              :placeholder="t('apps.picker.notePlaceholder')"
+              class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <!-- Tab 1: Catalog -->
+        <template v-if="pickerTab === 'catalog'">
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label for="picker-server" class="block font-semibold text-slate-700">
+                {{ t('apps.picker.serverLabel') }}
+              </label>
+              <select
+                id="picker-server"
+                v-model="selectedServerId"
+                data-testid="picker-server-select"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                @change="loadServerData"
+              >
+                <option value="">{{ t('apps.picker.selectServer') }}</option>
+                <option v-for="srv in servers" :key="srv.id" :value="srv.id">
+                  {{ srv.name }} ({{ srv.engine.toUpperCase() }})
+                </option>
+              </select>
+            </div>
+            <div>
+              <label for="picker-db" class="block font-semibold text-slate-700">
+                {{ t('apps.picker.databaseLabel') }}
+              </label>
+              <select
+                id="picker-db"
+                v-model="selectedDatabaseId"
+                data-testid="picker-db-select"
+                :disabled="!selectedServerId"
+                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-50"
+                @change="loadDatabaseCatalog"
+              >
+                <option value="">{{ t('apps.picker.selectDatabase') }}</option>
+                <option v-for="db in databases" :key="db.id" :value="db.id">
+                  {{ db.name }}
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Quick link entire server or selected database -->
+          <div v-if="selectedServer" class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="picker-toggle-server"
+              class="rounded-lg border px-2.5 py-1 font-semibold transition"
+              :class="
+                isSelected('server', selectedServer.id)
+                  ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              "
+              @click="
+                toggleItem({
+                  asset_kind: 'server',
+                  asset_key: selectedServer.id,
+                  display_name: selectedServer.name,
+                  usage_role: usageRole,
+                  notes: notes.trim(),
+                })
+              "
+            >
+              + {{ t('apps.picker.linkWholeServer', { name: selectedServer.name }) }}
+            </button>
+
+            <button
+              v-if="selectedDatabase"
+              type="button"
+              data-testid="picker-toggle-db"
+              class="rounded-lg border px-2.5 py-1 font-semibold transition"
+              :class="
+                isSelected('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))
+                  ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              "
+              @click="
+                toggleItem({
+                  asset_kind: 'database',
+                  asset_key: annotationKeyDatabase(selectedServer.id, selectedDatabase.name),
+                  display_name: selectedDatabase.name,
+                  usage_role: usageRole,
+                  notes: notes.trim(),
+                })
+              "
+            >
+              + {{ t('apps.picker.linkWholeDb', { name: selectedDatabase.name }) }}
+            </button>
+          </div>
+
+          <div v-if="selectedDatabase && catalog" class="space-y-2">
+            <div class="relative">
+              <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                v-model="searchText"
+                type="search"
+                data-testid="picker-catalog-search"
+                :placeholder="t('apps.picker.filterPlaceholder')"
+                class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-tejon-emerald focus:outline-none"
+              />
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="rounded-xl border border-slate-200 p-2.5">
+                <p class="mb-1.5 font-semibold text-slate-700">
+                  {{ t('apps.picker.objectsTitle') }} ({{ filteredObjects.length }})
+                </p>
+                <div class="max-h-52 space-y-1 overflow-y-auto">
+                  <label
+                    v-for="obj in filteredObjects"
+                    :key="obj.id"
+                    class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="
+                        isSelected(
+                          'object',
+                          annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name)
+                        )
+                      "
+                      class="rounded text-tejon-emerald focus:ring-tejon-emerald"
+                      @change="
+                        toggleItem({
+                          asset_kind: 'object',
+                          asset_key: annotationKeyObject(
+                            selectedServer!.id,
+                            selectedDatabase.name,
+                            obj.schema_name,
+                            obj.name
+                          ),
+                          display_name: obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name,
+                          usage_role: usageRole,
+                          notes: notes.trim(),
+                        })
+                      "
+                    />
+                    <span class="truncate font-mono text-[11px] text-slate-800">
+                      {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}
+                    </span>
+                  </label>
+                  <p v-if="filteredObjects.length === 0" class="py-2 text-center text-[11px] text-slate-400">
+                    {{ t('apps.picker.noMatches') }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-slate-200 p-2.5">
+                <p class="mb-1.5 font-semibold text-slate-700">
+                  {{ t('apps.picker.routinesTitle') }} ({{ filteredRoutines.length }})
+                </p>
+                <div class="max-h-52 space-y-1 overflow-y-auto">
+                  <label
+                    v-for="rt in filteredRoutines"
+                    :key="rt.id"
+                    class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="
+                        isSelected(
+                          'routine',
+                          annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name)
+                        )
+                      "
+                      class="rounded text-tejon-emerald focus:ring-tejon-emerald"
+                      @change="
+                        toggleItem({
+                          asset_kind: 'routine',
+                          asset_key: annotationKeyRoutine(
+                            selectedServer!.id,
+                            selectedDatabase.name,
+                            rt.schema_name,
+                            rt.name
+                          ),
+                          display_name: rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name,
+                          usage_role: usageRole === 'uses' ? 'execute' : usageRole,
+                          notes: notes.trim(),
+                        })
+                      "
+                    />
+                    <span class="truncate font-mono text-[11px] text-slate-800">
+                      {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}
+                    </span>
+                  </label>
+                  <p v-if="filteredRoutines.length === 0" class="py-2 text-center text-[11px] text-slate-400">
+                    {{ t('apps.picker.noMatches') }}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- Tab 2: Principals -->
+        <template v-else-if="pickerTab === 'principals'">
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <select
+              v-model="selectedServerId"
+              class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              @change="loadServerData"
+            >
+              <option value="">{{ t('apps.picker.selectServer') }}</option>
+              <option v-for="srv in servers" :key="srv.id" :value="srv.id">
+                {{ srv.name }} ({{ srv.engine.toUpperCase() }})
+              </option>
+            </select>
+            <input
+              v-model="searchText"
+              type="search"
+              :placeholder="t('apps.picker.filterPrincipalsPlaceholder')"
+              class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+            />
+          </div>
+
+          <div class="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-2.5">
+            <label
+              v-for="pr in filteredPrincipals"
+              :key="pr.id"
+              class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 hover:bg-slate-50"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <input
+                  type="checkbox"
+                  :checked="
+                    isSelected(
+                      'principal',
+                      principalKey(
+                        selectedServerId,
+                        databases.find((d) => d.id === pr.database_id)?.name || '',
+                        pr.name
+                      )
+                    )
+                  "
+                  class="rounded text-tejon-emerald focus:ring-tejon-emerald"
+                  @change="
+                    toggleItem({
+                      asset_kind: 'principal',
+                      asset_key: principalKey(
+                        selectedServerId,
+                        databases.find((d) => d.id === pr.database_id)?.name || '',
+                        pr.name
+                      ),
+                      display_name: pr.name,
+                      usage_role: usageRole,
+                      notes: notes.trim(),
+                    })
+                  "
+                />
+                <span class="truncate font-mono text-[11px] font-semibold text-slate-800">{{ pr.name }}</span>
+              </span>
+              <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                {{ pr.principal_type }}
+              </span>
+            </label>
+            <p v-if="filteredPrincipals.length === 0" class="py-4 text-center text-[11px] text-slate-400">
+              {{ loadingList ? t('common.searching') : t('apps.picker.noMatches') }}
+            </p>
+          </div>
+        </template>
+
+        <!-- Tab 3: External -->
+        <template v-else>
+          <div class="space-y-2 rounded-xl border border-slate-200 p-3">
+            <label for="picker-external-name" class="block font-semibold text-slate-700">
+              {{ t('apps.picker.externalLabel') }}
+            </label>
+            <div class="flex gap-2">
+              <input
+                id="picker-external-name"
+                v-model="externalName"
+                data-testid="picker-external-input"
+                type="text"
+                :placeholder="t('apps.picker.externalPlaceholder')"
+                class="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+                @keyup.enter.prevent="addExternalToSelection"
+              />
+              <button
+                type="button"
+                data-testid="picker-add-external-btn"
+                class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                @click="addExternalToSelection"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                {{ t('apps.picker.addToQueue') }}
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-500">{{ t('apps.picker.externalHint') }}</p>
+          </div>
+        </template>
+      </div>
+
+      <div class="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-xs">
+        <span class="font-semibold text-slate-600">
+          {{ t('apps.picker.selectedCount', { count: selectedCount }) }}
+        </span>
+        <div class="flex gap-2">
+          <button
+            type="button"
+            class="rounded-lg border border-slate-300 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            @click="emit('close')"
+          >
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="button"
+            data-testid="picker-save-btn"
+            :disabled="saving || (selectedCount === 0 && !(pickerTab === 'external' && externalName.trim()))"
+            class="rounded-lg bg-tejon-emerald px-4 py-1.5 font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+            @click="handleSave"
+          >
+            {{ saving ? t('common.saving') : t('apps.picker.linkSelectedBtn') }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,1134 @@
+<script setup lang="ts">
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import {
+  AlertTriangle,
+  BookOpen,
+  Download,
+  ExternalLink,
+  GitBranch,
+  Layers,
+  Pencil,
+  Plus,
+  Search,
+  Share2,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-vue-next'
+import ApplicationAssetPickerModal from '../components/ApplicationAssetPickerModal.vue'
+import ApplicationCoveragePanel from '../components/ApplicationCoveragePanel.vue'
+import ApplicationFormModal from '../components/ApplicationFormModal.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
+import { useContextBasketStore } from '../stores/contextBasket'
+import { useServersStore } from '../stores/servers'
+import {
+  api,
+  type ApplicationAssetSuggestion,
+  type ApplicationCoverageReport,
+  type ApplicationDetailView,
+  type ApplicationRecord,
+  type ResolvedApplicationAsset,
+  type UnmappedDatabaseEntry,
+} from '../types/api'
+
+const appStore = useAppStore()
+const basketStore = useContextBasketStore()
+const serversStore = useServersStore()
+const { t } = useI18n()
+
+const viewMode = ref<'catalog' | 'coverage'>('catalog')
+const detailTab = ref<'assets' | 'discover' | 'overview'>('assets')
+
+const applications = ref<ApplicationRecord[]>([])
+const loadingList = ref(false)
+const listError = ref<string | null>(null)
+
+const searchQuery = ref('')
+const filterKind = ref('')
+const filterEnv = ref('')
+const filterCriticality = ref('')
+
+const selectedAppId = ref<string | null>(null)
+const detail = ref<ApplicationDetailView | null>(null)
+const loadingDetail = ref(false)
+const detailError = ref<string | null>(null)
+const assetKindFilter = ref('')
+
+const suggestions = ref<ApplicationAssetSuggestion[]>([])
+const loadingSuggestions = ref(false)
+const selectedSuggestionKeys = ref<Record<string, boolean>>({})
+const applyingSuggestions = ref(false)
+
+const coverageReport = ref<ApplicationCoverageReport | null>(null)
+const loadingCoverage = ref(false)
+
+const showFormModal = ref(false)
+const editingApp = ref<ApplicationRecord | null>(null)
+const showPickerModal = ref(false)
+const deleteTarget = ref<ApplicationRecord | null>(null)
+const deleting = ref(false)
+const notice = ref<string | null>(null)
+
+let loadedCatalogVersion = 0
+
+const filteredAssets = computed(() => {
+  const list = detail.value?.assets ?? []
+  if (!assetKindFilter.value) return list
+  return list.filter((a) => a.asset_kind === assetKindFilter.value)
+})
+
+const selectedSuggestionsList = computed(() =>
+  suggestions.value.filter((s) => selectedSuggestionKeys.value[`${s.asset_kind}|${s.asset_key}`])
+)
+
+const resolvedContextCount = computed(() => {
+  if (!detail.value) return 0
+  return detail.value.assets.filter(
+    (a) => a.resolved && (a.server_id || a.database_id || a.object_id || a.routine_id)
+  ).length
+})
+
+function criticalityBadgeClass(crit: string): string {
+  switch (crit) {
+    case 'critical':
+      return 'bg-red-100 text-red-800 border-red-200'
+    case 'high':
+      return 'bg-amber-100 text-amber-800 border-amber-200'
+    case 'low':
+      return 'bg-slate-100 text-slate-600 border-slate-200'
+    default:
+      return 'bg-sky-100 text-sky-800 border-sky-200'
+  }
+}
+
+function lifecycleBadgeClass(life: string): string {
+  switch (life) {
+    case 'active':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200'
+    case 'maintenance':
+      return 'bg-amber-50 text-amber-800 border-amber-200'
+    case 'deprecated':
+    case 'decommissioned':
+      return 'bg-rose-50 text-rose-800 border-rose-200'
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200'
+  }
+}
+
+async function loadApplications(selectId?: string): Promise<void> {
+  loadingList.value = true
+  listError.value = null
+  try {
+    const list =
+      (await api.listApplications({
+        kind: filterKind.value || undefined,
+        environment: filterEnv.value || undefined,
+        criticality: filterCriticality.value || undefined,
+        search: searchQuery.value.trim() || undefined,
+      })) ?? []
+    applications.value = list
+    const targetId = selectId ?? selectedAppId.value
+    if (targetId && list.some((a) => a.id === targetId)) {
+      await selectApplication(targetId)
+    } else if (list.length > 0 && !selectedAppId.value) {
+      await selectApplication(list[0]!.id)
+    } else if (list.length === 0) {
+      selectedAppId.value = null
+      detail.value = null
+    }
+  } catch (err) {
+    listError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingList.value = false
+  }
+}
+
+async function selectApplication(appId: string): Promise<void> {
+  selectedAppId.value = appId
+  loadingDetail.value = true
+  detailError.value = null
+  suggestions.value = []
+  selectedSuggestionKeys.value = {}
+  try {
+    detail.value = await api.getApplicationDetail(appId)
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+    detail.value = null
+  } finally {
+    loadingDetail.value = false
+  }
+}
+
+async function loadCoverage(): Promise<void> {
+  loadingCoverage.value = true
+  listError.value = null
+  try {
+    coverageReport.value = await api.getApplicationCoverageMatrix()
+  } catch (err) {
+    listError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingCoverage.value = false
+  }
+}
+
+function openCreateModal(): void {
+  editingApp.value = null
+  showFormModal.value = true
+}
+
+function openEditModal(rec: ApplicationRecord): void {
+  editingApp.value = rec
+  showFormModal.value = true
+}
+
+async function handleAppSaved(saved: ApplicationRecord): Promise<void> {
+  showFormModal.value = false
+  editingApp.value = null
+  notice.value = null
+  await loadApplications(saved.id)
+  if (viewMode.value === 'coverage') {
+    await loadCoverage()
+  }
+}
+
+async function confirmDeleteApp(): Promise<void> {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  const id = deleteTarget.value.id
+  try {
+    await api.deleteApplication(id)
+    deleteTarget.value = null
+    if (selectedAppId.value === id) {
+      selectedAppId.value = null
+      detail.value = null
+    }
+    await loadApplications()
+    if (viewMode.value === 'coverage') {
+      await loadCoverage()
+    }
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deleting.value = false
+  }
+}
+
+async function handleAssetsLinked(): Promise<void> {
+  showPickerModal.value = false
+  if (selectedAppId.value) {
+    await loadApplications(selectedAppId.value)
+  }
+  if (viewMode.value === 'coverage') {
+    await loadCoverage()
+  }
+}
+
+async function handleUpdateAssetRole(asset: ResolvedApplicationAsset, nextRole: string): Promise<void> {
+  if (!selectedAppId.value) return
+  try {
+    await api.saveApplicationAssets({
+      application_id: selectedAppId.value,
+      items: [
+        {
+          asset_kind: asset.asset_kind,
+          asset_key: asset.asset_key,
+          display_name: asset.display_name,
+          usage_role: nextRole,
+          notes: asset.notes,
+        },
+      ],
+    })
+    await selectApplication(selectedAppId.value)
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function handleRemoveAsset(assetId: string): Promise<void> {
+  if (!selectedAppId.value) return
+  try {
+    await api.deleteApplicationAsset(assetId)
+    await loadApplications(selectedAppId.value)
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function runDiscoverSuggestions(): Promise<void> {
+  if (!selectedAppId.value) return
+  loadingSuggestions.value = true
+  detailError.value = null
+  selectedSuggestionKeys.value = {}
+  try {
+    suggestions.value = (await api.suggestApplicationAssets(selectedAppId.value)) ?? []
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loadingSuggestions.value = false
+  }
+}
+
+function toggleAllSuggestions(checked: boolean): void {
+  const next: Record<string, boolean> = {}
+  if (checked) {
+    for (const s of suggestions.value) {
+      next[`${s.asset_kind}|${s.asset_key}`] = true
+    }
+  }
+  selectedSuggestionKeys.value = next
+}
+
+async function applySelectedSuggestions(): Promise<void> {
+  if (!selectedAppId.value || selectedSuggestionsList.value.length === 0) return
+  applyingSuggestions.value = true
+  detailError.value = null
+  try {
+    await api.saveApplicationAssets({
+      application_id: selectedAppId.value,
+      items: selectedSuggestionsList.value.map((s) => ({
+        asset_kind: s.asset_kind,
+        asset_key: s.asset_key,
+        display_name: s.display_name,
+        usage_role: s.suggested_role || 'uses',
+        notes: '',
+      })),
+    })
+    detailTab.value = 'assets'
+    await loadApplications(selectedAppId.value)
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    applyingSuggestions.value = false
+  }
+}
+
+function sendFootprintToAIContext(): void {
+  if (!detail.value) return
+  let added = 0
+  for (const a of detail.value.assets) {
+    if (!a.resolved) continue
+    if (a.asset_kind === 'server' && a.server_id) {
+      basketStore.addServer(a.server_id, a.server_name || a.display_name)
+      added++
+    } else if (a.asset_kind === 'database' && a.database_id) {
+      basketStore.addDatabase(a.database_id, a.database_name || a.display_name)
+      added++
+    } else if (a.asset_kind === 'object' && a.object_id) {
+      basketStore.addObject(a.object_id, a.display_name)
+      added++
+    } else if (a.asset_kind === 'routine' && a.routine_id) {
+      basketStore.addRoutine(a.routine_id, a.display_name)
+      added++
+    }
+  }
+  if (added > 0) {
+    appStore.setActiveTab('context')
+  }
+}
+
+async function exportMarkdownReport(): Promise<void> {
+  if (!detail.value) return
+  try {
+    const content = await api.formatApplicationReport(detail.value.application.id, 'markdown')
+    const slug = detail.value.application.slug || 'application'
+    const savedPath = await api.saveTextExportFile(
+      `tejonmap-app-${slug}.md`,
+      'Markdown (*.md)',
+      '*.md',
+      content
+    )
+    if (savedPath) {
+      notice.value = t('apps.exportSavedNotice', { path: savedPath })
+    }
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function jumpToExplorer(asset: ResolvedApplicationAsset): void {
+  if (asset.asset_kind === 'object' && asset.object_id) {
+    appStore.openInExplorer({
+      kind: 'object',
+      id: asset.object_id,
+      serverId: asset.server_id,
+      databaseId: asset.database_id,
+      databaseName: asset.database_name,
+    })
+  } else if (asset.asset_kind === 'routine' && asset.routine_id) {
+    appStore.openInExplorer({
+      kind: 'routine',
+      id: asset.routine_id,
+      serverId: asset.server_id,
+      databaseId: asset.database_id,
+      databaseName: asset.database_name,
+    })
+  }
+}
+
+function jumpToCascade(asset: ResolvedApplicationAsset): void {
+  if (asset.asset_kind === 'object' && asset.object_id) {
+    appStore.openInMapCascade({
+      rootKind: 'object',
+      rootId: asset.object_id,
+      rootLabel: asset.display_name,
+      databaseId: asset.database_id,
+      databaseName: asset.database_name,
+    })
+  } else if (asset.asset_kind === 'routine' && asset.routine_id) {
+    appStore.openInMapCascade({
+      rootKind: 'routine',
+      rootId: asset.routine_id,
+      rootLabel: asset.display_name,
+      databaseId: asset.database_id,
+      databaseName: asset.database_name,
+    })
+  }
+}
+
+function jumpToLogbook(asset: ResolvedApplicationAsset): void {
+  if (!asset.server_id) return
+  if (asset.asset_kind === 'server') {
+    appStore.openInLogbook({ kind: 'server', serverId: asset.server_id })
+  } else if (asset.asset_kind === 'database' && asset.database_id) {
+    appStore.openInLogbook({ kind: 'database', serverId: asset.server_id, databaseId: asset.database_id })
+  } else if (asset.asset_kind === 'object' && asset.object_id) {
+    appStore.openInLogbook({
+      kind: 'object',
+      serverId: asset.server_id,
+      databaseId: asset.database_id,
+      objectId: asset.object_id,
+    })
+  } else if (asset.asset_kind === 'routine' && asset.routine_id) {
+    appStore.openInLogbook({
+      kind: 'routine',
+      serverId: asset.server_id,
+      databaseId: asset.database_id,
+      routineId: asset.routine_id,
+    })
+  }
+}
+
+async function openAppFromReference(appId: string): Promise<void> {
+  viewMode.value = 'catalog'
+  detailTab.value = 'assets'
+  await selectApplication(appId)
+}
+
+async function handleAssignUnmappedDb(payload: { appId: string; db: UnmappedDatabaseEntry }): Promise<void> {
+  try {
+    await api.saveApplicationAssets({
+      application_id: payload.appId,
+      items: [
+        {
+          asset_kind: 'database',
+          asset_key: payload.db.asset_key,
+          display_name: payload.db.database_name,
+          usage_role: 'owner',
+          notes: '',
+        },
+      ],
+    })
+    await Promise.all([loadApplications(payload.appId), loadCoverage()])
+  } catch (err) {
+    listError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function consumePendingApp(): void {
+  const pending = appStore.consumePendingApplicationId()
+  if (pending) {
+    viewMode.value = 'catalog'
+    void selectApplication(pending)
+  }
+}
+
+watch(viewMode, (mode) => {
+  if (mode === 'coverage') {
+    void loadCoverage()
+  }
+})
+
+watch([filterKind, filterEnv, filterCriticality], () => {
+  void loadApplications()
+})
+
+watch(
+  () => serversStore.catalogVersion,
+  (ver) => {
+    if (ver !== loadedCatalogVersion) {
+      loadedCatalogVersion = ver
+      void loadApplications()
+      if (viewMode.value === 'coverage') {
+        void loadCoverage()
+      }
+    }
+  }
+)
+
+watch(
+  () => appStore.pendingApplicationId,
+  (pending) => {
+    if (pending) consumePendingApp()
+  }
+)
+
+onMounted(async () => {
+  loadedCatalogVersion = serversStore.catalogVersion
+  if (serversStore.servers.length === 0) {
+    void serversStore.fetchServers()
+  }
+  const pending = appStore.consumePendingApplicationId()
+  await loadApplications(pending || undefined)
+})
+
+onActivated(() => {
+  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+    loadedCatalogVersion = serversStore.catalogVersion
+    void loadApplications()
+  }
+  consumePendingApp()
+})
+</script>
+
+<template>
+  <div
+    data-testid="applications-view"
+    class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:overflow-hidden"
+  >
+    <!-- Header + Mode Switcher -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-xl font-bold tracking-tight text-slate-900">{{ t('apps.title') }}</h1>
+        <p class="text-xs text-slate-600">{{ t('apps.subtitle') }}</p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div
+          role="tablist"
+          class="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="apps-mode-catalog"
+            :aria-selected="viewMode === 'catalog'"
+            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+            :class="
+              viewMode === 'catalog'
+                ? 'bg-tejon-navy text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'
+            "
+            @click="viewMode = 'catalog'"
+          >
+            <Layers class="h-3.5 w-3.5" />
+            {{ t('apps.mode.catalog') }} ({{ applications.length }})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="apps-mode-coverage"
+            :aria-selected="viewMode === 'coverage'"
+            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+            :class="
+              viewMode === 'coverage'
+                ? 'bg-tejon-navy text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'
+            "
+            @click="viewMode = 'coverage'"
+          >
+            <Share2 class="h-3.5 w-3.5" />
+            {{ t('apps.mode.coverage') }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="apps-new-btn"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-tejon-emerald px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-600"
+          @click="openCreateModal"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          {{ t('apps.newAppBtn') }}
+        </button>
+      </div>
+    </div>
+
+    <p v-if="listError || detailError" role="alert" class="shrink-0 rounded-lg bg-red-50 px-3.5 py-2 text-xs text-red-700">
+      {{ listError || detailError }}
+    </p>
+    <p v-if="notice" class="shrink-0 rounded-lg bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+      {{ notice }}
+    </p>
+
+    <!-- Mode 1: Split-pane Application Catalog -->
+    <div
+      v-if="viewMode === 'catalog'"
+      class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[330px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
+    >
+      <!-- Left pane: filters + application list -->
+      <aside class="flex min-h-0 flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+        <div class="flex shrink-0 gap-1.5">
+          <div class="relative flex-1">
+            <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              v-model="searchQuery"
+              type="search"
+              data-testid="apps-search-input"
+              :placeholder="t('apps.searchPlaceholder')"
+              class="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              @keyup.enter="loadApplications()"
+            />
+          </div>
+          <button
+            type="button"
+            class="rounded-lg bg-tejon-navy px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            @click="loadApplications()"
+          >
+            {{ t('common.search') }}
+          </button>
+        </div>
+
+        <div class="grid shrink-0 grid-cols-3 gap-1.5 text-[11px]">
+          <select v-model="filterKind" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+            <option value="">{{ t('apps.filter.allKinds') }}</option>
+            <option value="application">{{ t('apps.kind.application') }}</option>
+            <option value="platform">{{ t('apps.kind.platform') }}</option>
+            <option value="service">{{ t('apps.kind.service') }}</option>
+            <option value="integration">{{ t('apps.kind.integration') }}</option>
+            <option value="reporting">{{ t('apps.kind.reporting') }}</option>
+            <option value="other">{{ t('apps.kind.other') }}</option>
+          </select>
+          <select v-model="filterEnv" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+            <option value="">{{ t('apps.filter.allEnvs') }}</option>
+            <option value="production">{{ t('apps.env.production') }}</option>
+            <option value="staging">{{ t('apps.env.staging') }}</option>
+            <option value="development">{{ t('apps.env.development') }}</option>
+            <option value="legacy">{{ t('apps.env.legacy') }}</option>
+            <option value="shared">{{ t('apps.env.shared') }}</option>
+          </select>
+          <select v-model="filterCriticality" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+            <option value="">{{ t('apps.filter.allCriticalities') }}</option>
+            <option value="critical">{{ t('apps.criticality.critical') }}</option>
+            <option value="high">{{ t('apps.criticality.high') }}</option>
+            <option value="medium">{{ t('apps.criticality.medium') }}</option>
+            <option value="low">{{ t('apps.criticality.low') }}</option>
+          </select>
+        </div>
+
+        <div class="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+          <button
+            v-for="item in applications"
+            :key="item.id"
+            type="button"
+            :data-testid="`app-list-item-${item.id}`"
+            class="w-full rounded-xl border p-2.5 text-left transition"
+            :class="
+              selectedAppId === item.id
+                ? 'border-tejon-emerald bg-emerald-50/70 shadow-sm'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            "
+            @click="selectApplication(item.id)"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <p class="truncate text-xs font-bold text-slate-900">{{ item.name }}</p>
+              <span class="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                {{ item.asset_count }}
+              </span>
+            </div>
+            <div class="mt-1.5 flex flex-wrap gap-1">
+              <span class="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                {{ t(`apps.kind.${item.kind}` as any) }}
+              </span>
+              <span
+                class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                :class="criticalityBadgeClass(item.criticality)"
+              >
+                {{ t(`apps.criticality.${item.criticality}` as any) }}
+              </span>
+              <span
+                v-if="item.environment"
+                class="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600"
+              >
+                {{ t(`apps.env.${item.environment}` as any) }}
+              </span>
+            </div>
+            <p v-if="item.owner" class="mt-1 truncate text-[11px] text-slate-500">
+              {{ item.owner }}
+            </p>
+          </button>
+
+          <div
+            v-if="!loadingList && applications.length === 0"
+            data-testid="apps-empty-state"
+            class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500"
+          >
+            <Layers class="mx-auto mb-2 h-6 w-6 text-slate-400" />
+            <p class="font-semibold text-slate-700">{{ t('apps.emptyTitle') }}</p>
+            <p class="mt-1 text-[11px]">{{ t('apps.emptySubtitle') }}</p>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right pane: detail & sub-tabs -->
+      <section class="flex min-h-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div v-if="loadingDetail" class="py-12 text-center text-xs text-slate-500">
+          {{ t('common.searching') }}
+        </div>
+
+        <template v-else-if="detail">
+          <!-- Detail header -->
+          <div class="shrink-0 space-y-2.5 border-b border-slate-200 pb-3">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 data-testid="app-detail-title" class="text-base font-bold text-slate-900">
+                    {{ detail.application.name }}
+                  </h2>
+                  <span
+                    class="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                    :class="criticalityBadgeClass(detail.application.criticality)"
+                  >
+                    {{ t(`apps.criticality.${detail.application.criticality}` as any) }}
+                  </span>
+                  <span
+                    class="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                    :class="lifecycleBadgeClass(detail.application.lifecycle)"
+                  >
+                    {{ t(`apps.lifecycle.${detail.application.lifecycle}` as any) }}
+                  </span>
+                  <span
+                    v-if="detail.application.environment"
+                    class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600"
+                  >
+                    {{ t(`apps.env.${detail.application.environment}` as any) }}
+                  </span>
+                </div>
+                <p v-if="detail.application.owner" class="mt-0.5 text-xs text-slate-600">
+                  {{ t('apps.form.ownerLabel') }}: <strong>{{ detail.application.owner }}</strong>
+                </p>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  data-testid="app-send-context-btn"
+                  :disabled="resolvedContextCount === 0"
+                  class="inline-flex items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                  @click="sendFootprintToAIContext"
+                >
+                  <Sparkles class="h-3.5 w-3.5" />
+                  {{ t('apps.sendToContextBtn') }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-export-md-btn"
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                  @click="exportMarkdownReport"
+                >
+                  <Download class="h-3.5 w-3.5" />
+                  {{ t('apps.exportMdBtn') }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-edit-btn"
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                  @click="openEditModal(detail.application)"
+                >
+                  <Pencil class="h-3.5 w-3.5" />
+                  {{ t('apps.editBtn') }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-delete-btn"
+                  class="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700 hover:bg-red-100"
+                  @click="deleteTarget = detail.application"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Compact KPI strip -->
+            <div class="flex flex-wrap gap-1.5 text-[11px]">
+              <span class="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                {{ t('apps.assetKind.database') }}: {{ detail.summary.database_count }}
+              </span>
+              <span class="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                {{ t('apps.assetKind.object') }}: {{ detail.summary.object_count }}
+              </span>
+              <span class="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                {{ t('apps.assetKind.routine') }}: {{ detail.summary.routine_count }}
+              </span>
+              <span class="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                {{ t('apps.assetKind.principal') }}: {{ detail.summary.principal_count }}
+              </span>
+              <span class="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                {{ t('apps.assetKind.external') }}: {{ detail.summary.external_count }}
+              </span>
+              <span
+                v-if="detail.summary.shared_asset_count > 0"
+                class="rounded-md bg-amber-100 px-2 py-0.5 font-semibold text-amber-900"
+              >
+                {{ t('apps.kpi.shared') }}: {{ detail.summary.shared_asset_count }}
+              </span>
+              <span
+                v-if="detail.summary.unresolved_count > 0"
+                class="rounded-md bg-rose-100 px-2 py-0.5 font-semibold text-rose-800"
+              >
+                {{ t('apps.kpi.unresolved') }}: {{ detail.summary.unresolved_count }}
+              </span>
+            </div>
+
+            <!-- Sub-tabs bar -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+                <button
+                  type="button"
+                  data-testid="app-tab-assets"
+                  class="rounded-md px-3 py-1 font-semibold transition"
+                  :class="detailTab === 'assets' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:text-slate-900'"
+                  @click="detailTab = 'assets'"
+                >
+                  {{ t('apps.tab.assets') }} ({{ detail.assets.length }})
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-tab-discover"
+                  class="inline-flex items-center gap-1 rounded-md px-3 py-1 font-semibold transition"
+                  :class="detailTab === 'discover' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:text-slate-900'"
+                  @click="detailTab = 'discover'"
+                >
+                  <Wand2 class="h-3 w-3" />
+                  {{ t('apps.tab.discover') }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-tab-overview"
+                  class="rounded-md px-3 py-1 font-semibold transition"
+                  :class="detailTab === 'overview' ? 'bg-tejon-navy text-white' : 'text-slate-600 hover:text-slate-900'"
+                  @click="detailTab = 'overview'"
+                >
+                  {{ t('apps.tab.overview') }}
+                </button>
+              </div>
+
+              <button
+                v-if="detailTab === 'assets'"
+                type="button"
+                data-testid="app-link-assets-btn"
+                class="inline-flex items-center gap-1 rounded-lg bg-tejon-emerald px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                @click="showPickerModal = true"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                {{ t('apps.linkAssetsBtn') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Sub-tab 1: Mapped Assets -->
+          <div v-if="detailTab === 'assets'" class="flex min-h-0 flex-1 flex-col gap-2">
+            <div class="flex shrink-0 flex-wrap gap-1 text-[11px]">
+              <button
+                v-for="k in ['', 'server', 'database', 'object', 'routine', 'principal', 'external']"
+                :key="k || 'all'"
+                type="button"
+                class="rounded-full border px-2.5 py-0.5 font-semibold transition"
+                :class="
+                  assetKindFilter === k
+                    ? 'border-tejon-navy bg-tejon-navy text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                "
+                @click="assetKindFilter = k"
+              >
+                {{ k ? t(`apps.assetKind.${k}` as any) : t('apps.filter.allAssetKinds') }}
+              </button>
+            </div>
+
+            <div class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+              <div
+                v-for="asset in filteredAssets"
+                :key="asset.id"
+                data-testid="app-asset-row"
+                class="rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs"
+              >
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
+                        {{ t(`apps.assetKind.${asset.asset_kind}` as any) }}
+                      </span>
+                      <span class="font-mono font-bold text-slate-900">{{ asset.display_name }}</span>
+                      <span
+                        v-if="!asset.resolved"
+                        class="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800"
+                      >
+                        <AlertTriangle class="h-3 w-3" />
+                        {{ t('apps.unresolvedBadge') }}
+                      </span>
+                    </div>
+                    <p v-if="asset.server_name || asset.database_name" class="mt-0.5 text-[11px] text-slate-500">
+                      {{ [asset.server_name, asset.database_name, asset.object_type || asset.routine_type || asset.principal_type].filter(Boolean).join(' · ') }}
+                    </p>
+                    <p v-if="asset.notes" class="mt-1 text-[11px] text-slate-600">{{ asset.notes }}</p>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <select
+                      :value="asset.usage_role"
+                      class="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                      @change="handleUpdateAssetRole(asset, ($event.target as HTMLSelectElement).value)"
+                    >
+                      <option value="uses">{{ t('apps.role.uses') }}</option>
+                      <option value="owner">{{ t('apps.role.owner') }}</option>
+                      <option value="read_write">{{ t('apps.role.read_write') }}</option>
+                      <option value="read">{{ t('apps.role.read') }}</option>
+                      <option value="write">{{ t('apps.role.write') }}</option>
+                      <option value="execute">{{ t('apps.role.execute') }}</option>
+                      <option value="auth">{{ t('apps.role.auth') }}</option>
+                    </select>
+
+                    <button
+                      v-if="asset.resolved && (asset.object_id || asset.routine_id)"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      :title="t('apps.jumpExplorer')"
+                      @click="jumpToExplorer(asset)"
+                    >
+                      <ExternalLink class="h-3 w-3" />
+                    </button>
+                    <button
+                      v-if="asset.resolved && (asset.object_id || asset.routine_id)"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      :title="t('apps.jumpCascade')"
+                      @click="jumpToCascade(asset)"
+                    >
+                      <GitBranch class="h-3 w-3" />
+                    </button>
+                    <button
+                      v-if="asset.resolved && asset.server_id && asset.asset_kind !== 'principal'"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      :title="t('apps.jumpLogbook')"
+                      @click="jumpToLogbook(asset)"
+                    >
+                      <BookOpen class="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                      :title="t('apps.removeAssetBtn')"
+                      @click="handleRemoveAsset(asset.id)"
+                    >
+                      <Trash2 class="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="asset.shared_with_apps.length > 0"
+                  class="mt-2 flex flex-wrap items-center gap-1 border-t border-slate-200/70 pt-2 text-[11px]"
+                >
+                  <span class="font-semibold text-amber-800">{{ t('apps.sharedWithLabel') }}:</span>
+                  <button
+                    v-for="other in asset.shared_with_apps"
+                    :key="other.id"
+                    type="button"
+                    class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                    @click="openAppFromReference(other.id)"
+                  >
+                    {{ other.name }}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="filteredAssets.length === 0"
+                class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500"
+              >
+                <p class="font-semibold text-slate-700">{{ t('apps.noAssetsTitle') }}</p>
+                <p class="mt-1 text-[11px]">{{ t('apps.noAssetsSubtitle') }}</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 2: Offline Discovery Suggestions -->
+          <div v-else-if="detailTab === 'discover'" class="flex min-h-0 flex-1 flex-col gap-3 text-xs">
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p class="max-w-xl text-[11px] text-slate-600">{{ t('apps.discover.hint') }}</p>
+              <button
+                type="button"
+                data-testid="app-run-discover-btn"
+                :disabled="loadingSuggestions"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                @click="runDiscoverSuggestions"
+              >
+                <Wand2 class="h-3.5 w-3.5" />
+                {{ loadingSuggestions ? t('common.searching') : t('apps.discover.runBtn') }}
+              </button>
+            </div>
+
+            <div v-if="suggestions.length > 0" class="flex shrink-0 items-center justify-between gap-2">
+              <div class="flex gap-2 text-[11px]">
+                <button
+                  type="button"
+                  class="font-semibold text-tejon-navy hover:underline"
+                  @click="toggleAllSuggestions(true)"
+                >
+                  {{ t('apps.discover.selectAll') }}
+                </button>
+                <button
+                  type="button"
+                  class="font-semibold text-slate-500 hover:underline"
+                  @click="toggleAllSuggestions(false)"
+                >
+                  {{ t('apps.discover.clearSelection') }}
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="app-apply-suggestions-btn"
+                :disabled="applyingSuggestions || selectedSuggestionsList.length === 0"
+                class="rounded-lg bg-tejon-emerald px-3 py-1.5 font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+                @click="applySelectedSuggestions"
+              >
+                {{ t('apps.discover.linkSelectedBtn', { count: selectedSuggestionsList.length }) }}
+              </button>
+            </div>
+
+            <div class="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+              <label
+                v-for="sg in suggestions"
+                :key="`${sg.asset_kind}|${sg.asset_key}`"
+                data-testid="app-suggestion-row"
+                class="flex cursor-pointer items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 hover:bg-slate-50"
+              >
+                <span class="flex min-w-0 items-start gap-2.5">
+                  <input
+                    v-model="selectedSuggestionKeys[`${sg.asset_kind}|${sg.asset_key}`]"
+                    type="checkbox"
+                    class="mt-0.5 rounded text-tejon-emerald focus:ring-tejon-emerald"
+                  />
+                  <span class="min-w-0">
+                    <span class="mr-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700">
+                      {{ t(`apps.assetKind.${sg.asset_kind}` as any) }}
+                    </span>
+                    <span class="font-mono font-semibold text-slate-900">{{ sg.display_name }}</span>
+                    <span v-if="sg.server_name || sg.database_name" class="block text-[11px] text-slate-500">
+                      {{ [sg.server_name, sg.database_name].filter(Boolean).join(' · ') }}
+                    </span>
+                  </span>
+                </span>
+                <span class="shrink-0 text-right">
+                  <span
+                    class="inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                    :class="
+                      sg.confidence === 'high'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-slate-100 text-slate-700'
+                    "
+                  >
+                    {{ t(`apps.discover.reason.${sg.reason_code}` as any) }}
+                  </span>
+                  <span class="mt-0.5 block font-mono text-[10px] text-slate-400">{{ sg.reason_detail }}</span>
+                </span>
+              </label>
+
+              <p
+                v-if="!loadingSuggestions && suggestions.length === 0"
+                class="py-8 text-center text-xs text-slate-500"
+              >
+                {{ t('apps.discover.empty') }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Sub-tab 3: Overview & Notes -->
+          <div v-else class="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <p class="text-[11px] font-semibold text-slate-500">{{ t('apps.form.ownerLabel') }}</p>
+                <p class="mt-0.5 font-semibold text-slate-900">
+                  {{ detail.application.owner || t('common.none') }}
+                </p>
+              </div>
+              <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <p class="text-[11px] font-semibold text-slate-500">{{ t('apps.form.repoLabel') }}</p>
+                <p class="mt-0.5 break-all font-mono text-[11px] text-slate-800">
+                  {{ detail.application.repo_url || t('common.none') }}
+                </p>
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <p class="text-[11px] font-semibold text-slate-500">{{ t('apps.form.tagsLabel') }}</p>
+              <div v-if="detail.application.tags.length > 0" class="mt-1.5 flex flex-wrap gap-1.5">
+                <span
+                  v-for="tag in detail.application.tags"
+                  :key="tag"
+                  class="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200"
+                >
+                  #{{ tag }}
+                </span>
+              </div>
+              <p v-else class="mt-0.5 text-slate-500">{{ t('common.none') }}</p>
+            </div>
+
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <p class="text-[11px] font-semibold text-slate-500">{{ t('apps.form.notesLabel') }}</p>
+              <p class="mt-1 whitespace-pre-wrap text-slate-800">
+                {{ detail.application.notes || t('apps.overview.noNotes') }}
+              </p>
+            </div>
+          </div>
+        </template>
+
+        <div v-else class="flex flex-1 items-center justify-center text-xs text-slate-500">
+          {{ t('apps.selectPrompt') }}
+        </div>
+      </section>
+    </div>
+
+    <!-- Mode 2: Shared Assets & Coverage -->
+    <ApplicationCoveragePanel
+      v-else
+      :report="coverageReport"
+      :applications="applications"
+      :loading="loadingCoverage"
+      @refresh="loadCoverage"
+      @open-app="openAppFromReference"
+      @assign-db="handleAssignUnmappedDb"
+      @create-app="openCreateModal"
+    />
+
+    <!-- Modals -->
+    <ApplicationFormModal
+      :open="showFormModal"
+      :initial="editingApp"
+      @close="showFormModal = false"
+      @saved="handleAppSaved"
+    />
+
+    <ApplicationAssetPickerModal
+      v-if="detail"
+      :open="showPickerModal"
+      :application-id="detail.application.id"
+      :application-name="detail.application.name"
+      :servers="serversStore.servers"
+      @close="showPickerModal = false"
+      @linked="handleAssetsLinked"
+    />
+
+    <ConfirmDialog
+      :open="Boolean(deleteTarget)"
+      :title="t('apps.deleteConfirmTitle')"
+      :message="t('apps.deleteConfirmMessage', { name: deleteTarget?.name || '' })"
+      :confirm-label="t('apps.deleteConfirmBtn')"
+      :busy="deleting"
+      @cancel="deleteTarget = null"
+      @confirm="confirmDeleteApp"
+    />
+  </div>
+</template>

@@ -33,6 +33,7 @@ export type NavTab =
   | 'map'
   | 'explorer'
   | 'access'
+  | 'applications'
   | 'logbook'
   | 'history'
   | 'queries'
@@ -126,6 +127,7 @@ export const useAppStore = defineStore('app', () => {
   const pendingBaselineCapture = ref<BaselineCaptureIntent | null>(null)
   const pendingMapCascade = ref<MapCascadeIntent | null>(null)
   const pendingExplorerTarget = ref<ExplorerTargetIntent | null>(null)
+  const pendingApplicationId = ref<string | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
   const pendingSavedQueryId = ref<string | null>(null)
   const workspaces = ref<WorkspaceInfo[]>([])
@@ -552,6 +554,17 @@ export const useAppStore = defineStore('app', () => {
     return intent
   }
 
+  function openApplication(appId: string): void {
+    pendingApplicationId.value = appId
+    activeTab.value = 'applications'
+  }
+
+  function consumePendingApplicationId(): string | null {
+    const id = pendingApplicationId.value
+    pendingApplicationId.value = null
+    return id
+  }
+
   function consumePendingHelpSection(): string | null {
     const section = pendingHelpSection.value
     pendingHelpSection.value = null
@@ -582,6 +595,7 @@ export const useAppStore = defineStore('app', () => {
     pendingBaselineCapture,
     pendingMapCascade,
     pendingExplorerTarget,
+    pendingApplicationId,
     pendingQueriesServerId,
     pendingSavedQueryId,
     workspaces,
@@ -618,6 +632,8 @@ export const useAppStore = defineStore('app', () => {
     consumePendingMapCascade,
     openInExplorer,
     consumePendingExplorerTarget,
+    openApplication,
+    consumePendingApplicationId,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

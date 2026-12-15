@@ -8,6 +8,12 @@ import type {
   AIConnectionTestResult,
   AIProviderConfig,
   AnnotationRecord,
+  ApplicationAssetRecord,
+  ApplicationAssetSuggestion,
+  ApplicationCoverageReport,
+  ApplicationDetailView,
+  ApplicationFilter,
+  ApplicationRecord,
   AppStatus,
   AskAIRequest,
   AskAIResult,
@@ -54,6 +60,8 @@ import type {
   ReadOnlyQueryResult,
   RoutineHit,
   RoutineRecord,
+  SaveApplicationAssetsRequest,
+  SaveApplicationRequest,
   SavePrincipalCustodyRequest,
   SaveServerRequest,
   SavedQueryRecord,
@@ -204,6 +212,16 @@ export interface TejonApi {
   compareDatabaseStates?(req: CompareBaselinesRequest): Promise<DiffReport>
   formatDiffReport?(req: FormatDiffReportRequest): Promise<string>
   matchDatabasesByIdentifiers?(req: MatchDatabasesRequest): Promise<MatchDatabasesResult>
+  listApplications?(filter: ApplicationFilter): Promise<ApplicationRecord[]>
+  saveApplication?(req: SaveApplicationRequest): Promise<ApplicationRecord>
+  deleteApplication?(id: string): Promise<void>
+  getApplicationDetail?(id: string): Promise<ApplicationDetailView>
+  saveApplicationAssets?(req: SaveApplicationAssetsRequest): Promise<ApplicationAssetRecord[]>
+  deleteApplicationAsset?(id: string): Promise<void>
+  listApplicationsForAsset?(assetKind: string, assetKey: string): Promise<ApplicationRecord[]>
+  suggestApplicationAssets?(appID: string): Promise<ApplicationAssetSuggestion[]>
+  getApplicationCoverageMatrix?(): Promise<ApplicationCoverageReport>
+  formatApplicationReport?(appID: string, format: string): Promise<string>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -330,6 +348,16 @@ interface WailsServiceProxy {
   CompareDatabaseStates(req: CompareBaselinesRequest): Promise<DiffReport>
   FormatDiffReport(req: FormatDiffReportRequest): Promise<string>
   MatchDatabasesByIdentifiers(req: MatchDatabasesRequest): Promise<MatchDatabasesResult>
+  ListApplications(filter: ApplicationFilter): Promise<ApplicationRecord[]>
+  SaveApplication(req: SaveApplicationRequest): Promise<ApplicationRecord>
+  DeleteApplication(id: string): Promise<void>
+  GetApplicationDetail(id: string): Promise<ApplicationDetailView>
+  SaveApplicationAssets(req: SaveApplicationAssetsRequest): Promise<ApplicationAssetRecord[]>
+  DeleteApplicationAsset(id: string): Promise<void>
+  ListApplicationsForAsset(assetKind: string, assetKey: string): Promise<ApplicationRecord[]>
+  SuggestApplicationAssets(appID: string): Promise<ApplicationAssetSuggestion[]>
+  GetApplicationCoverageMatrix(): Promise<ApplicationCoverageReport>
+  FormatApplicationReport(appID: string, format: string): Promise<string>
 }
 
 interface WailsWindow extends Window {
@@ -469,6 +497,16 @@ function wailsApi(): TejonApi | null {
     compareDatabaseStates: (req) => svc.CompareDatabaseStates(req),
     formatDiffReport: (req) => svc.FormatDiffReport(req),
     matchDatabasesByIdentifiers: (req) => svc.MatchDatabasesByIdentifiers(req),
+    listApplications: (filter) => svc.ListApplications(filter),
+    saveApplication: (req) => svc.SaveApplication(req),
+    deleteApplication: (id) => svc.DeleteApplication(id),
+    getApplicationDetail: (id) => svc.GetApplicationDetail(id),
+    saveApplicationAssets: (req) => svc.SaveApplicationAssets(req),
+    deleteApplicationAsset: (id) => svc.DeleteApplicationAsset(id),
+    listApplicationsForAsset: (assetKind, assetKey) => svc.ListApplicationsForAsset(assetKind, assetKey),
+    suggestApplicationAssets: (appID) => svc.SuggestApplicationAssets(appID),
+    getApplicationCoverageMatrix: () => svc.GetApplicationCoverageMatrix(),
+    formatApplicationReport: (appID, format) => svc.FormatApplicationReport(appID, format),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -610,5 +648,16 @@ export const api: Required<TejonApi> = {
   compareDatabaseStates: (req) => requireMethod('compareDatabaseStates')(req),
   formatDiffReport: (req) => requireMethod('formatDiffReport')(req),
   matchDatabasesByIdentifiers: (req) => requireMethod('matchDatabasesByIdentifiers')(req),
+  listApplications: (filter) => requireMethod('listApplications')(filter),
+  saveApplication: (req) => requireMethod('saveApplication')(req),
+  deleteApplication: (id) => requireMethod('deleteApplication')(id),
+  getApplicationDetail: (id) => requireMethod('getApplicationDetail')(id),
+  saveApplicationAssets: (req) => requireMethod('saveApplicationAssets')(req),
+  deleteApplicationAsset: (id) => requireMethod('deleteApplicationAsset')(id),
+  listApplicationsForAsset: (assetKind, assetKey) =>
+    requireMethod('listApplicationsForAsset')(assetKind, assetKey),
+  suggestApplicationAssets: (appID) => requireMethod('suggestApplicationAssets')(appID),
+  getApplicationCoverageMatrix: () => requireMethod('getApplicationCoverageMatrix')(),
+  formatApplicationReport: (appID, format) => requireMethod('formatApplicationReport')(appID, format),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

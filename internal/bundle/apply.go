@@ -447,6 +447,59 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			}
 		}
 
+		for _, entry := range p.Applications {
+			inApp := entry.Application
+			slug := storage.NormalizeApplicationSlug(inApp.Slug)
+			if slug == "" {
+				slug = storage.NormalizeApplicationSlug(inApp.Name)
+			}
+			if slug == "" {
+				continue
+			}
+			inApp.Slug = slug
+			existingApp, found, err := txStore.GetApplicationBySlug(ctx, slug)
+			if err != nil {
+				return fmt.Errorf("lookup application %q: %w", inApp.Name, err)
+			}
+			targetApp := inApp
+			if found {
+				if policy == ConflictForceOverwrite {
+					targetApp.ID = existingApp.ID
+					targetApp.CreatedAt = existingApp.CreatedAt
+				} else {
+					targetApp = existingApp
+					if strings.TrimSpace(targetApp.Owner) == "" {
+						targetApp.Owner = inApp.Owner
+					}
+					if strings.TrimSpace(targetApp.RepoURL) == "" {
+						targetApp.RepoURL = inApp.RepoURL
+					}
+					if strings.TrimSpace(targetApp.Environment) == "" {
+						targetApp.Environment = inApp.Environment
+					}
+					targetApp.Tags = append(append([]string(nil), existingApp.Tags...), inApp.Tags...)
+					targetApp.Notes = combineAnnotationNotes(existingApp.Notes, inApp.Notes, bnd.ExportedBy, inApp.UpdatedAt)
+				}
+			} else {
+				targetApp.ID = ""
+			}
+			savedApp, err := txStore.SaveApplication(ctx, targetApp)
+			if err != nil {
+				return fmt.Errorf("apply application %q: %w", inApp.Name, err)
+			}
+			if len(entry.Assets) > 0 {
+				batch := make([]storage.ApplicationAssetRecord, 0, len(entry.Assets))
+				for _, a := range entry.Assets {
+					a.ID = ""
+					a.ApplicationID = savedApp.ID
+					batch = append(batch, a)
+				}
+				if _, err := txStore.UpsertApplicationAssetsBatch(ctx, savedApp.ID, batch); err != nil {
+					return fmt.Errorf("apply assets for application %q: %w", savedApp.Name, err)
+				}
+			}
+		}
+
 		summaryBytes, err := json.Marshal(preview.DiffSummary)
 		if err != nil {
 			return fmt.Errorf("marshal diff summary: %w", err)

@@ -327,6 +327,13 @@ function handleImport(): void {
           >
             {{ t('bundle.diffBaselines') }}: {{ preview.package_summary.baselines }}
           </div>
+          <div
+            v-if="(preview.package_summary.applications ?? 0) > 0"
+            data-testid="bundle-summary-applications"
+            class="rounded border border-indigo-200 bg-indigo-50/70 px-2 py-1 font-semibold text-indigo-900"
+          >
+            {{ t('bundle.diffApplications') }}: {{ preview.package_summary.applications }}
+          </div>
         </div>
       </div>
 

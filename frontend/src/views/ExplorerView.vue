@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
-import { Activity, ArrowLeft, Database, FileJson, Search, Shield, X } from 'lucide-vue-next'
+import { Activity, ArrowLeft, Database, FileJson, Layers, Search, Shield, X } from 'lucide-vue-next'
 import DatabaseMatcherPanel from '../components/DatabaseMatcherPanel.vue'
 import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
@@ -22,6 +22,7 @@ import { useServersStore } from '../stores/servers'
 import {
   annotationKeyColumn,
   annotationKeyObject,
+  annotationKeyRoutine,
   filterObjectAnnotations,
   findScopedColumnAnnotation,
   matchesParsedTarget,
@@ -33,6 +34,7 @@ import {
   api,
   getApi,
   type AnnotationRecord,
+  type ApplicationRecord,
   type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
   type ObjectDetail,
@@ -65,6 +67,7 @@ const routineHits = ref<RoutineHit[]>([])
 const routineDetail = ref<RoutineRecord | null>(null)
 const selectedAnnotationHit = ref<AnnotationRecord | null>(null)
 const objectDependencies = ref<CatalogDependencyRecord[]>([])
+const linkedApps = ref<ApplicationRecord[]>([])
 
 const activePrincipalAccess = ref<PrincipalAccessView | null>(null)
 const activeTargetAccess = ref<TargetAccessView | null>(null)
@@ -139,6 +142,7 @@ function resetToQuickCatalog(): void {
   routineDetail.value = null
   selectedAnnotationHit.value = null
   objectDependencies.value = []
+  linkedApps.value = []
   detailError.value = null
   clearPermissionResults()
 }
@@ -325,16 +329,18 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
 
     if (!preserveSameObject) {
       objectDependencies.value = []
+      linkedApps.value = []
     }
     const hits = await api.findReferencingRoutines(objDetail.database.id, qName, '')
     if (seq !== detailSeq || hitsSeq !== routineHitsSeq) return
     routineHits.value = hits
 
+    const objKey =
+      objDetail.annotation_key?.trim() ||
+      annotationKeyObject(objDetail.server.id, objDetail.database.name, objDetail.object.schema_name, objDetail.object.name)
+
     const depsFn = getApi().listCatalogDependencies
     if (typeof depsFn === 'function') {
-      const objKey =
-        objDetail.annotation_key?.trim() ||
-        annotationKeyObject(objDetail.server.id, objDetail.database.name, objDetail.object.schema_name, objDetail.object.name)
       try {
         const deps = (await depsFn(objKey)) ?? []
         if (seq === detailSeq) {
@@ -342,6 +348,15 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
         }
       } catch {
         if (seq === detailSeq) objectDependencies.value = []
+      }
+    }
+    const appsFn = getApi().listApplicationsForAsset
+    if (typeof appsFn === 'function') {
+      try {
+        const foundApps = (await appsFn('object', objKey)) ?? []
+        if (seq === detailSeq) linkedApps.value = foundApps
+      } catch {
+        if (seq === detailSeq) linkedApps.value = []
       }
     }
   } catch (err) {
@@ -443,6 +458,19 @@ async function openRoutine(
     const rt = await api.getRoutineDetail(routineId)
     if (seq !== routineSeq) return
     routineDetail.value = rt
+    linkedApps.value = []
+    const appsFn = getApi().listApplicationsForAsset
+    const srvId = ctx?.serverId || detail.value?.server.id || ''
+    const dbName = ctx?.databaseName || detail.value?.database.name || ''
+    if (typeof appsFn === 'function' && srvId && dbName) {
+      const rtKey = annotationKeyRoutine(srvId, dbName, rt.schema_name, rt.name)
+      try {
+        const foundApps = (await appsFn('routine', rtKey)) ?? []
+        if (seq === routineSeq) linkedApps.value = foundApps
+      } catch {
+        if (seq === routineSeq) linkedApps.value = []
+      }
+    }
     let sId = ctx?.serverId ?? ''
     const dId = ctx?.databaseId || rt.database_id
     let dName = ctx?.databaseName ?? ''
@@ -775,6 +803,22 @@ async function handleImportDrafts(): Promise<void> {
             :saving="savingNote"
             @validate="validateAnnotation"
           />
+
+          <div v-if="linkedApps.length > 0 && (detail || routineDetail)" data-testid="explorer-linked-apps" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+            <span class="inline-flex items-center gap-1 font-semibold text-indigo-900">
+              <Layers class="h-3.5 w-3.5 text-indigo-600" />
+              {{ t('apps.explorerBadgeLabel') }}:
+            </span>
+            <button
+              v-for="appItem in linkedApps"
+              :key="appItem.id"
+              type="button"
+              class="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-tejon-navy hover:border-tejon-emerald hover:bg-emerald-50"
+              @click="appStore.openApplication(appItem.id)"
+            >
+              {{ appItem.name }}
+            </button>
+          </div>
 
           <div
             v-if="detailLoading"

@@ -274,6 +274,8 @@ export interface DiffSummary {
   saved_queries_updated?: number
   baselines_added?: number
   baselines_skipped?: number
+  applications_added?: number
+  applications_updated?: number
 }
 
 export interface PackageSummary {
@@ -288,6 +290,7 @@ export interface PackageSummary {
   bookmarks: number
   saved_queries: number
   baselines?: number
+  applications?: number
 }
 
 export interface ServerMatchCandidate {
@@ -1697,4 +1700,197 @@ export type DiffExportFormat = 'markdown' | 'json' | 'html' | 'ai_markdown'
 export interface FormatDiffReportRequest extends CompareBaselinesRequest {
   format: DiffExportFormat | string
   redact_hosts: boolean
+}
+
+export type ApplicationKind =
+  | 'application'
+  | 'platform'
+  | 'service'
+  | 'integration'
+  | 'reporting'
+  | 'other'
+
+export type ApplicationEnvironment =
+  | ''
+  | 'production'
+  | 'staging'
+  | 'development'
+  | 'legacy'
+  | 'shared'
+
+export type ApplicationCriticality = 'critical' | 'high' | 'medium' | 'low'
+
+export type ApplicationLifecycle =
+  | 'active'
+  | 'maintenance'
+  | 'deprecated'
+  | 'decommissioned'
+  | 'planned'
+
+export type ApplicationAssetKind =
+  | 'server'
+  | 'database'
+  | 'object'
+  | 'routine'
+  | 'principal'
+  | 'external'
+
+export type ApplicationUsageRole =
+  | 'uses'
+  | 'read'
+  | 'write'
+  | 'read_write'
+  | 'execute'
+  | 'owner'
+  | 'auth'
+
+export interface ApplicationRecord {
+  id: string
+  name: string
+  slug: string
+  kind: ApplicationKind | string
+  environment: ApplicationEnvironment | string
+  criticality: ApplicationCriticality | string
+  lifecycle: ApplicationLifecycle | string
+  owner: string
+  repo_url: string
+  tags: string[]
+  notes: string
+  asset_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ApplicationAssetRecord {
+  id: string
+  application_id: string
+  asset_kind: ApplicationAssetKind | string
+  asset_key: string
+  display_name: string
+  usage_role: ApplicationUsageRole | string
+  notes: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ApplicationFilter {
+  kind?: string
+  environment?: string
+  criticality?: string
+  lifecycle?: string
+  tag?: string
+  search?: string
+}
+
+export interface SaveApplicationRequest {
+  id?: string
+  name: string
+  kind: string
+  environment: string
+  criticality: string
+  lifecycle: string
+  owner: string
+  repo_url: string
+  tags: string[]
+  notes: string
+}
+
+export interface ApplicationAssetInput {
+  asset_kind: string
+  asset_key: string
+  display_name: string
+  usage_role: string
+  notes: string
+}
+
+export interface SaveApplicationAssetsRequest {
+  application_id: string
+  items: ApplicationAssetInput[]
+}
+
+export interface ApplicationRef {
+  id: string
+  name: string
+  criticality: string
+  usage_role?: string
+}
+
+export interface ResolvedApplicationAsset extends ApplicationAssetRecord {
+  resolved: boolean
+  server_id?: string
+  server_name?: string
+  engine?: string
+  database_id?: string
+  database_name?: string
+  object_id?: string
+  object_type?: string
+  routine_id?: string
+  routine_type?: string
+  principal_id?: string
+  principal_type?: string
+  shared_with_apps: ApplicationRef[]
+}
+
+export interface ApplicationFootprintSummary {
+  total_assets: number
+  server_count: number
+  database_count: number
+  object_count: number
+  routine_count: number
+  principal_count: number
+  external_count: number
+  unresolved_count: number
+  shared_asset_count: number
+}
+
+export interface ApplicationDetailView {
+  application: ApplicationRecord
+  assets: ResolvedApplicationAsset[]
+  summary: ApplicationFootprintSummary
+}
+
+export interface ApplicationAssetSuggestion {
+  asset_kind: ApplicationAssetKind | string
+  asset_key: string
+  display_name: string
+  server_name?: string
+  database_name?: string
+  suggested_role: ApplicationUsageRole | string
+  confidence: 'high' | 'medium' | string
+  reason_code: 'annotation_match' | 'custody_match' | 'session_app_match' | 'name_match' | string
+  reason_detail: string
+}
+
+export interface SharedAssetEntry {
+  asset_kind: ApplicationAssetKind | string
+  asset_key: string
+  display_name: string
+  server_name?: string
+  database_name?: string
+  resolved: boolean
+  applications: ApplicationRef[]
+}
+
+export interface UnmappedDatabaseEntry {
+  server_id: string
+  server_name: string
+  engine: string
+  database_id: string
+  database_name: string
+  asset_key: string
+}
+
+export interface ApplicationCoverageReport {
+  total_applications: number
+  total_mapped_assets: number
+  shared_assets_count: number
+  total_user_databases: number
+  covered_user_databases: number
+  uncovered_user_databases: number
+  by_kind: Record<string, number>
+  by_environment: Record<string, number>
+  by_criticality: Record<string, number>
+  by_lifecycle: Record<string, number>
+  shared_assets: SharedAssetEntry[]
+  unmapped_databases: UnmappedDatabaseEntry[]
 }

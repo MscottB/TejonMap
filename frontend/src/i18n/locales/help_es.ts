@@ -42,6 +42,7 @@ export const helpEs = {
   'helpCenter.tasks.t14': 'Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)',
   'helpCenter.tasks.t15': 'Trazar una cascada SQL multi-salto y efecto dominó (triggers, SPs y tablas)',
   'helpCenter.tasks.t16': 'Descartar BDs sin uso e identificar una BD desde el código fuente',
+  'helpCenter.tasks.t17': 'Categorizar qué BDs, tablas, SPs y cuentas usa cada aplicación o servicio',
   'helpCenter.tasks.t12': 'Entender un término técnico',
   'helpCenter.tasks.t13': 'Resolver un problema frecuente',
 
@@ -106,6 +107,9 @@ export const helpEs = {
   'helpCenter.caps.history.name': 'Historial & Cambios (Líneas base y Diff)',
   'helpCenter.caps.history.what': 'Congela fotografías inmutables de metadatos (0 filas), compara cambios críticos y cruza ambientes como DESA vs. PROD.',
   'helpCenter.caps.history.limits': '100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).',
+  'helpCenter.caps.applications.name': 'Aplicaciones & Servicios',
+  'helpCenter.caps.applications.what': 'Mapea qué BDs, tablas, vistas, rutinas, cuentas y servicios externos utiliza cada aplicación o plataforma, descubre activos offline desde notas/custodia/sesiones y detecta activos compartidos y BDs sin dueño.',
+  'helpCenter.caps.applications.limits': '100 % offline y cifrado en reposo. Las referencias usan claves canónicas que sobreviven a re-escaneos y se remapean automáticamente al importar paquetes .tejonmap.',
   'helpCenter.caps.queries.name': 'Consultas SQL',
   'helpCenter.caps.queries.what': 'Ejecuta consultas estrictamente de solo lectura.',
   'helpCenter.caps.queries.sql': 'Sí. Admite variables locales (DECLARE @x / SET @x) antes del SELECT.',
@@ -270,6 +274,20 @@ export const helpEs = {
     'Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.',
   'helpCenter.mod.history.caption':
     'Módulo Historial & Cambios con líneas base inmutables, visor histórico de solo lectura y comparador de cambios.',
+  'helpCenter.mod.applications.title': 'Aplicaciones & Servicios',
+  'helpCenter.mod.applications.badge': 'Portafolio · Multi-BD',
+  'helpCenter.mod.applications.summary':
+    'Agrupa en un solo lugar qué servidores, bases de datos, tablas, vistas, procedimientos, cuentas y sistemas externos utiliza cada aplicación, plataforma o servicio.',
+  'helpCenter.mod.applications.b1':
+    'Clasifica cada aplicación por tipo, entorno, criticidad, ciclo de vida, responsable, repositorio y etiquetas, con datos sensibles cifrados en local.',
+  'helpCenter.mod.applications.b2':
+    'Vincula activos multi-servidor con roles de uso (propietaria, lectura/escritura, ejecuta, autenticación) que sobreviven a re-escaneos.',
+  'helpCenter.mod.applications.b3':
+    'Pestaña «Descubrir sugerencias» 100 % offline que propone BDs, tablas, SPs y cuentas desde nombres, notas de Bitácora, custodia de cuentas y sesiones capturadas.',
+  'helpCenter.mod.applications.b4':
+    'Vista «Activos compartidos & Cobertura» para ver el radio de impacto compartido (2+ apps), detectar BDs sin aplicación, enviar la huella al Constructor IA o exportar ficha Markdown.',
+  'helpCenter.mod.applications.caption':
+    'Módulo Aplicaciones & Servicios con portafolio multi-BD, sugerencias offline y matriz de activos compartidos.',
 
   // Step-by-step processes
   'helpCenter.processes.title': 'Procesos paso a paso',
@@ -380,6 +398,13 @@ export const helpEs = {
   'helpCenter.proc.13.s3': 'Marca la casilla «Tachar» en las bases que confirmes en desuso (o haz clic en una BD para revisar el último uso de cada una de sus tablas).',
   'helpCenter.proc.13.s4': 'Cambia a la pestaña «Identificar BD desde código» en el Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.',
   'helpCenter.proc.13.s5': 'Revisa el ranking de bases candidatas por cobertura (%), fechas de último uso y tipos de dato exactos (PK, NULL, DEFAULT, CHECK/ENUM), ocultando las BDs ya tachadas.',
+  'helpCenter.proc.14.title': 'Proceso 14: Mapear aplicaciones y servicios multi-BD y detectar activos compartidos',
+  'helpCenter.proc.14.goal': 'Meta: saber exactamente qué bases, tablas, SPs y cuentas usa cada aplicación y qué activos comparten varias aplicaciones.',
+  'helpCenter.proc.14.s1': 'Abre «Aplicaciones & Servicios» y pulsa «+ Nueva aplicación» para definir nombre, tipo, entorno, criticidad, responsable y etiquetas.',
+  'helpCenter.proc.14.s2': 'Usa «+ Vincular activos» para elegir servidores, BDs, tablas/vistas, rutinas, cuentas o sistemas externos con su rol de uso.',
+  'helpCenter.proc.14.s3': 'Abre la pestaña «Descubrir sugerencias» y pulsa «Analizar catálogo» para importar coincidencias desde tus notas de Bitácora, custodia de cuentas y sesiones.',
+  'helpCenter.proc.14.s4': 'Cambia a «Activos compartidos & Cobertura» para revisar qué tablas/BDs son usadas por 2 o más aplicaciones y qué BDs aún no tienen dueño.',
+  'helpCenter.proc.14.s5': 'Pulsa «+ Contexto IA» para cargar la huella completa de la aplicación en el Constructor IA o «Exportar MD» para generar su ficha técnica.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'Glosario A–Z',
@@ -429,6 +454,9 @@ export const helpEs = {
   'helpCenter.gloss.graphRag.term': 'Graph-RAG (Contexto Inteligente)',
   'helpCenter.gloss.graphRag.def':
     'Búsqueda local sobre el catálogo SQLite que combina coincidencia textual con saltos de 1 nivel por llaves foráneas (FK) y rutinas referenciadas para armar el mejor contexto IA.',
+  'helpCenter.gloss.appFootprint.term': 'Huella de aplicación',
+  'helpCenter.gloss.appFootprint.def':
+    'Conjunto de servidores, bases de datos, tablas, vistas, rutinas, cuentas y sistemas externos vinculados a una aplicación o servicio en TejonMap, con visibilidad de activos compartidos con otras apps.',
   'helpCenter.gloss.lineage.term': 'Linaje',
   'helpCenter.gloss.lineage.def': 'Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.',
   'helpCenter.gloss.baseline.term': 'Línea base (Baseline)',

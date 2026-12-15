@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.21.0
+
+### Español
+- **Nuevo módulo «Aplicaciones & Servicios»:** categoriza y documenta qué servidores, bases de datos, tablas, vistas, procedimientos, cuentas y sistemas externos utiliza cada aplicación, plataforma o servicio — aunque estén repartidos en múltiples servidores y motores. Incluye clasificación por tipo, entorno, criticidad, ciclo de vida, responsable, repositorio, etiquetas y notas cifradas localmente, además de roles de uso por activo que sobreviven a re-escaneos.
+- **Descubrimiento 100 % offline de activos sugeridos:** dentro de cada aplicación, la pestaña **Descubrir sugerencias** analiza el catálogo local, las notas existentes de la Bitácora, la custodia de cuentas y las sesiones capturadas para proponer activos relacionados y vincularlos en lote en un clic.
+- **Matriz de activos compartidos, cobertura y acciones rápidas:** la pestaña **Activos compartidos & Cobertura** muestra qué tablas, rutinas o BDs son utilizadas por 2 o más aplicaciones (radio de impacto compartido) y qué bases de usuario aún no tienen aplicación asignada. Desde cualquier aplicación puedes enviar su huella completa al **Constructor de Contexto IA** en un clic, exportar su ficha en Markdown y ver chips clicables de aplicaciones asociadas en el Explorador.
+- **Portabilidad en Paquetes de Equipo (`.tejonmap`):** tus aplicaciones y activos mapeados se exportan (respetando la anonimización de hosts), se remapean automáticamente al importar en otro equipo y se fusionan sin sobrescribir notas locales.
+
+### English
+- **New "Applications & Services" module:** categorize and document which servers, databases, tables, views, routines, accounts, and external systems belong to each application, platform, or service — even across multiple servers and engines. Supports type, environment, criticality, lifecycle, owner, repository, tags, locally encrypted notes, and per-asset usage roles that survive rescans.
+- **100% offline asset discovery suggestions:** inside each application, the **Discover suggestions** tab scans the local catalog, existing Logbook notes, account custody records, and captured sessions to propose matching assets and link them in bulk in one click.
+- **Shared assets, coverage matrix, and quick actions:** the **Shared Assets & Coverage** tab highlights tables, routines, or databases shared by 2+ applications (shared blast radius) and surfaces user databases still missing an assigned application. From any application you can send its full footprint to the **AI Context Builder** in one click, export a Markdown sheet, and jump from clickable application chips shown in the Explorer.
+- **Portable in Team Bundles (`.tejonmap`):** mapped applications and assets are exported (respecting host anonymization), automatically remapped when imported into another workspace, and merged non-destructively without overwriting local notes.
+
 ## v2.20.0
 
 ### Español
