@@ -22,6 +22,10 @@ var cronRunStatus = map[string]string{
 // Both are optional server features: the scan never fails over them, and meta.ActivityNotes
 // carries a code for whatever is switched off or unreadable so the UI can say how to enable it.
 func (s *Scanner) scanActivity(ctx context.Context, ro queryRunner, cfg scanner.ServerConfig, serverKey string, meta *scanner.ServerMeta) error {
+	if err := s.scanUsageServer(ctx, ro, cfg.ID, serverKey, meta); err != nil {
+		return err
+	}
+
 	var trackFunctions, cronDB string
 	var readsAllSettings, cronPackaged bool
 	qCtx, cancel := withQueryTimeout(ctx)
@@ -221,6 +225,148 @@ func (s *Scanner) readDBFunctionStats(ctx context.Context, ro queryRunner, serve
 		return nil, false
 	}
 	return stats, true
+}
+
+// scanUsageServer reads database-level read/write counters and stats_reset from pg_stat_database.
+// PostgreSQL does not store object creation or DDL modification timestamps in system catalogs.
+func (s *Scanner) scanUsageServer(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	rows, err := ro.Query(qCtx, queryPGUsageServer)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	defer rows.Close()
+
+	var (
+		capturedAt      string
+		serverStartedAt string
+		versionNum      int
+		count           int
+	)
+	for rows.Next() {
+		var (
+			dbName, startedAt, statsSince string
+			readOps, writeOps             int64
+			ver                           int
+		)
+		if scanErr := rows.Scan(&dbName, &startedAt, &statsSince, &readOps, &writeOps, &ver); scanErr != nil {
+			continue
+		}
+		dbName = strings.TrimSpace(dbName)
+		if dbName == "" {
+			continue
+		}
+		if capturedAt == "" {
+			capturedAt = s.utcNow().Format(time.RFC3339)
+		}
+		if serverStartedAt == "" && strings.TrimSpace(startedAt) != "" {
+			serverStartedAt = strings.TrimSpace(startedAt)
+		}
+		if ver > 0 {
+			versionNum = ver
+		}
+		since := strings.TrimSpace(statsSince)
+		if since == "" {
+			since = serverStartedAt
+		}
+		meta.UsageStats = append(meta.UsageStats, storage.ObjectUsageStatRecord{
+			ID:           makeStableID("usgdb", serverKey, dbName),
+			ServerID:     serverID,
+			Scope:        "database",
+			DatabaseName: dbName,
+			ReadOps:      readOps,
+			WriteOps:     writeOps,
+			StatsSince:   since,
+			CapturedAt:   capturedAt,
+		})
+		count++
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if count == 0 {
+		return nil
+	}
+	if serverStartedAt != "" {
+		meta.AddActivityNote("usage", "server_started_at|"+serverStartedAt)
+	}
+	meta.AddActivityNote("usage", "pg_usage_no_ddl_dates")
+	if versionNum > 0 && versionNum < 160000 {
+		meta.AddActivityNote("usage", "pg_usage_pre16_no_scan_dates")
+	}
+	meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+	meta.ActivityPerDB = append(meta.ActivityPerDB, "usage")
+	return nil
+}
+
+// readDBTableUsage reads per-table scan and DML tuple counters from pg_stat_user_tables.
+// On PostgreSQL 16+ it also captures last_seq_scan/last_idx_scan and rolls the max up to the DB row.
+func (s *Scanner) readDBTableUsage(ctx context.Context, ro queryRunner, serverID, serverKey, dbName string, versionNum int) ([]storage.ObjectUsageStatRecord, bool) {
+	q := queryPGTableUsageLegacy
+	if versionNum >= 160000 {
+		q = queryPGTableUsage16
+	}
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	rows, err := ro.Query(qCtx, q)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+
+	capturedAt := s.utcNow().Format(time.RFC3339)
+	var (
+		out         []storage.ObjectUsageStatRecord
+		maxDBReadAt string
+	)
+	for rows.Next() {
+		var (
+			schemaName, objName, lastReadAt string
+			readOps, writeOps               int64
+		)
+		if scanErr := rows.Scan(&schemaName, &objName, &lastReadAt, &readOps, &writeOps); scanErr != nil {
+			return nil, false
+		}
+		schemaName = strings.TrimSpace(schemaName)
+		objName = strings.TrimSpace(objName)
+		lastReadAt = strings.TrimSpace(lastReadAt)
+		if objName == "" {
+			continue
+		}
+		if lastReadAt > maxDBReadAt {
+			maxDBReadAt = lastReadAt
+		}
+		out = append(out, storage.ObjectUsageStatRecord{
+			ID:           makeStableID("usgtbl", serverKey, dbName, schemaName, objName),
+			ServerID:     serverID,
+			Scope:        "table",
+			DatabaseName: dbName,
+			SchemaName:   schemaName,
+			ObjectName:   objName,
+			LastReadAt:   lastReadAt,
+			ReadOps:      readOps,
+			WriteOps:     writeOps,
+			CapturedAt:   capturedAt,
+		})
+	}
+	if rows.Err() != nil {
+		return nil, false
+	}
+	if maxDBReadAt != "" {
+		out = append(out, storage.ObjectUsageStatRecord{
+			ID:           makeStableID("usgdb", serverKey, dbName),
+			ServerID:     serverID,
+			Scope:        "database",
+			DatabaseName: dbName,
+			LastReadAt:   maxDBReadAt,
+			CapturedAt:   capturedAt,
+		})
+	}
+	return out, true
 }
 
 func truncateRunes(s string, n int) string {

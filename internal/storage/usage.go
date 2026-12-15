@@ -1,0 +1,307 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// MatcherObjectRow is a lightweight catalog table/view row for offline DB identification.
+type MatcherObjectRow struct {
+	ID         string
+	DatabaseID string
+	SchemaName string
+	Name       string
+	ObjectType string
+}
+
+// MatcherColumnRow is a lightweight column row with exact data type and constraints for offline DB identification.
+type MatcherColumnRow struct {
+	ID                string
+	ObjectID          string
+	DatabaseID        string
+	SchemaName        string
+	ObjectName        string
+	Name              string
+	DataType          string
+	IsNullable        bool
+	IsPK              bool
+	DefaultExpr       string
+	CheckOrEnumValues string
+}
+
+// MatcherRoutineRow is a lightweight routine metadata row (no encrypted definition decryption needed).
+type MatcherRoutineRow struct {
+	ID          string
+	DatabaseID  string
+	SchemaName  string
+	Name        string
+	RoutineType string
+}
+
+// MatcherCatalog bundles all lightweight identifiers for fast offline multi-term DB matching.
+type MatcherCatalog struct {
+	Objects  []MatcherObjectRow
+	Columns  []MatcherColumnRow
+	Routines []MatcherRoutineRow
+}
+
+func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string, rec ObjectUsageStatRecord) error {
+	if strings.TrimSpace(rec.ID) == "" || strings.TrimSpace(rec.Scope) == "" {
+		return nil
+	}
+	if rec.ServerID == "" {
+		rec.ServerID = serverID
+	}
+	if rec.CapturedAt == "" {
+		rec.CapturedAt = nowUTC()
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO object_usage_stats (
+			id, server_id, scope, database_name, schema_name, object_name,
+			last_read_at, last_write_at, ddl_modified_at, created_at,
+			read_ops, write_ops, stats_since, captured_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			database_name   = excluded.database_name,
+			schema_name     = excluded.schema_name,
+			object_name     = excluded.object_name,
+			last_read_at    = CASE WHEN excluded.last_read_at <> '' THEN excluded.last_read_at ELSE object_usage_stats.last_read_at END,
+			last_write_at   = CASE WHEN excluded.last_write_at <> '' THEN excluded.last_write_at ELSE object_usage_stats.last_write_at END,
+			ddl_modified_at = CASE WHEN excluded.ddl_modified_at <> '' THEN excluded.ddl_modified_at ELSE object_usage_stats.ddl_modified_at END,
+			created_at      = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
+			read_ops        = CASE WHEN excluded.read_ops > 0 OR excluded.last_read_at <> '' THEN excluded.read_ops ELSE object_usage_stats.read_ops END,
+			write_ops       = CASE WHEN excluded.write_ops > 0 OR excluded.last_write_at <> '' THEN excluded.write_ops ELSE object_usage_stats.write_ops END,
+			stats_since     = CASE WHEN excluded.stats_since <> '' THEN excluded.stats_since ELSE object_usage_stats.stats_since END,
+			captured_at     = excluded.captured_at`,
+		rec.ID, rec.ServerID, rec.Scope, rec.DatabaseName, rec.SchemaName, rec.ObjectName,
+		rec.LastReadAt, rec.LastWriteAt, rec.DDLModifiedAt, rec.CreatedAt,
+		rec.ReadOps, rec.WriteOps, rec.StatsSince, rec.CapturedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert object usage stat %s: %w", rec.ID, err)
+	}
+	return nil
+}
+
+// UpsertDatabaseUsageStats merges database- and table-level usage/DDL stats for dbName
+// without erasing previously captured DML timestamps during incremental scans.
+func (s *Store) UpsertDatabaseUsageStats(ctx context.Context, serverID, dbName string, stats []ObjectUsageStatRecord) error {
+	if serverID == "" || len(stats) == 0 {
+		return nil
+	}
+	return s.withTx(ctx, "UpsertDatabaseUsageStats", func(tx sqlExecutor) error {
+		for _, rec := range stats {
+			if rec.DatabaseName == "" {
+				rec.DatabaseName = dbName
+			}
+			if err := upsertObjectUsageStat(ctx, tx, serverID, rec); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO activity_captures (server_id, kind, captured_at, detail) VALUES (?, 'usage', ?, '')
+			ON CONFLICT(server_id, kind) DO UPDATE SET captured_at = excluded.captured_at
+			WHERE activity_captures.captured_at = ''`, serverID, nowUTC()); err != nil {
+			return fmt.Errorf("record usage activity capture: %w", err)
+		}
+		return nil
+	})
+}
+
+// ListObjectUsageStats returns stored usage/DDL stats for serverID, optionally filtered by scope ("database" or "table").
+func (s *Store) ListObjectUsageStats(ctx context.Context, serverID, scope string) ([]ObjectUsageStatRecord, error) {
+	query := `
+		SELECT id, server_id, scope, database_name, schema_name, object_name,
+		       last_read_at, last_write_at, ddl_modified_at, created_at,
+		       read_ops, write_ops, stats_since, captured_at
+		FROM object_usage_stats
+		WHERE server_id = ?`
+	args := []any{serverID}
+	if strings.TrimSpace(scope) != "" {
+		query += ` AND scope = ?`
+		args = append(args, strings.TrimSpace(scope))
+	}
+	query += ` ORDER BY LOWER(database_name) ASC, LOWER(schema_name) ASC, LOWER(object_name) ASC`
+
+	rows, err := s.exec().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list object usage stats: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ObjectUsageStatRecord, 0)
+	for rows.Next() {
+		var r ObjectUsageStatRecord
+		if err := rows.Scan(
+			&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
+			&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
+			&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan object usage stat: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetObjectUsageStat looks up a table-level usage/DDL record case-insensitively.
+func (s *Store) GetObjectUsageStat(ctx context.Context, serverID, dbName, schemaName, objectName string) (*ObjectUsageStatRecord, error) {
+	var r ObjectUsageStatRecord
+	err := s.exec().QueryRowContext(ctx, `
+		SELECT id, server_id, scope, database_name, schema_name, object_name,
+		       last_read_at, last_write_at, ddl_modified_at, created_at,
+		       read_ops, write_ops, stats_since, captured_at
+		FROM object_usage_stats
+		WHERE server_id = ?
+		  AND scope = 'table'
+		  AND LOWER(database_name) = LOWER(?)
+		  AND LOWER(schema_name) = LOWER(?)
+		  AND LOWER(object_name) = LOWER(?)
+		LIMIT 1`,
+		serverID, dbName, schemaName, objectName,
+	).Scan(
+		&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
+		&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
+		&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get object usage stat: %w", err)
+	}
+	return &r, nil
+}
+
+// ListAllDatabaseUsageStats returns all database-level usage/DDL records across the active workspace.
+func (s *Store) ListAllDatabaseUsageStats(ctx context.Context) ([]ObjectUsageStatRecord, error) {
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT id, server_id, scope, database_name, schema_name, object_name,
+		       last_read_at, last_write_at, ddl_modified_at, created_at,
+		       read_ops, write_ops, stats_since, captured_at
+		FROM object_usage_stats
+		WHERE scope = 'database'
+		ORDER BY server_id ASC, LOWER(database_name) ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list all database usage stats: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ObjectUsageStatRecord, 0)
+	for rows.Next() {
+		var r ObjectUsageStatRecord
+		if err := rows.Scan(
+			&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
+			&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
+			&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan database usage stat: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListMatcherCatalog loads lightweight object, column, and routine metadata for offline DB matching.
+func (s *Store) ListMatcherCatalog(ctx context.Context, serverID string) (MatcherCatalog, error) {
+	cat := MatcherCatalog{
+		Objects:  make([]MatcherObjectRow, 0),
+		Columns:  make([]MatcherColumnRow, 0),
+		Routines: make([]MatcherRoutineRow, 0),
+	}
+	srvFilter := strings.TrimSpace(serverID)
+
+	objQuery := `
+		SELECT o.id, o.database_id, o.schema_name, o.name, o.object_type
+		FROM db_objects o
+		JOIN databases d ON d.id = o.database_id`
+	var objArgs []any
+	if srvFilter != "" {
+		objQuery += ` WHERE d.server_id = ?`
+		objArgs = append(objArgs, srvFilter)
+	}
+	objRows, err := s.exec().QueryContext(ctx, objQuery, objArgs...)
+	if err != nil {
+		return MatcherCatalog{}, fmt.Errorf("list matcher objects: %w", err)
+	}
+	for objRows.Next() {
+		var r MatcherObjectRow
+		if err := objRows.Scan(&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.ObjectType); err != nil {
+			objRows.Close()
+			return MatcherCatalog{}, fmt.Errorf("scan matcher object: %w", err)
+		}
+		cat.Objects = append(cat.Objects, r)
+	}
+	if err := objRows.Err(); err != nil {
+		objRows.Close()
+		return MatcherCatalog{}, err
+	}
+	objRows.Close()
+
+	colQuery := `
+		SELECT c.id, c.object_id, o.database_id, o.schema_name, o.name, c.name, c.data_type,
+		       c.is_nullable, c.is_pk, c.default_expr, c.check_or_enum_values
+		FROM columns c
+		JOIN db_objects o ON o.id = c.object_id
+		JOIN databases d ON d.id = o.database_id`
+	var colArgs []any
+	if srvFilter != "" {
+		colQuery += ` WHERE d.server_id = ?`
+		colArgs = append(colArgs, srvFilter)
+	}
+	colRows, err := s.exec().QueryContext(ctx, colQuery, colArgs...)
+	if err != nil {
+		return MatcherCatalog{}, fmt.Errorf("list matcher columns: %w", err)
+	}
+	for colRows.Next() {
+		var r MatcherColumnRow
+		var nullable, pk int
+		if err := colRows.Scan(
+			&r.ID, &r.ObjectID, &r.DatabaseID, &r.SchemaName, &r.ObjectName, &r.Name, &r.DataType,
+			&nullable, &pk, &r.DefaultExpr, &r.CheckOrEnumValues,
+		); err != nil {
+			colRows.Close()
+			return MatcherCatalog{}, fmt.Errorf("scan matcher column: %w", err)
+		}
+		r.IsNullable = nullable != 0
+		r.IsPK = pk != 0
+		cat.Columns = append(cat.Columns, r)
+	}
+	if err := colRows.Err(); err != nil {
+		colRows.Close()
+		return MatcherCatalog{}, err
+	}
+	colRows.Close()
+
+	rtQuery := `
+		SELECT r.id, r.database_id, r.schema_name, r.name, r.routine_type
+		FROM routines r
+		JOIN databases d ON d.id = r.database_id`
+	var rtArgs []any
+	if srvFilter != "" {
+		rtQuery += ` WHERE d.server_id = ?`
+		rtArgs = append(rtArgs, srvFilter)
+	}
+	rtRows, err := s.exec().QueryContext(ctx, rtQuery, rtArgs...)
+	if err != nil {
+		return MatcherCatalog{}, fmt.Errorf("list matcher routines: %w", err)
+	}
+	for rtRows.Next() {
+		var r MatcherRoutineRow
+		if err := rtRows.Scan(&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.RoutineType); err != nil {
+			rtRows.Close()
+			return MatcherCatalog{}, fmt.Errorf("scan matcher routine: %w", err)
+		}
+		cat.Routines = append(cat.Routines, r)
+	}
+	if err := rtRows.Err(); err != nil {
+		rtRows.Close()
+		return MatcherCatalog{}, err
+	}
+	rtRows.Close()
+
+	return cat, nil
+}

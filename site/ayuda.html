@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.18.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.19.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -803,6 +803,30 @@
                     <li data-i18n="help.proc.11.s5">Exporta el reporte en Markdown, HTML autocontenido o JSON, o pulsa «Enviar cambios al Constructor IA» para analizar el impacto con tu asistente.</li>
                   </ol>
                 </article>
+
+                <article id="proc-12" class="help-process-card" data-help-item>
+                  <h3 data-i18n="help.proc.12.title">Proceso 12: Trazar una cascada SQL multi-salto y efecto dominó</h3>
+                  <p class="help-proc-goal" data-i18n="help.proc.12.goal">Meta: saber exactamente qué triggers, SPs y tablas secundarias se modifican en cadena antes de tocar una tabla o rutina.</p>
+                  <ol class="help-steps">
+                    <li data-i18n="help.proc.12.s1">En el Explorador, abre cualquier tabla, vista, procedimiento o trigger y selecciona la pestaña «Cascada multi-salto» dentro de la tarjeta de Linaje.</li>
+                    <li data-i18n="help.proc.12.s2">Elige dirección («Impacto ↓», «Origen ↑» o «Ambas ⇅»), profundidad (1 a 6 saltos) y activa «Solo efecto dominó (escrituras)» para aislar modificaciones reales.</li>
+                    <li data-i18n="help.proc.12.s3">Revisa los saltos agrupados por nivel, los avisos de SQL dinámico, rutinas cifradas o ciclos detectados.</li>
+                    <li data-i18n="help.proc.12.s4">Pulsa «Ver grafo en Mapa» para abrir la cadena en el lienzo interactivo de Cascada SQL, centrar la vista en cualquier nodo o inspeccionar sus saltos entrantes/salientes.</li>
+                    <li data-i18n="help.proc.12.s5">Usa «Enviar cadena al Constructor IA» para empaquetar toda la cascada (sin filas de datos) y pedir análisis o pruebas a tu asistente IA.</li>
+                  </ol>
+                </article>
+
+                <article id="proc-13" class="help-process-card" data-help-item>
+                  <h3 data-i18n="help.proc.13.title">Proceso 13: Descartar BDs sin uso e identificar una BD desde el código fuente</h3>
+                  <p class="help-proc-goal" data-i18n="help.proc.13.goal">Meta: descubrir a qué base de datos real apunta un código fuente y descartar bases viejas o sin actividad en servidores con decenas de BDs.</p>
+                  <ol class="help-steps">
+                    <li data-i18n="help.proc.13.s1">Escanea el servidor (sin leer filas de negocio) para capturar las fechas de último uso DML/DDL y la ventana desde el último arranque del motor.</li>
+                    <li data-i18n="help.proc.13.s2">En el Explorador, abre «Actividad del servidor» → pestaña «Uso por BD», ordena por «Sin uso / más antiguas primero» o activa «Solo sin actividad».</li>
+                    <li data-i18n="help.proc.13.s3">Marca la casilla «Tachar» en las bases que confirmes en desuso (o haz clic en una BD para revisar el último uso de cada una de sus tablas).</li>
+                    <li data-i18n="help.proc.13.s4">Abre «Identificar BD desde código» en la cabecera del Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.</li>
+                    <li data-i18n="help.proc.13.s5">Revisa el ranking de bases candidatas por cobertura (%), fechas de último uso y tipos de dato exactos (PK, NULL, DEFAULT, CHECK/ENUM), ocultando las BDs ya tachadas.</li>
+                  </ol>
+                </article>
               </div>
             </section>
 
@@ -1036,7 +1060,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.18.0</code>
+              <code id="footer-version-meta">2.19.0</code>
             </p>
           </div>
           <div class="footer-brand">

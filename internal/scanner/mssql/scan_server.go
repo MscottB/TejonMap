@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"tejonmap/internal/scanner"
@@ -172,47 +173,198 @@ func (s *Scanner) scanActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serv
 		meta.ActivityKinds = append(meta.ActivityKinds, "routine")
 	}
 
-	if meta.JobStepsFailed { // same msdb permission; already reported once
-		return nil
-	}
-	jobs, err := func() ([]storage.ActivityStatRecord, error) {
-		qCtx, cancel := withQueryTimeout(ctx)
-		defer cancel()
-		rows, err := ro.QueryContext(qCtx, queryAgentJobHistory)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []storage.ActivityStatRecord
-		for rows.Next() {
-			a := storage.ActivityStatRecord{ServerID: serverID, Kind: "job", CapturedAt: capturedAt}
-			var (
-				jobID, failedStep, lastError string
-				lastStatus                   int
-			)
-			if err := rows.Scan(&jobID, &a.Name, &a.Enabled, &a.RunCount, &a.FailCount, &a.WindowSeconds,
-				&a.LastRunAt, &a.LastFailedAt, &lastStatus, &failedStep, &lastError); err != nil {
+	if !meta.JobStepsFailed { // same msdb permission; already reported once
+		jobs, err := func() ([]storage.ActivityStatRecord, error) {
+			qCtx, cancel := withQueryTimeout(ctx)
+			defer cancel()
+			rows, err := ro.QueryContext(qCtx, queryAgentJobHistory)
+			if err != nil {
 				return nil, err
 			}
-			a.ID = makeStableID("actjob", serverKey, jobID)
-			a.LastStatus = agentRunStatus[lastStatus]
-			a.LastError = scanner.SanitizeSecrets(lastError)
-			if failedStep != "" && a.LastError != "" {
-				a.LastError = failedStep + ": " + a.LastError
+			defer rows.Close()
+			var out []storage.ActivityStatRecord
+			for rows.Next() {
+				a := storage.ActivityStatRecord{ServerID: serverID, Kind: "job", CapturedAt: capturedAt}
+				var (
+					jobID, failedStep, lastError string
+					lastStatus                   int
+				)
+				if err := rows.Scan(&jobID, &a.Name, &a.Enabled, &a.RunCount, &a.FailCount, &a.WindowSeconds,
+					&a.LastRunAt, &a.LastFailedAt, &lastStatus, &failedStep, &lastError); err != nil {
+					return nil, err
+				}
+				a.ID = makeStableID("actjob", serverKey, jobID)
+				a.LastStatus = agentRunStatus[lastStatus]
+				a.LastError = scanner.SanitizeSecrets(lastError)
+				if failedStep != "" && a.LastError != "" {
+					a.LastError = failedStep + ": " + a.LastError
+				}
+				out = append(out, a)
 			}
-			out = append(out, a)
+			return out, rows.Err()
+		}()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		return out, rows.Err()
-	}()
+		if err != nil {
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job history skipped: %v", err))
+		} else {
+			meta.Activity = append(meta.Activity, jobs...)
+			meta.ActivityKinds = append(meta.ActivityKinds, "job")
+		}
+	}
+
+	if err := s.scanUsageActivity(ctx, ro, serverID, serverKey, capturedAt, meta); err != nil {
+		return err
+	}
+	return nil
+}
+
+// scanUsageActivity reads read-only DML index usage DMVs and database creation dates.
+// Missing VIEW SERVER STATE never fails the scan; it records an explanatory note instead.
+func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, capturedAt string, meta *scanner.ServerMeta) error {
+	var serverStartedAt string
+	qCtx, cancel := withQueryTimeout(ctx)
+	_ = ro.QueryRowContext(qCtx, queryServerStartTime).Scan(&serverStartedAt)
+	cancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil {
-		meta.Warnings = append(meta.Warnings, fmt.Sprintf("msdb SQL Agent job history skipped: %v", err))
+	serverStartedAt = strings.TrimSpace(serverStartedAt)
+	if serverStartedAt != "" {
+		meta.AddActivityNote("usage", "server_started_at|"+serverStartedAt)
+	}
+
+	dbCreateDates := make(map[string]string)
+	cCtx, cCancel := withQueryTimeout(ctx)
+	cRows, cErr := ro.QueryContext(cCtx, queryDBCreateDates)
+	if cErr == nil {
+		for cRows.Next() {
+			var dbName, createdAt string
+			if err := cRows.Scan(&dbName, &createdAt); err == nil && strings.TrimSpace(dbName) != "" {
+				dbCreateDates[strings.ToLower(strings.TrimSpace(dbName))] = strings.TrimSpace(createdAt)
+			}
+		}
+		cRows.Close()
+	}
+	cCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	dbUsageByLower := make(map[string]storage.ObjectUsageStatRecord)
+	for _, dbInfo := range meta.Databases {
+		low := strings.ToLower(strings.TrimSpace(dbInfo.Name))
+		if low == "" {
+			continue
+		}
+		if createdAt := dbCreateDates[low]; createdAt != "" {
+			dbUsageByLower[low] = storage.ObjectUsageStatRecord{
+				ID:           makeStableID("usgdb", serverKey, low),
+				ServerID:     serverID,
+				Scope:        "database",
+				DatabaseName: dbInfo.Name,
+				CreatedAt:    createdAt,
+				StatsSince:   serverStartedAt,
+				CapturedAt:   capturedAt,
+			}
+		}
+	}
+
+	dCtx, dCancel := withQueryTimeout(ctx)
+	dRows, dErr := ro.QueryContext(dCtx, queryIndexUsageByDB)
+	if dErr != nil {
+		dCancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.AddActivityNote("usage", "mssql_usage_needs_view_server_state")
+		for _, rec := range dbUsageByLower {
+			meta.UsageStats = append(meta.UsageStats, rec)
+		}
+		if len(dbUsageByLower) > 0 {
+			meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+		}
 		return nil
 	}
-	meta.Activity = append(meta.Activity, jobs...)
-	meta.ActivityKinds = append(meta.ActivityKinds, "job")
+	for dRows.Next() {
+		var (
+			dbName, lastRead, lastWrite string
+			readOps, writeOps           int64
+		)
+		if err := dRows.Scan(&dbName, &lastRead, &lastWrite, &readOps, &writeOps); err != nil {
+			continue
+		}
+		dbName = strings.TrimSpace(dbName)
+		low := strings.ToLower(dbName)
+		if low == "" {
+			continue
+		}
+		rec := dbUsageByLower[low]
+		if rec.ID == "" {
+			rec.ID = makeStableID("usgdb", serverKey, low)
+			rec.ServerID = serverID
+			rec.Scope = "database"
+			rec.DatabaseName = dbName
+		}
+		rec.LastReadAt = strings.TrimSpace(lastRead)
+		rec.LastWriteAt = strings.TrimSpace(lastWrite)
+		rec.ReadOps = readOps
+		rec.WriteOps = writeOps
+		rec.StatsSince = serverStartedAt
+		rec.CapturedAt = capturedAt
+		dbUsageByLower[low] = rec
+	}
+	dRows.Close()
+	dCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	for _, rec := range dbUsageByLower {
+		meta.UsageStats = append(meta.UsageStats, rec)
+	}
+
+	tCtx, tCancel := withQueryTimeout(ctx)
+	tRows, tErr := ro.QueryContext(tCtx, queryIndexUsageByTable)
+	if tErr == nil {
+		for tRows.Next() {
+			var (
+				dbName, schemaName, objName, lastRead, lastWrite string
+				readOps, writeOps                                int64
+			)
+			if err := tRows.Scan(&dbName, &schemaName, &objName, &lastRead, &lastWrite, &readOps, &writeOps); err != nil {
+				continue
+			}
+			dbName = strings.TrimSpace(dbName)
+			schemaName = strings.TrimSpace(schemaName)
+			objName = strings.TrimSpace(objName)
+			if dbName == "" || objName == "" {
+				continue
+			}
+			meta.UsageStats = append(meta.UsageStats, storage.ObjectUsageStatRecord{
+				ID:           makeStableID("usgtbl", serverKey, strings.ToLower(dbName), strings.ToLower(schemaName), strings.ToLower(objName)),
+				ServerID:     serverID,
+				Scope:        "table",
+				DatabaseName: dbName,
+				SchemaName:   schemaName,
+				ObjectName:   objName,
+				LastReadAt:   strings.TrimSpace(lastRead),
+				LastWriteAt:  strings.TrimSpace(lastWrite),
+				ReadOps:      readOps,
+				WriteOps:     writeOps,
+				StatsSince:   serverStartedAt,
+				CapturedAt:   capturedAt,
+			})
+		}
+		tRows.Close()
+	}
+	tCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	meta.ActivityKinds = append(meta.ActivityKinds, "usage")
 	return nil
 }
 

@@ -619,6 +619,7 @@ func (s *Service) runScan(
 		ActivityKinds:         meta.ActivityKinds,
 		ActivityPerDB:         meta.ActivityPerDB,
 		ActivityNotes:         meta.ActivityNotes,
+		UsageStats:            meta.UsageStats,
 		ScannedAt:             scannedAt,
 		PrincipalsFailed:      meta.PrincipalsFailed,
 		PermissionsFailed:     meta.PermissionsFailed,
@@ -773,6 +774,11 @@ func (s *Service) runScan(
 
 		if snap.ActivityCaptured { // run counters change even when the schema did not
 			if err := targetStore.ReplaceDatabaseActivity(scanCtx, srv.ID, db.Name, "routine", snap.Activity); err != nil {
+				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
+			}
+		}
+		if snap.UsageCaptured && len(snap.UsageStats) > 0 {
+			if err := targetStore.UpsertDatabaseUsageStats(scanCtx, srv.ID, db.Name, snap.UsageStats); err != nil {
 				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			}
 		}

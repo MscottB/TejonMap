@@ -58,14 +58,20 @@ type ObjectLineage struct {
 // "code|parameter") saying why, or what is missing from what was read, so the UI can explain how
 // to enable it.
 type ServerActivity struct {
-	Stats             []storage.ActivityStatRecord `json:"stats"`
-	RoutineCapturedAt string                       `json:"routine_captured_at"`
-	JobCapturedAt     string                       `json:"job_captured_at"`
-	RoutineNotes      []string                     `json:"routine_notes"`
-	JobNotes          []string                     `json:"job_notes"`
+	Stats             []storage.ActivityStatRecord    `json:"stats"`
+	RoutineCapturedAt string                          `json:"routine_captured_at"`
+	JobCapturedAt     string                          `json:"job_captured_at"`
+	RoutineNotes      []string                        `json:"routine_notes"`
+	JobNotes          []string                        `json:"job_notes"`
+	DatabaseUsage     []storage.ObjectUsageStatRecord `json:"database_usage"`
+	TableUsage        []storage.ObjectUsageStatRecord `json:"table_usage"`
+	UsageCapturedAt   string                          `json:"usage_captured_at"`
+	UsageNotes        []string                        `json:"usage_notes"`
+	ServerStartedAt   string                          `json:"server_started_at"`
 }
 
-// GetServerActivity returns how often routines ran and which scheduled jobs failed, as captured by the last scan.
+// GetServerActivity returns how often routines ran, which scheduled jobs failed, and
+// database/table last-use (DML) and structural change (DDL) statistics from the last scan.
 func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return ServerActivity{}, err
@@ -74,20 +80,88 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 	if id == "" {
 		return ServerActivity{}, errors.New("serverID is required")
 	}
-	stats, err := s.activeStore().ListActivityStats(s.baseContext(), id)
+	ctx := s.baseContext()
+	st := s.activeStore()
+	stats, err := st.ListActivityStats(ctx, id)
 	if err != nil {
 		return ServerActivity{}, err
 	}
-	caps, err := s.activeStore().ListActivityCaptures(s.baseContext(), id)
+	caps, err := st.ListActivityCaptures(ctx, id)
 	if err != nil {
 		return ServerActivity{}, err
 	}
+	dbUsage, err := st.ListObjectUsageStats(ctx, id, "database")
+	if err != nil {
+		return ServerActivity{}, err
+	}
+	tblUsage, err := st.ListObjectUsageStats(ctx, id, "table")
+	if err != nil {
+		return ServerActivity{}, err
+	}
+
+	var serverStartedAt string
+	usageNotes := make([]string, 0, len(caps["usage"].Notes))
+	for _, note := range caps["usage"].Notes {
+		if strings.HasPrefix(note, "server_started_at|") {
+			serverStartedAt = strings.TrimSpace(strings.TrimPrefix(note, "server_started_at|"))
+			continue
+		}
+		usageNotes = append(usageNotes, note)
+	}
+
+	usageCapturedAt := caps["usage"].CapturedAt
+	if usageCapturedAt == "" && len(dbUsage) > 0 {
+		usageCapturedAt = dbUsage[0].CapturedAt
+	}
+
+	// Ensure every cataloged database appears in DatabaseUsage when usage capture ran,
+	// so databases with zero recorded reads/writes are explicitly visible for discarding.
+	if usageCapturedAt != "" {
+		dbs, dbErr := st.ListDatabases(ctx, id)
+		if dbErr == nil && len(dbs) > 0 {
+			seen := make(map[string]bool, len(dbUsage))
+			for _, u := range dbUsage {
+				seen[strings.ToLower(strings.TrimSpace(u.DatabaseName))] = true
+			}
+			for _, db := range dbs {
+				low := strings.ToLower(strings.TrimSpace(db.Name))
+				if low == "" || seen[low] {
+					continue
+				}
+				seen[low] = true
+				dbUsage = append(dbUsage, storage.ObjectUsageStatRecord{
+					ID:           "usgdb-empty-" + db.ID,
+					ServerID:     id,
+					Scope:        "database",
+					DatabaseName: db.Name,
+					StatsSince:   serverStartedAt,
+					CapturedAt:   usageCapturedAt,
+				})
+			}
+			sort.Slice(dbUsage, func(i, j int) bool {
+				return strings.ToLower(dbUsage[i].DatabaseName) < strings.ToLower(dbUsage[j].DatabaseName)
+			})
+		}
+	}
+
+	if dbUsage == nil {
+		dbUsage = []storage.ObjectUsageStatRecord{}
+	}
+	if tblUsage == nil {
+		tblUsage = []storage.ObjectUsageStatRecord{}
+	}
+
 	return ServerActivity{
 		Stats:             stats,
 		RoutineCapturedAt: caps["routine"].CapturedAt,
 		JobCapturedAt:     caps["job"].CapturedAt,
 		RoutineNotes:      caps["routine"].Notes,
 		JobNotes:          caps["job"].Notes,
+		DatabaseUsage:     dbUsage,
+		TableUsage:        tblUsage,
+		UsageCapturedAt:   usageCapturedAt,
+		UsageNotes:        usageNotes,
+		ServerStartedAt:   serverStartedAt,
 	}, nil
 }
 

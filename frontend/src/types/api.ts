@@ -43,6 +43,8 @@ import type {
   LogbookSearchRequest,
   LogbookSearchResult,
   ManualLinkRecord,
+  MatchDatabasesRequest,
+  MatchDatabasesResult,
   ObjectDetail,
   PreviewBundleRequest,
   PrincipalAccessDetail,
@@ -201,6 +203,7 @@ export interface TejonApi {
   deleteDatabaseBaseline?(id: string): Promise<void>
   compareDatabaseStates?(req: CompareBaselinesRequest): Promise<DiffReport>
   formatDiffReport?(req: FormatDiffReportRequest): Promise<string>
+  matchDatabasesByIdentifiers?(req: MatchDatabasesRequest): Promise<MatchDatabasesResult>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -326,6 +329,7 @@ interface WailsServiceProxy {
   DeleteDatabaseBaseline(id: string): Promise<void>
   CompareDatabaseStates(req: CompareBaselinesRequest): Promise<DiffReport>
   FormatDiffReport(req: FormatDiffReportRequest): Promise<string>
+  MatchDatabasesByIdentifiers(req: MatchDatabasesRequest): Promise<MatchDatabasesResult>
 }
 
 interface WailsWindow extends Window {
@@ -464,6 +468,7 @@ function wailsApi(): TejonApi | null {
     deleteDatabaseBaseline: (id) => svc.DeleteDatabaseBaseline(id),
     compareDatabaseStates: (req) => svc.CompareDatabaseStates(req),
     formatDiffReport: (req) => svc.FormatDiffReport(req),
+    matchDatabasesByIdentifiers: (req) => svc.MatchDatabasesByIdentifiers(req),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -604,5 +609,6 @@ export const api: Required<TejonApi> = {
   deleteDatabaseBaseline: (id) => requireMethod('deleteDatabaseBaseline')(id),
   compareDatabaseStates: (req) => requireMethod('compareDatabaseStates')(req),
   formatDiffReport: (req) => requireMethod('formatDiffReport')(req),
+  matchDatabasesByIdentifiers: (req) => requireMethod('matchDatabasesByIdentifiers')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

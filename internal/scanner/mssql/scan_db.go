@@ -65,11 +65,28 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		return report, scanner.DatabaseSnapshot{}, err
 	}
 
-	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro)
+	fp, maxModify, fpErr := s.readDBSchemaFingerprint(ctx, ro)
+	ddlModifiedAt := normalizeMSSQLTimestamp(maxModify)
+	dbDDLUsage := func() []storage.ObjectUsageStatRecord {
+		if ddlModifiedAt == "" {
+			return nil
+		}
+		return []storage.ObjectUsageStatRecord{{
+			ID:            makeStableID("usgdb", effectiveServerKey(cfg), strings.ToLower(targetDB)),
+			ServerID:      cfg.ID,
+			Scope:         "database",
+			DatabaseName:  targetDB,
+			DDLModifiedAt: ddlModifiedAt,
+			CapturedAt:    s.utcNow().Format(time.RFC3339),
+		}}
+	}
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
+		usage := dbDDLUsage()
 		return report, scanner.DatabaseSnapshot{
 			Unchanged:         true,
 			SchemaFingerprint: fp,
+			UsageStats:        usage,
+			UsageCaptured:     len(usage) > 0,
 		}, nil
 	}
 
@@ -80,10 +97,26 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 	if fpErr == nil && fp != "" {
 		snap.SchemaFingerprint = fp
 	}
+	if usage := dbDDLUsage(); len(usage) > 0 {
+		snap.UsageStats = append(snap.UsageStats, usage...)
+		snap.UsageCaptured = true
+	}
 	return report, snap, nil
 }
 
-func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadOnlyDB) (string, error) {
+func normalizeMSSQLTimestamp(raw string) string {
+	ts := strings.TrimSpace(raw)
+	if ts == "" {
+		return ""
+	}
+	ts = strings.ReplaceAll(ts, "T", " ")
+	if len(ts) > 19 {
+		ts = ts[:19]
+	}
+	return ts
+}
+
+func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadOnlyDB) (string, string, error) {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 	var (
@@ -91,9 +124,10 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadO
 		maxModify string
 	)
 	if err := ro.QueryRowContext(qCtx, queryDBSchemaFingerprint).Scan(&objCount, &maxModify); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return fmt.Sprintf("v1:%d:%s", objCount, strings.TrimSpace(maxModify)), nil
+	trimmed := strings.TrimSpace(maxModify)
+	return fmt.Sprintf("v1:%d:%s", objCount, trimmed), trimmed, nil
 }
 
 func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {
@@ -191,7 +225,52 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 		}
 	}
 
+	if err := s.scanDBTableDDLDates(ctx, ro, cfg.ID, serverKey, targetDB, now, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+	}
+
 	return snap, nil
+}
+
+func (s *Scanner) scanDBTableDDLDates(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, capturedAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	rows, err := ro.QueryContext(qCtx, queryDBTableDDLDates)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var schemaName, objName, createdAt, modifiedAt string
+		if err := rows.Scan(&schemaName, &objName, &createdAt, &modifiedAt); err != nil {
+			return err
+		}
+		schemaName = strings.TrimSpace(schemaName)
+		objName = strings.TrimSpace(objName)
+		if objName == "" {
+			continue
+		}
+		snap.UsageStats = append(snap.UsageStats, storage.ObjectUsageStatRecord{
+			ID:            makeStableID("usgtbl", serverKey, strings.ToLower(dbName), strings.ToLower(schemaName), strings.ToLower(objName)),
+			ServerID:      serverID,
+			Scope:         "table",
+			DatabaseName:  dbName,
+			SchemaName:    schemaName,
+			ObjectName:    objName,
+			CreatedAt:     strings.TrimSpace(createdAt),
+			DDLModifiedAt: strings.TrimSpace(modifiedAt),
+			CapturedAt:    capturedAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(snap.UsageStats) > 0 {
+		snap.UsageCaptured = true
+	}
+	return nil
 }
 
 func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {

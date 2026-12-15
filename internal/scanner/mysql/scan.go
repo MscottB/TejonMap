@@ -328,7 +328,57 @@ func (s *Scanner) scanDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyDB
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, err))
 	}
 
+	if err := s.scanDBTableTimestamps(ctx, ro, cfg.ID, serverKey, targetDB, seenAt, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+	}
+
 	return snap, nil
+}
+
+func (s *Scanner) scanDBTableTimestamps(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, capturedAt string, snap *scanner.DatabaseSnapshot) error {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	rows, err := ro.QueryContext(qCtx, queryMySQLDBTableTimestamps, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tblName, createdAt, updatedAt string
+		if scanErr := rows.Scan(&tblName, &createdAt, &updatedAt); scanErr != nil {
+			return scanErr
+		}
+		tblName = strings.TrimSpace(tblName)
+		if tblName == "" {
+			continue
+		}
+		cTS := normalizeMySQLTimestamp(createdAt)
+		uTS := normalizeMySQLTimestamp(updatedAt)
+		if cTS == "" && uTS == "" {
+			continue
+		}
+		snap.UsageStats = append(snap.UsageStats, storage.ObjectUsageStatRecord{
+			ID:            makeStableID("usgtbl", serverKey, strings.ToLower(dbName), "", strings.ToLower(tblName)),
+			ServerID:      serverID,
+			Scope:         "table",
+			DatabaseName:  dbName,
+			SchemaName:    "",
+			ObjectName:    tblName,
+			LastWriteAt:   uTS,
+			DDLModifiedAt: cTS,
+			CreatedAt:     cTS,
+			CapturedAt:    capturedAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(snap.UsageStats) > 0 {
+		snap.UsageCaptured = true
+	}
+	return nil
 }
 
 func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {

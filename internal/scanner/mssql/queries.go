@@ -363,6 +363,63 @@ OPTION (MAXDOP 1)`
 	ISNULL(dp.state_desc, '') AS state_desc
 FROM sys.database_permissions dp
 OPTION (MAXDOP 1)`
+
+	queryServerStartTime = sessionGuardrailsPrefix + `SELECT
+	ISNULL(CONVERT(VARCHAR(19), sqlserver_start_time, 120), '') AS server_started_at
+FROM sys.dm_os_sys_info
+OPTION (MAXDOP 1)`
+
+	queryDBCreateDates = sessionGuardrailsPrefix + `SELECT
+	ISNULL(d.name, '') AS database_name,
+	ISNULL(CONVERT(VARCHAR(19), d.create_date, 120), '') AS created_at
+FROM sys.databases d
+WHERE d.database_id > 4
+ORDER BY d.name
+OPTION (MAXDOP 1)`
+
+	queryIndexUsageByDB = sessionGuardrailsPrefix + `SELECT
+	ISNULL(DB_NAME(u.database_id), '') AS database_name,
+	ISNULL(CONVERT(VARCHAR(19), MAX(v.last_read), 120), '') AS last_read_at,
+	ISNULL(CONVERT(VARCHAR(19), MAX(u.last_user_update), 120), '') AS last_write_at,
+	CAST(SUM(CAST(ISNULL(u.user_seeks, 0) + ISNULL(u.user_scans, 0) + ISNULL(u.user_lookups, 0) AS BIGINT)) AS BIGINT) AS read_ops,
+	CAST(SUM(CAST(ISNULL(u.user_updates, 0) AS BIGINT)) AS BIGINT) AS write_ops
+FROM sys.dm_db_index_usage_stats u
+CROSS APPLY (
+	SELECT MAX(dt) AS last_read
+	FROM (VALUES (u.last_user_seek), (u.last_user_scan), (u.last_user_lookup)) AS d(dt)
+) v
+WHERE u.database_id > 4 AND u.database_id < 32767
+GROUP BY u.database_id
+OPTION (MAXDOP 1)`
+
+	queryIndexUsageByTable = sessionGuardrailsPrefix + `SELECT TOP (8000)
+	ISNULL(DB_NAME(u.database_id), '') AS database_name,
+	ISNULL(OBJECT_SCHEMA_NAME(u.object_id, u.database_id), '') AS schema_name,
+	ISNULL(OBJECT_NAME(u.object_id, u.database_id), '') AS object_name,
+	ISNULL(CONVERT(VARCHAR(19), MAX(v.last_read), 120), '') AS last_read_at,
+	ISNULL(CONVERT(VARCHAR(19), MAX(u.last_user_update), 120), '') AS last_write_at,
+	CAST(SUM(CAST(ISNULL(u.user_seeks, 0) + ISNULL(u.user_scans, 0) + ISNULL(u.user_lookups, 0) AS BIGINT)) AS BIGINT) AS read_ops,
+	CAST(SUM(CAST(ISNULL(u.user_updates, 0) AS BIGINT)) AS BIGINT) AS write_ops
+FROM sys.dm_db_index_usage_stats u
+CROSS APPLY (
+	SELECT MAX(dt) AS last_read
+	FROM (VALUES (u.last_user_seek), (u.last_user_scan), (u.last_user_lookup)) AS d(dt)
+) v
+WHERE u.database_id > 4 AND u.database_id < 32767
+GROUP BY u.database_id, u.object_id
+ORDER BY MAX(COALESCE(u.last_user_update, v.last_read)) DESC
+OPTION (MAXDOP 1)`
+
+	queryDBTableDDLDates = sessionGuardrailsPrefix + `SELECT
+	ISNULL(s.name, '') AS schema_name,
+	ISNULL(o.name, '') AS object_name,
+	ISNULL(CONVERT(VARCHAR(19), o.create_date, 120), '') AS created_at,
+	ISNULL(CONVERT(VARCHAR(19), o.modify_date, 120), '') AS ddl_modified_at
+FROM sys.objects o
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
+ORDER BY s.name, o.name
+OPTION (MAXDOP 1)`
 )
 
 func allCatalogQueries() map[string]string {
@@ -390,5 +447,10 @@ func allCatalogQueries() map[string]string {
 		"db_principals":        queryDBPrincipals,
 		"db_role_members":      queryDBRoleMembers,
 		"db_permissions":       queryDBPermissions,
+		"server_start_time":    queryServerStartTime,
+		"db_create_dates":      queryDBCreateDates,
+		"index_usage_by_db":    queryIndexUsageByDB,
+		"index_usage_by_table": queryIndexUsageByTable,
+		"db_table_ddl_dates":   queryDBTableDDLDates,
 	}
 }

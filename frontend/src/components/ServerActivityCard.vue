@@ -5,22 +5,27 @@ import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { getApi } from '../types/api'
-import type { ActivityStat, ServerActivity, ServerView } from '../types/api'
+import type { ActivityStat, ObjectUsageStat, ServerActivity, ServerView } from '../types/api'
 import type { MessageKey } from '../i18n'
 import { describeFrequency, parseActivityNotes, statusLabel } from '../utils/activity'
+import { useDiscardedDbs } from '../utils/discardedDbs'
 
 const PAGE_SIZE = 50
 
 const { t } = useI18n()
 const serversStore = useServersStore()
+const { isDiscarded, toggleDiscarded } = useDiscardedDbs()
 
 const open = ref(false)
 // Own list, like the quick catalog: the servers store is only filled once the Servers tab was visited.
 const servers = ref<ServerView[]>([])
 const serverId = ref('')
-const tab = ref<'job' | 'routine'>('job')
+const tab = ref<'job' | 'routine' | 'database' | 'table'>('job')
 const filter = ref('')
 const onlyFailed = ref(false)
+const onlyUnused = ref(false)
+const hideDiscarded = ref(false)
+const usageSort = ref<'recent_write' | 'unused_first' | 'ddl_recent' | 'name'>('recent_write')
 const limit = ref(PAGE_SIZE)
 const loading = ref(false)
 const error = ref('')
@@ -28,6 +33,7 @@ const activity = ref<ServerActivity | null>(null)
 let seq = 0
 
 const supported = computed(() => typeof getApi().getServerActivity === 'function')
+const isUsageTab = computed(() => tab.value === 'database' || tab.value === 'table')
 
 watch(
   () => [open.value, serversStore.catalogVersion],
@@ -61,24 +67,39 @@ watch([open, serverId, () => serversStore.catalogVersion], async () => {
   }
 })
 
-watch([tab, filter, onlyFailed, serverId], () => {
+watch([tab, filter, onlyFailed, onlyUnused, hideDiscarded, usageSort, serverId], () => {
   limit.value = PAGE_SIZE
 })
 
-const capturedAt = computed(() =>
-  tab.value === 'job' ? activity.value?.job_captured_at ?? '' : activity.value?.routine_captured_at ?? ''
-)
+const capturedAt = computed(() => {
+  if (tab.value === 'job') return activity.value?.job_captured_at ?? ''
+  if (tab.value === 'routine') return activity.value?.routine_captured_at ?? ''
+  return activity.value?.usage_captured_at ?? ''
+})
 
 const server = computed(() => servers.value.find((srv) => srv.id === serverId.value))
 const isPostgres = computed(() => server.value?.engine === 'postgres')
 const isMySQLFamily = computed(
   () => server.value?.engine === 'mysql' || server.value?.engine === 'mariadb'
 )
+
 // What the last scan found switched off or unreadable, with the command that enables it.
-const notes = computed(() =>
-  parseActivityNotes(tab.value === 'job' ? activity.value?.job_notes : activity.value?.routine_notes, server.value?.username ?? '')
-)
+const notes = computed(() => {
+  const raw =
+    tab.value === 'job'
+      ? activity.value?.job_notes
+      : tab.value === 'routine'
+        ? activity.value?.routine_notes
+        : activity.value?.usage_notes
+  return parseActivityNotes(raw, server.value?.username ?? '')
+})
+
 const sourceNoteKey = computed(() => {
+  if (isUsageTab.value) {
+    if (isPostgres.value) return 'activity.usageNote.pg' as MessageKey
+    if (isMySQLFamily.value) return 'activity.usageNote.mysql' as MessageKey
+    return 'activity.usageNote' as MessageKey
+  }
   const base = tab.value === 'job' ? 'jobsNote' : 'routinesNote'
   if (isPostgres.value) return `activity.${base}.pg` as MessageKey
   if (isMySQLFamily.value) return `activity.${base}.mysql` as MessageKey
@@ -99,10 +120,69 @@ const rows = computed(() => {
   )
 })
 
+function usageTargetLabel(u: ObjectUsageStat): string {
+  if (u.scope === 'database') return u.database_name
+  return [u.database_name, u.schema_name, u.object_name].filter(Boolean).join('.')
+}
+
+function isUnusedStat(u: ObjectUsageStat): boolean {
+  return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
+}
+
+function maxDMLDate(u: ObjectUsageStat): string {
+  return u.last_write_at >= u.last_read_at ? u.last_write_at : u.last_read_at
+}
+
+const usageRows = computed(() => {
+  const list = tab.value === 'database' ? activity.value?.database_usage ?? [] : activity.value?.table_usage ?? []
+  const needle = filter.value.trim().toLowerCase()
+  const filtered = list.filter((u) => {
+    if (onlyUnused.value && !isUnusedStat(u)) return false
+    if (hideDiscarded.value && isDiscarded(serverId.value, u.database_name)) return false
+    if (!needle) return true
+    return usageTargetLabel(u).toLowerCase().includes(needle)
+  })
+  const sorted = [...filtered]
+  sorted.sort((a, b) => {
+    if (usageSort.value === 'name') {
+      return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
+    }
+    if (usageSort.value === 'ddl_recent') {
+      if (a.ddl_modified_at !== b.ddl_modified_at) return b.ddl_modified_at.localeCompare(a.ddl_modified_at)
+      return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
+    }
+    const aDml = maxDMLDate(a)
+    const bDml = maxDMLDate(b)
+    if (usageSort.value === 'unused_first') {
+      const aEmpty = isUnusedStat(a)
+      const bEmpty = isUnusedStat(b)
+      if (aEmpty !== bEmpty) return aEmpty ? -1 : 1
+      if (aDml !== bDml) return aDml.localeCompare(bDml)
+      return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
+    }
+    // recent_write (default)
+    if (a.last_write_at !== b.last_write_at) return b.last_write_at.localeCompare(a.last_write_at)
+    if (aDml !== bDml) return bDml.localeCompare(aDml)
+    if (a.write_ops !== b.write_ops) return b.write_ops - a.write_ops
+    if (a.read_ops !== b.read_ops) return b.read_ops - a.read_ops
+    return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
+  })
+  return sorted
+})
+
 const failedJobs = computed(() => (activity.value?.stats ?? []).filter((a) => a.kind === 'job' && a.fail_count > 0).length)
+const unusedCount = computed(() => {
+  const list = tab.value === 'database' ? activity.value?.database_usage ?? [] : activity.value?.table_usage ?? []
+  return list.filter(isUnusedStat).length
+})
 
 function failRate(a: ActivityStat): string {
   return a.run_count > 0 ? `${Math.round((a.fail_count / a.run_count) * 100)}%` : ''
+}
+
+function drillIntoDatabaseTables(dbName: string): void {
+  tab.value = 'table'
+  filter.value = dbName + '.'
 }
 </script>
 
@@ -128,10 +208,10 @@ function failRate(a: ActivityStat): string {
         </select>
         <div class="inline-flex overflow-hidden rounded border border-slate-300" role="group" :aria-label="t('activity.kindLabel')">
           <button
-            v-for="k in (['job', 'routine'] as const)"
+            v-for="k in (['job', 'routine', 'database', 'table'] as const)"
             :key="k"
             type="button"
-            class="px-3 py-1 font-medium"
+            class="px-2.5 py-1 font-medium"
             :class="tab === k ? 'bg-tejon-emerald text-white' : 'bg-white text-slate-700 hover:bg-slate-100'"
             :aria-pressed="tab === k"
             :data-testid="`server-activity-tab-${k}`"
@@ -145,17 +225,46 @@ function failRate(a: ActivityStat): string {
           type="search"
           :placeholder="t('activity.filterPlaceholder')"
           :aria-label="t('activity.filterPlaceholder')"
-          class="min-w-[12rem] flex-1 rounded border border-slate-300 px-2 py-1"
+          class="min-w-[11rem] flex-1 rounded border border-slate-300 px-2 py-1"
         />
         <label v-if="tab === 'job'" class="inline-flex items-center gap-1 text-slate-700">
           <input v-model="onlyFailed" type="checkbox" data-testid="server-activity-only-failed" />
           {{ t('activity.onlyFailed', { count: failedJobs }) }}
         </label>
+        <template v-if="isUsageTab">
+          <select
+            v-model="usageSort"
+            data-testid="server-activity-usage-sort"
+            :aria-label="t('activity.usage.sortLabel')"
+            class="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700"
+          >
+            <option value="recent_write">{{ t('activity.usage.sortRecentWrite') }}</option>
+            <option value="unused_first">{{ t('activity.usage.sortUnusedFirst') }}</option>
+            <option value="ddl_recent">{{ t('activity.usage.sortDdlRecent') }}</option>
+            <option value="name">{{ t('activity.usage.sortName') }}</option>
+          </select>
+          <label class="inline-flex items-center gap-1 text-slate-700">
+            <input v-model="onlyUnused" type="checkbox" data-testid="server-activity-only-unused" />
+            {{ t('activity.usage.onlyUnused', { count: unusedCount }) }}
+          </label>
+          <label class="inline-flex items-center gap-1 text-slate-700">
+            <input v-model="hideDiscarded" type="checkbox" data-testid="server-activity-hide-discarded" />
+            {{ t('matcher.hideDiscarded') }}
+          </label>
+        </template>
       </div>
 
       <p v-if="loading" class="mt-3 text-slate-500">{{ t('lineage.loading') }}</p>
       <p v-else-if="error" role="alert" class="mt-3 break-words text-red-700">{{ error }}</p>
       <template v-else-if="activity">
+        <p
+          v-if="isUsageTab && activity.server_started_at"
+          data-testid="server-activity-started-at"
+          class="mt-3 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-700"
+        >
+          {{ t('activity.usage.serverStartedBanner', { since: activity.server_started_at }) }}
+        </p>
+
         <div
           v-for="note in notes"
           :key="note.code"
@@ -165,15 +274,25 @@ function failRate(a: ActivityStat): string {
           <p>{{ t(`activity.note.${note.code}` as MessageKey, { db: note.param }) }}</p>
           <pre v-if="note.sql" class="mt-1 select-all overflow-x-auto whitespace-pre-wrap rounded bg-white/70 px-2 py-1 font-mono text-[11px] text-slate-900">{{ note.sql }}</pre>
         </div>
-        <p v-if="notes.length > 0" class="mt-1 text-slate-500">{{ t('activity.noteRescan') }}</p>
+        <p v-if="notes.length > 0 && !isUsageTab" class="mt-1 text-slate-500">{{ t('activity.noteRescan') }}</p>
+
         <p
           v-if="!capturedAt && notes.length === 0"
           class="mt-3 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900"
           data-testid="server-activity-unavailable"
         >
-          {{ t(tab === 'job' ? 'activity.jobsUnavailable' : 'activity.routinesUnavailable') }}
+          {{
+            t(
+              tab === 'job'
+                ? 'activity.jobsUnavailable'
+                : tab === 'routine'
+                  ? 'activity.routinesUnavailable'
+                  : 'activity.usageUnavailable'
+            )
+          }}
         </p>
-        <template v-if="capturedAt">
+
+        <template v-if="capturedAt && !isUsageTab">
           <p class="mt-3 text-slate-500">
             {{ t(sourceNoteKey, { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
           </p>
@@ -213,6 +332,82 @@ function failRate(a: ActivityStat): string {
             </table>
           </div>
           <ExplorerShowMoreButton v-if="rows.length > limit" :shown="limit" :total="rows.length" @more="limit += PAGE_SIZE" />
+        </template>
+
+        <template v-if="capturedAt && isUsageTab">
+          <p class="mt-3 text-slate-500">
+            {{ t(sourceNoteKey, { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
+          </p>
+          <p v-if="usageRows.length === 0" class="mt-2 text-slate-500">{{ t('activity.empty') }}</p>
+          <div v-else class="mt-2 overflow-x-auto">
+            <table class="w-full border-collapse text-left">
+              <thead class="bg-slate-100 text-[11px] font-semibold text-slate-700">
+                <tr>
+                  <th v-if="tab === 'database'" class="w-8 px-2 py-1.5 text-center">{{ t('activity.col.discard') }}</th>
+                  <th class="px-2 py-1.5">{{ t(`activity.col.${tab}`) }}</th>
+                  <th class="px-2 py-1.5">{{ t('activity.col.lastWrite') }}</th>
+                  <th class="px-2 py-1.5">{{ t('activity.col.lastRead') }}</th>
+                  <th class="px-2 py-1.5">{{ t('activity.col.ddlModified') }}</th>
+                  <th class="px-2 py-1.5">{{ t('activity.col.created') }}</th>
+                  <th class="px-2 py-1.5">{{ t('activity.col.ops') }}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                <tr
+                  v-for="u in usageRows.slice(0, limit)"
+                  :key="u.id"
+                  data-testid="server-activity-usage-row"
+                  :class="isDiscarded(serverId, u.database_name) ? 'bg-slate-50/70 opacity-60' : ''"
+                >
+                  <td v-if="tab === 'database'" class="px-2 py-1.5 text-center">
+                    <input
+                      type="checkbox"
+                      :checked="isDiscarded(serverId, u.database_name)"
+                      :aria-label="t('matcher.discardBtn')"
+                      :data-testid="`activity-discard-db-${u.database_name}`"
+                      @change="toggleDiscarded(serverId, u.database_name)"
+                    />
+                  </td>
+                  <td class="min-w-[11rem] px-2 py-1.5 font-mono text-slate-900 [overflow-wrap:anywhere]">
+                    <button
+                      v-if="tab === 'database'"
+                      type="button"
+                      class="text-left hover:text-tejon-emerald-dark hover:underline"
+                      :class="isDiscarded(serverId, u.database_name) ? 'line-through text-slate-500' : ''"
+                      @click="drillIntoDatabaseTables(u.database_name)"
+                    >
+                      {{ u.database_name }}
+                    </button>
+                    <span
+                      v-else
+                      :class="isDiscarded(serverId, u.database_name) ? 'line-through text-slate-500' : ''"
+                    >
+                      {{ usageTargetLabel(u) }}
+                    </span>
+                    <span
+                      v-if="isUnusedStat(u)"
+                      class="ml-1.5 rounded bg-slate-100 px-1 py-0.5 font-sans text-[10px] text-slate-500"
+                    >
+                      {{ t('activity.usage.noActivityBadge') }}
+                    </span>
+                  </td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.last_write_at || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.last_read_at || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.ddl_modified_at || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-500">{{ u.created_at || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 font-mono text-[11px] text-slate-600">
+                    {{ u.read_ops.toLocaleString() }} / {{ u.write_ops.toLocaleString() }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <ExplorerShowMoreButton
+            v-if="usageRows.length > limit"
+            :shown="limit"
+            :total="usageRows.length"
+            @more="limit += PAGE_SIZE"
+          />
         </template>
       </template>
     </div>

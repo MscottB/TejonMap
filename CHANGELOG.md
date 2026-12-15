@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.19.0
+
+### Español
+- **Último uso (DML) y cambios de estructura (DDL) por base de datos y tabla en los 4 motores:** al escanear SQL Server, PostgreSQL, MySQL o MariaDB, TejonMap ahora registra las fechas y conteos de última lectura/escritura y última modificación de estructura sin leer ni una sola fila de negocio. En **Actividad del servidor** puedes abrir las nuevas pestañas **Uso por BD** y **Uso por tabla**, ver desde qué fecha el motor guarda estadísticas, ordenar por bases sin actividad, consultar el detalle de una tabla al hacer clic en una BD y **tachar** las bases descartadas.
+- **Nuevo panel «Identificar BD desde código» en el Explorador:** pega nombres de tablas, columnas (o `tabla.columna`) y procedimientos tomados de tu código fuente para rankear qué bases escaneadas coinciden por cobertura (%), revisar qué términos faltan, inspeccionar los tipos de dato exactos (`PK`, `NULL`, `DEFAULT`, `CHECK/ENUM`) y sus fechas de último uso, y ocultar las bases que ya tachaste.
+- **Mayor contexto en el Explorador:** los resultados de búsqueda de columnas ahora muestran servidor, base de datos y tipo de dato, las rutinas muestran su base de datos, y la ficha de cada tabla incluye una franja compacta con sus fechas de última escritura, lectura y cambio estructural.
+- **Documentación y Centro de Ayuda actualizados:** guía offline integrada, sitio web oficial y manual principal actualizados con la Cascada SQL multi-salto, el último uso DML/DDL, el identificador de BD desde código, nuevos procesos paso a paso y entradas de glosario en español e inglés.
+
+### English
+- **Database and table last-use (DML) and structural change (DDL) tracking across all 4 engines:** scanning SQL Server, PostgreSQL, MySQL, or MariaDB now captures read/write timestamps, operation counts, and structural modification dates while reading zero business rows. In **Server activity**, use the new **DB usage** and **Table usage** tabs to see the server's stats window, sort unused databases first, drill into table-level usage, and **cross off** ruled-out databases.
+- **New "Identify DB from code" panel in the Explorer:** paste table, column (or `table.column`), and stored-procedure names from your source code to rank matching databases by coverage (%), see missing terms, inspect exact column data types (`PK`, `NULL`, `DEFAULT`, `CHECK/ENUM`) alongside last-use dates, and hide databases you have already crossed off.
+- **Richer Explorer context:** column search hits now display server, database, and data type, routine hits show their database, and each table detail view includes a compact strip with its last write, last read, and DDL modification dates.
+- **Updated documentation and Help Center:** in-app offline Help Center, official website, and project guide updated to cover multi-hop SQL Cascade, DML/DDL last-use tracking, the offline DB Matcher, new step-by-step processes, and glossary entries in both Spanish and English.
+
 ## v2.18.0
 
 ### Español

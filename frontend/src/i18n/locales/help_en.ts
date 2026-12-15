@@ -42,6 +42,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tasks.t10': 'See a whole database on the map',
   'helpCenter.tasks.t11': 'Find one account among thousands',
   'helpCenter.tasks.t14': 'Freeze a baseline and compare changes (or cross-check DEV vs. PROD)',
+  'helpCenter.tasks.t15': 'Trace a multi-hop SQL cascade and domino effect (triggers, SPs, and tables)',
+  'helpCenter.tasks.t16': 'Rule out unused DBs and identify a database from source code',
   'helpCenter.tasks.t12': 'Understand a technical term',
   'helpCenter.tasks.t13': 'Fix a common problem',
 
@@ -75,24 +77,24 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.scan.name': 'Scan and security audit',
   'helpCenter.caps.scan.what': 'Reads the structure of your servers and stores it on your computer. It never writes to them.',
   'helpCenter.caps.scan.limits': 'A dedicated read-only account is recommended. Before scanning, the app audits the account and marks it green, amber, or red. Everything is read-only on the scanned servers. The catalog is stored encrypted on your computer.',
-  'helpCenter.caps.map.name': 'Architecture Map',
-  'helpCenter.caps.map.what': 'Draws how servers, databases, and tables connect, in 3 levels.',
-  'helpCenter.caps.map.limits': 'Level 3 (Focused ER) has the tabs "Diagram", "FK Relations", and "Impact". It shows a whole database ("Show whole database") or a selection ("Select all" / "Clear all"). A status line always says whether you see the whole database or a part, and whether the database has no FK relationships at all. Limit: on very large databases the diagram draws only the most connected tables and says so; the FK relations table lists them all.',
-  'helpCenter.caps.explorer.name': 'Explorer and permissions',
-  'helpCenter.caps.explorer.what': 'Searches objects, columns, and routine code. The "Dual Permission Lens" shows who can access what.',
-  'helpCenter.caps.explorer.limits': 'Searches offline, over what the last scan captured.',
-  'helpCenter.caps.lineage.name': 'Lineage (Explorer, on a table)',
-  'helpCenter.caps.lineage.what': 'Shows which procedures, functions, and triggers write to a table, where they read from, and what the table feeds.',
-  'helpCenter.caps.lineage.sql': 'Yes. It also follows references to other databases on the same server.',
-  'helpCenter.caps.lineage.pg': 'Yes, within the same database.',
-  'helpCenter.caps.lineage.mysql': 'Yes. Also follows cross-database references on the same server (other_db.table) and links scheduled events.',
-  'helpCenter.caps.lineage.limits': 'Deduced from the code of the scanned routines. It does not follow dynamic SQL (SQL built while the routine runs), synonyms, views, or loads done by applications or external load processes (ETL).',
-  'helpCenter.caps.activity.name': 'Server activity (Explorer start page)',
-  'helpCenter.caps.activity.what': 'Shows how often procedures and functions run, and which scheduled jobs (automatic tasks) fail.',
-  'helpCenter.caps.activity.sql': 'Yes. Frequency needs the VIEW SERVER STATE permission. SQL Server Agent jobs need SELECT on msdb.dbo.sysjobs, sysjobsteps, and sysjobhistory.',
-  'helpCenter.caps.activity.pg': 'Yes. Frequency needs the server setting track_functions set to pl or all. Jobs come from the pg_cron extension; to read them the scan account needs the pg_monitor role, a connection to the pg_cron database and read access to its tables. PostgreSQL does not keep the last-run time of functions.',
-  'helpCenter.caps.activity.mysql': 'Yes. Frequency uses performance_schema (requires performance_schema=ON and SELECT on events_statements_summary_by_program). Scheduled events are read from information_schema.EVENTS (MySQL and MariaDB do not keep per-event failure history or run counts in the catalog).',
-  'helpCenter.caps.activity.limits': 'When something is missing, the app says exactly what and shows the command to enable it. The scan still completes.',
+  'helpCenter.caps.map.name': 'Architecture Map & SQL Cascade',
+  'helpCenter.caps.map.what': 'Draws how servers, databases, and tables connect in 3 levels, plus the SQL Cascade mode to visualize multi-hop trigger, SP, and table chains.',
+  'helpCenter.caps.map.limits': 'Level 3 (Focused ER) has the tabs "Diagram", "FK Relations", and "Impact". The "SQL Cascade" mode draws trigger firings, SP calls, and table writes/reads with a side inspector and direct export to the AI Context Builder. Limit: on very large databases the ER diagram draws only the most connected tables and says so; the FK relations table lists them all.',
+  'helpCenter.caps.explorer.name': 'Explorer, permissions & DB Matcher',
+  'helpCenter.caps.explorer.what': 'Searches objects, columns (showing server, DB, and data type), and routines; includes the "Dual Permission Lens" and "Identify DB from code".',
+  'helpCenter.caps.explorer.limits': 'Runs 100% offline over the encrypted local catalog. "Identify DB from code" lets you paste multiple table/column/SP identifiers and ranks candidate databases by coverage, exact column types, and last-use dates.',
+  'helpCenter.caps.lineage.name': 'Lineage & Multi-Hop SQL Cascade',
+  'helpCenter.caps.lineage.what': 'Shows which procedures, functions, and triggers write or read a table and traces the full domino-effect chain (up to 6 hops).',
+  'helpCenter.caps.lineage.sql': 'Yes. Follows triggers, SP-to-SP calls, and references to other databases on the same server.',
+  'helpCenter.caps.lineage.pg': 'Yes, within the same database (triggers, functions, and procedures).',
+  'helpCenter.caps.lineage.mysql': 'Yes. Follows triggers, routines, cross-database references on the same server (other_db.table), and scheduled events.',
+  'helpCenter.caps.lineage.limits': 'Statically deduced from scanned routine bodies. Flags cycles and warns about dynamic SQL (EXEC/EXECUTE) or encrypted routines; does not trace external app/ETL loads.',
+  'helpCenter.caps.activity.name': 'Server activity & last use (DML / DDL)',
+  'helpCenter.caps.activity.what': 'Shows routine frequency, scheduled jobs, and last-use (DML read/write) + structural change (DDL) timestamps and counters by DB and table.',
+  'helpCenter.caps.activity.sql': 'Yes. Frequency and DML dates (sys.dm_db_index_usage_stats) need VIEW SERVER STATE; DDL dates come from sys.objects; SQL Agent jobs need SELECT on msdb.',
+  'helpCenter.caps.activity.pg': 'Yes. DML counters from pg_stat_database / pg_stat_user_tables (plus last scan timestamps on PostgreSQL 16+); PostgreSQL does not store DDL timestamps in catalogs. Frequency uses track_functions and jobs use pg_cron.',
+  'helpCenter.caps.activity.mysql': 'Yes. CREATE_TIME/UPDATE_TIME/LAST_ALTERED from information_schema and table read/write counters from performance_schema (when enabled). Events from information_schema.EVENTS.',
+  'helpCenter.caps.activity.limits': '100% read-only (0 business rows read). Shows the window since the last server restart and lets you cross off inactive DBs to rule them out.',
   'helpCenter.caps.access.name': 'Access & Accounts',
   'helpCenter.caps.access.what': 'Lists accounts, roles, access level, and custody (who is responsible for each account). The "By object" mode shows who can access a given table, view, or procedure.',
   'helpCenter.caps.access.pg': 'Yes. Schema USAGE (the permission to enter a schema) is not captured.',
@@ -131,7 +133,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.servers.title': '1. Servers & Security',
   'helpCenter.mod.servers.badge': 'RO Firewall · Traffic Light',
   'helpCenter.mod.servers.summary':
-    'Register SQL Server (2008 R2–2022) and PostgreSQL (11–17) instances, run the read-only privilege audit before scanning, and inspect the tamper-evident audit log.',
+    'Register SQL Server (2008 R2–2022), PostgreSQL (9.5–17), MySQL (5.7–8.4), and MariaDB (10.6–11) instances, run the read-only privilege audit before scanning, and inspect the tamper-evident audit log.',
   'helpCenter.mod.servers.b1':
     'Compliance traffic light: GREEN (strict RO account, ready to scan), AMBER (elevated privileges: requires timed/session override with reason and optional ticket), or RED (sysadmin/superuser: blocked by design).',
   'helpCenter.mod.servers.b2':
@@ -143,9 +145,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Servers & Security view showing GREEN audited instances, traffic-light filters, and tejonmap_ro script access.',
 
   'helpCenter.mod.map.title': '2. Architecture Map',
-  'helpCenter.mod.map.badge': 'Topology · 3 levels',
+  'helpCenter.mod.map.badge': 'Topology · 3 levels · SQL Cascade',
   'helpCenter.mod.map.summary':
-    'Visualize how servers, databases, and tables connect through Linked Servers, Foreign Data Wrappers (FDW), foreign keys, and manual links.',
+    'Visualize how servers, databases, and tables connect through Linked Servers, FDW, foreign keys, manual links, and the interactive SQL Cascade mode for multi-hop domino effects.',
   'helpCenter.mod.map.b1':
     'Multi-level zoom: Level 1 (Servers & external links), Level 2 (Databases), and Level 3 (Tables, views, and foreign keys).',
   'helpCenter.mod.map.b2':
@@ -166,8 +168,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Impact analysis: find every stored procedure or function that reads or writes a specific table or column.',
   'helpCenter.mod.explorer.b3':
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
-  'helpCenter.mod.explorer.b4': 'Lineage: for any table, which stored procedures, functions, and triggers build it, where they take their data from, and what it feeds, on SQL Server and PostgreSQL.',
-  'helpCenter.mod.explorer.b5': 'Server activity: how often each procedure or function runs and which scheduled jobs fail, with the last error text.',
+  'helpCenter.mod.explorer.b4': 'Lineage & Multi-Hop Cascade: trace chained triggers, stored procedures, and table writes/reads (domino effect), open the graph in the Map, or send it to the AI Context Builder.',
+  'helpCenter.mod.explorer.b5': 'Server activity & DB Matcher: inspect last-use (DML/DDL) by DB and table with cross-off tracking, or paste identifiers from source code to find the exact database and column data types.',
   'helpCenter.mod.explorer.caption':
     'Catalog Explorer showing column inspection, relationships, and effective permissions tab.',
 
@@ -366,11 +368,28 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.11.s3': 'Toggle comparison options as needed: ignore whitespace, SQL comments, schema name, or normalize each DB name.',
   'helpCenter.proc.11.s4': 'Inspect clickable KPIs (Breaking, Warning, Info), per-column deltas, and colored line-by-line SQL diffs in Routines.',
   'helpCenter.proc.11.s5': 'Export the report to Markdown, standalone HTML, or JSON, or click "Send changes to AI Context Builder" to review impact with your AI assistant.',
+  'helpCenter.proc.12.title': 'Process 12: Trace a multi-hop SQL cascade and domino effect',
+  'helpCenter.proc.12.goal': 'Goal: see every downstream trigger, SP, and table modified in a chain before touching a table or routine.',
+  'helpCenter.proc.12.s1': 'In Explorer, open any table, view, stored procedure, or trigger and switch to the "Multi-hop cascade" tab inside the Lineage card.',
+  'helpCenter.proc.12.s2': 'Choose direction ("Impact ↓", "Origin ↑", or "Both ⇅"), depth (1–6 hops), and toggle "Domino effect only (writes)" to focus on actual data mutations.',
+  'helpCenter.proc.12.s3': 'Review hops grouped by depth along with warnings for dynamic SQL, encrypted routines, or detected cycles.',
+  'helpCenter.proc.12.s4': 'Click "View graph in Map" to open the chain on the interactive SQL Cascade canvas, re-center on any node, or inspect incoming/outgoing hops.',
+  'helpCenter.proc.12.s5': 'Click "Send chain to AI Builder" to package the entire cascade (with 0 data rows) for impact analysis or test generation with your AI assistant.',
+  'helpCenter.proc.13.title': 'Process 13: Rule out unused DBs and identify a database from source code',
+  'helpCenter.proc.13.goal': 'Goal: pinpoint which database a legacy codebase targets and cross off inactive databases on servers with dozens of DBs.',
+  'helpCenter.proc.13.s1': 'Scan the server (0 business rows read) to capture DML/DDL last-use timestamps and the window since the last engine restart.',
+  'helpCenter.proc.13.s2': 'In Explorer, open "Server activity" → "DB usage" tab, sort by "Unused / oldest first", or check "Only unused".',
+  'helpCenter.proc.13.s3': 'Check "Cross off" on databases you rule out (or click any DB name to inspect table-level last-use timestamps).',
+  'helpCenter.proc.13.s4': 'Open "Identify DB from code" in the Explorer header and paste table, column (or table.column), and SP names from your source repository.',
+  'helpCenter.proc.13.s5': 'Review ranked candidate databases by coverage (%), last-use dates, and exact column data types (PK, NULL, DEFAULT, CHECK/ENUM), hiding crossed-off DBs.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'A–Z Glossary',
   'helpCenter.glossary.lead':
     'Clear definitions of the technical, security, and architecture concepts used across TejonMap.',
+  'helpCenter.gloss.dmlDdl.term': 'DML vs. DDL Activity',
+  'helpCenter.gloss.dmlDdl.def':
+    'DML (Data Manipulation Language) tracks row reads and writes (SELECT/INSERT/UPDATE/DELETE) from engine metadata counters without reading user data. DDL (Data Definition Language) tracks when a table, view, or routine structure was created or altered (CREATE/ALTER).',
   'helpCenter.gloss.amber.term': 'AMBER (Audit traffic light)',
   'helpCenter.gloss.amber.def':
     'Intermediate audit state when the account has broader privileges than strict read-only (below sysadmin/superuser). Tighten permissions or authorize an auditable override.',
@@ -392,11 +411,17 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.byok.term': 'BYOK (Bring Your Own Key)',
   'helpCenter.gloss.byok.def':
     'Optional mode where you connect your own OpenAI-compatible AI provider (OpenAI, Azure OpenAI, local Ollama, etc.) with your key stored via Windows DPAPI.',
+  'helpCenter.gloss.cascade.term': 'SQL Cascade (Multi-Hop)',
+  'helpCenter.gloss.cascade.def':
+    'Directed graph up to 6 hops deep connecting tables, triggers, stored procedures, and functions to show how an operation propagates step by step across one or more databases.',
   'helpCenter.gloss.deny.term': 'DENY',
   'helpCenter.gloss.deny.def': 'On SQL Server, an explicit prohibition of a permission: the account is barred from it even if it gets it another way, for example through a role. PostgreSQL, MySQL, and MariaDB have no DENY.',
   'helpCenter.gloss.dpapi.term': 'DPAPI (Windows Data Protection API)',
   'helpCenter.gloss.dpapi.def':
     'Native Windows encryption tied to the current OS user profile so credentials are never stored in plain text.',
+  'helpCenter.gloss.domino.term': 'Domino Effect (Writes only)',
+  'helpCenter.gloss.domino.def':
+    'SQL Cascade mode that filters strictly to hops that mutate data or trigger chained logic (triggers, SP calls, and INSERT/UPDATE/DELETE/MERGE writes), omitting passive reads.',
   'helpCenter.gloss.fdw.term': 'FDW (Foreign Data Wrapper)',
   'helpCenter.gloss.fdw.def':
     'PostgreSQL extension (such as postgres_fdw) that connects to external databases. TejonMap detects and graphs FDW links automatically.',
