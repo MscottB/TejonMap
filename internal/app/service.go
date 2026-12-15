@@ -167,6 +167,10 @@ type Service struct {
 	logbookCache         *cachedLogbookIndex
 	logbookDatasetLoader func(context.Context) (logbook.Dataset, error)
 
+	accessMu    sync.Mutex
+	accessEpoch uint64
+	accessCache map[string]*cachedAccessContext
+
 	updaterClient       *updater.Client
 	updateCancel        context.CancelFunc
 	updateInFlight      bool

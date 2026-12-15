@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.26.1
+
+### Español
+- **Carga y navegación mucho más rápidas en Accesos & Cuentas:** al abrir servidores con decenas o cientos de bases de datos y miles de procedimientos almacenados, la lista de cuentas y roles aparece casi al instante y cambiar entre cuentas para revisar sus bases, permisos y SPs responde en milisegundos sin releer todo el servidor en cada clic.
+
+### English
+- **Much faster loading and switching in Access & Accounts:** on servers with dozens or hundreds of databases and thousands of stored procedures, the accounts and roles list now appears almost immediately and switching between accounts to inspect their databases, permissions, and stored procedures responds in milliseconds without re-reading the whole server on every click.
+
 ## v2.26.0
 
 ### Español
