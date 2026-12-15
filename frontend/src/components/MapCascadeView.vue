@@ -6,18 +6,23 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Crosshair,
+  Download,
   ExternalLink,
+  Eye,
   GitFork,
   Lock,
   Maximize2,
   Repeat,
   Search,
   Sparkles,
+  Tag,
   ZoomIn,
   ZoomOut,
 } from 'lucide-vue-next'
-import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import MapCascadeNodeCard from './MapCascadeNodeCard.vue'
+import MapContextMenu, { type ContextMenuSection } from './MapContextMenu.vue'
+import MapQuickPeekModal, { type QuickPeekTarget } from './MapQuickPeekModal.vue'
 import { useI18n } from '../i18n'
 import { useAppStore, type ExplorerTargetIntent, type MapCascadeIntent } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
@@ -41,6 +46,7 @@ import {
   type CascadeFlowNodeData,
 } from '../utils/cascadeGraph'
 import type { LayoutDirection } from '../utils/graphLayout'
+import { exportDiagramImage } from '../utils/mapImageExport'
 
 interface FlowViewportApi {
   fitView?: (opts?: { padding?: number; maxZoom?: number; duration?: number }) => Promise<boolean> | void
@@ -86,6 +92,21 @@ const direction = ref<CascadeDirection>('downstream')
 const maxDepth = ref<number>(4)
 const writesOnly = ref<boolean>(true)
 const layoutDir = ref<LayoutDirection>('LR')
+const showAllEdgeLabels = ref<boolean>(false)
+const exportingImage = ref<boolean>(false)
+
+const quickPeekOpen = ref(false)
+const quickPeekTarget = ref<QuickPeekTarget | null>(null)
+
+const ctxMenu = reactive<{
+  open: boolean
+  x: number
+  y: number
+  title: string
+  subtitle: string
+  targetNodeId: string | null
+  sections: ContextMenuSection[]
+}>({ open: false, x: 0, y: 0, title: '', subtitle: '', targetNodeId: null, sections: [] })
 
 const searchQuery = ref('')
 const searching = ref(false)
@@ -150,6 +171,7 @@ function rebuildLayout(refit = false): void {
     selectedNodeId: selectedNode.value?.id ?? null,
     edgeLabels: edgeLabelMap.value,
     cycleSuffix: t('cascade.cycleBadge'),
+    showAllEdgeLabels: showAllEdgeLabels.value,
   })
   flowNodes.value = laid.nodes
   flowEdges.value = laid.edges
@@ -221,6 +243,7 @@ watch([direction, maxDepth, writesOnly], () => {
 
 watch(layoutDir, () => rebuildLayout(true))
 watch(selectedNode, () => rebuildLayout(false))
+watch(showAllEdgeLabels, () => rebuildLayout(false))
 
 async function runRootSearch(): Promise<void> {
   const q = searchQuery.value.trim()
@@ -284,8 +307,156 @@ function onVueFlowEdgeClick(evt: { edge: Edge }): void {
 }
 
 function onVueFlowPaneClick(): void {
+  closeNodeMenu()
   selectedNode.value = null
   selectedEdge.value = null
+}
+
+function closeNodeMenu(): void {
+  ctxMenu.open = false
+  ctxMenu.targetNodeId = null
+}
+
+function openQuickPeek(node: CascadeNode): void {
+  if (!node.entity_id || node.kind === 'external') return
+  quickPeekTarget.value = {
+    kind: node.kind === 'routine' ? 'routine' : 'object',
+    id: node.entity_id,
+    label: cascadeNodeDisplayName(node, true),
+    serverId: result.value?.server_id || '',
+    databaseId: node.database_id,
+    databaseName: node.database_name,
+  }
+  quickPeekOpen.value = true
+}
+
+function handleQuickPeekExplorer(target: QuickPeekTarget): void {
+  quickPeekOpen.value = false
+  emit('open-explorer', {
+    kind: target.kind,
+    id: target.id,
+    serverId: target.serverId || result.value?.server_id || '',
+    databaseId: target.databaseId || '',
+    databaseName: target.databaseName || '',
+  })
+}
+
+function handleQuickPeekBasket(target: QuickPeekTarget): void {
+  if (target.kind === 'routine') {
+    basket.addRoutine(target.id, target.label)
+  } else {
+    basket.addObject(target.id, target.label)
+  }
+  emit('basket-notice', t('map.basketAddedNotice', { label: target.label, count: basket.totalCount }))
+}
+
+async function copyNodeLabel(text: string): Promise<void> {
+  if (!text) return
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    }
+    emit('basket-notice', t('map.copiedNotice', { label: text }))
+  } catch {
+    emit('basket-notice', text)
+  }
+}
+
+function openNodeMenuAt(x: number, y: number, node: CascadeNode): void {
+  const canInspect = Boolean(node.entity_id && node.kind !== 'external')
+  const displayName = cascadeNodeDisplayName(node, true)
+  const peekLabel = node.kind === 'routine' ? t('mapMenu.quickPeekRoutine') : t('mapMenu.quickPeekTable')
+
+  const primaryItems = [
+    canInspect
+      ? {
+          id: 'quick-peek',
+          label: peekLabel,
+          tone: 'primary' as const,
+          onSelect: () => openQuickPeek(node),
+        }
+      : {
+          id: 'quick-peek-unavailable',
+          label: t('mapMenu.quickPeekUnavailable'),
+          disabled: true,
+          onSelect: () => {},
+        },
+    ...(canInspect
+      ? [
+          {
+            id: 'reroot',
+            label: t('cascade.rerootBtn'),
+            onSelect: () => rerootOnNode(node),
+          },
+          {
+            id: 'open-explorer',
+            label: t('cascade.openExplorerBtn'),
+            onSelect: () => openNodeInExplorer(node),
+          },
+        ]
+      : []),
+  ]
+
+  const utilItems = [
+    ...(canInspect
+      ? [
+          {
+            id: 'add-basket',
+            label: t('common.addToContext'),
+            onSelect: () => addNodeToBasket(node),
+          },
+        ]
+      : []),
+    {
+      id: 'copy-name',
+      label: t('mapMenu.copyName'),
+      onSelect: () => void copyNodeLabel(displayName),
+    },
+  ]
+
+  ctxMenu.x = x
+  ctxMenu.y = y
+  ctxMenu.title = displayName
+  ctxMenu.subtitle = [node.sub_type || node.kind, node.database_name].filter(Boolean).join(' · ')
+  ctxMenu.targetNodeId = node.id
+  ctxMenu.sections = [{ items: primaryItems }, { items: utilItems }]
+  ctxMenu.open = true
+}
+
+function openNodeMenuFromButton(event: MouseEvent, node: CascadeNode): void {
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  openNodeMenuAt(rect ? rect.left : event.clientX, rect ? rect.bottom + 4 : event.clientY, node)
+}
+
+async function exportCascadeImage(format: 'png' | 'svg'): Promise<void> {
+  if (!result.value || flowNodes.value.length === 0 || exportingImage.value) return
+  exportingImage.value = true
+  error.value = null
+  try {
+    const baseName = `tejonmap-cascade-${rootLabel.value || result.value.root_id || 'diagram'}`
+    const path = await exportDiagramImage({
+      format,
+      filenameBase: baseName,
+      title: rootLabel.value || t('map.cascadeBtn'),
+      subtitle: `${t(`cascade.dir.${direction.value}`)} · ${t('cascade.summary.tables', { count: result.value.summary.tables_affected })} · ${t('cascade.summary.routines', { count: result.value.summary.routines_hit })}`,
+      nodes: flowNodes.value,
+      edges: flowEdges.value,
+      direction: layoutDir.value,
+      legendItems: [
+        { label: t('cascade.edge.triggers'), color: '#d97706' },
+        { label: t('cascade.edge.calls'), color: '#4f46e5' },
+        { label: t('cascade.edge.writes'), color: '#e11d48' },
+        { label: t('cascade.edge.reads'), color: '#64748b', dashed: true },
+      ],
+    })
+    if (path) {
+      emit('basket-notice', t('map.exportedImageNotice', { path }))
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    exportingImage.value = false
+  }
 }
 
 function onPaneReady(inst: FlowViewportApi): void {
@@ -487,6 +658,18 @@ function sendWholeCascadeToBasket(): void {
           {{ layoutDir === 'LR' ? t('map.directionLR') : t('map.directionTB') }}
         </button>
 
+        <button
+          type="button"
+          data-testid="map-cascade-edge-labels-toggle"
+          :aria-pressed="showAllEdgeLabels"
+          class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+          :class="showAllEdgeLabels ? 'border-tejon-navy bg-slate-100 text-tejon-navy' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'"
+          @click="showAllEdgeLabels = !showAllEdgeLabels"
+        >
+          <Tag class="h-3 w-3 text-tejon-emerald-dark" />
+          {{ t('cascade.edgeLabelsToggle') }}
+        </button>
+
         <div class="inline-flex items-center rounded-md border border-slate-300 bg-white">
           <button type="button" :title="t('map.zoomIn')" class="px-1.5 py-1 text-slate-600 hover:bg-slate-100" @click="flowInstance?.zoomIn?.()">
             <ZoomIn class="h-3.5 w-3.5" />
@@ -497,6 +680,30 @@ function sendWholeCascadeToBasket(): void {
           <button type="button" :title="t('map.fitView')" class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100" @click="safeFitView">
             <Maximize2 class="h-3 w-3" />
             {{ t('map.fitView') }}
+          </button>
+        </div>
+
+        <div class="inline-flex items-center overflow-hidden rounded-md border border-slate-300 bg-white">
+          <button
+            type="button"
+            data-testid="map-cascade-export-png"
+            :disabled="!result || flowNodes.length === 0 || exportingImage"
+            :title="t('map.exportPngTitle')"
+            class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            @click="exportCascadeImage('png')"
+          >
+            <Download class="h-3 w-3 text-tejon-emerald-dark" />
+            {{ t('map.exportPngBtn') }}
+          </button>
+          <button
+            type="button"
+            data-testid="map-cascade-export-svg"
+            :disabled="!result || flowNodes.length === 0 || exportingImage"
+            :title="t('map.exportSvgTitle')"
+            class="border-l border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            @click="exportCascadeImage('svg')"
+          >
+            {{ t('map.exportSvgBtn') }}
           </button>
         </div>
 
@@ -595,7 +802,10 @@ function sendWholeCascadeToBasket(): void {
     </div>
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-      <div class="relative flex min-h-[400px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9">
+      <div
+        class="relative flex min-h-[400px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9"
+        @contextmenu.prevent
+      >
         <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600">
           {{ t('lineage.loading') }}
         </div>
@@ -628,7 +838,11 @@ function sendWholeCascadeToBasket(): void {
               :is-root="data.isRoot"
               :direction="layoutDir"
               :selected="selectedNode?.id === data.node.id"
+              :shared-count="data.sharedIncomingCount"
+              :menu-open="ctxMenu.open && ctxMenu.targetNodeId === data.node.id"
               @select="selectNode"
+              @contextmenu="(e, n) => openNodeMenuAt(e.clientX, e.clientY, n)"
+              @menu-button="openNodeMenuFromButton"
             />
           </template>
         </VueFlow>
@@ -680,6 +894,15 @@ function sendWholeCascadeToBasket(): void {
           </div>
 
           <div v-if="selectedNode.kind !== 'external' && selectedNode.entity_id" class="space-y-1.5">
+            <button
+              type="button"
+              data-testid="map-cascade-quick-peek-btn"
+              class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E]"
+              @click="openQuickPeek(selectedNode)"
+            >
+              <Eye class="h-3.5 w-3.5" />
+              {{ t('cascade.quickPeekBtn') }}
+            </button>
             <button
               type="button"
               data-testid="map-cascade-reroot-btn"
@@ -786,5 +1009,23 @@ function sendWholeCascadeToBasket(): void {
         <p v-else class="text-[11px] text-slate-500">{{ t('cascade.inspectorEmpty') }}</p>
       </aside>
     </div>
+
+    <MapContextMenu
+      :open="ctxMenu.open"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :title="ctxMenu.title"
+      :subtitle="ctxMenu.subtitle"
+      :sections="ctxMenu.sections"
+      @close="closeNodeMenu"
+    />
+
+    <MapQuickPeekModal
+      :open="quickPeekOpen"
+      :target="quickPeekTarget"
+      @close="quickPeekOpen = false"
+      @open-explorer="handleQuickPeekExplorer"
+      @add-to-basket="handleQuickPeekBasket"
+    />
   </div>
 </template>

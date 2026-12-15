@@ -217,4 +217,116 @@ describe('MapCascadeView', () => {
     expect(appStore.activeTab).toBe('applications')
     expect(appStore.pendingApplicationId).toBe('app-audit')
   })
+
+  it('opens Quick-Peek modal for tables and routines and exports SVG diagram', async () => {
+    const getExecutionCascade = vi.fn().mockResolvedValue(sampleCascade)
+    const getObjectDetail = vi.fn().mockResolvedValue({
+      server: { id: 'srv-1', name: 'ProdSQL', engine: 'mssql' },
+      database: { id: 'db-1', name: 'CoreERP' },
+      object: {
+        id: 'obj-orders',
+        database_id: 'db-1',
+        schema_name: 'dbo',
+        name: 'Orders',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 420,
+        description: '',
+        is_encrypted: false,
+        metadata_json: '{}',
+        content_hash: 'h1',
+        last_seen_at: '',
+      },
+      columns: [
+        {
+          id: 'c1',
+          object_id: 'obj-orders',
+          name: 'OrderID',
+          ordinal_position: 1,
+          data_type: 'int',
+          is_nullable: false,
+          default_value: '',
+          is_primary_key: true,
+          is_identity: true,
+          description: '',
+        },
+        {
+          id: 'c2',
+          object_id: 'obj-orders',
+          name: 'TotalAmount',
+          ordinal_position: 2,
+          data_type: 'decimal(18,2)',
+          is_nullable: false,
+          default_value: '0',
+          is_primary_key: false,
+          is_identity: false,
+          description: '',
+        },
+      ],
+      indexes: [],
+      foreign_keys: [],
+      inbound_fks: [],
+      partitions: [],
+      routines: [],
+      annotations: [],
+    })
+    const getRoutineDetail = vi.fn().mockResolvedValue({
+      id: 'tr-orders',
+      database_id: 'db-1',
+      schema_name: 'dbo',
+      name: 'tr_Orders_Audit',
+      routine_type: 'TRIGGER',
+      definition: 'CREATE TRIGGER dbo.tr_Orders_Audit ON dbo.Orders AFTER INSERT AS BEGIN INSERT INTO AuditDB.dbo.AuditLog SELECT 1 END',
+      is_encrypted: false,
+      parameter_summary: '',
+      content_hash: 'h-tr',
+      last_seen_at: '',
+    })
+    const saveTextExportFile = vi.fn().mockResolvedValue('C:\\exports\\cascade.svg')
+
+    setApiOverride({
+      ...createFallbackMockApi(),
+      getExecutionCascade,
+      getObjectDetail,
+      getRoutineDetail,
+      saveTextExportFile,
+    })
+
+    const wrapper = mount(MapCascadeView, {
+      props: {
+        initialIntent: {
+          rootKind: 'object',
+          rootId: 'obj-orders',
+          rootLabel: 'dbo.Orders',
+        },
+      },
+    })
+    await flushPromises()
+
+    // Select table node in inspector -> open Quick-Peek
+    const ordersBtn = wrapper.findAll('[data-testid="map-cascade-inspector"] button').find((b) => b.text().includes('Orders'))
+    expect(ordersBtn).toBeTruthy()
+    await ordersBtn!.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="map-cascade-quick-peek-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getObjectDetail).toHaveBeenCalledWith('obj-orders')
+    const modal = wrapper.get('[data-testid="map-quick-peek-modal"]')
+    expect(modal.text()).toContain('OrderID')
+    expect(modal.text()).toContain('TotalAmount')
+
+    // Close Quick-Peek and test SVG export
+    await wrapper.get('[data-testid="quick-peek-close-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-quick-peek-modal"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="map-cascade-export-svg"]').trigger('click')
+    await flushPromises()
+    expect(saveTextExportFile).toHaveBeenCalledTimes(1)
+    const svgContent = saveTextExportFile.mock.calls[0]?.[3] as string
+    expect(svgContent).toContain('<svg')
+    expect(svgContent).toContain('Orders')
+  })
 })

@@ -14,6 +14,7 @@ export interface NodeMenuCallbacks {
   resolveDbName?: (dbId: string) => string
   onDrillDb: (dbId: string, dbName: string) => void
   onDrillEr: (objectId: string, label?: string) => void
+  onQuickPeek?: (node: GraphNode) => void
   onOpenCascade?: (objectId: string, label: string, databaseId: string, databaseName: string) => void
   onRemoveFromEr: (objectId: string) => void
   onGoLevel1: () => void
@@ -92,6 +93,14 @@ export function buildNodeContextMenuSections(
     })
   } else if (isTableLike) {
     const navItems = []
+    if (cb.onQuickPeek) {
+      navItems.push({
+        id: 'quick-peek',
+        label: cb.t('mapMenu.quickPeekTable'),
+        tone: 'primary' as const,
+        onSelect: () => cb.onQuickPeek?.(node),
+      })
+    }
     if (cb.level === 3) {
       navItems.push({
         id: 'expand-er',
@@ -150,8 +159,16 @@ export function buildNodeContextMenuSections(
         },
       ],
     })
-  } else if (dbId || cb.level > 1) {
+  } else if (routineId || dbId || cb.level > 1) {
     const navItems = []
+    if (routineId && cb.onQuickPeek) {
+      navItems.push({
+        id: 'quick-peek',
+        label: cb.t('mapMenu.quickPeekRoutine'),
+        tone: 'primary' as const,
+        onSelect: () => cb.onQuickPeek?.(node),
+      })
+    }
     if (dbId) {
       const resolvedDbName = getStr(node.data, 'database_name') || cb.resolveDbName?.(dbId) || ''
       navItems.push({

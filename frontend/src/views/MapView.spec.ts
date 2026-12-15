@@ -1387,4 +1387,102 @@ describe('Task 11: MapView', () => {
     expect(wrapper.find('[data-testid="map-cascade-view"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="level-btn-1"]').classes()).toContain('bg-tejon-navy')
   })
+
+  it('exports the architecture diagram as SVG and opens Quick-Peek from a table node context menu', async () => {
+    const saveTextExportFile = vi.fn().mockResolvedValue('C:\\exports\\map.svg')
+    const getObjectDetail = vi.fn().mockResolvedValue({
+      server: { id: 'srv-1', name: 'Prod SQL 01', engine: 'mssql' },
+      database: { id: 'db-1', name: 'CoreERP' },
+      object: {
+        id: 'obj-customers',
+        database_id: 'db-1',
+        schema_name: 'dbo',
+        name: 'Customers',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 50,
+        description: '',
+        is_encrypted: false,
+        metadata_json: '{}',
+        content_hash: 'h-cust',
+        last_seen_at: '',
+      },
+      columns: [
+        {
+          id: 'col-1',
+          object_id: 'obj-customers',
+          name: 'CustomerID',
+          ordinal_position: 1,
+          data_type: 'int',
+          is_nullable: false,
+          default_value: '',
+          is_primary_key: true,
+          is_identity: true,
+          description: '',
+        },
+      ],
+      indexes: [],
+      foreign_keys: [],
+      inbound_fks: [],
+      partitions: [],
+      routines: [],
+      annotations: [],
+    })
+    const getGraph = vi.fn().mockImplementation(async (lvl: number) => {
+      if (lvl === 3) {
+        return {
+          level: 3,
+          nodes: [
+            {
+              id: 'obj-customers',
+              type: 'table',
+              label: 'dbo.Customers',
+              engine: 'mssql',
+              provenance: 'catalog',
+              data: { object_id: 'obj-customers', database_id: 'db-1', server_id: 'srv-1', columns: [] },
+            },
+          ],
+          edges: [],
+        }
+      }
+      return {
+        level: 1,
+        nodes: [
+          {
+            id: 'srv-1',
+            type: 'server',
+            label: 'Prod SQL 01',
+            engine: 'mssql',
+            provenance: 'catalog',
+            data: { server_id: 'srv-1', databases: [{ id: 'db-1', name: 'CoreERP' }] },
+          },
+        ],
+        edges: [],
+      }
+    })
+    setApiOverride(createMockApi({ getGraph, saveTextExportFile, getObjectDetail }))
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    // Export Level 1 diagram as SVG
+    await wrapper.get('[data-testid="map-export-svg-btn"]').trigger('click')
+    await flushPromises()
+    expect(saveTextExportFile).toHaveBeenCalledTimes(1)
+    expect(String(saveTextExportFile.mock.calls[0]?.[3])).toContain('<svg')
+
+    // Switch to Level 3, open table context menu, and trigger Quick-Peek without leaving Level 3
+    await wrapper.get('[data-testid="level-btn-3"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="node-menu-btn-obj-customers"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="ctx-action-quick-peek"]').trigger('click')
+    await flushPromises()
+
+    expect(getObjectDetail).toHaveBeenCalledWith('obj-customers')
+    const modal = wrapper.get('[data-testid="map-quick-peek-modal"]')
+    expect(modal.text()).toContain('CustomerID')
+    expect(wrapper.get('[data-testid="level-btn-3"]').classes()).toContain('bg-tejon-navy')
+  })
 })

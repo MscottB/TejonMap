@@ -25,6 +25,7 @@ interface UseMapContextMenuOptions {
   findDbName: (dbId: string) => string
   drillToDatabase: (dbId: string, dbName?: string) => void
   drillToER: (objectId: string, label?: string) => void
+  onQuickPeek?: (node: GraphNode) => void
   openCascadeForObject?: (objectId: string, label: string, databaseId: string, databaseName: string) => void
   removeERFocusObject: (id: string) => void
   goLevel1: () => void
@@ -72,6 +73,7 @@ export function useMapContextMenu(opts: UseMapContextMenuOptions) {
       resolveDbName: opts.findDbName,
       onDrillDb: opts.drillToDatabase,
       onDrillEr: opts.drillToER,
+      onQuickPeek: opts.onQuickPeek,
       onOpenCascade: opts.openCascadeForObject,
       onRemoveFromEr: opts.removeERFocusObject,
       onGoLevel1: opts.goLevel1,

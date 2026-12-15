@@ -486,6 +486,37 @@ func (b *cascadeBuilder) addEdge(srcID, dstID, edgeKind, label string, crossDB, 
 	}
 }
 
+// hasDirectedPath reports whether targetID is reachable from startID over existing non-cycle edges.
+// Cascade graphs are capped at <=150 nodes, so BFS is instantaneous and prevents DAG diamond
+// convergences (two branches touching the same table or function) from being flagged as cycles.
+func (b *cascadeBuilder) hasDirectedPath(startID, targetID string) bool {
+	if startID == "" || targetID == "" {
+		return false
+	}
+	if startID == targetID {
+		return true
+	}
+	seen := map[string]bool{startID: true}
+	q := []string{startID}
+	for len(q) > 0 {
+		cur := q[0]
+		q = q[1:]
+		for _, e := range b.edges {
+			if e.IsCycle || e.Source != cur {
+				continue
+			}
+			if e.Target == targetID {
+				return true
+			}
+			if !seen[e.Target] {
+				seen[e.Target] = true
+				q = append(q, e.Target)
+			}
+		}
+	}
+	return false
+}
+
 type bfsItem struct {
 	nodeID string
 	depth  int
@@ -500,7 +531,7 @@ func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 			return
 		}
 		if visited[dstID] {
-			b.addEdge(srcID, dstID, edgeKind, label, crossDB, true)
+			b.addEdge(srcID, dstID, edgeKind, label, crossDB, b.hasDirectedPath(dstID, srcID))
 			return
 		}
 		b.addEdge(srcID, dstID, edgeKind, label, crossDB, false)
@@ -720,7 +751,7 @@ func (b *cascadeBuilder) traverseUpstream(rootNodeID string) error {
 			return
 		}
 		if visited[upID] {
-			b.addEdge(upID, curID, edgeKind, label, crossDB, true)
+			b.addEdge(upID, curID, edgeKind, label, crossDB, b.hasDirectedPath(curID, upID))
 			return
 		}
 		b.addEdge(upID, curID, edgeKind, label, crossDB, false)

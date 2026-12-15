@@ -179,6 +179,12 @@ export interface TejonApi {
     filterPattern: string,
     content: string
   ): Promise<string>
+  saveBinaryExportFile?(
+    defaultFilename: string,
+    filterName: string,
+    filterPattern: string,
+    base64Data: string
+  ): Promise<string>
   listCatalogBookmarks?(
     targetKind: string,
     groupName: string,
@@ -302,6 +308,12 @@ interface WailsServiceProxy {
     filterName: string,
     filterPattern: string,
     content: string
+  ): Promise<string>
+  SaveBinaryExportFile?(
+    defaultFilename: string,
+    filterName: string,
+    filterPattern: string,
+    base64Data: string
   ): Promise<string>
   ListCatalogBookmarks(
     targetKind: string,
@@ -471,6 +483,10 @@ function wailsApi(): TejonApi | null {
     importSavedQueriesJSON: (rawJSON, defaultServerID) => svc.ImportSavedQueriesJSON(rawJSON, defaultServerID),
     saveTextExportFile: (defaultFilename, filterName, filterPattern, content) =>
       svc.SaveTextExportFile(defaultFilename, filterName, filterPattern, content),
+    saveBinaryExportFile: (defaultFilename, filterName, filterPattern, base64Data) =>
+      typeof svc.SaveBinaryExportFile === 'function'
+        ? svc.SaveBinaryExportFile(defaultFilename, filterName, filterPattern, base64Data)
+        : Promise.resolve(''),
     listCatalogBookmarks: (targetKind, groupName, tag, onlyFavorites, search) =>
       svc.ListCatalogBookmarks(targetKind, groupName, tag, onlyFavorites, search),
     upsertCatalogBookmark: (rec) => svc.UpsertCatalogBookmark(rec),
@@ -625,6 +641,11 @@ export const api: Required<TejonApi> = {
     requireMethod('importSavedQueriesJSON')(rawJSON, defaultServerID),
   saveTextExportFile: (defaultFilename, filterName, filterPattern, content) =>
     requireMethod('saveTextExportFile')(defaultFilename, filterName, filterPattern, content),
+  saveBinaryExportFile: (defaultFilename, filterName, filterPattern, base64Data) => {
+    const fn = getApi().saveBinaryExportFile
+    if (typeof fn === 'function') return fn(defaultFilename, filterName, filterPattern, base64Data)
+    return Promise.resolve('')
+  },
   listCatalogBookmarks: (targetKind, groupName, tag, onlyFavorites, search) =>
     requireMethod('listCatalogBookmarks')(targetKind, groupName, tag, onlyFavorites, search),
   upsertCatalogBookmark: (rec) => requireMethod('upsertCatalogBookmark')(rec),

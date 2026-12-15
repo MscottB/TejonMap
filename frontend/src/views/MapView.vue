@@ -13,6 +13,7 @@ import MapFilterBar from '../components/MapFilterBar.vue'
 import MapInspectorCard from '../components/MapInspectorCard.vue'
 import MapNavBar from '../components/MapNavBar.vue'
 import MapNodeCard from '../components/MapNodeCard.vue'
+import MapQuickPeekModal, { type QuickPeekTarget } from '../components/MapQuickPeekModal.vue'
 import { useErFocus } from '../composables/useErFocus'
 import { useMapContextMenu } from '../composables/useMapContextMenu'
 import { useI18n } from '../i18n'
@@ -36,6 +37,7 @@ import {
   type FlowNodeData,
   type LayoutDirection,
 } from '../utils/graphLayout'
+import { exportDiagramImage } from '../utils/mapImageExport'
 import {
   api,
   type BindManualLinkRequest,
@@ -105,6 +107,9 @@ const deleteLinkTargetId = ref<string | null>(null)
 const deletingLink = ref(false)
 const deleteLinkError = ref<string | null>(null)
 const knownServers = ref<ServerOption[]>([])
+const quickPeekOpen = ref(false)
+const quickPeekTarget = ref<QuickPeekTarget | null>(null)
+const exportingImage = ref(false)
 
 let loadSeq = 0
 let catalogSeq = 0
@@ -747,6 +752,101 @@ async function copyToClipboard(text: string): Promise<void> {
   }
 }
 
+function openQuickPeekForGraphNode(node: GraphNode): void {
+  const routineId = typeof node.data?.routine_id === 'string' ? node.data.routine_id : ''
+  const objectId = typeof node.data?.object_id === 'string' ? node.data.object_id : ''
+  const dbId =
+    (typeof node.data?.database_id === 'string' && node.data.database_id) ||
+    (typeof node.data?.resolved_database_id === 'string' && node.data.resolved_database_id) ||
+    focusId.value ||
+    ''
+  const dbName =
+    (typeof node.data?.database_name === 'string' && node.data.database_name) ||
+    (dbId ? findDbName(dbId) : '') ||
+    activeDbName.value ||
+    ''
+  const srvId =
+    (typeof node.data?.server_id === 'string' && node.data.server_id) ||
+    knownServers.value.find((s) => s.databases.some((d) => d.id === dbId))?.id ||
+    activeDbMeta.value?.serverId ||
+    ''
+
+  if (routineId) {
+    quickPeekTarget.value = {
+      kind: 'routine',
+      id: routineId,
+      label: node.label,
+      serverId: srvId,
+      databaseId: dbId,
+      databaseName: dbName,
+    }
+    quickPeekOpen.value = true
+    return
+  }
+
+  const targetObjId = objectId || node.id
+  if (!targetObjId) return
+  quickPeekTarget.value = {
+    kind: 'object',
+    id: targetObjId,
+    label: node.label,
+    serverId: srvId,
+    databaseId: dbId,
+    databaseName: dbName,
+  }
+  quickPeekOpen.value = true
+}
+
+function handleQuickPeekExplorer(target: QuickPeekTarget): void {
+  quickPeekOpen.value = false
+  appStore.openInExplorer({
+    kind: target.kind,
+    id: target.id,
+    serverId: target.serverId || '',
+    databaseId: target.databaseId || '',
+    databaseName: target.databaseName || '',
+  })
+}
+
+function handleQuickPeekBasket(target: QuickPeekTarget): void {
+  addBasketItem(target.kind === 'routine' ? 'routine' : 'object', target.id, target.label)
+}
+
+async function exportMapImage(format: 'png' | 'svg'): Promise<void> {
+  if (flowNodes.value.length === 0 || exportingImage.value) return
+  exportingImage.value = true
+  error.value = null
+  try {
+    const levelTag = `L${level.value}`
+    const title = activeDbName.value
+      ? `${t('map.title')} · ${t(`map.level${level.value}Btn`)} · ${activeDbName.value}`
+      : `${t('map.title')} · ${t(`map.level${level.value}Btn`)}`
+    const filenameBase = `tejonmap-${levelTag}-${activeDbName.value || 'architecture'}`
+    const path = await exportDiagramImage({
+      format,
+      filenameBase,
+      title,
+      subtitle: activeServerLabel.value || undefined,
+      nodes: flowNodes.value,
+      edges: flowEdges.value,
+      direction: effectiveNodeDirection.value,
+      legendItems: [
+        { label: 'catalog', color: '#475569' },
+        { label: 'code', color: '#059669' },
+        { label: 'session', color: '#0284c7', dashed: true },
+        { label: 'manual', color: '#d97706' },
+      ],
+    })
+    if (path) {
+      showMapNotice(t('map.exportedImageNotice', { path }))
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    exportingImage.value = false
+  }
+}
+
 const {
   ctxMenu,
   closeContextMenu,
@@ -765,6 +865,7 @@ const {
   findDbName,
   drillToDatabase,
   drillToER,
+  onQuickPeek: openQuickPeekForGraphNode,
   openCascadeForObject,
   removeERFocusObject,
   goLevel1,
@@ -945,6 +1046,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           @update:er-view-mode="(v) => { erViewMode = v }"
           @update:er-layout-mode="(v) => { erLayoutMode = v }"
           @update:er-card-density="(v) => { erCardDensity = v }"
+          @export-image="exportMapImage"
         />
 
         <div
@@ -1105,6 +1207,14 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       cancel-test-id="cancel-delete-manual-link-btn"
       @confirm="confirmDeleteManualLink"
       @cancel="cancelDeleteManualLink"
+    />
+
+    <MapQuickPeekModal
+      :open="quickPeekOpen"
+      :target="quickPeekTarget"
+      @close="quickPeekOpen = false"
+      @open-explorer="handleQuickPeekExplorer"
+      @add-to-basket="handleQuickPeekBasket"
     />
   </section>
 </template>

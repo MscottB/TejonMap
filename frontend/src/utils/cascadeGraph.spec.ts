@@ -220,4 +220,79 @@ describe('cascadeGraph utilities', () => {
     expect(cascadeEdgeMeta('writes').stroke).toBe('#e11d48')
     expect(cascadeEdgeMeta('reads').dashed).toBe(true)
   })
+
+  it('uses bezier edges, computes sharedIncomingCount, and hides non-cycle labels on dense graphs unless toggled', () => {
+    const base = makeCascadeResult()
+    base.edges.push({
+      id: 'e6',
+      source: 'routine:tr-orders',
+      target: 'object:obj-audit',
+      edge_kind: 'writes',
+      label: 'INSERT',
+      cross_db: true,
+    })
+    const laidSmall = layoutCascadeWithDagre(base, {
+      edgeLabels: { triggers: 'DISPARA', calls: 'LLAMA', writes: 'ESCRIBE', reads: 'LEE' },
+      cycleSuffix: 'CICLO',
+    })
+    expect(laidSmall.edges.every((e) => e.type === 'default')).toBe(true)
+    const auditNode = laidSmall.nodes.find((n) => n.id === 'object:obj-audit')
+    // e3 (from sp-sync) and e6 (from tr-orders) both target object:obj-audit -> sharedIncomingCount = 2
+    expect((auditNode?.data as { sharedIncomingCount?: number })?.sharedIncomingCount).toBe(2)
+
+    // Dense graph (> 12 edges): regular labels hidden by default, cycle label stays visible
+    const denseNodes: CascadeNode[] = [
+      {
+        id: 'routine:root',
+        kind: 'routine',
+        entity_id: 'root',
+        database_id: 'db-1',
+        database_name: 'DB',
+        schema_name: 'dbo',
+        name: 'SP_Root',
+        sub_type: 'PROCEDURE',
+        depth: 0,
+        direction: 'root',
+        cross_db: false,
+      },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        id: `object:t-${i}`,
+        kind: 'object' as const,
+        entity_id: `t-${i}`,
+        database_id: 'db-1',
+        database_name: 'DB',
+        schema_name: 'dbo',
+        name: `Table_${i}`,
+        sub_type: 'table',
+        depth: 1,
+        direction: 'downstream' as const,
+        cross_db: false,
+      })),
+    ]
+    const denseEdges = Array.from({ length: 14 }, (_, i) => ({
+      id: `de-${i}`,
+      source: 'routine:root',
+      target: `object:t-${i}`,
+      edge_kind: 'writes' as const,
+      label: 'INSERT',
+      cross_db: false,
+      is_cycle: i === 13,
+    }))
+    const denseRes: CascadeResult = { ...base, nodes: denseNodes, edges: denseEdges }
+
+    const laidDenseHidden = layoutCascadeWithDagre(denseRes, {
+      edgeLabels: { writes: 'ESCRIBE' },
+      cycleSuffix: 'CICLO',
+      showAllEdgeLabels: false,
+    })
+    expect(laidDenseHidden.edges.find((e) => e.id === 'de-0')?.label).toBeUndefined()
+    expect(String(laidDenseHidden.edges.find((e) => e.id === 'de-13')?.label)).toContain('CICLO')
+
+    const laidDenseShown = layoutCascadeWithDagre(denseRes, {
+      edgeLabels: { writes: 'ESCRIBE' },
+      cycleSuffix: 'CICLO',
+      showAllEdgeLabels: true,
+    })
+    expect(laidDenseShown.edges.find((e) => e.id === 'de-0')?.label).toBe('ESCRIBE')
+  })
 })
