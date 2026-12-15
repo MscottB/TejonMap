@@ -20,6 +20,7 @@ const props = defineProps<{
   detail: ObjectDetail
   qualifiedObjectName: string
   bookmark: CatalogBookmarkRecord | null
+  existingGroups?: string[]
   dependencies?: CatalogDependencyRecord[]
   servers?: ServerView[]
 }>()
@@ -121,6 +122,7 @@ watch(
       :database-id="detail.database.id"
       :label="qualifiedObjectName"
       :bookmark="bookmark"
+      :existing-groups="existingGroups"
       @saved="(rec) => emit('bookmark-saved', rec)"
       @deleted="(kind, id) => emit('bookmark-deleted', kind, id)"
     />

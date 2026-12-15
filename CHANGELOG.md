@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.24.0
+
+### Español
+- **Favoritos y marcados organizados por grupos en el Explorador:** cuando guardas muchos favoritos o marcados, ahora se agrupan en carpetas colapsables con contador, chips rápidos para filtrar por grupo y control de **Expandir todo / Colapsar todo**. Desde el mismo panel puedes renombrar un grupo completo en un clic, mover un elemento a otro grupo sin abrirlo y aprovechar el autocompletado de grupos existentes al marcar nuevas tablas o procedimientos.
+- **Cuentas y roles ordenados con permisos agrupados y explicación clara:** en la **Lente de Permisos** y en la ficha de procedimientos almacenados del **Explorador**, las cuentas y roles se separan con claridad y los permisos se agrupan automáticamente por tipo de acceso (**Bloqueos DENY**, **Administración y control**, **Escritura de datos**, **Ejecución de SPs**, **Solo lectura** y **Conexión**), mostrando en lenguaje simple qué implica cada grupo y qué otorga cada rol estándar (como `db_datareader`, `db_datawriter`, `db_owner`, `sysadmin` o `pg_monitor`), con interruptor opcional para volver a la tabla detallada.
+
+### English
+- **Grouped Favorites & Bookmarks in the Explorer:** large bookmark collections are now organized into collapsible group folders with counts, quick group filter chips, and an **Expand all / Collapse all** toggle. You can rename an entire group in one click, move individual items between groups inline, and use autocomplete for existing groups when bookmarking tables or routines.
+- **Cleaner Accounts & Roles with grouped permissions and plain-language meanings:** in the Explorer's **Permission Lens** and stored procedure viewer, accounts and roles are clearly separated and permissions are grouped by access category (**Explicit DENY blocks**, **Administration & control**, **Data write**, **SP & function execution**, **Read-only**, and **Connection**), explaining what each access group and built-in role (such as `db_datareader`, `db_datawriter`, `db_owner`, `sysadmin`, or `pg_monitor`) grants, with an optional toggle to switch back to the detailed flat table.
+
 ## v2.23.0
 
 ### Español

@@ -5,6 +5,8 @@ import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { isSystemPrincipalName } from '../utils/graphLayout'
 import { formatPrincipalType } from '../utils/principals'
+import { isRolePrincipalType } from '../utils/permissionGroups'
+import { describeRoleMeaning } from '../utils/roleDescriptions'
 import {
   api,
   getApi,
@@ -35,6 +37,7 @@ const servers = ref<ServerView[]>([])
 const principalServerId = ref('')
 const principalQuery = ref('')
 const hideSystemPrincipals = ref(true)
+const kindFilter = ref<'all' | 'accounts' | 'roles'>('all')
 const principals = ref<PrincipalRecord[]>([])
 const principalsLoading = ref(false)
 const selectedPrincipalId = ref('')
@@ -70,6 +73,29 @@ const visiblePrincipals = computed(() => {
   }
   return principals.value.filter((p) => !isSystemPrincipalName(p.name))
 })
+
+const visibleAccountPrincipals = computed(() =>
+  visiblePrincipals.value.filter((p) => !isRolePrincipalType(p.principal_type))
+)
+
+const visibleRolePrincipals = computed(() =>
+  visiblePrincipals.value.filter((p) => isRolePrincipalType(p.principal_type))
+)
+
+const displayedSections = computed<Array<{ kind: 'accounts' | 'roles'; items: PrincipalRecord[] }>>(() => {
+  const out: Array<{ kind: 'accounts' | 'roles'; items: PrincipalRecord[] }> = []
+  if ((kindFilter.value === 'all' || kindFilter.value === 'accounts') && visibleAccountPrincipals.value.length > 0) {
+    out.push({ kind: 'accounts', items: visibleAccountPrincipals.value })
+  }
+  if ((kindFilter.value === 'all' || kindFilter.value === 'roles') && visibleRolePrincipals.value.length > 0) {
+    out.push({ kind: 'roles', items: visibleRolePrincipals.value })
+  }
+  return out
+})
+
+const displayedPrincipalCount = computed(() =>
+  displayedSections.value.reduce((sum, sec) => sum + sec.items.length, 0)
+)
 
 const targetServerOptions = computed<Array<{ id: string; name: string }>>(() => {
   const opts = servers.value.map((s) => ({ id: s.id, name: s.name }))
@@ -281,6 +307,51 @@ async function runTargetQuery(): Promise<void> {
         />
       </div>
 
+      <div v-if="visiblePrincipals.length > 0" class="flex flex-wrap items-center gap-1" role="group">
+        <button
+          type="button"
+          data-testid="lens-kind-all"
+          :aria-pressed="kindFilter === 'all'"
+          class="rounded-full border px-2 py-0.5 text-[10px] font-semibold transition"
+          :class="
+            kindFilter === 'all'
+              ? 'border-tejon-navy bg-tejon-navy text-white'
+              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+          "
+          @click="kindFilter = 'all'"
+        >
+          {{ t('permissions.kindAll', { count: visiblePrincipals.length }) }}
+        </button>
+        <button
+          type="button"
+          data-testid="lens-kind-accounts"
+          :aria-pressed="kindFilter === 'accounts'"
+          class="rounded-full border px-2 py-0.5 text-[10px] font-semibold transition"
+          :class="
+            kindFilter === 'accounts'
+              ? 'border-tejon-navy bg-tejon-navy text-white'
+              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+          "
+          @click="kindFilter = 'accounts'"
+        >
+          {{ t('permissions.kindAccounts', { count: visibleAccountPrincipals.length }) }}
+        </button>
+        <button
+          type="button"
+          data-testid="lens-kind-roles"
+          :aria-pressed="kindFilter === 'roles'"
+          class="rounded-full border px-2 py-0.5 text-[10px] font-semibold transition"
+          :class="
+            kindFilter === 'roles'
+              ? 'border-tejon-navy bg-tejon-navy text-white'
+              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+          "
+          @click="kindFilter = 'roles'"
+        >
+          {{ t('permissions.kindRoles', { count: visibleRolePrincipals.length }) }}
+        </button>
+      </div>
+
       <label
         v-if="systemPrincipalsCount > 0 && !principalQuery.trim()"
         class="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 select-none"
@@ -296,7 +367,7 @@ async function runTargetQuery(): Promise<void> {
 
       <div
         data-testid="principal-picker-list"
-        class="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-1.5"
+        class="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-1.5"
       >
         <p v-if="principalsLoading" class="px-2 py-2 text-[11px] text-slate-500">
           {{ t('permissions.searchingPrincipals') }}
@@ -319,54 +390,76 @@ async function runTargetQuery(): Promise<void> {
             {{ t('permissions.showSystemBtn') }}
           </button>
         </div>
-        <button
-          v-for="p in visiblePrincipals"
-          :key="p.id"
-          type="button"
-          :data-testid="`principal-option-${p.id}`"
-          class="w-full rounded-lg border px-2.5 py-2 text-left transition"
-          :class="
-            selectedPrincipalId === p.id
-              ? 'border-tejon-emerald-dark bg-tejon-emerald-dark text-white'
-              : 'border-slate-200 bg-white text-slate-800 hover:border-tejon-emerald hover:bg-emerald-50/40'
-          "
-          @click="selectPrincipal(p)"
-        >
-          <span class="block truncate font-semibold" :title="p.name">{{ p.name }}</span>
-          <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-            <span
-              class="rounded px-1.5 py-0.5 font-medium"
-              :class="
-                selectedPrincipalId === p.id
-                  ? 'bg-white/20 text-white'
-                  : 'bg-slate-100 text-slate-700'
-              "
+        <p v-else-if="displayedPrincipalCount === 0" class="px-2 py-2 text-[11px] text-slate-500">
+          {{ t('permissions.noPrincipals') }}
+        </p>
+        <div v-else v-for="section in displayedSections" :key="section.kind" class="space-y-1">
+          <p
+            v-if="kindFilter === 'all'"
+            class="px-1.5 pt-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-400"
+          >
+            {{
+              section.kind === 'roles'
+                ? t('permissions.sectionRoles', { count: section.items.length })
+                : t('permissions.sectionAccounts', { count: section.items.length })
+            }}
+          </p>
+          <button
+            v-for="p in section.items"
+            :key="p.id"
+            type="button"
+            :data-testid="`principal-option-${p.id}`"
+            class="w-full rounded-lg border px-2.5 py-2 text-left transition"
+            :class="
+              selectedPrincipalId === p.id
+                ? 'border-tejon-emerald-dark bg-tejon-emerald-dark text-white'
+                : 'border-slate-200 bg-white text-slate-800 hover:border-tejon-emerald hover:bg-emerald-50/40'
+            "
+            @click="selectPrincipal(p)"
+          >
+            <span class="block truncate font-semibold" :title="p.name">{{ p.name }}</span>
+            <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+              <span
+                class="rounded px-1.5 py-0.5 font-medium"
+                :class="
+                  selectedPrincipalId === p.id
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-700'
+                "
+              >
+                {{ formatPrincipalType(p.principal_type, t) }}
+              </span>
+              <span
+                v-if="p.is_superuser_or_sysadmin"
+                class="rounded px-1.5 py-0.5 font-semibold"
+                :class="selectedPrincipalId === p.id ? 'bg-amber-300/30 text-white' : 'bg-amber-100 text-amber-900'"
+              >
+                {{ t('explorer.adminBadge') }}
+              </span>
+              <span
+                v-if="p.is_disabled"
+                class="rounded px-1.5 py-0.5 font-medium"
+                :class="selectedPrincipalId === p.id ? 'bg-rose-300/30 text-white' : 'bg-rose-100 text-rose-800'"
+              >
+                {{ t('permissions.disabledBadge') }}
+              </span>
+              <span
+                v-if="!principalServerId && serverNameById.get(p.server_id)"
+                class="truncate"
+                :class="selectedPrincipalId === p.id ? 'text-white/80' : 'text-slate-500'"
+              >
+                · {{ serverNameById.get(p.server_id) }}
+              </span>
+            </div>
+            <p
+              v-if="section.kind === 'roles' && describeRoleMeaning(p.name, t)"
+              class="mt-1 text-[10px] leading-snug"
+              :class="selectedPrincipalId === p.id ? 'text-white/85' : 'text-slate-500'"
             >
-              {{ formatPrincipalType(p.principal_type, t) }}
-            </span>
-            <span
-              v-if="p.is_superuser_or_sysadmin"
-              class="rounded px-1.5 py-0.5 font-semibold"
-              :class="selectedPrincipalId === p.id ? 'bg-amber-300/30 text-white' : 'bg-amber-100 text-amber-900'"
-            >
-              {{ t('explorer.adminBadge') }}
-            </span>
-            <span
-              v-if="p.is_disabled"
-              class="rounded px-1.5 py-0.5 font-medium"
-              :class="selectedPrincipalId === p.id ? 'bg-rose-300/30 text-white' : 'bg-rose-100 text-rose-800'"
-            >
-              {{ t('permissions.disabledBadge') }}
-            </span>
-            <span
-              v-if="!principalServerId && serverNameById.get(p.server_id)"
-              class="truncate"
-              :class="selectedPrincipalId === p.id ? 'text-white/80' : 'text-slate-500'"
-            >
-              · {{ serverNameById.get(p.server_id) }}
-            </span>
-          </div>
-        </button>
+              {{ describeRoleMeaning(p.name, t) }}
+            </p>
+          </button>
+        </div>
       </div>
 
       <div
