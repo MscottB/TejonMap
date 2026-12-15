@@ -206,3 +206,137 @@ func TestApplicationsServiceDetailSuggestionsCoverageAndReport(t *testing.T) {
 		t.Fatalf("unexpected json app id: %+v", parsed.Application)
 	}
 }
+
+func TestUnlinkListAssetLinksAndMigrateLegacyBookmarkAppLabels(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srvID, dbID, _, objID, rtID, _ := seedApplicationCatalogFixture(t, h)
+
+	// Existing application should be matched by normalized slug (Portal Facturación).
+	existingApp, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name:        "Portal Facturación",
+		Kind:        "application",
+		Criticality: "critical",
+		Lifecycle:   "active",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication: %v", err)
+	}
+
+	// Legacy bookmarks:
+	// 1) Database bookmark with app:Portal Facturacion (matches existingApp) + marker + db_status + favorite
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "database",
+		TargetID:   dbID,
+		ServerID:   srvID,
+		DatabaseID: dbID,
+		Label:      "FacturacionBD",
+		GroupName:  "Produccion",
+		Tags:       []string{"marker:critical", "db_status:active", "app:Portal Facturacion", "finanzas"},
+		IsFavorite: true,
+		Notes:      "Conservar esta nota",
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark db: %v", err)
+	}
+	// 2) Routine bookmark with brand-new app:Motor Boletas
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "routine",
+		TargetID:   rtID,
+		ServerID:   srvID,
+		DatabaseID: dbID,
+		Label:      "dbo.sp_EmitirFactura",
+		Tags:       []string{"app:Motor Boletas"},
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark routine: %v", err)
+	}
+	// 3) Unresolved/unsupported bookmark (column) must be skipped without stripping its tag.
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "column",
+		TargetID:   "col-nonexistent",
+		ServerID:   srvID,
+		DatabaseID: dbID,
+		Label:      "Monto",
+		Tags:       []string{"app:NoMigrar"},
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark column: %v", err)
+	}
+
+	mig, err := h.svc.MigrateBookmarkAppLabelsToApplications()
+	if err != nil {
+		t.Fatalf("MigrateBookmarkAppLabelsToApplications: %v", err)
+	}
+	if mig.FoundBookmarks != 3 || mig.CreatedApps != 1 || mig.LinkedAssets != 2 || mig.CleanedBookmarks != 2 || mig.SkippedBookmarks != 1 {
+		t.Fatalf("unexpected migration result: %+v", mig)
+	}
+
+	// Verify bookmarks kept all non-app tags and metadata, while skipped column bookmark kept app:NoMigrar.
+	bms, err := h.store.ListCatalogBookmarks(ctx)
+	if err != nil {
+		t.Fatalf("ListCatalogBookmarks: %v", err)
+	}
+	for _, bm := range bms {
+		if bm.TargetKind == "database" && bm.TargetID == dbID {
+			if !bm.IsFavorite || bm.Notes != "Conservar esta nota" || bm.GroupName != "Produccion" {
+				t.Fatalf("database bookmark metadata was altered: %+v", bm)
+			}
+			for _, tag := range bm.Tags {
+				if strings.HasPrefix(strings.ToLower(tag), "app:") {
+					t.Fatalf("expected app: tag stripped from migrated db bookmark, got %v", bm.Tags)
+				}
+			}
+			if len(bm.Tags) != 3 {
+				t.Fatalf("expected 3 preserved tags (marker, db_status, finanzas), got %v", bm.Tags)
+			}
+		}
+		if bm.TargetKind == "column" && len(bm.Tags) != 1 {
+			t.Fatalf("expected skipped column bookmark untouched, got %+v", bm)
+		}
+	}
+
+	// Idempotency: second run finds only the skipped column bookmark, creates/cleans nothing.
+	mig2, err := h.svc.MigrateBookmarkAppLabelsToApplications()
+	if err != nil {
+		t.Fatalf("MigrateBookmarkAppLabelsToApplications second run: %v", err)
+	}
+	if mig2.CreatedApps != 0 || mig2.LinkedAssets != 0 || mig2.CleanedBookmarks != 0 || mig2.SkippedBookmarks != 1 {
+		t.Fatalf("unexpected second migration run: %+v", mig2)
+	}
+
+	// Verify ListAllApplicationAssetLinks returns database_id and routine link.
+	links, err := h.svc.ListAllApplicationAssetLinks()
+	if err != nil {
+		t.Fatalf("ListAllApplicationAssetLinks: %v", err)
+	}
+	if len(links) != 2 {
+		t.Fatalf("expected 2 asset links, got %+v", links)
+	}
+	foundDBLink := false
+	for _, lnk := range links {
+		if lnk.AssetKind == "database" && lnk.ApplicationID == existingApp.ID && lnk.DatabaseID == dbID {
+			foundDBLink = true
+		}
+	}
+	if !foundDBLink {
+		t.Fatalf("expected database link with DatabaseID=%s for existingApp, got %+v", dbID, links)
+	}
+
+	// Link an object and unlink it by canonical key.
+	objKey := storage.AnnotationKeyObject(srvID, "FacturacionBD", "dbo", "Facturas")
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: existingApp.ID,
+		Items:         []ApplicationAssetInput{{AssetKind: "object", AssetKey: objKey, DisplayName: "dbo.Facturas", UsageRole: "write"}},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets object (%s): %v", objID, err)
+	}
+	if err := h.svc.UnlinkApplicationAsset(existingApp.ID, "object", objKey); err != nil {
+		t.Fatalf("UnlinkApplicationAsset: %v", err)
+	}
+	afterUnlink, err := h.svc.ListApplicationsForAsset("object", objKey)
+	if err != nil {
+		t.Fatalf("ListApplicationsForAsset: %v", err)
+	}
+	if len(afterUnlink) != 0 {
+		t.Fatalf("expected object unlinked, got %+v", afterUnlink)
+	}
+}

@@ -600,6 +600,30 @@ func (s *Store) DeleteApplicationAsset(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteApplicationAssetByKey unlinks one asset from an application by its canonical (asset_kind, asset_key).
+func (s *Store) DeleteApplicationAssetByKey(ctx context.Context, appID, assetKind, assetKey string) error {
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return errors.New("application_id must not be empty")
+	}
+	kind, err := NormalizeApplicationAssetKind(assetKind)
+	if err != nil {
+		return err
+	}
+	key := strings.TrimSpace(assetKey)
+	if key == "" {
+		return errors.New("asset_key must not be empty")
+	}
+	if _, err := s.exec().ExecContext(ctx, `
+		DELETE FROM application_assets
+		WHERE application_id = ? AND asset_kind = ? AND lower(asset_key) = lower(?)`,
+		appID, kind, key,
+	); err != nil {
+		return fmt.Errorf("delete application asset by key: %w", err)
+	}
+	return nil
+}
+
 // ListApplicationsForAsset returns all applications referencing the exact (asset_kind, asset_key).
 func (s *Store) ListApplicationsForAsset(ctx context.Context, assetKind, assetKey string) ([]ApplicationRecord, error) {
 	kind, err := NormalizeApplicationAssetKind(assetKind)

@@ -6,7 +6,7 @@ import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
-import { dbOptionText, groupMarkedFirst, type DbBookmarks } from '../utils/dbPickerMarks'
+import { dbOptionText, groupMarkedFirst, type DbAppNames, type DbBookmarks } from '../utils/dbPickerMarks'
 import {
   api,
   type DatabaseRecord,
@@ -22,6 +22,7 @@ const props = defineProps<{
   existingGroups: string[]
   existingTags: string[]
   dbBookmarks?: DbBookmarks
+  dbAppNames?: DbAppNames
   saving: boolean
   error: string | null
   adHocDisabled?: boolean
@@ -253,7 +254,7 @@ function handleSubmit(runAfter: boolean): void {
                   :value="db.id"
                   :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
                 >
-                  {{ dbOptionText(db.name, dbBookmark(db)) }}
+                  {{ dbOptionText(db.name, dbBookmark(db), props.dbAppNames?.get(db.id.toLowerCase())) }}
                 </option>
               </optgroup>
               <template v-if="databaseGroups.length === 0">
@@ -263,7 +264,7 @@ function handleSubmit(runAfter: boolean): void {
                   :value="db.id"
                   :title="serversStore.databaseNotes[annotationKeyDatabase(form.server_id, db.name)] || undefined"
                 >
-                  {{ dbOptionText(db.name, dbBookmark(db)) }}
+                  {{ dbOptionText(db.name, dbBookmark(db), props.dbAppNames?.get(db.id.toLowerCase())) }}
                 </option>
               </template>
             </select>

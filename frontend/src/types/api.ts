@@ -14,6 +14,8 @@ import type {
   ApplicationDetailView,
   ApplicationFilter,
   ApplicationRecord,
+  AssetApplicationLink,
+  MigrateAppLabelsResult,
   AppStatus,
   AskAIRequest,
   AskAIResult,
@@ -225,7 +227,10 @@ export interface TejonApi {
   getApplicationDetail?(id: string): Promise<ApplicationDetailView>
   saveApplicationAssets?(req: SaveApplicationAssetsRequest): Promise<ApplicationAssetRecord[]>
   deleteApplicationAsset?(id: string): Promise<void>
+  unlinkApplicationAsset?(applicationID: string, assetKind: string, assetKey: string): Promise<void>
   listApplicationsForAsset?(assetKind: string, assetKey: string): Promise<ApplicationRecord[]>
+  listAllApplicationAssetLinks?(): Promise<AssetApplicationLink[]>
+  migrateBookmarkAppLabelsToApplications?(): Promise<MigrateAppLabelsResult>
   suggestApplicationAssets?(appID: string): Promise<ApplicationAssetSuggestion[]>
   getApplicationCoverageMatrix?(): Promise<ApplicationCoverageReport>
   formatApplicationReport?(appID: string, format: string): Promise<string>
@@ -368,7 +373,10 @@ interface WailsServiceProxy {
   GetApplicationDetail(id: string): Promise<ApplicationDetailView>
   SaveApplicationAssets(req: SaveApplicationAssetsRequest): Promise<ApplicationAssetRecord[]>
   DeleteApplicationAsset(id: string): Promise<void>
+  UnlinkApplicationAsset?(applicationID: string, assetKind: string, assetKey: string): Promise<void>
   ListApplicationsForAsset(assetKind: string, assetKey: string): Promise<ApplicationRecord[]>
+  ListAllApplicationAssetLinks?(): Promise<AssetApplicationLink[]>
+  MigrateBookmarkAppLabelsToApplications?(): Promise<MigrateAppLabelsResult>
   SuggestApplicationAssets(appID: string): Promise<ApplicationAssetSuggestion[]>
   GetApplicationCoverageMatrix(): Promise<ApplicationCoverageReport>
   FormatApplicationReport(appID: string, format: string): Promise<string>
@@ -525,7 +533,25 @@ function wailsApi(): TejonApi | null {
     getApplicationDetail: (id) => svc.GetApplicationDetail(id),
     saveApplicationAssets: (req) => svc.SaveApplicationAssets(req),
     deleteApplicationAsset: (id) => svc.DeleteApplicationAsset(id),
+    unlinkApplicationAsset: (applicationID, assetKind, assetKey) =>
+      typeof svc.UnlinkApplicationAsset === 'function'
+        ? svc.UnlinkApplicationAsset(applicationID, assetKind, assetKey)
+        : Promise.resolve(),
     listApplicationsForAsset: (assetKind, assetKey) => svc.ListApplicationsForAsset(assetKind, assetKey),
+    listAllApplicationAssetLinks: () =>
+      typeof svc.ListAllApplicationAssetLinks === 'function'
+        ? svc.ListAllApplicationAssetLinks()
+        : Promise.resolve([]),
+    migrateBookmarkAppLabelsToApplications: () =>
+      typeof svc.MigrateBookmarkAppLabelsToApplications === 'function'
+        ? svc.MigrateBookmarkAppLabelsToApplications()
+        : Promise.resolve({
+            found_bookmarks: 0,
+            created_apps: 0,
+            linked_assets: 0,
+            cleaned_bookmarks: 0,
+            skipped_bookmarks: 0,
+          }),
     suggestApplicationAssets: (appID) => svc.SuggestApplicationAssets(appID),
     getApplicationCoverageMatrix: () => svc.GetApplicationCoverageMatrix(),
     formatApplicationReport: (appID, format) => svc.FormatApplicationReport(appID, format),
@@ -686,8 +712,28 @@ export const api: Required<TejonApi> = {
   getApplicationDetail: (id) => requireMethod('getApplicationDetail')(id),
   saveApplicationAssets: (req) => requireMethod('saveApplicationAssets')(req),
   deleteApplicationAsset: (id) => requireMethod('deleteApplicationAsset')(id),
+  unlinkApplicationAsset: (applicationID, assetKind, assetKey) => {
+    const fn = getApi().unlinkApplicationAsset
+    return typeof fn === 'function' ? fn(applicationID, assetKind, assetKey) : Promise.resolve()
+  },
   listApplicationsForAsset: (assetKind, assetKey) =>
     requireMethod('listApplicationsForAsset')(assetKind, assetKey),
+  listAllApplicationAssetLinks: () => {
+    const fn = getApi().listAllApplicationAssetLinks
+    return typeof fn === 'function' ? fn() : Promise.resolve([])
+  },
+  migrateBookmarkAppLabelsToApplications: () => {
+    const fn = getApi().migrateBookmarkAppLabelsToApplications
+    return typeof fn === 'function'
+      ? fn()
+      : Promise.resolve({
+          found_bookmarks: 0,
+          created_apps: 0,
+          linked_assets: 0,
+          cleaned_bookmarks: 0,
+          skipped_bookmarks: 0,
+        })
+  },
   suggestApplicationAssets: (appID) => requireMethod('suggestApplicationAssets')(appID),
   getApplicationCoverageMatrix: () => requireMethod('getApplicationCoverageMatrix')(),
   formatApplicationReport: (appID, format) => requireMethod('formatApplicationReport')(appID, format),

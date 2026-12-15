@@ -1801,4 +1801,81 @@ describe('LogbookView', () => {
     expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP/dbo.Orders')
     expect(wrapper.find('[data-testid="logbook-column-meta"]').exists()).toBe(false)
   })
+
+  it('shows 1-click legacy app: migration banner and displays linked application badges in Overview and Tree', async () => {
+    const migrateBookmarkAppLabelsToApplications = vi.fn().mockResolvedValue({
+      found_bookmarks: 1,
+      created_apps: 1,
+      linked_assets: 1,
+      cleaned_bookmarks: 1,
+      skipped_bookmarks: 0,
+    })
+    let migrated = false
+    const listCatalogBookmarks = vi.fn(async () =>
+      migrated
+        ? []
+        : [
+            {
+              id: 'bm-legacy',
+              target_kind: 'database',
+              target_id: 'db-1',
+              server_id: 'srv-1',
+              database_id: 'db-1',
+              label: 'CoreERP',
+              group_name: '',
+              tags: ['app:Portal Legacy'],
+              is_favorite: false,
+              recommended_account: '',
+              notes: '',
+              created_at: '',
+              updated_at: '',
+            },
+          ]
+    )
+    const listAllApplicationAssetLinks = vi.fn(async () => [
+      {
+        application_id: 'app-portal',
+        application_name: 'Portal Legacy',
+        criticality: 'critical',
+        asset_kind: 'database',
+        asset_key: 'srv-1/CoreERP',
+        usage_role: 'uses',
+        database_id: 'db-1',
+      },
+    ])
+
+    const server = makeServer()
+    const db = makeDatabase()
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+      listCatalogBookmarks,
+      listApplications: vi.fn(async () => []),
+      listAllApplicationAssetLinks,
+      migrateBookmarkAppLabelsToApplications: vi.fn(async () => {
+        migrated = true
+        return migrateBookmarkAppLabelsToApplications()
+      }),
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    // Overview card shows linked application badge
+    expect(wrapper.find('[data-testid="overview-db-app-badge-db-1-app-portal"]').exists()).toBe(true)
+
+    // Legacy migration banner appears and triggers migration in 1 click
+    expect(wrapper.find('[data-testid="logbook-legacy-app-migrate-banner"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="logbook-legacy-app-migrate-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(migrateBookmarkAppLabelsToApplications).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="logbook-legacy-app-migrate-banner"]').exists()).toBe(false)
+  })
 })

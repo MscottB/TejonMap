@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  AppWindow,
   BookOpen,
   Columns3,
   Database,
@@ -17,6 +18,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import type {
+  AssetApplicationLink,
   CatalogBookmarkRecord,
   LogbookDatabaseDetail,
   LogbookDatabaseSummary,
@@ -26,6 +28,7 @@ import type {
   LogbookOverview,
   SavedQueryRecord,
 } from '../types/api'
+import { appCriticalityPillClass, assetLinkLookupKey, indexAppLinksByAsset } from '../utils/assetAppLinks'
 import {
   DATABASE_STATUSES,
   dbStatusBadgeClass,
@@ -42,12 +45,14 @@ const props = withDefaults(
     loading?: boolean
     selectedKey?: string
     bookmarks?: CatalogBookmarkRecord[]
+    assetAppLinks?: AssetApplicationLink[]
   }>(),
   {
     serverId: '',
     loading: false,
     selectedKey: '',
     bookmarks: () => [],
+    assetAppLinks: () => [],
   }
 )
 
@@ -68,6 +73,15 @@ const appStore = useAppStore()
 
 const dbQuickFilter = ref('')
 const dbStatusFilter = ref<'all' | 'unclassified' | DatabaseStatus>('all')
+
+const appLinksByAsset = computed(() => indexAppLinksByAsset(props.assetAppLinks ?? []))
+
+function dbLinkedApps(canonicalKey: string): AssetApplicationLink[] {
+  if (!canonicalKey) return []
+  return appLinksByAsset.value.get(assetLinkLookupKey('database', canonicalKey)) ?? []
+}
+
+const activeDbLinkedApps = computed(() => (activeDb.value ? dbLinkedApps(activeDb.value.canonical_key) : []))
 
 const bookmarkStatusByDbId = computed(() => {
   const map = new Map<string, DatabaseStatus>()
@@ -258,6 +272,16 @@ function routineBadge(routineType: string): string {
               </div>
               <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
                 <span
+                  v-for="appLink in dbLinkedApps(db.canonical_key).slice(0, 2)"
+                  :key="appLink.application_id"
+                  :data-testid="`overview-db-app-badge-${db.database_id}-${appLink.application_id}`"
+                  class="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9px] font-bold"
+                  :class="appCriticalityPillClass(appLink.criticality)"
+                >
+                  <AppWindow class="h-2.5 w-2.5" aria-hidden="true" />
+                  {{ appLink.application_name }}
+                </span>
+                <span
                   v-if="resolveDbStatus(db.database_id, db.db_status)"
                   :data-testid="`overview-db-status-badge-${db.database_id}`"
                   class="rounded border px-1.5 py-0.5 text-[9px] font-bold"
@@ -349,6 +373,19 @@ function routineBadge(routineType: string): string {
               >
                 {{ markerLabel(activeDb.marker) }}
               </span>
+              <button
+                v-for="appLink in activeDbLinkedApps"
+                :key="appLink.application_id"
+                type="button"
+                :data-testid="`overview-active-db-app-badge-${appLink.application_id}`"
+                :title="t('logbook.openAppTitle', { name: appLink.application_name })"
+                class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition"
+                :class="appCriticalityPillClass(appLink.criticality)"
+                @click="appStore.openApplication(appLink.application_id)"
+              >
+                <AppWindow class="h-3 w-3" aria-hidden="true" />
+                {{ appLink.application_name }}
+              </button>
             </div>
             <p class="break-all font-mono text-[11px] text-slate-500">{{ activeDb.canonical_key }}</p>
           </div>

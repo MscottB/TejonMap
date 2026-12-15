@@ -224,6 +224,7 @@ func NewIndex(ctx context.Context, ds Dataset) (*Index, error) {
 	b.buildRoutineDocs(ds.Routines)
 	b.buildSavedQueryDocs()
 	b.attachDependencies(ds.Dependencies)
+	b.attachApplications(ds.Applications, ds.ApplicationAssets)
 
 	memDB, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

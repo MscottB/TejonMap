@@ -72,6 +72,7 @@ const deleting = ref(false)
 const notice = ref<string | null>(null)
 
 let loadedCatalogVersion = 0
+let loadedAppsVersion = 0
 
 const filteredAssets = computed(() => {
   const list = detail.value?.assets ?? []
@@ -187,6 +188,8 @@ async function handleAppSaved(saved: ApplicationRecord): Promise<void> {
   showFormModal.value = false
   editingApp.value = null
   notice.value = null
+  appStore.bumpApplicationsVersion()
+  loadedAppsVersion = appStore.applicationsVersion
   await loadApplications(saved.id)
   if (viewMode.value === 'coverage') {
     await loadCoverage()
@@ -204,6 +207,8 @@ async function confirmDeleteApp(): Promise<void> {
       selectedAppId.value = null
       detail.value = null
     }
+    appStore.bumpApplicationsVersion()
+    loadedAppsVersion = appStore.applicationsVersion
     await loadApplications()
     if (viewMode.value === 'coverage') {
       await loadCoverage()
@@ -217,6 +222,8 @@ async function confirmDeleteApp(): Promise<void> {
 
 async function handleAssetsLinked(): Promise<void> {
   showPickerModal.value = false
+  appStore.bumpApplicationsVersion()
+  loadedAppsVersion = appStore.applicationsVersion
   if (selectedAppId.value) {
     await loadApplications(selectedAppId.value)
   }
@@ -240,6 +247,8 @@ async function handleUpdateAssetRole(asset: ResolvedApplicationAsset, nextRole: 
         },
       ],
     })
+    appStore.bumpApplicationsVersion()
+    loadedAppsVersion = appStore.applicationsVersion
     await selectApplication(selectedAppId.value)
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
@@ -250,6 +259,8 @@ async function handleRemoveAsset(assetId: string): Promise<void> {
   if (!selectedAppId.value) return
   try {
     await api.deleteApplicationAsset(assetId)
+    appStore.bumpApplicationsVersion()
+    loadedAppsVersion = appStore.applicationsVersion
     await loadApplications(selectedAppId.value)
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
@@ -296,6 +307,8 @@ async function applySelectedSuggestions(): Promise<void> {
       })),
     })
     detailTab.value = 'assets'
+    appStore.bumpApplicationsVersion()
+    loadedAppsVersion = appStore.applicationsVersion
     await loadApplications(selectedAppId.value)
   } catch (err) {
     detailError.value = err instanceof Error ? err.message : String(err)
@@ -430,6 +443,8 @@ async function handleAssignUnmappedDb(payload: { appId: string; db: UnmappedData
         },
       ],
     })
+    appStore.bumpApplicationsVersion()
+    loadedAppsVersion = appStore.applicationsVersion
     await Promise.all([loadApplications(payload.appId), loadCoverage()])
   } catch (err) {
     listError.value = err instanceof Error ? err.message : String(err)
@@ -476,6 +491,7 @@ watch(
 
 onMounted(async () => {
   loadedCatalogVersion = serversStore.catalogVersion
+  loadedAppsVersion = appStore.applicationsVersion
   if (serversStore.servers.length === 0) {
     void serversStore.fetchServers()
   }
@@ -484,9 +500,15 @@ onMounted(async () => {
 })
 
 onActivated(() => {
-  if (serversStore.catalogVersion !== loadedCatalogVersion) {
+  const catalogChanged = serversStore.catalogVersion !== loadedCatalogVersion
+  const appsChanged = appStore.applicationsVersion !== loadedAppsVersion
+  if (catalogChanged || appsChanged) {
     loadedCatalogVersion = serversStore.catalogVersion
+    loadedAppsVersion = appStore.applicationsVersion
     void loadApplications()
+    if (viewMode.value === 'coverage') {
+      void loadCoverage()
+    }
   }
   consumePendingApp()
 })

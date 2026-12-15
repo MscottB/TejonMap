@@ -101,6 +101,10 @@ export const useAppStore = defineStore('app', () => {
   const loaded = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
+  const applicationsVersion = ref(0)
+  function bumpApplicationsVersion(): void {
+    applicationsVersion.value++
+  }
   const activeTab = ref<NavTab>('servers')
   const showAISettingsModal = ref(false)
   const showBundleModal = ref(false)
@@ -634,6 +638,8 @@ export const useAppStore = defineStore('app', () => {
     consumePendingExplorerTarget,
     openApplication,
     consumePendingApplicationId,
+    applicationsVersion,
+    bumpApplicationsVersion,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

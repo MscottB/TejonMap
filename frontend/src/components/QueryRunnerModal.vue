@@ -10,7 +10,7 @@ import {
   type SavedQueryRecord,
   type ServerView,
 } from '../types/api'
-import { dbOptionText, type DbBookmarks } from '../utils/dbPickerMarks'
+import { dbOptionText, type DbAppNames, type DbBookmarks } from '../utils/dbPickerMarks'
 import PolicyBanner from './PolicyBanner.vue'
 import QueryResultsPanel from './QueryResultsPanel.vue'
 
@@ -34,6 +34,7 @@ const props = defineProps<{
   server: ServerView | null
   autoRun: boolean
   dbBookmarks?: DbBookmarks
+  dbAppNames?: DbAppNames
 }>()
 
 const emit = defineEmits<{
@@ -72,7 +73,11 @@ watch(maxRows, (next) => {
 const databaseText = computed(() => {
   const q = props.query
   if (!q?.database_name) return ''
-  return dbOptionText(q.database_name, props.dbBookmarks?.get((q.database_id || '').toLowerCase()))
+  return dbOptionText(
+    q.database_name,
+    props.dbBookmarks?.get((q.database_id || '').toLowerCase()),
+    props.dbAppNames?.get((q.database_id || '').toLowerCase())
+  )
 })
 
 const draftModifiedSinceRun = computed(() =>

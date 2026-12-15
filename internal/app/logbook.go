@@ -8,6 +8,7 @@ import (
 
 	"tejonmap/internal/logbook"
 	"tejonmap/internal/secrets"
+	"tejonmap/internal/storage"
 )
 
 const maxLogbookAcquireRetries = 3
@@ -249,14 +250,24 @@ func (s *Service) buildLogbookDataset(ctx context.Context) (logbook.Dataset, err
 	if err != nil {
 		return logbook.Dataset{}, err
 	}
+	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil {
+		return logbook.Dataset{}, err
+	}
+	appAssets, err := st.ListApplicationAssets(ctx, "")
+	if err != nil {
+		return logbook.Dataset{}, err
+	}
 
 	ds := logbook.Dataset{
-		Servers:      servers,
-		Databases:    dbs,
-		Annotations:  anns,
-		Dependencies: deps,
-		Bookmarks:    bookmarks,
-		SavedQueries: savedQueries,
+		Servers:           servers,
+		Databases:         dbs,
+		Annotations:       anns,
+		Dependencies:      deps,
+		Bookmarks:         bookmarks,
+		SavedQueries:      savedQueries,
+		Applications:      apps,
+		ApplicationAssets: appAssets,
 	}
 
 	allObjIDs := make([]string, 0)

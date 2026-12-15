@@ -1186,8 +1186,21 @@ export function createFallbackMockApi(): TejonApi {
       }))
     },
     async deleteApplicationAsset(_id: string): Promise<void> {},
+    async unlinkApplicationAsset(_applicationID: string, _assetKind: string, _assetKey: string): Promise<void> {},
     async listApplicationsForAsset(_assetKind: string, _assetKey: string): Promise<ApplicationRecord[]> {
       return []
+    },
+    async listAllApplicationAssetLinks() {
+      return []
+    },
+    async migrateBookmarkAppLabelsToApplications() {
+      return {
+        found_bookmarks: 0,
+        created_apps: 0,
+        linked_assets: 0,
+        cleaned_bookmarks: 0,
+        skipped_bookmarks: 0,
+      }
     },
     async suggestApplicationAssets(_appID: string): Promise<ApplicationAssetSuggestion[]> {
       return []

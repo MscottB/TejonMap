@@ -930,3 +930,23 @@ func TestSearchMultiColumnMatchInNFDAndEmptyDataset(t *testing.T) {
 		t.Fatalf("expected clean non-nil empty result, got %+v", emptyRes)
 	}
 }
+
+func TestSearchMatchesLinkedApplicationNames(t *testing.T) {
+	ds := buildTestDataset()
+	dbKey := storage.AnnotationKeyDatabase("srv-1", "VentasDB")
+	ds.Applications = []storage.ApplicationRecord{
+		{ID: "app-erp", Name: "Portal Omnicanal", Slug: "portal-omnicanal"},
+	}
+	ds.ApplicationAssets = []storage.ApplicationAssetRecord{
+		{ID: "aa-1", ApplicationID: "app-erp", AssetKind: "database", AssetKey: dbKey, DisplayName: "VentasDB"},
+	}
+
+	idx := openTestIndex(t, ds)
+	res, err := idx.Search(context.Background(), SearchRequest{Query: "Omnicanal"})
+	if err != nil {
+		t.Fatalf("Search by linked application name failed: %v", err)
+	}
+	if _, ok := findHit(res.Items, "database", dbKey); !ok {
+		t.Fatalf("expected database %s to match linked application name, got %v", dbKey, hitKeys(res.Items))
+	}
+}

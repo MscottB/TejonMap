@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n, type MessageKey } from '../i18n'
 import type {
   AnnotationRecord,
+  AssetApplicationLink,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
   ColumnRecord,
@@ -13,6 +14,13 @@ import type {
   RoutineRecord,
   ServerView,
 } from '../types/api'
+import {
+  annotationKeyDatabase,
+  annotationKeyObject,
+  annotationKeyRoutine,
+  annotationKeyServer,
+} from '../utils/annotations'
+import { assetLinkLookupKey, indexAppLinksByAsset, mergeAppAndShortLabels } from '../utils/assetAppLinks'
 import {
   buildColumnNode,
   buildDatabaseNode,
@@ -59,6 +67,7 @@ const props = defineProps<{
   annotations: AnnotationRecord[]
   dependencies: CatalogDependencyRecord[]
   bookmarks: CatalogBookmarkRecord[]
+  assetAppLinks?: AssetApplicationLink[]
   expandedServers: Record<string, boolean>
   expandedDbs: Record<string, boolean>
   expandedObjs: Record<string, boolean>
@@ -150,6 +159,22 @@ const appLabelByTarget = computed(() => {
   return map
 })
 
+const appLinksByAsset = computed(() => indexAppLinksByAsset(props.assetAppLinks ?? []))
+
+function nodeLinkedAppNames(kind: LogbookNodeSelection['kind'], canonicalKey: string): string[] {
+  if (!canonicalKey || kind === 'column') return []
+  return (appLinksByAsset.value.get(assetLinkLookupKey(kind, canonicalKey)) ?? []).map((l) => l.application_name)
+}
+
+function nodeCombinedAppSuffix(kind: LogbookNodeSelection['kind'], markerIdOrKey: string, canonicalKey: string): string {
+  const { appNames, extraShortLabel } = mergeAppAndShortLabels(
+    nodeLinkedAppNames(kind, canonicalKey),
+    nodeAppLabel(kind, markerIdOrKey)
+  )
+  const parts = [...appNames, ...(extraShortLabel ? [extraShortLabel] : [])]
+  return parts.join(', ')
+}
+
 // Stable bucket pass, O(n): the catalog already arrives alphabetical, so that order survives inside each rank.
 function sortSiblings<T extends { id: string }>(kind: LogbookNodeSelection['kind'], items: T[]): T[] {
   const ranks = sortRankByTarget.value
@@ -202,7 +227,8 @@ function matchesEntityFilters(
     needle &&
     !label.toLowerCase().includes(needle) &&
     !key.toLowerCase().includes(needle) &&
-    !nodeAppLabel(kind, markerIdOrKey).toLowerCase().includes(needle)
+    !nodeAppLabel(kind, markerIdOrKey).toLowerCase().includes(needle) &&
+    !nodeLinkedAppNames(kind, key).some((n) => n.toLowerCase().includes(needle))
   ) {
     return false
   }
@@ -401,7 +427,7 @@ function routineShortBadge(routineType: string): string {
             <span class="flex min-w-0 items-center gap-1.5 font-semibold">
               <Server class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
               <span class="truncate">
-                {{ srv.name }}<span v-if="nodeAppLabel('server', srv.id)" class="font-normal opacity-75">{{ ` (${nodeAppLabel('server', srv.id)})` }}</span>
+                {{ srv.name }}<span v-if="nodeCombinedAppSuffix('server', srv.id, annotationKeyServer(srv.id))" class="font-normal opacity-75">{{ ` (${nodeCombinedAppSuffix('server', srv.id, annotationKeyServer(srv.id))})` }}</span>
               </span>
             </span>
             <span class="flex shrink-0 items-center gap-1">
@@ -450,7 +476,7 @@ function routineShortBadge(routineType: string): string {
                 <span class="flex min-w-0 items-center gap-1.5 font-medium">
                   <Database class="h-3.5 w-3.5 shrink-0 text-sky-600" />
                   <span class="truncate">
-                    {{ db.name }}<span v-if="nodeAppLabel('database', db.id)" class="font-normal opacity-75">{{ ` (${nodeAppLabel('database', db.id)})` }}</span>
+                    {{ db.name }}<span v-if="nodeCombinedAppSuffix('database', db.id, annotationKeyDatabase(srv.id, db.name))" class="font-normal opacity-75">{{ ` (${nodeCombinedAppSuffix('database', db.id, annotationKeyDatabase(srv.id, db.name))})` }}</span>
                   </span>
                 </span>
                 <span class="flex shrink-0 items-center gap-1">
@@ -540,7 +566,7 @@ function routineShortBadge(routineType: string): string {
                             {{ objectTypeBadge(obj.object_type) }}
                           </span>
                           <span class="truncate font-mono text-[11px]">
-                            {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}<span v-if="nodeAppLabel('object', obj.id)" class="font-sans opacity-75">{{ ` (${nodeAppLabel('object', obj.id)})` }}</span>
+                            {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}<span v-if="nodeCombinedAppSuffix('object', obj.id, annotationKeyObject(srv.id, db.name, obj.schema_name, obj.name))" class="font-sans opacity-75">{{ ` (${nodeCombinedAppSuffix('object', obj.id, annotationKeyObject(srv.id, db.name, obj.schema_name, obj.name))})` }}</span>
                           </span>
                         </span>
                         <span class="flex shrink-0 items-center gap-1">
@@ -645,7 +671,7 @@ function routineShortBadge(routineType: string): string {
                         {{ routineShortBadge(rt.routine_type) }}
                       </span>
                       <span class="truncate font-mono text-[11px]">
-                        {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}<span v-if="nodeAppLabel('routine', rt.id)" class="font-sans opacity-75">{{ ` (${nodeAppLabel('routine', rt.id)})` }}</span>
+                        {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}<span v-if="nodeCombinedAppSuffix('routine', rt.id, annotationKeyRoutine(srv.id, db.name, rt.schema_name, rt.name))" class="font-sans opacity-75">{{ ` (${nodeCombinedAppSuffix('routine', rt.id, annotationKeyRoutine(srv.id, db.name, rt.schema_name, rt.name))})` }}</span>
                       </span>
                     </span>
                     <span class="flex shrink-0 items-center gap-1">
