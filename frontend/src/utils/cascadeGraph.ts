@@ -39,6 +39,7 @@ export interface CascadeStepBreakdown {
 export interface CascadeFlowNodeData {
   node: CascadeNode
   isRoot: boolean
+  sharedIncomingCount: number
 }
 
 export interface CascadeFlowEdgeData {
@@ -50,6 +51,7 @@ export interface CascadeLayoutOptions {
   selectedNodeId?: string | null
   edgeLabels?: Record<string, string>
   cycleSuffix?: string
+  showAllEdgeLabels?: boolean
 }
 
 const EDGE_META_MAP: Record<string, CascadeEdgeMeta> = {
@@ -154,11 +156,12 @@ export function buildCascadeStepGroups(result: CascadeResult): CascadeStepBreakd
 }
 
 function cascadeNodeDimensions(node: CascadeNode): { width: number; height: number } {
-  let height = 84
+  let height = 88
   if (node.trigger_event) height += 18
   if (node.has_dynamic_sql || node.is_encrypted || node.cross_db) height += 18
   if (node.activity) height += 16
-  return { width: 244, height }
+  if (node.applications && node.applications.length > 0) height += 22
+  return { width: 248, height }
 }
 
 export function layoutCascadeWithDagre(
@@ -171,6 +174,7 @@ export function layoutCascadeWithDagre(
   const selectedNodeId = options.selectedNodeId ?? null
   const edgeLabels = options.edgeLabels ?? {}
   const cycleSuffix = options.cycleSuffix ?? 'cycle'
+  const denseGraph = rawEdges.length > 12
 
   const posById = new Map<string, { x: number; y: number }>()
 
@@ -180,17 +184,17 @@ export function layoutCascadeWithDagre(
     rawNodes.forEach((n, idx) => {
       const col = idx % cols
       const row = Math.floor(idx / cols)
-      posById.set(n.id, { x: 24 + col * 290, y: 24 + row * 150 })
+      posById.set(n.id, { x: 24 + col * 300, y: 24 + row * 165 })
     })
   } else if (rawNodes.length > 0) {
     const g = new dagre.graphlib.Graph()
     g.setDefaultEdgeLabel(() => ({}))
     g.setGraph({
       rankdir: direction,
-      nodesep: 56,
-      ranksep: direction === 'LR' ? 170 : 125,
-      marginx: 24,
-      marginy: 24,
+      nodesep: 68,
+      ranksep: direction === 'LR' ? 210 : 145,
+      marginx: 28,
+      marginy: 28,
     })
 
     const nodeIdSet = new Set<string>()
@@ -215,6 +219,13 @@ export function layoutCascadeWithDagre(
     }
   }
 
+  const incomingCountByNodeId = new Map<string, number>()
+  for (const e of rawEdges) {
+    if (!e.is_cycle) {
+      incomingCountByNodeId.set(e.target, (incomingCountByNodeId.get(e.target) ?? 0) + 1)
+    }
+  }
+
   const neighborIds = new Set<string>()
   if (selectedNodeId) {
     neighborIds.add(selectedNodeId)
@@ -235,6 +246,7 @@ export function layoutCascadeWithDagre(
       data: {
         node: n,
         isRoot: n.direction === 'root' || n.depth === 0,
+        sharedIncomingCount: incomingCountByNodeId.get(n.id) ?? 0,
       } satisfies CascadeFlowNodeData,
     }
   })
@@ -244,6 +256,11 @@ export function layoutCascadeWithDagre(
     const isIncident = !selectedNodeId || e.source === selectedNodeId || e.target === selectedNodeId
     const baseLabel = edgeLabels[e.edge_kind.toLowerCase()] || e.label || e.edge_kind.toUpperCase()
     const labelText = e.is_cycle ? `${baseLabel} (${cycleSuffix})` : baseLabel
+    const showLabel =
+      options.showAllEdgeLabels === true ||
+      !denseGraph ||
+      Boolean(e.is_cycle) ||
+      (Boolean(selectedNodeId) && isIncident)
 
     const style: Record<string, string | number> = {
       stroke: meta.stroke,
@@ -258,12 +275,11 @@ export function layoutCascadeWithDagre(
       id: e.id,
       source: e.source,
       target: e.target,
-      type: 'smoothstep',
-      pathOptions: { borderRadius: 12, offset: 22 },
+      type: 'default',
       animated: Boolean(e.is_cycle),
       style,
       markerEnd: MarkerType.ArrowClosed,
-      label: labelText,
+      label: showLabel ? labelText : undefined,
       labelStyle: {
         fontSize: 10,
         fontWeight: 700,

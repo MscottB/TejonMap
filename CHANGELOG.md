@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.25.0
+
+### Español
+- **Cascada SQL más limpia y sin falsos ciclos:** cuando varios procedimientos almacenados o ramas tocan la misma tabla o función sin formar una recursión real, ya no se marcan erróneamente como `(CICLO)` y ahora muestran una insignia **`Compartido ×N`**. Además, el diagrama usa curvas suaves con mayor separación entre tarjetas y oculta automáticamente las etiquetas repetitivas en grafos densos (con interruptor **Etiquetas** para mostrarlas todas cuando lo necesites).
+- **Vista rápida emergente con clic derecho en el Mapa y en Cascada SQL:** al hacer clic derecho (o usar el botón `⋮`) sobre cualquier tabla, vista, procedimiento, función o trigger en el **Mapa de Arquitectura** o en **Cascada SQL**, puedes abrir una **Vista rápida** en ventana emergente para revisar sus columnas, llaves primarias y foráneas, código SQL con buscador, cuentas con acceso agrupadas y notas de la Bitácora, sin salir ni alterar tu diagrama actual.
+- **Exportar diagramas como imagen PNG y SVG 100% offline:** tanto el **Mapa de Arquitectura** (Niveles 1, 2 y 3) como **Cascada SQL** incluyen ahora botones **PNG** y **SVG** en su barra superior para guardar el diagrama completo sin recortes, con título y leyenda, listo para compartir en documentación o reportes.
+
+### English
+- **Cleaner SQL Cascade without false cycles:** when multiple stored procedures or branches touch the same table or function without forming an actual loop, those links are no longer falsely labeled `(CYCLE)` and instead display a **`Shared ×N`** badge. The diagram now uses smooth bezier curves with wider card spacing and automatically hides repetitive edge labels on dense graphs (with a **Labels** toggle to reveal them all on demand).
+- **Right-click Quick-Peek pop-up in Architecture Map and SQL Cascade:** right-clicking (or clicking the `⋮` menu button on) any table, view, stored procedure, function, or trigger in the **Architecture Map** or **SQL Cascade** lets you open a **Quick Peek** modal to inspect its columns, primary and foreign keys, searchable SQL definition, grouped account permissions, and Logbook notes—without leaving or disturbing your current diagram view.
+- **100% offline PNG and SVG diagram export:** both the **Architecture Map** (Levels 1, 2, and 3) and **SQL Cascade** now include **PNG** and **SVG** buttons in their toolbar to save the full unclipped diagram with title and legend, ready for documentation and reports.
+
 ## v2.24.0
 
 ### Español

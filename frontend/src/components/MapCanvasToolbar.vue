@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowLeftRight, ArrowUpDown, Columns3, Maximize2, Network, Search, Table2, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import { ArrowLeftRight, ArrowUpDown, Columns3, Download, Maximize2, Network, Search, Table2, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import type { GraphNode } from '../types/api'
 import type { ErCardDensity, ErLayoutMode, ErViewMode } from '../utils/erViews'
@@ -26,6 +26,7 @@ const emit = defineEmits<{
   (e: 'update:erViewMode', val: ErViewMode): void
   (e: 'update:erLayoutMode', val: ErLayoutMode): void
   (e: 'update:erCardDensity', val: ErCardDensity): void
+  (e: 'export-image', format: 'png' | 'svg'): void
 }>()
 
 const { t } = useI18n()
@@ -191,6 +192,31 @@ function pickNode(node: GraphNode): void {
         >
           <Maximize2 class="h-3 w-3" />
           {{ t('map.fitView') }}
+        </button>
+      </div>
+
+      <div
+        v-if="isDiagramActive && nodes.length > 0"
+        class="inline-flex items-center overflow-hidden rounded-md border border-slate-300 bg-white"
+      >
+        <button
+          type="button"
+          data-testid="map-export-png-btn"
+          :title="t('map.exportPngTitle')"
+          class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+          @click="emit('export-image', 'png')"
+        >
+          <Download class="h-3 w-3 text-tejon-emerald-dark" />
+          {{ t('map.exportPngBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="map-export-svg-btn"
+          :title="t('map.exportSvgTitle')"
+          class="border-l border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+          @click="emit('export-image', 'svg')"
+        >
+          {{ t('map.exportSvgBtn') }}
         </button>
       </div>
 

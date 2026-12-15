@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Handle, Position } from '@vue-flow/core'
+import { MoreVertical } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from '../i18n'
 import type { CascadeNode } from '../types/api'
@@ -11,10 +12,14 @@ const props = defineProps<{
   isRoot: boolean
   direction: LayoutDirection
   selected: boolean
+  sharedCount?: number
+  menuOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'select', node: CascadeNode): void
+  (e: 'contextmenu', event: MouseEvent, node: CascadeNode): void
+  (e: 'menu-button', event: MouseEvent, node: CascadeNode): void
 }>()
 
 const { t } = useI18n()
@@ -59,20 +64,43 @@ const depthLabel = computed(() => {
     class="min-w-[215px] max-w-[260px] cursor-pointer select-none rounded-xl border p-2.5 shadow-sm transition"
     :class="cardToneClass"
     @click.stop="emit('select', node)"
+    @contextmenu.prevent.stop="emit('contextmenu', $event, node)"
   >
     <Handle type="target" :position="direction === 'TB' ? Position.Top : Position.Left" />
     <Handle type="source" :position="direction === 'TB' ? Position.Bottom : Position.Right" />
 
     <div class="flex items-center justify-between gap-1.5 text-[10px] font-bold uppercase tracking-wide">
-      <span class="rounded px-1.5 py-0.5" :class="typeBadgeClass">
-        {{ node.sub_type || node.kind }}
-      </span>
-      <span
-        class="rounded px-1.5 py-0.5 font-mono"
-        :class="isRoot ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-600'"
-      >
-        {{ depthLabel }}
-      </span>
+      <div class="flex min-w-0 items-center gap-1">
+        <span class="rounded px-1.5 py-0.5" :class="typeBadgeClass">
+          {{ node.sub_type || node.kind }}
+        </span>
+        <span
+          v-if="(sharedCount ?? 0) >= 2"
+          data-testid="cascade-node-shared-badge"
+          class="rounded bg-teal-100 px-1.5 py-0.5 font-semibold normal-case text-teal-900"
+        >
+          {{ t('cascade.sharedBadge', { count: sharedCount ?? 0 }) }}
+        </span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        <span
+          class="rounded px-1.5 py-0.5 font-mono"
+          :class="isRoot ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-600'"
+        >
+          {{ depthLabel }}
+        </span>
+        <button
+          type="button"
+          :data-testid="`cascade-node-menu-btn-${node.id}`"
+          aria-haspopup="menu"
+          :aria-expanded="Boolean(menuOpen)"
+          :aria-label="t('map.nodeActionsAria', { label: cascadeNodeDisplayName(node) })"
+          class="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-200/70 hover:text-tejon-navy focus:outline-none focus:ring-2 focus:ring-tejon-emerald"
+          @click.stop="emit('menu-button', $event, node)"
+        >
+          <MoreVertical class="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
 
     <p

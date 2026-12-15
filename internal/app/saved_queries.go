@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -399,6 +400,51 @@ func (s *Service) SaveTextExportFile(defaultFilename, filterName, filterPattern,
 	path = filepath.Clean(path)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("write export file: %w", err)
+	}
+	return path, nil
+}
+
+// SaveBinaryExportFile decodes base64Data (stripping any data URL prefix) and writes binary exports (e.g. PNG).
+func (s *Service) SaveBinaryExportFile(defaultFilename, filterName, filterPattern, base64Data string) (string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return "", err
+	}
+	payload := strings.TrimSpace(base64Data)
+	if idx := strings.Index(payload, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(payload[:idx]), "data:") {
+		payload = payload[idx+1:]
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", fmt.Errorf("decode binary export: %w", err)
+	}
+	defName := strings.TrimSpace(defaultFilename)
+	if defName == "" {
+		defName = "tejonmap-export.bin"
+	}
+	fName := strings.TrimSpace(filterName)
+	if fName == "" {
+		fName = "Export Files"
+	}
+	fPat := strings.TrimSpace(filterPattern)
+	if fPat == "" {
+		fPat = "*.*"
+	}
+
+	chosen, err := s.promptSavePath(runtime.SaveDialogOptions{
+		Title:           msg(s.currentLocale(), "dialog.export_file_title"),
+		DefaultFilename: defName,
+		Filters:         []runtime.FileFilter{{DisplayName: fName, Pattern: fPat}},
+	})
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSpace(chosen)
+	if path == "" {
+		return "", nil
+	}
+	path = filepath.Clean(path)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return "", fmt.Errorf("write binary export file: %w", err)
 	}
 	return path, nil
 }

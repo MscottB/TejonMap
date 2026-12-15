@@ -370,3 +370,68 @@ func TestGetExecutionCascadeImpactedApplications(t *testing.T) {
 		t.Fatalf("expected obj-ledger node in cascade result")
 	}
 }
+
+func TestExecutionCascadeDiamondConvergenceNotCycle(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv := storage.ServerRecord{
+		ID: "srv-diamond", Name: "SQL-Diamond", Engine: storage.EngineMSSQL,
+		Host: "10.0.0.88", Port: 1433, AuthMode: storage.AuthSQL, Username: "ro",
+	}
+	if err := h.store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-d", ServerID: srv.ID, Name: "OpsDB", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-d", storage.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-buses", DatabaseID: "db-d", SchemaName: "dbo", Name: "Buses", ObjectType: "table"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID: "rt-root", DatabaseID: "db-d", SchemaName: "dbo", Name: "SP_Genera_Marcas", RoutineType: "PROCEDURE",
+				Definition: "CREATE PROCEDURE dbo.SP_Genera_Marcas AS BEGIN UPDATE dbo.Buses SET Active = 1; EXEC dbo.corrigeBusesTofito; EXEC dbo.CreaListaEgresosDia; END",
+			},
+			{
+				ID: "rt-fix", DatabaseID: "db-d", SchemaName: "dbo", Name: "corrigeBusesTofito", RoutineType: "PROCEDURE",
+				Definition: "CREATE PROCEDURE dbo.corrigeBusesTofito AS BEGIN UPDATE dbo.Buses SET Active = 0; SELECT dbo.GetTurnoReal(1); END",
+			},
+			{
+				ID: "rt-egresos", DatabaseID: "db-d", SchemaName: "dbo", Name: "CreaListaEgresosDia", RoutineType: "PROCEDURE",
+				Definition: "CREATE PROCEDURE dbo.CreaListaEgresosDia AS BEGIN SELECT dbo.GetTurnoReal(2); END",
+			},
+			{
+				ID: "rt-fn", DatabaseID: "db-d", SchemaName: "dbo", Name: "GetTurnoReal", RoutineType: "FUNCTION",
+				Definition: "CREATE FUNCTION dbo.GetTurnoReal(@id INT) RETURNS INT AS BEGIN RETURN @id; END",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	res, err := h.svc.GetExecutionCascade(CascadeRequest{
+		RootKind: "routine", RootID: "rt-root", Direction: "downstream", MaxDepth: 4, WritesOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("GetExecutionCascade diamond: %v", err)
+	}
+	if res.Summary.CyclesDetected != 0 {
+		t.Fatalf("expected 0 cycles on DAG diamond convergence, got %d edges=%+v", res.Summary.CyclesDetected, res.Edges)
+	}
+	writeEdgesToBuses := 0
+	for _, e := range res.Edges {
+		if e.IsCycle {
+			t.Fatalf("unexpected false cycle edge: %+v", e)
+		}
+		if e.Target == "obj:obj-buses" && e.EdgeKind == "writes" {
+			writeEdgesToBuses++
+		}
+	}
+	if writeEdgesToBuses != 2 {
+		t.Fatalf("expected 2 non-cycle write edges to dbo.Buses, got %d edges=%+v", writeEdgesToBuses, res.Edges)
+	}
+}
