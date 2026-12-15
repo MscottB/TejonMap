@@ -28,6 +28,7 @@ export const accessEn: Record<keyof typeof accessEs, string> = {
   'access.visUnscannedTitle': 'Server not scanned yet',
   'access.visUnscannedDesc':
     'Run a catalog scan to discover accounts, roles, permissions, and associated stored procedures.',
+  'access.visLimitationsCount': 'View limitation details ({count})',
   'access.remediationLabel': 'Suggested least-privilege read-only grant (run as DBA):',
   'access.copySqlBtn': 'Copy SQL',
 

@@ -1120,4 +1120,22 @@ describe('Task 11: ContextBuilderView', () => {
     await wrapper.find('[data-testid="confirm-discard-basket-btn"]').trigger('click')
     expect(basket.totalCount).toBe(0)
   })
+
+  it('switches across the 4 left-pane tabs while keeping format/privacy options inline in the preview pane', async () => {
+    setApiOverride(createMockApi())
+    const wrapper = mount(ContextBuilderView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="context-left-tab-suggest"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="context-left-tab-catalog"]').trigger('click')
+    expect(wrapper.find('[data-testid="context-left-tab-catalog"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="context-left-tab-basket"]').trigger('click')
+    expect(wrapper.find('[data-testid="context-left-tab-basket"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="context-left-tab-presets"]').trigger('click')
+    expect(wrapper.find('[data-testid="context-left-tab-presets"]').attributes('aria-selected')).toBe('true')
+
+    // Inline format & privacy options stay accessible regardless of left tab
+    expect(wrapper.find('[data-testid="format-select"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="redact-hosts-toggle"]').exists()).toBe(true)
+  })
 })

@@ -468,6 +468,21 @@ export const es = {
   'explorer.title': 'Explorador Offline & Seguridad',
   'explorer.subtitle': 'Busca tablas, columnas, código SQL descifrado y notas de negocio sin conectarte a los servidores.',
   'explorer.importDraftsBtn': 'Importar borradores JSON (IA)',
+  'explorer.modeBarAria': 'Modos del Explorador',
+  'explorer.mode.catalog': 'Catálogo & Búsqueda',
+  'explorer.mode.activity': 'Actividad & Último uso',
+  'explorer.mode.matcher': 'Identificar BD desde código',
+  'explorer.mode.permissions': 'Lente de Permisos',
+  'explorer.detailTabsAria': 'Secciones del objeto',
+  'explorer.detailTab.columns': 'Columnas & FKs ({count})',
+  'explorer.detailTab.lineage': 'Linaje & Cascada',
+  'explorer.detailTab.routines': 'Rutinas ({count})',
+  'explorer.detailTab.notes': 'Notas ({count})',
+  'explorer.routineTab.source': 'Código SQL & Accesos',
+  'explorer.routineTab.lineage': 'Linaje & Cascada',
+  'explorer.permissionsEmptyHint': 'Selecciona una cuenta o un destino a la izquierda para auditar sus permisos efectivos.',
+  'explorer.permissionsFullModuleHint': '¿Necesitas filtrar miles de cuentas, registrar custodia o exportar a CSV/Markdown?',
+  'explorer.openFullAccessBtn': 'Abrir módulo Accesos & Cuentas',
   'explorer.importDraftsHint':
     'Pegar JSON de borradores generados por un LLM externo (se guardarán marcados como [borrador IA]):',
   'explorer.importingDrafts': 'Importando...',
@@ -634,6 +649,11 @@ export const es = {
 
   // Context builder view
   'context.title': 'Constructor de Contexto IA',
+  'context.leftTabsAria': 'Fuentes y selección de contexto',
+  'context.tab.suggest': 'Sugerir IA',
+  'context.tab.catalog': 'Catálogo',
+  'context.tab.basket': 'Canasta ({count})',
+  'context.tab.presets': 'Presets ({count})',
   'context.subtitle':
     'Prepara contexto de esquema y reglas SQL listo para pegar en cualquier asistente IA sin exponer datos ni credenciales.',
   'context.privacyBar': '0 filas de datos · 0 contraseñas · Anonimización: {state}',

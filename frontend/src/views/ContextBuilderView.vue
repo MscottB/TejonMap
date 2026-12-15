@@ -68,6 +68,7 @@ const quickResults = ref<SearchResults | null>(null)
 const expanding = ref(false)
 const showFullPreview = ref(false)
 const pendingDiscard = ref<{ count: number; run: () => void } | null>(null)
+const leftTab = ref<'suggest' | 'catalog' | 'basket' | 'presets'>('suggest')
 
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
@@ -271,6 +272,7 @@ function handleApplySmartContext(res: SmartContextResult, mode: 'replace' | 'mer
   confirmDiscard(mode === 'replace' ? basket.totalCount : 0, () => {
     basket.applySmartSelection(res, mode)
     statusNotice.value = t('smartContext.appliedNotice', { count: res.items.length })
+    leftTab.value = 'basket'
   })
 }
 
@@ -449,11 +451,11 @@ async function runQuickSearch(): Promise<void> {
 </script>
 
 <template>
-  <section class="space-y-5">
-    <header class="flex flex-wrap items-center justify-between gap-4">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('context.title') }}</h2>
-        <p class="text-sm text-slate-600">
+        <p class="text-xs text-slate-600">
           {{ t('context.subtitle') }}
         </p>
       </div>
@@ -472,7 +474,7 @@ async function runQuickSearch(): Promise<void> {
     <div
       v-if="aiConfig?.enabled"
       data-testid="context-ai-host-notice"
-      class="rounded-lg border px-4 py-2 text-xs"
+      class="shrink-0 rounded-lg border px-4 py-2 text-xs"
       :class="
         basket.redactHosts
           ? 'border-slate-200 bg-slate-50 text-slate-700'
@@ -486,10 +488,10 @@ async function runQuickSearch(): Promise<void> {
       }}
     </div>
 
-    <!-- Sticky: selection, size and the result of the last action stay visible while the long left column scrolls. -->
+    <!-- Fixed summary strip: selection, token budget, and feedback stay visible while panes scroll independently. -->
     <div
       data-testid="context-summary"
-      class="sticky top-0 z-20 space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm"
+      class="shrink-0 space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-sm"
     >
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <p class="min-w-0 text-slate-700">
@@ -570,133 +572,102 @@ async function runQuickSearch(): Promise<void> {
       </div>
     </div>
 
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <div class="space-y-4 lg:col-span-5">
-        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
-          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">1</span>
-          {{ t('context.step1Title') }}
-        </p>
-
-        <SmartContextPanel @apply="handleApplySmartContext" />
-
-        <ContextCatalogBrowser
-          @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
-          @important-added="(count) => { statusNotice = t('context.importantAddedNotice', { count }) }"
-        />
-
-        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
-          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">2</span>
-          {{ t('context.step2Title') }}
-        </p>
-
-        <ContextBasketCard
-          v-model:quick-query="quickQuery"
-          :quick-results="quickResults"
-          :busy="expanding"
-          @clear="confirmDiscard(basket.totalCount, basket.clearBasket)"
-          @quick-search="runQuickSearch"
-          @expand-db="expandDatabaseInBasket"
-          @expand-fk="handleExpandFK"
-          @expand-routines="handleExpandRoutines"
-        />
-
-        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
-          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">3</span>
-          {{ t('context.step3Title') }}
-        </p>
-
-        <div class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
-          <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.optionsTitle') }}</h3>
-
-          <div>
-            <label for="context-format-select" class="block font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
-            <select
-              id="context-format-select"
-              v-model="basket.format"
-              data-testid="format-select"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
-            >
-              <option value="markdown">{{ t('context.formatMarkdown') }}</option>
-              <option value="mermaid">{{ t('context.formatMermaid') }}</option>
-              <option value="json">{{ t('context.formatJson') }}</option>
-            </select>
-          </div>
-
-          <div>
-            <label for="context-template-select" class="block font-semibold text-slate-700">{{ t('context.templateLabel') }}</label>
-            <select
-              id="context-template-select"
-              v-model="selectedTemplate"
-              data-testid="prompt-template-select"
-              class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-tejon-emerald focus:outline-none"
-            >
-              <option value="pure">{{ t('context.templatePure') }}</option>
-              <option value="explain_arch">{{ t('context.templateExplainArch') }}</option>
-              <option value="conditional_rules">{{ t('context.templateConditionalRules') }}</option>
-              <option value="safe_sql">{{ t('context.templateSafeSql') }}</option>
-              <option value="security_review">{{ t('context.templateSecurityReview') }}</option>
-            </select>
-          </div>
-
-          <PolicyBanner
-            v-if="enforceHostRedaction"
-            test-id="context-redaction-policy-banner"
-            :message="t('context.redactionPolicyBanner')"
-          />
-
-          <label
-            class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5"
-            :class="enforceHostRedaction ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'"
+    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:min-h-[440px] lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]">
+      <!-- Left pane: unified segmented tabs with independent scroll -->
+      <div class="flex flex-col gap-2.5 lg:col-span-5 lg:h-full lg:min-h-0 lg:min-w-0">
+        <div
+          role="tablist"
+          :aria-label="t('context.leftTabsAria')"
+          class="flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="context-left-tab-suggest"
+            :aria-selected="leftTab === 'suggest'"
+            class="flex-1 rounded-lg px-2 py-1.5 text-center font-semibold transition"
+            :class="leftTab === 'suggest' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+            @click="leftTab = 'suggest'"
           >
-            <span class="font-medium text-slate-700">{{ t('context.redactHosts') }}</span>
-            <input
-              v-model="basket.redactHosts"
-              type="checkbox"
-              :disabled="enforceHostRedaction"
-              data-testid="redact-hosts-toggle"
-              class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
-            />
-          </label>
-
-          <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <span class="font-medium text-slate-700">{{ t('context.includePermissions') }}</span>
-            <input
-              v-model="basket.includePermissions"
-              type="checkbox"
-              data-testid="include-perms-toggle"
-              class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
-            />
-          </label>
-
-          <label class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <span class="font-medium text-slate-700">{{ t('context.autoClearClipboard') }}</span>
-            <input
-              v-model="basket.autoClearClipboard"
-              type="checkbox"
-              data-testid="autoclear-clipboard-toggle"
-              class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
-            />
-          </label>
+            {{ t('context.tab.suggest') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="context-left-tab-catalog"
+            :aria-selected="leftTab === 'catalog'"
+            class="flex-1 rounded-lg px-2 py-1.5 text-center font-semibold transition"
+            :class="leftTab === 'catalog' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+            @click="leftTab = 'catalog'"
+          >
+            {{ t('context.tab.catalog') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="context-left-tab-basket"
+            :aria-selected="leftTab === 'basket'"
+            class="flex-1 rounded-lg px-2 py-1.5 text-center font-semibold transition"
+            :class="leftTab === 'basket' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+            @click="leftTab = 'basket'"
+          >
+            {{ t('context.tab.basket', { count: basket.totalCount }) }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="context-left-tab-presets"
+            :aria-selected="leftTab === 'presets'"
+            class="flex-1 rounded-lg px-2 py-1.5 text-center font-semibold transition"
+            :class="leftTab === 'presets' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+            @click="leftTab = 'presets'"
+          >
+            {{ t('context.tab.presets', { count: presets.length }) }}
+          </button>
         </div>
 
-        <ContextPresetsCard
-          :presets="presets"
-          :saving="savingPreset"
-          :basket-count="basket.totalCount"
-          @save="handleSavePreset"
-          @apply="handleApplyPreset"
-          @delete="requestDeletePreset"
-        />
+        <div class="min-h-0 flex-1 overflow-y-auto pr-1">
+          <div v-show="leftTab === 'suggest'">
+            <SmartContextPanel @apply="handleApplySmartContext" />
+          </div>
+
+          <div v-show="leftTab === 'catalog'">
+            <ContextCatalogBrowser
+              @added-feedback="(count, db) => { statusNotice = t('context.catalogAddedNotice', { count, db }) }"
+              @important-added="(count) => { statusNotice = t('context.importantAddedNotice', { count }) }"
+            />
+          </div>
+
+          <div v-show="leftTab === 'basket'">
+            <ContextBasketCard
+              v-model:quick-query="quickQuery"
+              :quick-results="quickResults"
+              :busy="expanding"
+              @clear="confirmDiscard(basket.totalCount, basket.clearBasket)"
+              @quick-search="runQuickSearch"
+              @expand-db="expandDatabaseInBasket"
+              @expand-fk="handleExpandFK"
+              @expand-routines="handleExpandRoutines"
+            />
+          </div>
+
+          <div v-show="leftTab === 'presets'">
+            <ContextPresetsCard
+              :presets="presets"
+              :saving="savingPreset"
+              :basket-count="basket.totalCount"
+              @save="handleSavePreset"
+              @apply="handleApplyPreset"
+              @delete="requestDeletePreset"
+            />
+          </div>
+        </div>
       </div>
 
-      <div class="space-y-4 lg:col-span-7">
-        <p class="flex items-center gap-2 text-xs font-bold text-tejon-navy">
-          <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-tejon-navy text-[11px] text-white">4</span>
-          {{ t('context.step4Title') }}
-        </p>
-
-        <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+      <!-- Right pane: compact inline options toolbar + full-height live preview -->
+      <div class="flex flex-col lg:col-span-7 lg:h-full lg:min-h-0 lg:min-w-0">
+        <div class="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
             <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
 
             <div class="flex flex-wrap items-center gap-2">
@@ -725,10 +696,87 @@ async function runQuickSearch(): Promise<void> {
             </div>
           </div>
 
+          <!-- Compact inline format, template, and privacy options toolbar -->
+          <div class="mt-2.5 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div class="flex items-center gap-2">
+                <label for="context-format-select" class="shrink-0 text-[11px] font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
+                <select
+                  id="context-format-select"
+                  v-model="basket.format"
+                  data-testid="format-select"
+                  class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+                >
+                  <option value="markdown">{{ t('context.formatMarkdown') }}</option>
+                  <option value="mermaid">{{ t('context.formatMermaid') }}</option>
+                  <option value="json">{{ t('context.formatJson') }}</option>
+                </select>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <label for="context-template-select" class="shrink-0 text-[11px] font-semibold text-slate-700">{{ t('context.templateLabel') }}</label>
+                <select
+                  id="context-template-select"
+                  v-model="selectedTemplate"
+                  data-testid="prompt-template-select"
+                  class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+                >
+                  <option value="pure">{{ t('context.templatePure') }}</option>
+                  <option value="explain_arch">{{ t('context.templateExplainArch') }}</option>
+                  <option value="conditional_rules">{{ t('context.templateConditionalRules') }}</option>
+                  <option value="safe_sql">{{ t('context.templateSafeSql') }}</option>
+                  <option value="security_review">{{ t('context.templateSecurityReview') }}</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+              <label
+                class="inline-flex items-center gap-1.5"
+                :class="enforceHostRedaction ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'"
+              >
+                <input
+                  v-model="basket.redactHosts"
+                  type="checkbox"
+                  :disabled="enforceHostRedaction"
+                  data-testid="redact-hosts-toggle"
+                  class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald disabled:cursor-not-allowed"
+                />
+                <span class="font-medium text-slate-700">{{ t('context.redactHosts') }}</span>
+              </label>
+
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  v-model="basket.includePermissions"
+                  type="checkbox"
+                  data-testid="include-perms-toggle"
+                  class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+                />
+                <span class="font-medium text-slate-700">{{ t('context.includePermissions') }}</span>
+              </label>
+
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  v-model="basket.autoClearClipboard"
+                  type="checkbox"
+                  data-testid="autoclear-clipboard-toggle"
+                  class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+                />
+                <span class="font-medium text-slate-700">{{ t('context.autoClearClipboard') }}</span>
+              </label>
+            </div>
+
+            <PolicyBanner
+              v-if="enforceHostRedaction"
+              test-id="context-redaction-policy-banner"
+              :message="t('context.redactionPolicyBanner')"
+            />
+          </div>
+
           <div
             v-if="basket.attachedDiffContext"
             data-testid="attached-diff-banner"
-            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-950"
+            class="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-950"
           >
             <span class="font-semibold">
               {{ t('history.attachedDiffBanner', { title: basket.attachedDiffContext.title }) }}
@@ -743,7 +791,7 @@ async function runQuickSearch(): Promise<void> {
             </button>
           </div>
 
-          <div class="mt-3 flex flex-wrap gap-2">
+          <div class="mt-2.5 flex shrink-0 flex-wrap gap-2">
             <button
               type="button"
               data-testid="copy-inference-prompt-btn"
@@ -789,12 +837,12 @@ async function runQuickSearch(): Promise<void> {
             v-if="remoteAIBlocked"
             test-id="context-remote-ai-policy-banner"
             :message="t('context.remoteAiPolicyBanner')"
-            class="mt-3"
+            class="mt-2.5 shrink-0"
           />
 
           <div
             data-testid="context-knowledge-strip"
-            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700"
+            class="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-700"
           >
             <span class="flex items-center gap-1.5">
               <BookOpen class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
@@ -825,7 +873,7 @@ async function runQuickSearch(): Promise<void> {
           <div
             v-if="basket.totalCount === 0"
             data-testid="context-empty-guide"
-            class="mt-3 space-y-1.5 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/50 p-3.5 text-xs text-slate-700"
+            class="mt-2.5 shrink-0 space-y-1 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/50 p-3 text-xs text-slate-700"
           >
             <p class="font-bold text-tejon-navy">{{ t('context.emptyGuideTitle') }}</p>
             <p>{{ t('context.emptyGuideStep1') }}</p>
@@ -835,12 +883,12 @@ async function runQuickSearch(): Promise<void> {
 
           <pre
             data-testid="context-preview-code"
-            class="mt-3 max-h-[460px] overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
+            class="mt-2.5 min-h-[240px] flex-1 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
           >{{ previewLoading ? t('context.generatingPreview') : visiblePreview }}</pre>
           <p
             v-if="!previewLoading && visiblePreview.length < formattedPreviewContent.length"
             data-testid="context-preview-truncated"
-            class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
+            class="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600"
           >
             <span>
               {{ t('context.previewTruncated', { shown: fmt(visiblePreview.length), total: fmt(formattedPreviewContent.length) }) }}

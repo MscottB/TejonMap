@@ -665,13 +665,19 @@ onMounted(async () => {
       {{ reportError }}
     </div>
 
-    <div class="inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-semibold" role="group" :aria-label="t('access.modeLabel')">
+    <div
+      class="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm"
+      role="tablist"
+      :aria-label="t('access.modeLabel')"
+    >
       <button
         v-for="mode in (['accounts', 'objects'] as const)"
         :key="mode"
         type="button"
-        class="px-3 py-1.5"
-        :class="viewMode === mode ? 'bg-tejon-emerald text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+        role="tab"
+        class="rounded-lg px-3 py-1.5 transition"
+        :class="viewMode === mode ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+        :aria-selected="viewMode === mode"
         :aria-pressed="viewMode === mode"
         :data-testid="`access-mode-${mode}`"
         @click="viewMode = mode"
@@ -736,35 +742,44 @@ onMounted(async () => {
             <p v-if="report.visibility.level === 'unscanned'" class="text-amber-900/90">
               {{ t('access.visUnscannedDesc') }}
             </p>
-            <ul v-else class="space-y-2 pt-1">
-              <li
-                v-for="(lim, idx) in report.visibility.limitations"
-                :key="`${lim.code}-${idx}`"
-                class="space-y-1 rounded-lg bg-white/75 p-2.5"
-              >
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                    {{ lim.code }}
-                  </span>
-                  <span class="font-medium">{{ lim.message }}</span>
-                </div>
-                <div v-if="lim.remediation_sql" class="flex flex-wrap items-center gap-2 pt-1">
-                  <span class="text-[11px] text-slate-600">{{ t('access.remediationLabel') }}</span>
-                  <code class="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                    {{ lim.remediation_sql }}
-                  </code>
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                    @click="copySql(`${lim.code}-${idx}`, lim.remediation_sql)"
-                  >
-                    <Check v-if="copiedSqlKey === `${lim.code}-${idx}`" class="h-3 w-3 text-emerald-600" />
-                    <Copy v-else class="h-3 w-3" />
-                    {{ copiedSqlKey === `${lim.code}-${idx}` ? t('common.copied') : t('access.copySqlBtn') }}
-                  </button>
-                </div>
-              </li>
-            </ul>
+            <details
+              v-else
+              :open="report.visibility.limitations.length <= 2"
+              class="pt-1"
+            >
+              <summary class="cursor-pointer font-medium hover:underline">
+                {{ t('access.visLimitationsCount', { count: report.visibility.limitations.length }) }}
+              </summary>
+              <ul class="space-y-2 pt-2">
+                <li
+                  v-for="(lim, idx) in report.visibility.limitations"
+                  :key="`${lim.code}-${idx}`"
+                  class="space-y-1 rounded-lg bg-white/75 p-2.5"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                      {{ lim.code }}
+                    </span>
+                    <span class="font-medium">{{ lim.message }}</span>
+                  </div>
+                  <div v-if="lim.remediation_sql" class="flex flex-wrap items-center gap-2 pt-1">
+                    <span class="text-[11px] text-slate-600">{{ t('access.remediationLabel') }}</span>
+                    <code class="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                      {{ lim.remediation_sql }}
+                    </code>
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      @click="copySql(`${lim.code}-${idx}`, lim.remediation_sql)"
+                    >
+                      <Check v-if="copiedSqlKey === `${lim.code}-${idx}`" class="h-3 w-3 text-emerald-600" />
+                      <Copy v-else class="h-3 w-3" />
+                      {{ copiedSqlKey === `${lim.code}-${idx}` ? t('common.copied') : t('access.copySqlBtn') }}
+                    </button>
+                  </div>
+                </li>
+              </ul>
+            </details>
           </div>
         </div>
       </div>
@@ -980,7 +995,7 @@ onMounted(async () => {
         </div>
 
         <!-- Right: Account Detail & Custody Panel -->
-        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5">
+        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5 lg:max-h-[620px] lg:overflow-y-auto">
           <div v-if="!selectedPrincipalId" class="py-12 text-center text-xs text-slate-500">
             {{ t('access.selectAccountHint') }}
           </div>

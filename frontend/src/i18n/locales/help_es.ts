@@ -376,9 +376,9 @@ export const helpEs = {
   'helpCenter.proc.13.title': 'Proceso 13: Descartar BDs sin uso e identificar una BD desde el código fuente',
   'helpCenter.proc.13.goal': 'Meta: descubrir a qué base de datos real apunta un código fuente y descartar bases viejas o sin actividad en servidores con decenas de BDs.',
   'helpCenter.proc.13.s1': 'Escanea el servidor (sin leer filas de negocio) para capturar las fechas de último uso DML/DDL y la ventana desde el último arranque del motor.',
-  'helpCenter.proc.13.s2': 'En el Explorador, abre «Actividad del servidor» → pestaña «Uso por BD», ordena por «Sin uso / más antiguas primero» o activa «Solo sin actividad».',
+  'helpCenter.proc.13.s2': 'En el Explorador, abre la pestaña «Actividad & Último uso» → «Uso por BD», ordena por «Sin uso / más antiguas primero» o activa «Solo sin actividad».',
   'helpCenter.proc.13.s3': 'Marca la casilla «Tachar» en las bases que confirmes en desuso (o haz clic en una BD para revisar el último uso de cada una de sus tablas).',
-  'helpCenter.proc.13.s4': 'Abre «Identificar BD desde código» en la cabecera del Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.',
+  'helpCenter.proc.13.s4': 'Cambia a la pestaña «Identificar BD desde código» en el Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.',
   'helpCenter.proc.13.s5': 'Revisa el ranking de bases candidatas por cobertura (%), fechas de último uso y tipos de dato exactos (PK, NULL, DEFAULT, CHECK/ENUM), ocultando las BDs ya tachadas.',
 
   // Glossary A-Z

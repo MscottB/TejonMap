@@ -12,11 +12,18 @@ import { useDiscardedDbs } from '../utils/discardedDbs'
 
 const PAGE_SIZE = 50
 
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean
+  }>(),
+  { embedded: false }
+)
+
 const { t } = useI18n()
 const serversStore = useServersStore()
 const { isDiscarded, toggleDiscarded } = useDiscardedDbs()
 
-const open = ref(false)
+const open = ref(props.embedded)
 // Own list, like the quick catalog: the servers store is only filled once the Servers tab was visited.
 const servers = ref<ServerView[]>([])
 const serverId = ref('')
@@ -46,26 +53,31 @@ watch(
       return
     }
     if (!servers.value.some((srv) => srv.id === serverId.value)) serverId.value = servers.value[0]?.id ?? ''
-  }
+  },
+  { immediate: true }
 )
 
-watch([open, serverId, () => serversStore.catalogVersion], async () => {
-  if (!open.value || !serverId.value) return
-  const current = ++seq
-  loading.value = true
-  error.value = ''
-  try {
-    const res = await getApi().getServerActivity!(serverId.value)
-    if (current === seq) activity.value = res
-  } catch (e) {
-    if (current === seq) {
-      activity.value = null
-      error.value = e instanceof Error ? e.message : String(e)
+watch(
+  [open, serverId, () => serversStore.catalogVersion],
+  async () => {
+    if (!open.value || !serverId.value) return
+    const current = ++seq
+    loading.value = true
+    error.value = ''
+    try {
+      const res = await getApi().getServerActivity!(serverId.value)
+      if (current === seq) activity.value = res
+    } catch (e) {
+      if (current === seq) {
+        activity.value = null
+        error.value = e instanceof Error ? e.message : String(e)
+      }
+    } finally {
+      if (current === seq) loading.value = false
     }
-  } finally {
-    if (current === seq) loading.value = false
-  }
-})
+  },
+  { immediate: true }
+)
 
 watch([tab, filter, onlyFailed, onlyUnused, hideDiscarded, usageSort, serverId], () => {
   limit.value = PAGE_SIZE
@@ -189,6 +201,7 @@ function drillIntoDatabaseTables(dbName: string): void {
 <template>
   <section v-if="supported" class="rounded-xl border border-slate-200 bg-white shadow-xs" data-testid="server-activity-card">
     <button
+      v-if="!embedded"
       type="button"
       class="flex w-full flex-wrap items-center gap-2 px-4 py-3 text-left text-sm font-semibold text-slate-900"
       :aria-expanded="open"
@@ -201,7 +214,7 @@ function drillIntoDatabaseTables(dbName: string): void {
       <span class="font-normal text-slate-500">— {{ t('activity.subtitle') }}</span>
     </button>
 
-    <div v-if="open" class="border-t border-slate-200 p-4 text-xs">
+    <div v-if="open" :class="embedded ? 'p-4 text-xs' : 'border-t border-slate-200 p-4 text-xs'">
       <div class="flex flex-wrap items-center gap-2">
         <select v-model="serverId" :aria-label="t('activity.serverLabel')" class="rounded border border-slate-300 bg-white px-2 py-1">
           <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }}</option>
