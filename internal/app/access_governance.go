@@ -66,6 +66,8 @@ type AccessVisibilityStatus struct {
 // AccessGovernanceSummary holds KPI counts for non-system accounts on a server.
 type AccessGovernanceSummary struct {
 	TotalAccounts        int `json:"total_accounts"`
+	TotalRoles           int `json:"total_roles"`
+	DuplicateRows        int `json:"duplicate_rows"`
 	SystemPrincipals     int `json:"system_principals"`
 	AdminAccounts        int `json:"admin_accounts"`
 	WriteAccounts        int `json:"write_accounts"`
@@ -81,6 +83,10 @@ type AccessAccountSummary struct {
 	Principal          storage.PrincipalRecord `json:"principal"`
 	DatabaseName       string                  `json:"database_name"`
 	IsSystem           bool                    `json:"is_system"`
+	IsRole             bool                    `json:"is_role"`
+	LinkedLoginID      string                  `json:"linked_login_id,omitempty"`
+	LinkedDBUserCount  int                     `json:"linked_db_user_count,omitempty"`
+	MemberCount        int                     `json:"member_count,omitempty"`
 	AccessLevel        string                  `json:"access_level"`
 	InheritedRoles     []string                `json:"inherited_roles"`
 	Databases          []string                `json:"databases"`
@@ -223,7 +229,8 @@ type implicitRoleGrant struct {
 }
 
 func isRolePrincipal(p storage.PrincipalRecord) bool {
-	return strings.Contains(strings.ToUpper(p.PrincipalType), "ROLE")
+	up := strings.ToUpper(strings.TrimSpace(p.PrincipalType))
+	return strings.Contains(up, "ROLE") && !strings.Contains(up, "LOGIN")
 }
 
 // loginOwnsDBUser is the SQL Server login-to-database-user link: same name, neither one a role.
@@ -270,13 +277,44 @@ func (s *Service) GetServerAccessGovernance(serverID string) (AccessGovernanceRe
 	accounts := make([]AccessAccountSummary, 0, len(ac.principals))
 	var summary AccessGovernanceSummary
 
+	loginByNameCI := make(map[string]storage.PrincipalRecord)
+	for _, p := range ac.principals {
+		if p.DatabaseID == "" && !isRolePrincipal(p) {
+			loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))] = p
+		}
+	}
+	linkedCountByLoginID := make(map[string]int)
+	for _, p := range ac.principals {
+		if p.DatabaseID != "" && !isRolePrincipal(p) {
+			if login, ok := loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && loginOwnsDBUser(login, p) {
+				linkedCountByLoginID[login.ID]++
+			}
+		}
+	}
+
 	for _, p := range ac.principals {
 		resolved := resolvePrincipalEvaluation(ac, p, false)
 		acc := resolved.account
+		acc.IsRole = isRolePrincipal(p)
+		if acc.IsRole {
+			acc.MemberCount = len(collectRoleMembers(ac, p.ID))
+		} else if p.DatabaseID == "" {
+			acc.LinkedDBUserCount = linkedCountByLoginID[p.ID]
+		} else if login, ok := loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && loginOwnsDBUser(login, p) {
+			acc.LinkedLoginID = login.ID
+		}
 		accounts = append(accounts, acc)
 
+		if acc.LinkedLoginID != "" {
+			summary.DuplicateRows++
+			continue
+		}
 		if acc.IsSystem {
 			summary.SystemPrincipals++
+			continue
+		}
+		if acc.IsRole {
+			summary.TotalRoles++
 			continue
 		}
 		summary.TotalAccounts++
@@ -349,6 +387,12 @@ func (s *Service) GetPrincipalAccessDetail(serverID, principalID string) (Princi
 
 	eval := resolvePrincipalEvaluation(ac, target, true)
 	members := collectRoleMembers(ac, target.ID)
+	eval.account.IsRole = isRolePrincipal(target)
+	if eval.account.IsRole {
+		eval.account.MemberCount = len(members)
+	} else if target.DatabaseID == "" {
+		eval.account.LinkedDBUserCount = countLinkedDBUsers(ac, target)
+	}
 
 	return PrincipalAccessDetail{
 		Account:          eval.account,
@@ -359,6 +403,125 @@ func (s *Service) GetPrincipalAccessDetail(serverID, principalID string) (Princi
 		Objects:          eval.objects,
 		Sessions:         eval.sessions,
 	}, nil
+}
+
+// GetConsolidatedPrincipalAccessDetail aggregates effective access, databases, objects, routines,
+// sessions, and role members across multiple unified principal IDs (e.g., identical DB-only users
+// or database roles repeated across databases).
+func (s *Service) GetConsolidatedPrincipalAccessDetail(serverID string, principalIDs []string) (PrincipalAccessDetail, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return PrincipalAccessDetail{}, err
+	}
+	trimmedSrv := strings.TrimSpace(serverID)
+	if trimmedSrv == "" || len(principalIDs) == 0 {
+		return PrincipalAccessDetail{}, errors.New("serverID and principalIDs are required")
+	}
+
+	ac, err := s.loadAccessCatalogContext(s.baseContext(), trimmedSrv, true)
+	if err != nil {
+		return PrincipalAccessDetail{}, err
+	}
+
+	seen := make(map[string]bool, len(principalIDs))
+	resolved := make([]storage.PrincipalRecord, 0, len(principalIDs))
+	for _, rawID := range principalIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		if p, ok := ac.prinByID[id]; ok {
+			seen[id] = true
+			resolved = append(resolved, p)
+		}
+	}
+	if len(resolved) == 0 {
+		return PrincipalAccessDetail{}, fmt.Errorf("no matching principals found on server %q", trimmedSrv)
+	}
+
+	sort.Slice(resolved, func(i, j int) bool {
+		if (resolved[i].DatabaseID == "") != (resolved[j].DatabaseID == "") {
+			return resolved[i].DatabaseID == ""
+		}
+		di := strings.ToLower(ac.dbNameByID[resolved[i].DatabaseID])
+		dj := strings.ToLower(ac.dbNameByID[resolved[j].DatabaseID])
+		if di != dj {
+			return di < dj
+		}
+		return resolved[i].ID < resolved[j].ID
+	})
+
+	primary := resolved[0]
+	extraIDs := make([]string, 0, len(resolved)-1)
+	for _, p := range resolved[1:] {
+		extraIDs = append(extraIDs, p.ID)
+	}
+
+	eval := resolvePrincipalEvaluationWithSeeds(ac, primary, extraIDs, true)
+
+	memberByID := make(map[string]storage.PrincipalRecord)
+	for _, p := range resolved {
+		for _, m := range collectRoleMembers(ac, p.ID) {
+			memberByID[m.ID] = m
+		}
+	}
+	members := make([]storage.PrincipalRecord, 0, len(memberByID))
+	for _, m := range memberByID {
+		members = append(members, m)
+	}
+	sort.Slice(members, func(i, j int) bool {
+		ni, nj := strings.ToLower(members[i].Name), strings.ToLower(members[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return members[i].DatabaseID < members[j].DatabaseID
+	})
+
+	eval.account.IsRole = isRolePrincipal(primary)
+	if eval.account.IsRole {
+		eval.account.MemberCount = len(members)
+	} else if primary.DatabaseID == "" {
+		eval.account.LinkedDBUserCount = countLinkedDBUsers(ac, primary)
+	}
+
+	if len(resolved) > 1 && primary.DatabaseID != "" {
+		serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, "", primary.Name)
+		eval.account.DatabaseName = ""
+		eval.account.CustodyKey = serverKey
+		if c := ac.custodyByKey[strings.ToLower(serverKey)]; c != nil {
+			eval.account.Custody = c
+		} else if eval.account.Custody == nil {
+			for _, p := range resolved {
+				k := storage.AnnotationKeyPrincipal(ac.server.ID, ac.dbNameByID[p.DatabaseID], p.Name)
+				if c := ac.custodyByKey[strings.ToLower(k)]; c != nil {
+					eval.account.Custody = c
+					break
+				}
+			}
+		}
+	}
+
+	return PrincipalAccessDetail{
+		Account:          eval.account,
+		InheritedRoles:   eval.inheritedRoles,
+		MemberPrincipals: members,
+		DatabaseAccess:   eval.databaseAccess,
+		Routines:         eval.routines,
+		Objects:          eval.objects,
+		Sessions:         eval.sessions,
+	}, nil
+}
+
+func countLinkedDBUsers(ac *accessCatalogContext, login storage.PrincipalRecord) int {
+	if login.DatabaseID != "" || isRolePrincipal(login) {
+		return 0
+	}
+	count := 0
+	for _, p := range ac.principals {
+		if loginOwnsDBUser(login, p) {
+			count++
+		}
+	}
+	return count
 }
 
 // SavePrincipalCustody persists (encrypted at rest via annotations) or clears ownership/delivery
@@ -765,12 +928,25 @@ type principalEvaluation struct {
 }
 
 func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.PrincipalRecord, fullDetail bool) principalEvaluation {
-	// Seed principal IDs: target itself, plus (for MSSQL server logins) any matching DB-level user
-	// with the same name so server-login views show complete cross-DB access.
+	return resolvePrincipalEvaluationWithSeeds(ac, target, nil, fullDetail)
+}
+
+func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storage.PrincipalRecord, extraSeedIDs []string, fullDetail bool) principalEvaluation {
+	// Seed principal IDs: target itself, any explicitly consolidated sibling IDs, plus
+	// (for MSSQL server logins) any matching DB-level user with the same name so server-login
+	// views show complete cross-DB access.
+	seedSeen := map[string]bool{target.ID: true}
 	seedIDs := []string{target.ID}
+	for _, id := range extraSeedIDs {
+		if id != "" && !seedSeen[id] {
+			seedSeen[id] = true
+			seedIDs = append(seedIDs, id)
+		}
+	}
 	if ac.server.Engine == storage.EngineMSSQL && target.DatabaseID == "" && !isRolePrincipal(target) {
 		for _, p := range ac.principals {
-			if loginOwnsDBUser(target, p) {
+			if loginOwnsDBUser(target, p) && !seedSeen[p.ID] {
+				seedSeen[p.ID] = true
 				seedIDs = append(seedIDs, p.ID)
 			}
 		}
@@ -1196,6 +1372,41 @@ func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.Princip
 	ownDBName := ac.dbNameByID[target.DatabaseID]
 	custodyKey := storage.AnnotationKeyPrincipal(ac.server.ID, ownDBName, target.Name)
 	custody := ac.custodyByKey[strings.ToLower(custodyKey)]
+	if custody == nil && len(seedIDs) > 1 {
+		extraSeeds := make([]storage.PrincipalRecord, 0, len(seedIDs)-1)
+		for _, sid := range seedIDs[1:] {
+			if sp, ok := ac.prinByID[sid]; ok {
+				extraSeeds = append(extraSeeds, sp)
+			}
+		}
+		sort.Slice(extraSeeds, func(i, j int) bool {
+			return strings.ToLower(ac.dbNameByID[extraSeeds[i].DatabaseID]) < strings.ToLower(ac.dbNameByID[extraSeeds[j].DatabaseID])
+		})
+		for _, sp := range extraSeeds {
+			k := storage.AnnotationKeyPrincipal(ac.server.ID, ac.dbNameByID[sp.DatabaseID], sp.Name)
+			if c := ac.custodyByKey[strings.ToLower(k)]; c != nil {
+				custody = c
+				break
+			}
+		}
+	}
+	if custody == nil && target.DatabaseID != "" {
+		ownedByLogin := false
+		if !isRolePrincipal(target) {
+			for _, p := range ac.principals {
+				if loginOwnsDBUser(p, target) {
+					ownedByLogin = true
+					break
+				}
+			}
+		}
+		if !ownedByLogin {
+			serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, "", target.Name)
+			if c := ac.custodyByKey[strings.ToLower(serverKey)]; c != nil {
+				custody = c
+			}
+		}
+	}
 
 	return principalEvaluation{
 		account: AccessAccountSummary{

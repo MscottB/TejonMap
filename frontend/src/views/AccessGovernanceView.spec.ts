@@ -314,10 +314,9 @@ describe('AccessGovernanceView', () => {
     await wrapper.find('[data-testid="access-db-select"]').setValue('')
 
     // 4. Save custody record and verify table row updates immediately.
-    // Permissions are the default tab: one row per object with its permissions as chips.
     expect(wrapper.find('[data-testid="access-summary"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="access-count"]').text()).toContain('2')
-    await wrapper.find('[data-testid="access-type-filter"]').setValue('role')
+    await wrapper.find('[data-testid="access-type-filter"]').setValue('user')
     expect(wrapper.find('[data-testid="access-row-p-ventas"]').exists()).toBe(false)
     await wrapper.find('[data-testid="access-type-filter"]').setValue('all')
     await wrapper.find('[data-testid="access-tab-custody"]').trigger('click')
@@ -353,5 +352,174 @@ describe('AccessGovernanceView', () => {
       '*.csv',
       expect.stringContaining('Equipo Facturación')
     )
+  })
+
+  it('unifies repeated credentials by default, separates accounts from roles, and shows total vs filtered counts', async () => {
+    const report = makeSampleReport()
+    report.accounts.push(
+      {
+        principal: { id: 'dp-ventas-1', server_id: 'srv-1', database_id: 'db-1', name: 'app_ventas', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: 'CoreERP',
+        is_system: false,
+        is_role: false,
+        linked_login_id: 'p-ventas',
+        access_level: 'write',
+        inherited_roles: [],
+        databases: ['CoreERP'],
+        routine_count: 1,
+        object_count: 1,
+        permission_count: 2,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/CoreERP/app_ventas',
+        custody: null,
+      },
+      {
+        principal: { id: 'dp-orphan-1', server_id: 'srv-1', database_id: 'db-1', name: 'svc_legacy', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: 'CoreERP',
+        is_system: false,
+        is_role: false,
+        access_level: 'read',
+        inherited_roles: [],
+        databases: ['CoreERP'],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/CoreERP/svc_legacy',
+        custody: null,
+      },
+      {
+        principal: { id: 'dp-orphan-2', server_id: 'srv-1', database_id: 'db-2', name: 'svc_legacy', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: 'Reporting',
+        is_system: false,
+        is_role: false,
+        access_level: 'write',
+        inherited_roles: [],
+        databases: ['Reporting'],
+        routine_count: 0,
+        object_count: 2,
+        permission_count: 2,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/Reporting/svc_legacy',
+        custody: null,
+      },
+      {
+        principal: { id: 'dp-role-exec', server_id: 'srv-1', database_id: 'db-1', name: 'rol_ventas_exec', principal_type: 'DATABASE_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: 'CoreERP',
+        is_system: false,
+        is_role: true,
+        member_count: 3,
+        access_level: 'execute',
+        inherited_roles: [],
+        databases: ['CoreERP'],
+        routine_count: 4,
+        object_count: 0,
+        permission_count: 4,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/CoreERP/rol_ventas_exec',
+        custody: null,
+      },
+      {
+        principal: { id: 'dp-role-reader', server_id: 'srv-1', database_id: 'db-1', name: 'db_datareader', principal_type: 'DATABASE_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: 'CoreERP',
+        is_system: false,
+        is_role: true,
+        member_count: 5,
+        access_level: 'read',
+        inherited_roles: [],
+        databases: ['CoreERP'],
+        routine_count: 0,
+        object_count: 0,
+        permission_count: 0,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/CoreERP/db_datareader',
+        custody: null,
+      }
+    )
+
+    const wrapper = await mountWith(report)
+
+    // Unified accounts mode: 3 unique accounts (p-ventas, p-bi, merged svc_legacy); roles excluded; 2 duplicates folded.
+    expect(rowIds(wrapper)).toEqual(['access-row-p-ventas', 'access-row-p-bi', 'access-row-dp-orphan-1'])
+    expect(wrapper.find('[data-testid="access-folded-badge"]').text()).toContain('2')
+    expect(wrapper.find('[data-testid="access-count"]').text()).toContain('3')
+
+    // Filtering by DB shows remaining vs total (2 of 3).
+    await wrapper.find('[data-testid="access-db-select"]').setValue('Reporting')
+    expect(rowIds(wrapper)).toEqual(['access-row-p-bi', 'access-row-dp-orphan-1'])
+    const filteredText = wrapper.find('[data-testid="access-count"]').text()
+    expect(filteredText).toContain('2')
+    expect(filteredText).toContain('3')
+    await wrapper.find('[data-testid="access-clear-filters"]').trigger('click')
+
+    // Unchecking unify toggle exposes raw DB-level rows.
+    await wrapper.find('[data-testid="access-unify-toggle"]').setValue(false)
+    expect(rowIds(wrapper)).toEqual([
+      'access-row-p-ventas',
+      'access-row-p-bi',
+      'access-row-dp-ventas-1',
+      'access-row-dp-orphan-1',
+      'access-row-dp-orphan-2',
+    ])
+    await wrapper.find('[data-testid="access-unify-toggle"]').setValue(true)
+
+    // Switch to Roles tab -> shows only roles with member count and plain-language meaning for db_datareader.
+    await wrapper.get('[data-testid="access-mode-roles"]').trigger('click')
+    await flushPromises()
+    expect(rowIds(wrapper)).toEqual(['access-row-dp-role-exec', 'access-row-dp-role-reader'])
+    expect(wrapper.find('[data-testid="access-row-dp-role-exec"]').text()).toContain('3')
+    expect(wrapper.find('[data-testid="access-row-dp-role-reader"]').text()).toContain('SELECT')
+  })
+
+  it('filters and drills down in the scalable Access by Database breakdown', async () => {
+    const report = makeSampleReport()
+    const detail = makeDetail(report)
+    detail.database_access = [
+      { database_id: 'db-1', database_name: 'CoreERP', access_level: 'write', roles: ['db_datawriter'], permission_count: 5, routine_count: 2, write_permission_count: 2, deny_count: 0 },
+      { database_id: 'db-2', database_name: 'Reporting', access_level: 'read', roles: ['db_datareader'], permission_count: 2, routine_count: 0, write_permission_count: 0, deny_count: 0 },
+      { database_id: 'db-3', database_name: 'Archive', access_level: 'read', roles: ['db_datareader'], permission_count: 1, routine_count: 0, write_permission_count: 0, deny_count: 0 },
+    ]
+
+    const mockApi: Partial<TejonApi> = {
+      listServers: vi.fn().mockResolvedValue([
+        { id: 'srv-1', name: 'SQL-ERP-PROD', engine: 'mssql', last_scanned_at: '2026-12-09T10:00:00Z' },
+      ]),
+      getServerAccessGovernance: vi.fn().mockResolvedValue(report),
+      getPrincipalAccessDetail: vi.fn().mockResolvedValue(detail),
+      eventsOn: vi.fn().mockReturnValue(() => {}),
+    }
+    setApiOverride(mockApi as TejonApi)
+    const wrapper = mount(AccessGovernanceView)
+    await flushPromises()
+
+    // Databases tab is active by default and lists all 3 DBs.
+    expect(wrapper.find('[data-testid="access-db-row-CoreERP"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-db-row-Reporting"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-db-row-Archive"]').exists()).toBe(true)
+
+    // Filter by level pill "read" -> shows only Reporting and Archive.
+    await wrapper.get('[data-testid="access-db-level-read"]').trigger('click')
+    expect(wrapper.find('[data-testid="access-db-row-CoreERP"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="access-db-row-Reporting"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="access-db-row-Archive"]').exists()).toBe(true)
+
+    // Search narrows further to Archive.
+    await wrapper.find('[data-testid="access-db-breakdown-search"]').setValue('arch')
+    expect(wrapper.find('[data-testid="access-db-row-Reporting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="access-db-row-Archive"]').exists()).toBe(true)
+
+    // Clear and click CoreERP -> switches to Permissions tab scoped by removable DB chip.
+    await wrapper.get('[data-testid="access-db-breakdown-clear"]').trigger('click')
+    await wrapper.get('[data-testid="access-db-row-CoreERP"]').trigger('click')
+    expect(wrapper.find('[data-testid="access-detail-db-chip"]').text()).toContain('CoreERP')
+    expect(wrapper.findAll('[data-testid="access-object-group"]')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="access-clear-detail-db"]').trigger('click')
+    expect(wrapper.find('[data-testid="access-detail-db-chip"]').exists()).toBe(false)
   })
 })

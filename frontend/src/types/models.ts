@@ -1093,6 +1093,8 @@ export interface AccessVisibilityStatus {
 
 export interface AccessGovernanceSummary {
   total_accounts: number
+  total_roles?: number
+  duplicate_rows?: number
   system_principals: number
   admin_accounts: number
   write_accounts: number
@@ -1107,6 +1109,10 @@ export interface AccessAccountSummary {
   principal: PrincipalRecord
   database_name: string
   is_system: boolean
+  is_role?: boolean
+  linked_login_id?: string
+  linked_db_user_count?: number
+  member_count?: number
   access_level: 'admin' | 'write' | 'execute' | 'read' | 'deny_only' | 'none' | string
   inherited_roles: string[]
   databases: string[]

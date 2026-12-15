@@ -298,3 +298,188 @@ func TestAccessGovernanceFixedReadRoleCountsAsRead(t *testing.T) {
 		t.Fatalf("expected read access on Ventas, got %+v", detail.DatabaseAccess)
 	}
 }
+
+func TestAccessGovernanceUnificationAndRoleSeparation(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	// 1. MSSQL server with a server login linked to 2 DB users, an orphan DB-only user repeated in 2 DBs,
+	//    and a custom DB role repeated in 2 DBs.
+	srv := storage.ServerRecord{
+		ID:            "srv-unify",
+		Name:          "SQL-UNIFY",
+		Engine:        storage.EngineMSSQL,
+		Host:          "10.0.0.40",
+		Port:          1433,
+		AuthMode:      storage.AuthSQL,
+		Username:      "tejonmap_ro",
+		LastScannedAt: "2026-12-15T10:00:00Z",
+	}
+	if err := h.store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: srv.ID, Name: "CoreERP", State: "ONLINE", Accessible: true},
+			{ID: "db-2", ServerID: srv.ID, Name: "Reporting", State: "ONLINE", Accessible: true},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "p-login-ventas", ServerID: srv.ID, Name: "app_ventas", PrincipalType: "SQL_LOGIN"},
+			{ID: "p-sa", ServerID: srv.ID, Name: "sa", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-1", storage.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "Ventas", ObjectType: "table"},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "dp-ventas-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "app_ventas", PrincipalType: "SQL_USER"},
+			{ID: "dp-orphan-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "svc_orphan", PrincipalType: "SQL_USER"},
+			{ID: "dp-role-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "rol_consulta", PrincipalType: "DATABASE_ROLE"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "m-1", ServerID: srv.ID, DatabaseID: "db-1", MemberPrincipalID: "dp-orphan-1", RolePrincipalID: "dp-role-1"},
+		},
+		Permissions: []storage.PermissionRecord{
+			{ID: "perm-o1", ServerID: srv.ID, DatabaseID: "db-1", PrincipalID: "dp-orphan-1", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Ventas", PermissionName: "SELECT", State: "GRANT"},
+			{ID: "perm-r1", ServerID: srv.ID, DatabaseID: "db-1", PrincipalID: "dp-role-1", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Ventas", PermissionName: "SELECT", State: "GRANT"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot db-1: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-2", storage.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-2", DatabaseID: "db-2", SchemaName: "dbo", Name: "Resumen", ObjectType: "table"},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "dp-ventas-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "app_ventas", PrincipalType: "SQL_USER"},
+			{ID: "dp-orphan-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "svc_orphan", PrincipalType: "SQL_USER"},
+			{ID: "dp-role-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "rol_consulta", PrincipalType: "DATABASE_ROLE"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "m-2", ServerID: srv.ID, DatabaseID: "db-2", MemberPrincipalID: "dp-ventas-2", RolePrincipalID: "dp-role-2"},
+		},
+		Permissions: []storage.PermissionRecord{
+			{ID: "perm-o2", ServerID: srv.ID, DatabaseID: "db-2", PrincipalID: "dp-orphan-2", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Resumen", PermissionName: "INSERT", State: "GRANT"},
+			{ID: "perm-r2", ServerID: srv.ID, DatabaseID: "db-2", PrincipalID: "dp-role-2", ScopeType: "OBJECT_OR_COLUMN", ObjectName: "dbo.Resumen", PermissionName: "SELECT", State: "GRANT"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot db-2: %v", err)
+	}
+
+	// Save custody ONLY on the DB-level user CoreERP/app_ventas -> must still be visible on parent server login.
+	if _, err := h.svc.SavePrincipalCustody(SavePrincipalCustodyRequest{
+		ServerID:      srv.ID,
+		DatabaseName:  "CoreERP",
+		PrincipalName: "app_ventas",
+		AssignedTo:    "Equipo Comercial",
+	}); err != nil {
+		t.Fatalf("SavePrincipalCustody DB user: %v", err)
+	}
+	// Save unified server-scoped custody for orphan user svc_orphan.
+	if _, err := h.svc.SavePrincipalCustody(SavePrincipalCustodyRequest{
+		ServerID:      srv.ID,
+		DatabaseName:  "",
+		PrincipalName: "svc_orphan",
+		AssignedTo:    "Integrador Legacy",
+	}); err != nil {
+		t.Fatalf("SavePrincipalCustody orphan: %v", err)
+	}
+
+	rep, err := h.svc.GetServerAccessGovernance(srv.ID)
+	if err != nil {
+		t.Fatalf("GetServerAccessGovernance: %v", err)
+	}
+	if rep.Summary.DuplicateRows != 2 {
+		t.Fatalf("expected DuplicateRows=2 (dp-ventas-1 & dp-ventas-2), got %+v", rep.Summary)
+	}
+	if rep.Summary.TotalRoles != 2 {
+		t.Fatalf("expected TotalRoles=2 (dp-role-1 & dp-role-2), got %+v", rep.Summary)
+	}
+	if rep.Summary.TotalAccounts != 3 {
+		t.Fatalf("expected TotalAccounts=3 (p-login-ventas, dp-orphan-1, dp-orphan-2), got %+v", rep.Summary)
+	}
+
+	byID := make(map[string]AccessAccountSummary, len(rep.Accounts))
+	for _, a := range rep.Accounts {
+		byID[a.Principal.ID] = a
+	}
+	loginAcc := byID["p-login-ventas"]
+	if loginAcc.LinkedDBUserCount != 2 || loginAcc.IsRole {
+		t.Fatalf("expected p-login-ventas LinkedDBUserCount=2 IsRole=false, got %+v", loginAcc)
+	}
+	if loginAcc.Custody == nil || loginAcc.Custody.AssignedTo != "Equipo Comercial" {
+		t.Fatalf("expected server login to inherit DB user custody fallback, got %+v", loginAcc.Custody)
+	}
+	if byID["dp-ventas-1"].LinkedLoginID != "p-login-ventas" || byID["dp-ventas-2"].LinkedLoginID != "p-login-ventas" {
+		t.Fatalf("expected linked_login_id=p-login-ventas on DB users, got %+v / %+v", byID["dp-ventas-1"], byID["dp-ventas-2"])
+	}
+	if !byID["dp-role-1"].IsRole || byID["dp-role-1"].MemberCount != 1 {
+		t.Fatalf("expected dp-role-1 IsRole=true MemberCount=1, got %+v", byID["dp-role-1"])
+	}
+
+	// Consolidated detail for orphan DB-only user across both DBs.
+	orphanDetail, err := h.svc.GetConsolidatedPrincipalAccessDetail(srv.ID, []string{"dp-orphan-1", "dp-orphan-2"})
+	if err != nil {
+		t.Fatalf("GetConsolidatedPrincipalAccessDetail orphan: %v", err)
+	}
+	if len(orphanDetail.DatabaseAccess) != 2 {
+		t.Fatalf("expected 2 DBs in consolidated orphan detail, got %+v", orphanDetail.DatabaseAccess)
+	}
+	if orphanDetail.Account.AccessLevel != "write" {
+		t.Fatalf("expected write level on consolidated orphan detail, got %q", orphanDetail.Account.AccessLevel)
+	}
+	if orphanDetail.Account.Custody == nil || orphanDetail.Account.Custody.AssignedTo != "Integrador Legacy" {
+		t.Fatalf("expected unified custody on consolidated orphan detail, got %+v", orphanDetail.Account.Custody)
+	}
+
+	// Consolidated detail for same-name DB role across both DBs -> aggregates both DBs and both members.
+	roleDetail, err := h.svc.GetConsolidatedPrincipalAccessDetail(srv.ID, []string{"dp-role-1", "dp-role-2"})
+	if err != nil {
+		t.Fatalf("GetConsolidatedPrincipalAccessDetail role: %v", err)
+	}
+	if len(roleDetail.DatabaseAccess) != 2 || len(roleDetail.MemberPrincipals) != 2 || roleDetail.Account.MemberCount != 2 {
+		t.Fatalf("expected 2 DBs and 2 members on consolidated role detail, got dbs=%d members=%d count=%d",
+			len(roleDetail.DatabaseAccess), len(roleDetail.MemberPrincipals), roleDetail.Account.MemberCount)
+	}
+
+	// 2. PostgreSQL LOGIN_ROLE must be classified as an account (IsRole=false), GROUP_ROLE as a role (IsRole=true).
+	pgSrv := storage.ServerRecord{
+		ID:            "srv-pg-roles",
+		Name:          "PG-PROD",
+		Engine:        storage.EnginePostgres,
+		Host:          "10.0.0.50",
+		Port:          5432,
+		AuthMode:      storage.AuthSQL,
+		Username:      "tejonmap_ro",
+		LastScannedAt: "2026-12-15T10:00:00Z",
+	}
+	if err := h.store.UpsertServer(ctx, pgSrv); err != nil {
+		t.Fatalf("UpsertServer pg: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, pgSrv.ID, storage.ServerMetaSnapshot{
+		Principals: []storage.PrincipalRecord{
+			{ID: "pg-login", ServerID: pgSrv.ID, Name: "app_user", PrincipalType: "LOGIN_ROLE"},
+			{ID: "pg-group", ServerID: pgSrv.ID, Name: "analytics_ro", PrincipalType: "GROUP_ROLE"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta pg: %v", err)
+	}
+	pgRep, err := h.svc.GetServerAccessGovernance(pgSrv.ID)
+	if err != nil {
+		t.Fatalf("GetServerAccessGovernance pg: %v", err)
+	}
+	if pgRep.Summary.TotalAccounts != 1 || pgRep.Summary.TotalRoles != 1 {
+		t.Fatalf("expected PG TotalAccounts=1 TotalRoles=1, got %+v", pgRep.Summary)
+	}
+	for _, a := range pgRep.Accounts {
+		if a.Principal.ID == "pg-login" && a.IsRole {
+			t.Fatalf("expected PG LOGIN_ROLE to have IsRole=false")
+		}
+		if a.Principal.ID == "pg-group" && !a.IsRole {
+			t.Fatalf("expected PG GROUP_ROLE to have IsRole=true")
+		}
+	}
+}
