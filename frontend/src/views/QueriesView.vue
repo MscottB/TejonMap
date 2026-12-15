@@ -23,8 +23,16 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
-import { api, type CatalogBookmarkRecord, type SavedQueryRecord, type ServerView } from '../types/api'
-import { dbOptionText, groupMarkedFirst, indexDbBookmarks, isMarkedDb, type DbBookmarks } from '../utils/dbPickerMarks'
+import { api, getApi, type CatalogBookmarkRecord, type SavedQueryRecord, type ServerView } from '../types/api'
+import {
+  dbOptionText,
+  groupMarkedFirst,
+  indexDbAppNames,
+  indexDbBookmarks,
+  isMarkedDb,
+  type DbAppNames,
+  type DbBookmarks,
+} from '../utils/dbPickerMarks'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
@@ -39,6 +47,7 @@ let loadedCatalogVersion = 0
 const servers = ref<ServerView[]>([])
 const queries = ref<SavedQueryRecord[]>([])
 const dbBookmarks = ref<DbBookmarks>(new Map())
+const dbAppNames = ref<DbAppNames>(new Map())
 const loading = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
@@ -139,6 +148,19 @@ const bookmarkByDbName = computed(() => {
     const bm = dbBookmarks.value.get((q.database_id || '').toLowerCase())
     // Same name on two servers: a marked one wins over an unmarked one.
     if (bm && !isMarkedDb(map.get(q.database_name))) map.set(q.database_name, bm)
+  }
+  return map
+})
+
+const appNamesByDbName = computed(() => {
+  const map = new Map<string, string[]>()
+  for (const q of queries.value) {
+    if (selectedServerFilter.value && q.server_id !== selectedServerFilter.value) continue
+    const names = dbAppNames.value.get((q.database_id || '').toLowerCase())
+    if (!names?.length) continue
+    const prev = map.get(q.database_name) ?? []
+    const merged = Array.from(new Set([...prev, ...names]))
+    map.set(q.database_name, merged)
   }
   return map
 })
@@ -320,6 +342,14 @@ async function loadDbBookmarks(): Promise<void> {
     dbBookmarks.value = indexDbBookmarks((await api.listCatalogBookmarks('database', '', '', false, '')) ?? [])
   } catch {
     // Marks only decorate the database pickers; they keep working without them.
+  }
+  try {
+    const client = getApi()
+    if (typeof client.listAllApplicationAssetLinks === 'function') {
+      dbAppNames.value = indexDbAppNames((await client.listAllApplicationAssetLinks()) ?? [])
+    }
+  } catch {
+    // Non-fatal decoration
   }
 }
 
@@ -626,10 +656,10 @@ async function confirmDelete(): Promise<void> {
         <select v-if="availableDatabases.length > 1" v-model="selectedDatabaseFilter" data-testid="query-database-filter" class="max-w-[18rem] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allDatabases') }}</option>
           <optgroup v-for="grp in databaseFilterGroups" :key="grp.label" :label="grp.label">
-            <option v-for="db in grp.items" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db)) }}</option>
+            <option v-for="db in grp.items" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db), appNamesByDbName.get(db)) }}</option>
           </optgroup>
           <template v-if="databaseFilterGroups.length === 0">
-            <option v-for="db in availableDatabases" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db)) }}</option>
+            <option v-for="db in availableDatabases" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db), appNamesByDbName.get(db)) }}</option>
           </template>
         </select>
 
@@ -775,6 +805,7 @@ async function confirmDelete(): Promise<void> {
       :existing-groups="existingGroups"
       :existing-tags="availableTags"
       :db-bookmarks="dbBookmarks"
+      :db-app-names="dbAppNames"
       :saving="savingForm"
       :error="formError"
       :ad-hoc-disabled="adHocDisabled"
@@ -787,6 +818,7 @@ async function confirmDelete(): Promise<void> {
       :query="runnerQuery"
       :server="runnerServer"
       :db-bookmarks="dbBookmarks"
+      :db-app-names="dbAppNames"
       :auto-run="runnerAutoRun"
       @close="showRunnerModal = false"
       @edit="openEditModal"

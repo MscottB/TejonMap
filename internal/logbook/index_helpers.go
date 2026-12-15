@@ -454,6 +454,40 @@ func (b *indexBuilder) attachDependencies(deps []storage.CatalogDependencyRecord
 	}
 }
 
+func (b *indexBuilder) attachApplications(apps []storage.ApplicationRecord, assets []storage.ApplicationAssetRecord) {
+	if len(apps) == 0 || len(assets) == 0 {
+		return
+	}
+	appNameByID := make(map[string]string, len(apps))
+	for _, a := range apps {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			appNameByID[a.ID] = name
+		}
+	}
+	for _, asset := range assets {
+		appName, ok := appNameByID[asset.ApplicationID]
+		if !ok {
+			continue
+		}
+		lookup := strings.ToLower(strings.TrimSpace(asset.AssetKind) + "|" + strings.TrimSpace(asset.AssetKey))
+		doc, exists := b.docAliasLookup[lookup]
+		if !exists {
+			continue
+		}
+		already := false
+		for _, existing := range doc.MarkerTags {
+			if strings.EqualFold(strings.TrimSpace(existing), appName) {
+				already = true
+				break
+			}
+		}
+		if !already {
+			doc.MarkerTags = append(doc.MarkerTags, appName)
+		}
+		doc.MarkerText = joinNonEmptySpace(doc.MarkerText, appName)
+	}
+}
+
 func scopedEntityCandidateKeys(
 	canon, entityID string,
 	db storage.DatabaseRecord,

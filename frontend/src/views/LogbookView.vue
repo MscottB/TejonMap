@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookOpen } from 'lucide-vue-next'
+import { AppWindow, BookOpen, X } from 'lucide-vue-next'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch, type Ref } from 'vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import LogbookDatabaseOverview from '../components/LogbookDatabaseOverview.vue'
@@ -11,9 +11,10 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
-  api, getApi, type AnnotationRecord, type CatalogBookmarkRecord, type CatalogDependencyRecord, type ColumnRecord,
-  type DatabaseCatalogView, type DatabaseRecord, type LogbookDatabaseDetail, type LogbookOverview,
-  type LogbookSearchHit, type LogbookSearchResult, type SavedQueryRecord, type ServerView,
+  api, getApi, type AnnotationRecord, type ApplicationRecord, type AssetApplicationLink, type CatalogBookmarkRecord,
+  type CatalogDependencyRecord, type ColumnRecord, type DatabaseCatalogView, type DatabaseRecord,
+  type LogbookDatabaseDetail, type LogbookOverview, type LogbookSearchHit, type LogbookSearchResult,
+  type SavedQueryRecord, type ServerView,
 } from '../types/api'
 import { matchesParsedTarget, parseAnnotationKey } from '../utils/annotations'
 import {
@@ -25,7 +26,7 @@ import {
   isEditableKeyboardTarget, pruneStaleScopeFilters, resetFiltersForUndocumented, resolveSelectedColumnMeta,
   syncScopeFiltersForDb, type LogbookHubFilterState, type LogbookNodeSelection, type LogbookTreeExternalFilters,
 } from '../utils/logbook'
-import type { MarkerType } from '../utils/markers'
+import { extractAppLabel, type MarkerType } from '../utils/markers'
 
 type HubMode = 'overview' | 'search' | 'tree'
 const SEARCH_DEBOUNCE_MS = 220
@@ -36,6 +37,7 @@ const { t } = useI18n()
 
 const isViewActive = ref(true)
 let loadedCatalogVersion = -1
+let loadedAppsVersion = -1
 let inFlightCatalogVersion: number | null = null
 let loadSeq = 0
 let overviewSeq = 0
@@ -54,6 +56,16 @@ const columnsByObj = reactive<Record<string, ColumnRecord[]>>({})
 const annotations = ref<AnnotationRecord[]>([])
 const dependencies = ref<CatalogDependencyRecord[]>([])
 const bookmarks = ref<CatalogBookmarkRecord[]>([])
+const applications = ref<ApplicationRecord[]>([])
+const assetAppLinks = ref<AssetApplicationLink[]>([])
+const migratingLegacyApps = ref(false)
+const legacyBannerDismissed = ref(false)
+const LEGACY_APP_KINDS = new Set(['server', 'database', 'object', 'routine'])
+const legacyAppLabelCount = computed(() =>
+  bookmarks.value.filter(
+    (bm) => LEGACY_APP_KINDS.has(bm.target_kind.toLowerCase()) && Boolean(extractAppLabel(bm.tags))
+  ).length
+)
 const expandedServers = reactive<Record<string, boolean>>({})
 const expandedDbs = reactive<Record<string, boolean>>({})
 const expandedObjs = reactive<Record<string, boolean>>({})
@@ -458,6 +470,52 @@ async function refreshAfterMutation(): Promise<void> {
   await Promise.all(tasks)
 }
 
+async function loadApplicationsAndLinks(): Promise<void> {
+  const client = getApi()
+  try {
+    const [appsList, linksList] = await Promise.all([
+      typeof client.listApplications === 'function' ? client.listApplications({}) : Promise.resolve([]),
+      typeof client.listAllApplicationAssetLinks === 'function' ? client.listAllApplicationAssetLinks() : Promise.resolve([]),
+    ])
+    applications.value = appsList ?? []
+    assetAppLinks.value = linksList ?? []
+    loadedAppsVersion = appStore.applicationsVersion
+  } catch {
+    // Non-fatal when mocks omit application endpoints
+  }
+}
+
+async function handleAppsChanged(): Promise<void> {
+  appStore.bumpApplicationsVersion()
+  await loadApplicationsAndLinks()
+  await refreshAfterMutation()
+}
+
+async function migrateLegacyAppLabels(): Promise<void> {
+  const client = getApi()
+  if (migratingLegacyApps.value || typeof client.migrateBookmarkAppLabelsToApplications !== 'function') return
+  migratingLegacyApps.value = true
+  error.value = null
+  try {
+    const res = await client.migrateBookmarkAppLabelsToApplications()
+    if (typeof client.listCatalogBookmarks === 'function') {
+      bookmarks.value = (await client.listCatalogBookmarks('', '', '', false, '')) ?? []
+    }
+    appStore.bumpApplicationsVersion()
+    await loadApplicationsAndLinks()
+    await refreshAfterMutation()
+    notice.value = t('logbook.legacyMigrateSuccess', {
+      linked: res.linked_assets,
+      apps: res.created_apps,
+      cleaned: res.cleaned_bookmarks,
+    })
+  } catch (err) {
+    setErr(err)
+  } finally {
+    migratingLegacyApps.value = false
+  }
+}
+
 async function loadAll(preserveUnsaved = false): Promise<void> {
   const seq = ++loadSeq, ovSeq = ++overviewSeq, targetVer = serversStore.catalogVersion
   inFlightCatalogVersion = targetVer; loading.value = true; overviewLoading.value = true; error.value = null
@@ -471,6 +529,7 @@ async function loadAll(preserveUnsaved = false): Promise<void> {
       typeof client.listCatalogBookmarks === 'function' ? client.listCatalogBookmarks('', '', '', false, '') : Promise.resolve([]),
       fetchOv(),
     ])
+    void loadApplicationsAndLinks()
     if (seq !== loadSeq) return
     servers.value = srvList ?? []; annotations.value = annList ?? []; dependencies.value = depList ?? []; bookmarks.value = bmList ?? []
     let ov = initialOv
@@ -532,7 +591,14 @@ function reloadIfCatalogStale(ver = serversStore.catalogVersion): boolean {
   return true
 }
 onMounted(() => { setKeydownListening(true); void loadAll(false) })
-onActivated(() => { isViewActive.value = true; setKeydownListening(true); if (!reloadIfCatalogStale() && !loading.value) void applyPendingTargetIfPresent() })
+onActivated(() => {
+  isViewActive.value = true
+  setKeydownListening(true)
+  if (!reloadIfCatalogStale() && !loading.value) {
+    if (appStore.applicationsVersion !== loadedAppsVersion) void loadApplicationsAndLinks()
+    void applyPendingTargetIfPresent()
+  }
+})
 onDeactivated(() => { isViewActive.value = false; clearSearchDebounce(); setKeydownListening(false) })
 onUnmounted(() => { clearSearchDebounce(); setKeydownListening(false) })
 watch(() => serversStore.catalogVersion, (ver) => { if (isViewActive.value) reloadIfCatalogStale(ver) })
@@ -630,6 +696,36 @@ async function confirmDeleteDependency(): Promise<void> {
     <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{{ error }}</p>
     <p v-if="notice" role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">{{ notice }}</p>
 
+    <div
+      v-if="legacyAppLabelCount > 0 && !legacyBannerDismissed"
+      data-testid="logbook-legacy-app-migrate-banner"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-xs text-indigo-950"
+    >
+      <div class="flex items-center gap-2">
+        <AppWindow class="h-4 w-4 shrink-0 text-indigo-600" aria-hidden="true" />
+        <span>{{ t('logbook.legacyMigrateBanner', { count: legacyAppLabelCount }) }}</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="logbook-legacy-app-migrate-btn"
+          :disabled="migratingLegacyApps"
+          class="rounded-md bg-tejon-navy px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          @click="migrateLegacyAppLabels"
+        >
+          {{ migratingLegacyApps ? t('logbook.legacyMigratingBtn') : t('logbook.legacyMigrateBtn') }}
+        </button>
+        <button
+          type="button"
+          :aria-label="t('common.close')"
+          class="rounded p-1 text-indigo-700 hover:bg-indigo-100"
+          @click="legacyBannerDismissed = true"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
     <LogbookSearchBar
       ref="searchBarRef"
       :query="filters.query"
@@ -699,6 +795,7 @@ async function confirmDeleteDependency(): Promise<void> {
             :loading="overviewLoading"
             :selected-key="selectedCompoundKey"
             :bookmarks="bookmarks"
+            :asset-app-links="assetAppLinks"
             @select-database="handleSelectOverviewDatabase"
             @select-database-node="selectOverviewDbNode"
             @explore-in-tree="handleOverviewExploreInTree"
@@ -731,6 +828,7 @@ async function confirmDeleteDependency(): Promise<void> {
             :annotations="annotations"
             :dependencies="dependencies"
             :bookmarks="bookmarks"
+            :asset-app-links="assetAppLinks"
             :expanded-servers="expandedServers"
             :expanded-dbs="expandedDbs"
             :expanded-objs="expandedObjs"
@@ -760,6 +858,8 @@ async function confirmDeleteDependency(): Promise<void> {
           :annotations="annotations"
           :dependencies="dependencies"
           :bookmarks="bookmarks"
+          :applications="applications"
+          :asset-app-links="assetAppLinks"
           :selected-column-record="selectedColumnRecord"
           :selected-object-columns="selectedObjectColumns"
           :loading-object-columns="Boolean(selectedNode?.objectId && loadingObjs[selectedNode.objectId])"
@@ -779,6 +879,7 @@ async function confirmDeleteDependency(): Promise<void> {
           @select-column="selectObjectColumnFromList"
           @bookmark-saved="handleBookmarkSaved"
           @bookmark-deleted="handleBookmarkDeleted"
+          @apps-changed="handleAppsChanged"
           @view-in-db="handleInspectorViewInDb"
           @view-in-tree="openNodeInTree"
           @go-to-source="navigateToCanonicalTarget($event.source_kind, $event.source_key)"

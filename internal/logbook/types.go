@@ -4,15 +4,17 @@ import "tejonmap/internal/storage"
 
 // Dataset holds decrypted catalog, annotation, dependency, bookmark, and saved-query slices in memory.
 type Dataset struct {
-	Servers      []storage.ServerRecord
-	Databases    []storage.DatabaseRecord
-	Objects      []storage.DBObjectRecord
-	Columns      []storage.ColumnRecord
-	Routines     []storage.RoutineRecord
-	Annotations  []storage.AnnotationRecord
-	Dependencies []storage.CatalogDependencyRecord
-	Bookmarks    []storage.CatalogBookmarkRecord
-	SavedQueries []storage.SavedQueryRecord
+	Servers           []storage.ServerRecord
+	Databases         []storage.DatabaseRecord
+	Objects           []storage.DBObjectRecord
+	Columns           []storage.ColumnRecord
+	Routines          []storage.RoutineRecord
+	Annotations       []storage.AnnotationRecord
+	Dependencies      []storage.CatalogDependencyRecord
+	Bookmarks         []storage.CatalogBookmarkRecord
+	SavedQueries      []storage.SavedQueryRecord
+	Applications      []storage.ApplicationRecord
+	ApplicationAssets []storage.ApplicationAssetRecord
 }
 
 // SearchRequest configures an offline full-text and faceted search across the active workspace logbook.

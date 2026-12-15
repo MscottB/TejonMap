@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.26.0
+
+### Español
+- **Unificación de aplicaciones entre Bitácora y Aplicaciones & Servicios (sin repetir datos):** en la ficha de cualquier servidor, base de datos, tabla o procedimiento de la **Bitácora**, ahora dispones de un bloque **Aplicaciones vinculadas** conectado directamente a **Aplicaciones & Servicios**. Puedes vincular aplicaciones existentes, crear y vincular una nueva en el momento, desvincularla o hacer clic en su insignia para abrir su ficha completa, mientras conservas por separado el campo **Etiqueta corta (opcional)** para alias locales.
+- **Sincronización automática en el árbol, resumen, búsqueda y selectores de BD:** las aplicaciones vinculadas aparecen automáticamente en el árbol del catálogo, en las tarjetas de **Resumen por BD**, en la búsqueda de la **Bitácora** y junto al nombre de cada base en los selectores de **Consultas** (sin duplicar si ya existía una etiqueta idéntica).
+- **Conversión en un clic de etiquetas antiguas:** si ya tenías elementos marcados con el campo anterior de aplicación en la **Bitácora**, puedes convertirlos individualmente o en lote con un solo clic en vínculos reales de **Aplicaciones & Servicios**, conservando tus favoritos, marcadores, estados y notas.
+
+### English
+- **Unified Applications across Logbook and Applications & Services (no duplicate entry):** in the **Logbook** inspector for any server, database, table, or routine, a dedicated **Linked applications** section now connects directly to **Applications & Services**. Link existing applications, create and link a new one on the fly, unlink it, or click its badge to jump straight to its full profile—while keeping the **Short label (optional)** field separate for local aliases.
+- **Automatic sync across tree, overview, search, and DB pickers:** linked applications now show up automatically in the catalog tree, **Database Overview** cards, **Logbook** full-text search, and next to database names in **Queries** dropdowns (deduplicated against matching short labels).
+- **One-click upgrade for legacy labels:** existing Logbook items tagged with legacy application labels can be promoted individually or unified in one click into real **Applications & Services** links while preserving all favorites, markers, statuses, and notes.
+
 ## v2.25.0
 
 ### Español

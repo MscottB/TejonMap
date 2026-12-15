@@ -1852,6 +1852,25 @@ export interface ApplicationRef {
   usage_role?: string
 }
 
+export interface AssetApplicationLink {
+  application_id: string
+  application_name: string
+  criticality: string
+  asset_kind: string
+  asset_key: string
+  usage_role: string
+  database_id?: string
+  target_id?: string
+}
+
+export interface MigrateAppLabelsResult {
+  found_bookmarks: number
+  created_apps: number
+  linked_assets: number
+  cleaned_bookmarks: number
+  skipped_bookmarks: number
+}
+
 export interface ResolvedApplicationAsset extends ApplicationAssetRecord {
   resolved: boolean
   server_id?: string

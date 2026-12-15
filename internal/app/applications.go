@@ -50,6 +50,27 @@ type ApplicationRef struct {
 	UsageRole   string `json:"usage_role,omitempty"`
 }
 
+// AssetApplicationLink maps a canonical catalog asset to a linked application for fast UI badges & pickers.
+type AssetApplicationLink struct {
+	ApplicationID   string `json:"application_id"`
+	ApplicationName string `json:"application_name"`
+	Criticality     string `json:"criticality"`
+	AssetKind       string `json:"asset_kind"`
+	AssetKey        string `json:"asset_key"`
+	UsageRole       string `json:"usage_role"`
+	DatabaseID      string `json:"database_id,omitempty"`
+	TargetID        string `json:"target_id,omitempty"`
+}
+
+// MigrateAppLabelsResult reports the outcome of converting legacy bookmark app:<label> tags into formal applications.
+type MigrateAppLabelsResult struct {
+	FoundBookmarks   int `json:"found_bookmarks"`
+	CreatedApps      int `json:"created_apps"`
+	LinkedAssets     int `json:"linked_assets"`
+	CleanedBookmarks int `json:"cleaned_bookmarks"`
+	SkippedBookmarks int `json:"skipped_bookmarks"`
+}
+
 // ResolvedApplicationAsset pairs a persisted asset link with live catalog resolution and shared-app visibility.
 type ResolvedApplicationAsset struct {
 	storage.ApplicationAssetRecord
@@ -165,7 +186,7 @@ func (s *Service) SaveApplication(req SaveApplicationRequest) (storage.Applicati
 	if err := s.requireUnlocked(); err != nil {
 		return storage.ApplicationRecord{}, err
 	}
-	return s.activeStore().SaveApplication(s.baseContext(), storage.ApplicationRecord{
+	saved, err := s.activeStore().SaveApplication(s.baseContext(), storage.ApplicationRecord{
 		ID:          strings.TrimSpace(req.ID),
 		Name:        req.Name,
 		Kind:        req.Kind,
@@ -177,6 +198,11 @@ func (s *Service) SaveApplication(req SaveApplicationRequest) (storage.Applicati
 		Tags:        req.Tags,
 		Notes:       req.Notes,
 	})
+	if err != nil {
+		return storage.ApplicationRecord{}, err
+	}
+	s.invalidateLogbookCache()
+	return saved, nil
 }
 
 // DeleteApplication removes an application and all of its mapped assets.
@@ -184,7 +210,11 @@ func (s *Service) DeleteApplication(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.activeStore().DeleteApplication(s.baseContext(), id)
+	if err := s.activeStore().DeleteApplication(s.baseContext(), id); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
 }
 
 // SaveApplicationAssets links or updates one or more assets on an application in one transaction.
@@ -210,7 +240,12 @@ func (s *Service) SaveApplicationAssets(req SaveApplicationAssetsRequest) ([]sto
 			Notes:         it.Notes,
 		})
 	}
-	return s.activeStore().UpsertApplicationAssetsBatch(s.baseContext(), appID, items)
+	saved, err := s.activeStore().UpsertApplicationAssetsBatch(s.baseContext(), appID, items)
+	if err != nil {
+		return nil, err
+	}
+	s.invalidateLogbookCache()
+	return saved, nil
 }
 
 // DeleteApplicationAsset unlinks one asset from its application.
@@ -218,7 +253,249 @@ func (s *Service) DeleteApplicationAsset(id string) error {
 	if err := s.requireUnlocked(); err != nil {
 		return err
 	}
-	return s.activeStore().DeleteApplicationAsset(s.baseContext(), id)
+	if err := s.activeStore().DeleteApplicationAsset(s.baseContext(), id); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
+}
+
+// UnlinkApplicationAsset unlinks an asset from an application by canonical (asset_kind, asset_key).
+func (s *Service) UnlinkApplicationAsset(applicationID, assetKind, assetKey string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	if err := s.activeStore().DeleteApplicationAssetByKey(s.baseContext(), applicationID, assetKind, assetKey); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
+}
+
+// ListAllApplicationAssetLinks returns a lightweight list of all application-to-asset links for Logbook and DB pickers.
+func (s *Service) ListAllApplicationAssetLinks() ([]AssetApplicationLink, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	st := s.activeStore()
+
+	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil {
+		return nil, err
+	}
+	appByID := make(map[string]storage.ApplicationRecord, len(apps))
+	for _, a := range apps {
+		appByID[a.ID] = a
+	}
+
+	assets, err := st.ListApplicationAssets(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	dbs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dbIDByKey := make(map[string]string, len(dbs))
+	for _, db := range dbs {
+		dbIDByKey[strings.ToLower(storage.AnnotationKeyDatabase(db.ServerID, db.Name))] = db.ID
+	}
+
+	out := make([]AssetApplicationLink, 0, len(assets))
+	for _, asset := range assets {
+		owner, ok := appByID[asset.ApplicationID]
+		if !ok {
+			continue
+		}
+		link := AssetApplicationLink{
+			ApplicationID:   owner.ID,
+			ApplicationName: owner.Name,
+			Criticality:     owner.Criticality,
+			AssetKind:       asset.AssetKind,
+			AssetKey:        asset.AssetKey,
+			UsageRole:       asset.UsageRole,
+		}
+		if asset.AssetKind == "database" {
+			if dbID, exists := dbIDByKey[strings.ToLower(asset.AssetKey)]; exists {
+				link.DatabaseID = dbID
+				link.TargetID = dbID
+			}
+		} else if asset.AssetKind == "server" {
+			link.TargetID = asset.AssetKey
+		}
+		out = append(out, link)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AssetKind != out[j].AssetKind {
+			return out[i].AssetKind < out[j].AssetKind
+		}
+		ki, kj := strings.ToLower(out[i].AssetKey), strings.ToLower(out[j].AssetKey)
+		if ki != kj {
+			return ki < kj
+		}
+		return strings.ToLower(out[i].ApplicationName) < strings.ToLower(out[j].ApplicationName)
+	})
+	return out, nil
+}
+
+// MigrateBookmarkAppLabelsToApplications converts legacy "app:<name>" bookmark tags into formal
+// Applications & Services links and removes the redundant "app:" tag while preserving all other bookmark metadata.
+func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResult, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return MigrateAppLabelsResult{}, err
+	}
+	ctx := s.baseContext()
+	st := s.activeStore()
+
+	bookmarks, err := st.ListCatalogBookmarks(ctx)
+	if err != nil {
+		return MigrateAppLabelsResult{}, err
+	}
+	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil {
+		return MigrateAppLabelsResult{}, err
+	}
+	srvs, err := st.ListServers(ctx)
+	if err != nil {
+		return MigrateAppLabelsResult{}, err
+	}
+	dbs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return MigrateAppLabelsResult{}, err
+	}
+
+	appBySlug := make(map[string]storage.ApplicationRecord, len(apps))
+	for _, a := range apps {
+		appBySlug[strings.ToLower(a.Slug)] = a
+	}
+	srvByID := make(map[string]storage.ServerRecord, len(srvs))
+	for _, srv := range srvs {
+		srvByID[srv.ID] = srv
+	}
+	dbByID := make(map[string]storage.DatabaseRecord, len(dbs))
+	for _, db := range dbs {
+		dbByID[db.ID] = db
+	}
+
+	var res MigrateAppLabelsResult
+	for _, bm := range bookmarks {
+		var appLabels []string
+		var remainingTags []string
+		for _, rawTag := range bm.Tags {
+			trimmed := strings.TrimSpace(rawTag)
+			if strings.HasPrefix(strings.ToLower(trimmed), "app:") {
+				if lbl := strings.TrimSpace(trimmed[4:]); lbl != "" {
+					appLabels = append(appLabels, lbl)
+				}
+				continue
+			}
+			remainingTags = append(remainingTags, rawTag)
+		}
+		if len(appLabels) == 0 {
+			continue
+		}
+		res.FoundBookmarks++
+
+		kind := strings.ToLower(strings.TrimSpace(bm.TargetKind))
+		var assetKind, assetKey, displayName, usageRole string
+		resolved := false
+
+		switch kind {
+		case "server":
+			if srv, ok := srvByID[bm.TargetID]; ok {
+				assetKind, assetKey, displayName, usageRole, resolved = "server", srv.ID, srv.Name, "uses", true
+			}
+		case "database":
+			if db, ok := dbByID[bm.TargetID]; ok {
+				assetKind = "database"
+				assetKey = storage.AnnotationKeyDatabase(db.ServerID, db.Name)
+				displayName = db.Name
+				usageRole = "uses"
+				resolved = true
+			}
+		case "object":
+			if obj, err := st.GetDBObjectByID(ctx, bm.TargetID); err == nil {
+				if db, ok := dbByID[obj.DatabaseID]; ok {
+					assetKind = "object"
+					assetKey = storage.AnnotationKeyObject(db.ServerID, db.Name, obj.SchemaName, obj.Name)
+					displayName = storage.QualifiedObjectName(obj.SchemaName, obj.Name)
+					usageRole = "uses"
+					resolved = true
+				}
+			}
+		case "routine":
+			if rt, err := st.GetRoutineByID(ctx, bm.TargetID); err == nil {
+				if db, ok := dbByID[rt.DatabaseID]; ok {
+					assetKind = "routine"
+					assetKey = storage.AnnotationKeyRoutine(db.ServerID, db.Name, rt.SchemaName, rt.Name)
+					displayName = storage.QualifiedObjectName(rt.SchemaName, rt.Name)
+					usageRole = "execute"
+					resolved = true
+				}
+			}
+		}
+
+		if !resolved || strings.TrimSpace(assetKey) == "" {
+			res.SkippedBookmarks++
+			continue
+		}
+
+		linkedAny := false
+		for _, lbl := range appLabels {
+			slug := strings.ToLower(storage.NormalizeApplicationSlug(lbl))
+			if slug == "" {
+				continue
+			}
+			appRec, exists := appBySlug[slug]
+			if !exists {
+				created, err := st.SaveApplication(ctx, storage.ApplicationRecord{
+					Name:        lbl,
+					Kind:        "application",
+					Criticality: "medium",
+					Lifecycle:   "active",
+				})
+				if err != nil {
+					return res, err
+				}
+				appRec = created
+				appBySlug[slug] = appRec
+				res.CreatedApps++
+			}
+			if _, err := st.UpsertApplicationAsset(ctx, storage.ApplicationAssetRecord{
+				ApplicationID: appRec.ID,
+				AssetKind:     assetKind,
+				AssetKey:      assetKey,
+				DisplayName:   displayName,
+				UsageRole:     usageRole,
+			}); err != nil {
+				return res, err
+			}
+			res.LinkedAssets++
+			linkedAny = true
+		}
+
+		if !linkedAny {
+			res.SkippedBookmarks++
+			continue
+		}
+
+		updatedBM := bm
+		if remainingTags == nil {
+			remainingTags = []string{}
+		}
+		updatedBM.Tags = remainingTags
+		if _, err := st.UpsertCatalogBookmark(ctx, updatedBM); err != nil {
+			return res, err
+		}
+		res.CleanedBookmarks++
+	}
+
+	if res.CreatedApps > 0 || res.LinkedAssets > 0 || res.CleanedBookmarks > 0 {
+		s.invalidateLogbookCache()
+	}
+	return res, nil
 }
 
 // ListApplicationsForAsset returns all applications referencing the given canonical asset key.

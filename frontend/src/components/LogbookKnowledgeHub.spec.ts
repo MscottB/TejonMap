@@ -1643,5 +1643,135 @@ describe('Logbook Knowledge Hub components & helpers', () => {
       expect(wrapper.find('[data-testid="logbook-colnote-saved-Cliente"]').exists()).toBe(true)
       wrapper.unmount()
     })
+
+    it('links existing apps, creates & links a new app, unlinks, and promotes a short app: label', async () => {
+      const saveApplication = vi.fn().mockResolvedValue({
+        id: 'app-new',
+        name: 'Portal Nuevo',
+        slug: 'portal-nuevo',
+        kind: 'application',
+        environment: '',
+        criticality: 'medium',
+        lifecycle: 'active',
+        owner: '',
+        repo_url: '',
+        tags: [],
+        notes: '',
+        asset_count: 0,
+        created_at: '',
+        updated_at: '',
+      })
+      const saveApplicationAssets = vi.fn().mockResolvedValue([])
+      const unlinkApplicationAsset = vi.fn().mockResolvedValue(undefined)
+      const upsertCatalogBookmark = vi.fn().mockImplementation(async (rec) => ({ ...rec, id: rec.id || 'bm-1' }))
+
+      setApiOverride({
+        ...createFallbackMockApi(),
+        saveApplication,
+        saveApplicationAssets,
+        unlinkApplicationAsset,
+        upsertCatalogBookmark,
+      })
+
+      const apps = [
+        {
+          id: 'app-erp',
+          name: 'ERP Contable',
+          slug: 'erp-contable',
+          kind: 'application',
+          environment: 'production',
+          criticality: 'critical',
+          lifecycle: 'active',
+          owner: '',
+          repo_url: '',
+          tags: [],
+          notes: '',
+          asset_count: 1,
+          created_at: '',
+          updated_at: '',
+        },
+      ]
+      const existingBm: CatalogBookmarkRecord = {
+        id: 'bm-db-1',
+        target_kind: 'database',
+        target_id: 'db-1',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'Prod SQL 01 / CoreERP',
+        group_name: '',
+        tags: ['app:Facturación'],
+        is_favorite: true,
+        recommended_account: '',
+        notes: '',
+        created_at: '',
+        updated_at: '',
+      }
+
+      const wrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: dbSelection,
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [makeDatabase()] },
+          annotations: [],
+          dependencies: [],
+          bookmarks: [existingBm],
+          applications: apps,
+          assetAppLinks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+
+      // 1) Link an existing application from dropdown
+      const linkInput = wrapper.get('[data-testid="logbook-link-app-input"]')
+      await linkInput.trigger('focus')
+      await wrapper.get('[data-testid="logbook-link-app-opt-app-erp"]').trigger('mousedown')
+      await flushPromises()
+      expect(saveApplicationAssets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          application_id: 'app-erp',
+          items: [expect.objectContaining({ asset_kind: 'database', asset_key: 'srv-1/CoreERP' })],
+        })
+      )
+      expect(wrapper.emitted('apps-changed')).toHaveLength(1)
+
+      // 2) Create & link a brand-new application inline
+      await linkInput.trigger('focus')
+      await linkInput.setValue('Portal Nuevo')
+      await wrapper.get('[data-testid="logbook-create-link-app-btn"]').trigger('mousedown')
+      await flushPromises()
+      expect(saveApplication).toHaveBeenCalledWith(expect.objectContaining({ name: 'Portal Nuevo' }))
+      expect(saveApplicationAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ application_id: 'app-new' })
+      )
+
+      // 3) Promote legacy short label "Facturación" -> creates/links app and clears app: tag
+      await wrapper.get('[data-testid="logbook-promote-label-btn"]').trigger('click')
+      await flushPromises()
+      expect(saveApplication).toHaveBeenCalledWith(expect.objectContaining({ name: 'Facturación' }))
+      expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+        expect.objectContaining({ target_id: 'db-1', tags: [] })
+      )
+
+      // 4) Render linked chip and unlink it
+      await wrapper.setProps({
+        assetAppLinks: [
+          {
+            application_id: 'app-erp',
+            application_name: 'ERP Contable',
+            criticality: 'critical',
+            asset_kind: 'database',
+            asset_key: 'srv-1/CoreERP',
+            usage_role: 'uses',
+            database_id: 'db-1',
+          },
+        ],
+      })
+      expect(wrapper.find('[data-testid="logbook-linked-app-chip-app-erp"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="logbook-unlink-app-app-erp"]').trigger('click')
+      await flushPromises()
+      expect(unlinkApplicationAsset).toHaveBeenCalledWith('app-erp', 'database', 'srv-1/CoreERP')
+    })
   })
 })

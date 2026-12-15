@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  AppWindow,
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
@@ -10,11 +11,13 @@ import {
   FolderTree,
   GitFork,
   KeyRound,
+  Plus,
   Save,
   ShieldCheck,
   Sparkles,
   Star,
   Trash2,
+  X,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
@@ -23,6 +26,8 @@ import { useAppStore } from '../stores/app'
 import {
   getApi,
   type AnnotationRecord,
+  type ApplicationRecord,
+  type AssetApplicationLink,
   type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
   type ColumnRecord,
@@ -30,6 +35,12 @@ import {
   type SavedQueryRecord,
   type ServerView,
 } from '../types/api'
+import {
+  appCriticalityPillClass,
+  assetLinkLookupKey,
+  indexAppLinksByAsset,
+  mergeAppAndShortLabels,
+} from '../utils/assetAppLinks'
 import {
   applyDatabaseStatusTag,
   DATABASE_STATUSES,
@@ -65,6 +76,8 @@ const props = withDefaults(
     annotations: AnnotationRecord[]
     dependencies: CatalogDependencyRecord[]
     bookmarks: CatalogBookmarkRecord[]
+    applications?: ApplicationRecord[]
+    assetAppLinks?: AssetApplicationLink[]
     selectedColumnRecord?: ColumnRecord | null
     selectedObjectColumns?: ColumnRecord[]
     loadingObjectColumns?: boolean
@@ -76,6 +89,8 @@ const props = withDefaults(
   }>(),
   {
     selectedSavedQuery: null,
+    applications: () => [],
+    assetAppLinks: () => [],
     selectedColumnRecord: null,
     selectedObjectColumns: () => [],
     loadingObjectColumns: false,
@@ -95,6 +110,7 @@ const emit = defineEmits<{
   (e: 'select-column', col: ColumnRecord): void
   (e: 'bookmark-saved', rec: CatalogBookmarkRecord): void
   (e: 'bookmark-deleted', targetKind: string, targetId: string): void
+  (e: 'apps-changed'): void
   (e: 'view-in-db', node: LogbookNodeSelection): void
   (e: 'view-in-tree', node: LogbookNodeSelection): void
   (e: 'go-to-source', dep: CatalogDependencyRecord): void
@@ -176,6 +192,162 @@ const savingAppLabel = ref(false)
 const appLabelSaved = ref(false)
 const appLabelError = ref<string | null>(null)
 
+const appLinksByAsset = computed(() => indexAppLinksByAsset(props.assetAppLinks ?? []))
+const linkedAppsForNode = computed<AssetApplicationLink[]>(() => {
+  const cur = props.selected
+  if (!cur || cur.kind === 'column') return []
+  return appLinksByAsset.value.get(assetLinkLookupKey(cur.kind, cur.canonicalKey)) ?? []
+})
+const headerShortLabel = computed(
+  () =>
+    mergeAppAndShortLabels(
+      linkedAppsForNode.value.map((l) => l.application_name),
+      selectedAppLabel.value
+    ).extraShortLabel
+)
+
+const linkAppQuery = ref('')
+const linkAppDropdownOpen = ref(false)
+const linkingApp = ref(false)
+const linkAppError = ref<string | null>(null)
+
+const unlinkedMatchingApps = computed(() => {
+  const linkedIds = new Set(linkedAppsForNode.value.map((l) => l.application_id))
+  const needle = linkAppQuery.value.trim().toLowerCase()
+  return (props.applications ?? []).filter((a) => {
+    if (linkedIds.has(a.id)) return false
+    if (!needle) return true
+    return a.name.toLowerCase().includes(needle)
+  })
+})
+
+const canCreateAndLinkApp = computed(() => {
+  const clean = linkAppQuery.value.trim()
+  if (!clean) return false
+  return !(props.applications ?? []).some((a) => a.name.trim().toLowerCase() === clean.toLowerCase())
+})
+
+const canPromoteShortLabel = computed(() => {
+  const lbl = selectedAppLabel.value.trim()
+  if (!lbl || !props.selected || props.selected.kind === 'column') return false
+  return !linkedAppsForNode.value.some((l) => l.application_name.trim().toLowerCase() === lbl.toLowerCase())
+})
+
+function defaultUsageRoleForNode(kind: LogbookNodeSelection['kind']): string {
+  return kind === 'routine' ? 'execute' : 'uses'
+}
+
+async function linkExistingApplication(appRec: ApplicationRecord): Promise<void> {
+  const cur = props.selected
+  const client = getApi()
+  if (!cur || cur.kind === 'column' || linkingApp.value || typeof client.saveApplicationAssets !== 'function') return
+  linkingApp.value = true
+  linkAppError.value = null
+  try {
+    await client.saveApplicationAssets({
+      application_id: appRec.id,
+      items: [
+        {
+          asset_kind: cur.kind,
+          asset_key: cur.canonicalKey,
+          display_name: cur.label,
+          usage_role: defaultUsageRoleForNode(cur.kind),
+          notes: '',
+        },
+      ],
+    })
+    linkAppQuery.value = ''
+    linkAppDropdownOpen.value = false
+    emit('apps-changed')
+  } catch (err) {
+    linkAppError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    linkingApp.value = false
+  }
+}
+
+async function createAndLinkApplication(rawName?: string): Promise<void> {
+  const cur = props.selected
+  const client = getApi()
+  const name = (rawName ?? linkAppQuery.value).trim()
+  if (
+    !cur ||
+    cur.kind === 'column' ||
+    !name ||
+    linkingApp.value ||
+    typeof client.saveApplication !== 'function' ||
+    typeof client.saveApplicationAssets !== 'function'
+  ) {
+    return
+  }
+  linkingApp.value = true
+  linkAppError.value = null
+  try {
+    const existing = (props.applications ?? []).find((a) => a.name.trim().toLowerCase() === name.toLowerCase())
+    const appRec =
+      existing ??
+      (await client.saveApplication({
+        name,
+        kind: 'application',
+        environment: '',
+        criticality: 'medium',
+        lifecycle: 'active',
+        owner: '',
+        repo_url: '',
+        tags: [],
+        notes: '',
+      }))
+    await client.saveApplicationAssets({
+      application_id: appRec.id,
+      items: [
+        {
+          asset_kind: cur.kind,
+          asset_key: cur.canonicalKey,
+          display_name: cur.label,
+          usage_role: defaultUsageRoleForNode(cur.kind),
+          notes: '',
+        },
+      ],
+    })
+    linkAppQuery.value = ''
+    linkAppDropdownOpen.value = false
+    emit('apps-changed')
+  } catch (err) {
+    linkAppError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    linkingApp.value = false
+  }
+}
+
+async function unlinkApplication(link: AssetApplicationLink): Promise<void> {
+  const cur = props.selected
+  const client = getApi()
+  if (!cur || cur.kind === 'column' || linkingApp.value || typeof client.unlinkApplicationAsset !== 'function') return
+  linkingApp.value = true
+  linkAppError.value = null
+  try {
+    await client.unlinkApplicationAsset(link.application_id, cur.kind, cur.canonicalKey)
+    emit('apps-changed')
+  } catch (err) {
+    linkAppError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    linkingApp.value = false
+  }
+}
+
+async function promoteShortLabelToApplication(): Promise<void> {
+  const lbl = selectedAppLabel.value.trim()
+  if (!lbl || linkingApp.value) return
+  await createAndLinkApplication(lbl)
+  if (!linkAppError.value) {
+    try {
+      await saveSelectedBookmarkTags(applyAppLabel(selectedBookmark.value?.tags ?? [], ''))
+    } catch {
+      // Non-fatal if bookmark cleanup fails after linking
+    }
+  }
+}
+
 watch(
   () => [props.selected?.kind, props.selected?.canonicalKey],
   () => {
@@ -183,6 +355,9 @@ watch(
     dbStatusError.value = null
     appLabelSaved.value = false
     appLabelError.value = null
+    linkAppQuery.value = ''
+    linkAppDropdownOpen.value = false
+    linkAppError.value = null
   }
 )
 watch(
@@ -493,7 +668,7 @@ function openSavedQueryInQueries(): void {
                   {{ selectedKindLabel }}
                 </span>
                 <h3 class="min-w-0 break-words text-sm font-bold text-tejon-navy">
-                  {{ selected.label }}<span v-if="selectedAppLabel" data-testid="inspector-app-label" class="font-normal text-slate-600">{{ ` (${selectedAppLabel})` }}</span>
+                  {{ selected.label }}<span v-if="headerShortLabel" data-testid="inspector-app-label" class="font-normal text-slate-600">{{ ` (${headerShortLabel})` }}</span>
                 </h3>
                 <span
                   v-if="selected.kind === 'database' && selectedDbStatus"
@@ -532,6 +707,107 @@ function openSavedQueryInQueries(): void {
             </div>
           </div>
 
+          <div
+            v-if="selected.kind !== 'column'"
+            data-testid="logbook-linked-apps-section"
+            class="space-y-2 rounded-lg border border-indigo-100 bg-indigo-50/40 p-2.5"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1">
+              <span class="inline-flex items-center gap-1 text-[11px] font-bold text-tejon-navy">
+                <AppWindow class="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                {{ t('logbook.linkedAppsTitle') }}
+              </span>
+              <span class="text-[10px] text-slate-500">{{ t('logbook.linkedAppsHint') }}</span>
+            </div>
+
+            <div v-if="linkedAppsForNode.length > 0" class="flex flex-wrap gap-1.5">
+              <span
+                v-for="link in linkedAppsForNode"
+                :key="link.application_id"
+                :data-testid="`logbook-linked-app-chip-${link.application_id}`"
+                class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition"
+                :class="appCriticalityPillClass(link.criticality)"
+              >
+                <button
+                  type="button"
+                  :title="t('logbook.openAppTitle', { name: link.application_name })"
+                  class="hover:underline"
+                  @click="appStore.openApplication(link.application_id)"
+                >
+                  {{ link.application_name }}
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`logbook-unlink-app-${link.application_id}`"
+                  :aria-label="t('logbook.unlinkAppAria', { name: link.application_name })"
+                  :disabled="linkingApp"
+                  class="rounded-full p-0.5 opacity-70 hover:bg-black/10 hover:opacity-100 disabled:opacity-40"
+                  @click="unlinkApplication(link)"
+                >
+                  <X class="h-2.5 w-2.5" aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+            <p v-else class="text-[11px] italic text-slate-500">{{ t('logbook.linkedAppsEmpty') }}</p>
+
+            <div class="relative">
+              <input
+                v-model="linkAppQuery"
+                type="text"
+                data-testid="logbook-link-app-input"
+                :disabled="linkingApp"
+                :placeholder="t('logbook.linkAppPlaceholder')"
+                class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none disabled:opacity-50"
+                @focus="linkAppDropdownOpen = true"
+                @blur="linkAppDropdownOpen = false"
+                @keydown.esc="linkAppDropdownOpen = false"
+              />
+              <div
+                v-if="linkAppDropdownOpen && (unlinkedMatchingApps.length > 0 || canCreateAndLinkApp)"
+                data-testid="logbook-link-app-dropdown"
+                class="absolute left-0 right-0 top-full z-20 mt-1 max-h-44 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+              >
+                <button
+                  v-for="appRec in unlinkedMatchingApps.slice(0, 12)"
+                  :key="appRec.id"
+                  type="button"
+                  :data-testid="`logbook-link-app-opt-${appRec.id}`"
+                  class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-indigo-50"
+                  @mousedown.prevent="linkExistingApplication(appRec)"
+                >
+                  <span class="truncate font-semibold text-tejon-navy">{{ appRec.name }}</span>
+                  <span class="shrink-0 text-[10px] uppercase text-slate-400">{{ appRec.kind }}</span>
+                </button>
+                <button
+                  v-if="canCreateAndLinkApp"
+                  type="button"
+                  data-testid="logbook-create-link-app-btn"
+                  class="flex w-full items-center gap-1.5 rounded border-t border-slate-100 px-2 py-1.5 text-left text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
+                  @mousedown.prevent="createAndLinkApplication()"
+                >
+                  <Plus class="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{{ t('logbook.linkAppCreateOption', { name: linkAppQuery.trim() }) }}</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              v-if="canPromoteShortLabel"
+              type="button"
+              data-testid="logbook-promote-label-btn"
+              :disabled="linkingApp"
+              class="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-50 disabled:opacity-50"
+              @click="promoteShortLabelToApplication"
+            >
+              <AppWindow class="h-3 w-3" aria-hidden="true" />
+              {{ t('logbook.promoteLabelBtn', { label: selectedAppLabel }) }}
+            </button>
+
+            <p v-if="linkAppError" role="alert" class="rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
+              {{ linkAppError }}
+            </p>
+          </div>
+
           <div v-if="selected.kind !== 'column'" class="space-y-1">
             <div class="flex flex-wrap items-center gap-2">
               <label for="logbook-app-label-input" class="text-[11px] font-bold text-tejon-navy">
@@ -559,6 +835,7 @@ function openSavedQueryInQueries(): void {
                 {{ t('logbook.descSavedInline') }}
               </span>
             </div>
+            <p class="text-[10px] text-slate-500">{{ t('logbook.shortLabelHint') }}</p>
             <p v-if="appLabelError" role="alert" class="rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
               {{ appLabelError }}
             </p>
