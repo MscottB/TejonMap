@@ -577,6 +577,36 @@ ORDER BY j.jobid`
 FROM cron.job_run_details d
 WHERE d.jobid IS NOT NULL
 GROUP BY d.jobid`
+
+	queryPGUsageServer = `SELECT
+	d.datname,
+	COALESCE(to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS server_started_at,
+	COALESCE(to_char(d.stats_reset AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS stats_since,
+	COALESCE(d.tup_returned + d.tup_fetched, 0)::bigint AS read_ops,
+	COALESCE(d.tup_inserted + d.tup_updated + d.tup_deleted, 0)::bigint AS write_ops,
+	CAST(current_setting('server_version_num') AS integer) AS server_version_num
+FROM pg_catalog.pg_stat_database d
+INNER JOIN pg_catalog.pg_database db ON db.oid = d.datid
+WHERE NOT db.datistemplate AND db.datallowconn
+ORDER BY d.datname`
+
+	queryPGTableUsage16 = `SELECT
+	COALESCE(t.schemaname::text, '') AS schema_name,
+	COALESCE(t.relname::text, '') AS object_name,
+	COALESCE(to_char(GREATEST(t.last_seq_scan, t.last_idx_scan) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS last_read_at,
+	COALESCE(t.seq_scan + COALESCE(t.idx_scan, 0), 0)::bigint AS read_ops,
+	COALESCE(t.n_tup_ins + t.n_tup_upd + t.n_tup_del, 0)::bigint AS write_ops
+FROM pg_catalog.pg_stat_user_tables t
+ORDER BY t.schemaname, t.relname`
+
+	queryPGTableUsageLegacy = `SELECT
+	COALESCE(t.schemaname::text, '') AS schema_name,
+	COALESCE(t.relname::text, '') AS object_name,
+	'' AS last_read_at,
+	COALESCE(t.seq_scan + COALESCE(t.idx_scan, 0), 0)::bigint AS read_ops,
+	COALESCE(t.n_tup_ins + t.n_tup_upd + t.n_tup_del, 0)::bigint AS write_ops
+FROM pg_catalog.pg_stat_user_tables t
+ORDER BY t.schemaname, t.relname`
 )
 
 func allCatalogQueries() map[string]string {
@@ -614,5 +644,8 @@ func allCatalogQueries() map[string]string {
 		"cron_probe":                queryCronProbe,
 		"cron_jobs":                 queryCronJobs,
 		"cron_run_history":          queryCronRunHistory,
+		"pg_usage_server":           queryPGUsageServer,
+		"pg_table_usage_16":         queryPGTableUsage16,
+		"pg_table_usage_legacy":     queryPGTableUsageLegacy,
 	}
 }

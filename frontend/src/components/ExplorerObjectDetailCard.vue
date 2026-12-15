@@ -44,6 +44,16 @@ const filteredColumns = computed(() => {
   )
 })
 
+const hasUsageData = computed(() => {
+  const u = props.detail.usage
+  if (!u) return false
+  return Boolean(
+    u.last_write_at || u.last_read_at || u.ddl_modified_at || u.created_at || u.read_ops > 0 || u.write_ops > 0
+  )
+})
+
+const usageSince = computed(() => props.detail.usage?.stats_since || props.detail.usage_stats_since || '')
+
 watch(columnFilter, () => {
   columnLimit.value = PAGE_SIZE
 })
@@ -114,6 +124,40 @@ watch(
       @saved="(rec) => emit('bookmark-saved', rec)"
       @deleted="(kind, id) => emit('bookmark-deleted', kind, id)"
     />
+
+    <div
+      v-if="detail.usage_captured"
+      data-testid="explorer-object-usage-strip"
+      class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600"
+    >
+      <template v-if="hasUsageData && detail.usage">
+        <span>
+          <strong class="font-semibold text-slate-700">{{ t('explorer.usage.lastWrite') }}:</strong>
+          {{ detail.usage.last_write_at || '—' }}
+        </span>
+        <span>
+          <strong class="font-semibold text-slate-700">{{ t('explorer.usage.lastRead') }}:</strong>
+          {{ detail.usage.last_read_at || '—' }}
+        </span>
+        <span>
+          <strong class="font-semibold text-slate-700">{{ t('explorer.usage.ddlModified') }}:</strong>
+          {{ detail.usage.ddl_modified_at || '—' }}
+        </span>
+        <span v-if="detail.usage.created_at">
+          <strong class="font-semibold text-slate-700">{{ t('explorer.usage.created') }}:</strong>
+          {{ detail.usage.created_at }}
+        </span>
+        <span v-if="detail.usage.read_ops > 0 || detail.usage.write_ops > 0" class="font-mono text-slate-500">
+          ({{ t('explorer.usage.opsSummary', { reads: detail.usage.read_ops.toLocaleString(), writes: detail.usage.write_ops.toLocaleString() }) }})
+        </span>
+      </template>
+      <span v-else class="text-slate-500">
+        {{ usageSince ? t('explorer.usage.noneSince', { since: usageSince }) : t('explorer.usage.none') }}
+      </span>
+      <span v-if="hasUsageData && usageSince" class="ml-auto text-[10px] text-slate-400">
+        {{ t('explorer.usage.since', { since: usageSince }) }}
+      </span>
+    </div>
 
     <div
       v-if="dependencies && dependencies.length > 0"

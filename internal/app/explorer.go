@@ -58,6 +58,8 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	for _, row := range colRows {
 		res.Columns = append(res.Columns, SearchColumnHit{
 			ColumnRecord: row.ColumnRecord,
+			ServerID:     row.ServerID,
+			ServerName:   row.ServerName,
 			DatabaseID:   row.DatabaseID,
 			DatabaseName: row.DatabaseName,
 			SchemaName:   row.SchemaName,
@@ -227,6 +229,29 @@ func (s *Service) GetObjectDetail(objectID string) (ObjectDetail, error) {
 			colKeys[col.Name] = k
 		}
 	}
+	var (
+		usagePtr        *storage.ObjectUsageStatRecord
+		usageCaptured   bool
+		usageStatsSince string
+	)
+	if caps, cErr := st.ListActivityCaptures(ctx, srv.ID); cErr == nil {
+		if capRec, ok := caps["usage"]; ok && capRec.CapturedAt != "" {
+			usageCaptured = true
+			for _, note := range capRec.Notes {
+				if strings.HasPrefix(note, "server_started_at|") {
+					usageStatsSince = strings.TrimSpace(strings.TrimPrefix(note, "server_started_at|"))
+					break
+				}
+			}
+		}
+	}
+	if uRec, uErr := st.GetObjectUsageStat(ctx, srv.ID, db.Name, obj.SchemaName, obj.Name); uErr == nil && uRec != nil {
+		usagePtr = uRec
+		usageCaptured = true
+		if uRec.StatsSince != "" {
+			usageStatsSince = uRec.StatsSince
+		}
+	}
 	return ObjectDetail{
 		Object:               obj,
 		Database:             db,
@@ -236,6 +261,9 @@ func (s *Service) GetObjectDetail(objectID string) (ObjectDetail, error) {
 		Annotations:          anns,
 		AnnotationKey:        storage.AnnotationKeyObject(srv.ID, db.Name, obj.SchemaName, obj.Name),
 		ColumnAnnotationKeys: colKeys,
+		Usage:                usagePtr,
+		UsageCaptured:        usageCaptured,
+		UsageStatsSince:      usageStatsSince,
 	}, nil
 }
 

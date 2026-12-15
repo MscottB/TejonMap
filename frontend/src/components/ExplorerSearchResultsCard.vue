@@ -109,7 +109,15 @@ const truncated = computed(() => {
           <span class="min-w-0 flex-1 truncate font-mono text-slate-800">
             {{ col.schema_name ? `${col.schema_name}.` : '' }}{{ col.object_name }}.<strong>{{ col.name }}</strong>
           </span>
-          <span class="shrink-0 text-[10px] text-slate-500">{{ col.data_type }}</span>
+          <span class="flex shrink-0 items-center gap-1.5">
+            <span
+              v-if="col.database_name"
+              class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+            >
+              {{ col.server_name ? `${col.server_name} / ${col.database_name}` : col.database_name }}
+            </span>
+            <span class="font-mono text-[10px] text-slate-500">{{ col.data_type }}</span>
+          </span>
         </button>
         <ExplorerShowMoreButton
           :shown="limits.columns"
@@ -135,7 +143,15 @@ const truncated = computed(() => {
               <Code2 class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
               <span class="truncate">{{ rt.schema_name ? `${rt.schema_name}.` : '' }}{{ rt.name }}</span>
             </span>
-            <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{{ rt.routine_type }}</span>
+            <span class="flex shrink-0 items-center gap-1">
+              <span
+                v-if="rt.database_name"
+                class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+              >
+                {{ rt.database_name }}
+              </span>
+              <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{{ rt.routine_type }}</span>
+            </span>
           </div>
           <p v-if="rt.match_snippet" class="mt-1 truncate font-mono text-[10px] text-slate-500">
             {{ rt.match_snippet }}

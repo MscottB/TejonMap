@@ -52,6 +52,10 @@ const NOTE_FIX: Record<string, string> = {
   mysql_event_scheduler_off: 'SET GLOBAL event_scheduler = ON;',
   mysql_events_denied: '',
   mysql_events_no_error_history: '',
+  mssql_usage_needs_view_server_state: 'GRANT VIEW SERVER STATE TO [{role}];',
+  pg_usage_no_ddl_dates: '',
+  pg_usage_pre16_no_scan_dates: '',
+  mysql_usage_update_time_caveat: '',
 }
 
 const quoteIdent = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`)

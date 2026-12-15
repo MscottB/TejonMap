@@ -310,6 +310,25 @@ type ActivityCapture struct {
 	Notes      []string
 }
 
+// ObjectUsageStatRecord stores read-only last-use (DML) and structural change (DDL) metadata
+// captured from system catalogs/DMVs for a database or table (0 user rows read).
+type ObjectUsageStatRecord struct {
+	ID            string `json:"id"`
+	ServerID      string `json:"server_id"`
+	Scope         string `json:"scope"` // "database" | "table"
+	DatabaseName  string `json:"database_name"`
+	SchemaName    string `json:"schema_name"`
+	ObjectName    string `json:"object_name"`
+	LastReadAt    string `json:"last_read_at"`
+	LastWriteAt   string `json:"last_write_at"`
+	DDLModifiedAt string `json:"ddl_modified_at"`
+	CreatedAt     string `json:"created_at"`
+	ReadOps       int64  `json:"read_ops"`
+	WriteOps      int64  `json:"write_ops"`
+	StatsSince    string `json:"stats_since"`
+	CapturedAt    string `json:"captured_at"`
+}
+
 type ServerMetaSnapshot struct {
 	Databases             []DatabaseRecord
 	Principals            []PrincipalRecord
@@ -321,6 +340,7 @@ type ServerMetaSnapshot struct {
 	ActivityKinds         []string // kinds captured by this scan; only those are replaced
 	ActivityPerDB         []string // kinds captured per database (see ReplaceDatabaseActivity)
 	ActivityNotes         map[string][]string
+	UsageStats            []ObjectUsageStatRecord
 	ScannedAt             string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool
@@ -359,9 +379,11 @@ type SearchDBObjectRow struct {
 	DatabaseName string `json:"database_name"`
 }
 
-// SearchColumnRow represents a column search match with parent object and database context.
+// SearchColumnRow represents a column search match with parent object, server, and database context.
 type SearchColumnRow struct {
 	ColumnRecord
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
 	DatabaseID   string `json:"database_id"`
 	DatabaseName string `json:"database_name"`
 	SchemaName   string `json:"schema_name"`

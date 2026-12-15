@@ -64,7 +64,7 @@ describe('HelpView', () => {
     }
     const wrapper = mount(HelpView, { attachTo: document.body })
     try {
-      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(11)
+      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(13)
       expect(wrapper.findAll('[data-testid^="help-task-t"]')).toHaveLength(HELP_TASKS.length)
       for (const task of HELP_TASKS) {
         expect(document.getElementById(`help-section-${task.target}`), task.target).not.toBeNull()

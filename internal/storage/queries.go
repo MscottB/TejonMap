@@ -176,15 +176,16 @@ func (s *Store) SearchColumns(ctx context.Context, needle string, limit int) ([]
 	rows, err := s.exec().QueryContext(ctx, `
 		SELECT c.id, c.object_id, c.ordinal_pos, c.name, c.data_type, c.is_nullable,
 		       c.is_pk, c.default_expr, c.description, c.check_or_enum_values,
-		       o.database_id, d.name, o.schema_name, o.name
+		       d.server_id, s.name, o.database_id, d.name, o.schema_name, o.name
 		FROM columns c
 		JOIN db_objects o ON o.id = c.object_id
 		JOIN databases d ON d.id = o.database_id
+		JOIN servers s ON s.id = d.server_id
 		WHERE (LOWER(c.name) LIKE ? ESCAPE '\'
 		    OR LOWER(c.data_type) LIKE ? ESCAPE '\'
 		    OR LOWER(c.description) LIKE ? ESCAPE '\'
 		    OR LOWER(c.check_or_enum_values) LIKE ? ESCAPE '\')
-		ORDER BY d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC
+		ORDER BY s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC
 		LIMIT ?`, pattern, pattern, pattern, pattern, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search columns: %w", err)
@@ -198,7 +199,7 @@ func (s *Store) SearchColumns(ctx context.Context, needle string, limit int) ([]
 		if err := rows.Scan(
 			&r.ID, &r.ObjectID, &r.OrdinalPos, &r.Name, &r.DataType,
 			&nullable, &pk, &r.DefaultExpr, &r.Description, &r.CheckOrEnumValues,
-			&r.DatabaseID, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
+			&r.ServerID, &r.ServerName, &r.DatabaseID, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
 		); err != nil {
 			return nil, fmt.Errorf("scan search column: %w", err)
 		}

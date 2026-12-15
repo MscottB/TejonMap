@@ -40,6 +40,8 @@ export const helpEs = {
   'helpCenter.tasks.t10': 'Ver toda una base de datos en el mapa',
   'helpCenter.tasks.t11': 'Encontrar una cuenta entre miles',
   'helpCenter.tasks.t14': 'Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)',
+  'helpCenter.tasks.t15': 'Trazar una cascada SQL multi-salto y efecto dominó (triggers, SPs y tablas)',
+  'helpCenter.tasks.t16': 'Descartar BDs sin uso e identificar una BD desde el código fuente',
   'helpCenter.tasks.t12': 'Entender un término técnico',
   'helpCenter.tasks.t13': 'Resolver un problema frecuente',
 
@@ -73,24 +75,24 @@ export const helpEs = {
   'helpCenter.caps.scan.name': 'Escaneo y auditoría de seguridad',
   'helpCenter.caps.scan.what': 'Lee la estructura de tus servidores y la guarda en tu equipo. Nunca escribe en ellos.',
   'helpCenter.caps.scan.limits': 'Se recomienda una cuenta dedicada de solo lectura. Antes de escanear, la app audita la cuenta y la marca en verde, ámbar o rojo. Todo es de solo lectura en los servidores escaneados. El catálogo se guarda cifrado en tu equipo.',
-  'helpCenter.caps.map.name': 'Mapa de Arquitectura',
-  'helpCenter.caps.map.what': 'Dibuja cómo se conectan servidores, bases de datos y tablas, en 3 niveles.',
-  'helpCenter.caps.map.limits': 'El Nivel 3 (ER Enfocado) tiene las pestañas «Diagrama», «Relaciones FK» e «Impacto». Muestra una base entera («Ver toda la base») o una selección («Marcar todas» / «Desmarcar todas»). Una línea de estado dice siempre si ves toda la base o una parte, y si la base no tiene ninguna relación FK. Límite: en bases muy grandes el diagrama dibuja solo las tablas más conectadas y lo avisa; la tabla de relaciones FK las lista todas.',
-  'helpCenter.caps.explorer.name': 'Explorador y permisos',
-  'helpCenter.caps.explorer.what': 'Busca objetos, columnas y el código de las rutinas. La «Lente Dual de Permisos» muestra quién accede a qué.',
-  'helpCenter.caps.explorer.limits': 'Busca sin conexión, sobre lo que captó el último escaneo.',
-  'helpCenter.caps.lineage.name': 'Linaje (Explorador, sobre una tabla)',
-  'helpCenter.caps.lineage.what': 'Muestra qué procedimientos, funciones y triggers escriben en una tabla, de dónde leen y qué alimenta la tabla.',
-  'helpCenter.caps.lineage.sql': 'Sí. También sigue las referencias a otras bases del mismo servidor.',
-  'helpCenter.caps.lineage.pg': 'Sí, dentro de la misma base de datos.',
-  'helpCenter.caps.lineage.mysql': 'Sí. También sigue referencias entre bases del mismo servidor (otra_bd.tabla) y enlaza eventos programados.',
-  'helpCenter.caps.lineage.limits': 'Se deduce del código de las rutinas escaneadas. No sigue SQL dinámico (SQL armado mientras corre la rutina), sinónimos, vistas ni cargas hechas por aplicaciones o procesos de carga externos (ETL).',
-  'helpCenter.caps.activity.name': 'Actividad del servidor (inicio del Explorador)',
-  'helpCenter.caps.activity.what': 'Muestra cada cuánto corren los procedimientos y funciones, y qué jobs programados (tareas automáticas) fallan.',
-  'helpCenter.caps.activity.sql': 'Sí. La frecuencia necesita el permiso VIEW SERVER STATE. Los jobs de SQL Server Agent necesitan SELECT sobre msdb.dbo.sysjobs, sysjobsteps y sysjobhistory.',
-  'helpCenter.caps.activity.pg': 'Sí. La frecuencia necesita el ajuste del servidor track_functions en pl o all. Los jobs vienen de la extensión pg_cron; para leerlos la cuenta de escaneo necesita el rol pg_monitor, conexión a la base de pg_cron y permiso de lectura sobre sus tablas. PostgreSQL no guarda la fecha de la última ejecución de las funciones.',
-  'helpCenter.caps.activity.mysql': 'Sí. La frecuencia usa performance_schema (requiere performance_schema=ON y SELECT sobre events_statements_summary_by_program). Los eventos programados se leen desde information_schema.EVENTS (MySQL y MariaDB no guardan historial de fallos ni conteo de ejecuciones por evento en catálogo).',
-  'helpCenter.caps.activity.limits': 'Si falta algo, la app dice exactamente qué y muestra el comando para activarlo. El escaneo se completa igual.',
+  'helpCenter.caps.map.name': 'Mapa de Arquitectura y Cascada SQL',
+  'helpCenter.caps.map.what': 'Dibuja cómo se conectan servidores, bases de datos y tablas en 3 niveles, más el modo Cascada SQL para visualizar cadenas multi-salto de triggers, SPs y tablas.',
+  'helpCenter.caps.map.limits': 'El Nivel 3 (ER Enfocado) tiene las pestañas «Diagrama», «Relaciones FK» e «Impacto». El modo «Cascada SQL» dibuja saltos de triggers, llamadas entre SPs y escrituras/lecturas con inspector lateral y envío al Constructor IA. Límite: en bases muy grandes el diagrama ER dibuja solo las tablas más conectadas y lo avisa; la tabla de relaciones FK las lista todas.',
+  'helpCenter.caps.explorer.name': 'Explorador, permisos e Identificador de BD',
+  'helpCenter.caps.explorer.what': 'Busca objetos, columnas (mostrando servidor, BD y tipo de dato) y rutinas; incluye «Lente Dual de Permisos» e «Identificar BD desde código».',
+  'helpCenter.caps.explorer.limits': 'Opera 100 % sin conexión sobre el catálogo local cifrado. «Identificar BD desde código» pega múltiples tablas/columnas/SPs y rankea las bases candidatas con cobertura, tipos exactos y fechas de último uso.',
+  'helpCenter.caps.lineage.name': 'Linaje y Cascada SQL multi-salto',
+  'helpCenter.caps.lineage.what': 'Muestra qué procedimientos, funciones y triggers escriben o leen una tabla y traza el efecto dominó completo en cadena (hasta 6 saltos).',
+  'helpCenter.caps.lineage.sql': 'Sí. Sigue triggers, llamadas entre SPs y referencias a otras bases del mismo servidor.',
+  'helpCenter.caps.lineage.pg': 'Sí, dentro de la misma base de datos (triggers, funciones y procedimientos).',
+  'helpCenter.caps.lineage.mysql': 'Sí. Sigue triggers, rutinas, referencias entre bases del mismo servidor (otra_bd.tabla) y eventos programados.',
+  'helpCenter.caps.lineage.limits': 'Se deduce estáticamente del código de las rutinas escaneadas. Marca ciclos y avisa cuando hay SQL dinámico (EXEC/EXECUTE) o rutinas cifradas; no sigue cargas externas (apps/ETL).',
+  'helpCenter.caps.activity.name': 'Actividad del servidor y último uso (DML / DDL)',
+  'helpCenter.caps.activity.what': 'Muestra frecuencia de rutinas, jobs programados y fechas/conteos de último uso (lecturas/escrituras DML) y cambios estructurales (DDL) por BD y tabla.',
+  'helpCenter.caps.activity.sql': 'Sí. Frecuencia y fechas DML (sys.dm_db_index_usage_stats) requieren VIEW SERVER STATE; fechas DDL provienen de sys.objects; jobs de SQL Agent requieren SELECT en msdb.',
+  'helpCenter.caps.activity.pg': 'Sí. Conteos DML desde pg_stat_database / pg_stat_user_tables (y fecha de último escaneo en PostgreSQL 16+); PostgreSQL no guarda fechas DDL en catálogo. Frecuencia usa track_functions y jobs usan pg_cron.',
+  'helpCenter.caps.activity.mysql': 'Sí. Fechas CREATE_TIME/UPDATE_TIME/LAST_ALTERED desde information_schema y conteos de lecturas/escrituras desde performance_schema (si está activo). Eventos desde information_schema.EVENTS.',
+  'helpCenter.caps.activity.limits': '100 % solo lectura (0 filas de negocio leídas). Muestra la ventana desde el último arranque del servidor y permite tachar BDs sin actividad para descartarlas.',
   'helpCenter.caps.access.name': 'Accesos & Cuentas',
   'helpCenter.caps.access.what': 'Lista cuentas, roles, nivel de acceso y custodia (quién es responsable de cada cuenta). El modo «Por objeto» muestra quién puede acceder a una tabla, vista o procedimiento.',
   'helpCenter.caps.access.pg': 'Sí. No se capta el USAGE de los esquemas (el permiso para entrar a un esquema).',
@@ -129,7 +131,7 @@ export const helpEs = {
   'helpCenter.mod.servers.title': '1. Servidores & Seguridad',
   'helpCenter.mod.servers.badge': 'Firewall RO · Semáforo',
   'helpCenter.mod.servers.summary':
-    'Registra instancias SQL Server (2008 R2–2022) y PostgreSQL (11–17), ejecuta la auditoría de solo lectura antes de escanear y consulta el registro inmutable de auditoría.',
+    'Registra instancias SQL Server (2008 R2–2022), PostgreSQL (9.5–17), MySQL (5.7–8.4) y MariaDB (10.6–11), ejecuta la auditoría de solo lectura antes de escanear y consulta el registro inmutable de auditoría.',
   'helpCenter.mod.servers.b1':
     'Semáforo de cumplimiento: VERDE (cuenta RO estricta, lista para escanear), ÁMBAR (permisos elevados: exige override temporal/sesión con motivo y ticket opcional) o ROJO (sysadmin/superuser: bloqueado por seguridad).',
   'helpCenter.mod.servers.b2':
@@ -141,9 +143,9 @@ export const helpEs = {
     'Vista Servidores & Seguridad mostrando instancias auditadas en VERDE, filtros por semáforo y acceso al script tejonmap_ro.',
 
   'helpCenter.mod.map.title': '2. Mapa de Arquitectura',
-  'helpCenter.mod.map.badge': 'Topología · 3 niveles',
+  'helpCenter.mod.map.badge': 'Topología · 3 niveles · Cascada SQL',
   'helpCenter.mod.map.summary':
-    'Visualiza cómo se conectan servidores, bases de datos y tablas mediante Linked Servers, Foreign Data Wrappers (FDW), claves foráneas y enlaces manuales.',
+    'Visualiza cómo se conectan servidores, bases de datos y tablas mediante Linked Servers, FDW, claves foráneas, enlaces manuales y el modo interactivo Cascada SQL para seguir efectos dominó multi-salto.',
   'helpCenter.mod.map.b1':
     'Navegación multinivel: Nivel 1 (Servidores y enlaces externos), Nivel 2 (Bases de datos) y Nivel 3 (Tablas, vistas y FK).',
   'helpCenter.mod.map.b2':
@@ -164,8 +166,8 @@ export const helpEs = {
     'Análisis de impacto: descubre qué procedimientos almacenados o funciones leen o escriben una tabla o columna específica.',
   'helpCenter.mod.explorer.b3':
     'Auditoría de privilegios: consulta «¿A qué accede este login?» o «¿Quién tiene acceso a esta tabla?» incluyendo herencia de roles.',
-  'helpCenter.mod.explorer.b4': 'Linaje: para cada tabla, qué procedimientos, funciones y triggers la forman, de dónde toman los datos y a qué alimenta, en SQL Server y PostgreSQL.',
-  'helpCenter.mod.explorer.b5': 'Actividad del servidor: cada cuánto corre cada procedimiento o función y qué jobs programados fallan, con el texto del último error.',
+  'helpCenter.mod.explorer.b4': 'Linaje y Cascada multi-salto: traza qué triggers, procedimientos y funciones leen o escriben una tabla en cadena (efecto dominó) y ábrelo en el Mapa o envíalo al Constructor IA.',
+  'helpCenter.mod.explorer.b5': 'Actividad del servidor e Identificador de BD: revisa último uso (DML/DDL) por BD y tabla con tachado de descartes, o pega identificadores de tu código fuente para encontrar la BD exacta y sus tipos de dato.',
   'helpCenter.mod.explorer.caption':
     'Explorador de catálogo con inspección de columnas, relaciones y pestaña de permisos efectivos.',
 
@@ -364,11 +366,28 @@ export const helpEs = {
   'helpCenter.proc.11.s3': 'Ajusta opciones según el caso: ignorar espacios, comentarios SQL, nombre de esquema o normalizar el nombre propio de cada BD.',
   'helpCenter.proc.11.s4': 'Revisa los KPIs clickables (Críticos, Atención, Informativos), el desglose por columna y el diff SQL línea a línea en Rutinas.',
   'helpCenter.proc.11.s5': 'Exporta el reporte en Markdown, HTML autocontenido o JSON, o pulsa «Enviar cambios al Constructor IA» para analizar el impacto con tu asistente.',
+  'helpCenter.proc.12.title': 'Proceso 12: Trazar una cascada SQL multi-salto y efecto dominó',
+  'helpCenter.proc.12.goal': 'Meta: saber exactamente qué triggers, SPs y tablas secundarias se modifican en cadena antes de tocar una tabla o rutina.',
+  'helpCenter.proc.12.s1': 'En el Explorador, abre cualquier tabla, vista, procedimiento o trigger y selecciona la pestaña «Cascada multi-salto» dentro de la tarjeta de Linaje.',
+  'helpCenter.proc.12.s2': 'Elige dirección («Impacto ↓», «Origen ↑» o «Ambas ⇅»), profundidad (1 a 6 saltos) y activa «Solo efecto dominó (escrituras)» para aislar modificaciones reales.',
+  'helpCenter.proc.12.s3': 'Revisa los saltos agrupados por nivel, los avisos de SQL dinámico, rutinas cifradas o ciclos detectados.',
+  'helpCenter.proc.12.s4': 'Pulsa «Ver grafo en Mapa» para abrir la cadena en el lienzo interactivo de Cascada SQL, centrar la vista en cualquier nodo o inspeccionar sus saltos entrantes/salientes.',
+  'helpCenter.proc.12.s5': 'Usa «Enviar cadena al Constructor IA» para empaquetar toda la cascada (sin filas de datos) y pedir análisis o pruebas a tu asistente IA.',
+  'helpCenter.proc.13.title': 'Proceso 13: Descartar BDs sin uso e identificar una BD desde el código fuente',
+  'helpCenter.proc.13.goal': 'Meta: descubrir a qué base de datos real apunta un código fuente y descartar bases viejas o sin actividad en servidores con decenas de BDs.',
+  'helpCenter.proc.13.s1': 'Escanea el servidor (sin leer filas de negocio) para capturar las fechas de último uso DML/DDL y la ventana desde el último arranque del motor.',
+  'helpCenter.proc.13.s2': 'En el Explorador, abre «Actividad del servidor» → pestaña «Uso por BD», ordena por «Sin uso / más antiguas primero» o activa «Solo sin actividad».',
+  'helpCenter.proc.13.s3': 'Marca la casilla «Tachar» en las bases que confirmes en desuso (o haz clic en una BD para revisar el último uso de cada una de sus tablas).',
+  'helpCenter.proc.13.s4': 'Abre «Identificar BD desde código» en la cabecera del Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.',
+  'helpCenter.proc.13.s5': 'Revisa el ranking de bases candidatas por cobertura (%), fechas de último uso y tipos de dato exactos (PK, NULL, DEFAULT, CHECK/ENUM), ocultando las BDs ya tachadas.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'Glosario A–Z',
   'helpCenter.glossary.lead':
     'Definiciones claras de los conceptos técnicos, de seguridad y de arquitectura usados en TejonMap.',
+  'helpCenter.gloss.dmlDdl.term': 'Actividad DML vs. DDL',
+  'helpCenter.gloss.dmlDdl.def':
+    'DML (Data Manipulation Language) indica lecturas y escrituras de filas (SELECT/INSERT/UPDATE/DELETE) medidas por estadísticas del motor sin leer datos de usuario. DDL (Data Definition Language) indica cuándo se creó o alteró la estructura de una tabla, vista o rutina (CREATE/ALTER).',
   'helpCenter.gloss.amber.term': 'ÁMBAR (Semáforo de auditoría)',
   'helpCenter.gloss.amber.def':
     'Estado intermedio detectado cuando la cuenta tiene permisos mayores a solo lectura estricta (sin llegar a sysadmin/superuser). Requiere corregir permisos o autorizar un override auditable.',
@@ -390,11 +409,17 @@ export const helpEs = {
   'helpCenter.gloss.byok.term': 'BYOK (Bring Your Own Key)',
   'helpCenter.gloss.byok.def':
     'Modelo opcional donde conectas tu propio proveedor IA compatible con OpenAI (OpenAI, Azure OpenAI, Ollama local, etc.) guardando tu clave cifrada en Windows DPAPI.',
+  'helpCenter.gloss.cascade.term': 'Cascada SQL (Multi-salto)',
+  'helpCenter.gloss.cascade.def':
+    'Grafo dirigido de hasta 6 saltos que conecta tablas, triggers, procedimientos y funciones mostrando cómo una operación se propaga paso a paso dentro de una o varias bases de datos.',
   'helpCenter.gloss.deny.term': 'DENY',
   'helpCenter.gloss.deny.def': 'En SQL Server, prohibición explícita de un permiso: la cuenta lo tiene vedado aunque lo reciba por otra vía, por ejemplo a través de un rol. PostgreSQL, MySQL y MariaDB no tienen DENY.',
   'helpCenter.gloss.dpapi.term': 'DPAPI (Windows Data Protection API)',
   'helpCenter.gloss.dpapi.def':
     'Mecanismo nativo de Windows que cifra credenciales vinculándolas al perfil del usuario actual del sistema operativo, evitando contraseñas en texto plano.',
+  'helpCenter.gloss.domino.term': 'Efecto dominó (Solo escrituras)',
+  'helpCenter.gloss.domino.def':
+    'Modo de la Cascada SQL que filtra únicamente los saltos que modifican datos o disparan lógica encadenada (triggers, llamadas entre SPs y escrituras INSERT/UPDATE/DELETE/MERGE), omitiendo lecturas pasivas.',
   'helpCenter.gloss.fdw.term': 'FDW (Foreign Data Wrapper)',
   'helpCenter.gloss.fdw.def':
     'Extensión de PostgreSQL (como postgres_fdw) que permite consultar tablas en servidores externos. TejonMap los detecta y grafica automáticamente en el Mapa de Arquitectura.',

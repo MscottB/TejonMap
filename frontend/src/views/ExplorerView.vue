@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, FileJson, Search } from 'lucide-vue-next'
+import { ArrowLeft, Database, FileJson, Search } from 'lucide-vue-next'
+import DatabaseMatcherPanel from '../components/DatabaseMatcherPanel.vue'
 import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
 import ExplorerImportDraftsPanel from '../components/ExplorerImportDraftsPanel.vue'
@@ -75,6 +76,7 @@ const savingNote = ref(false)
 const noteStatus = ref<string | null>(null)
 
 const showImportPanel = ref(false)
+const showMatcherPanel = ref(false)
 const importDraftsRaw = ref('')
 const importingDrafts = ref(false)
 const importedCount = ref<number | null>(null)
@@ -622,16 +624,39 @@ async function handleImportDrafts(): Promise<void> {
           {{ t('explorer.subtitle') }}
         </p>
       </div>
-      <button
-        type="button"
-        data-testid="import-drafts-toggle"
-        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        @click="showImportPanel = !showImportPanel"
-      >
-        <FileJson class="h-4 w-4 text-tejon-emerald-dark" />
-        {{ t('explorer.importDraftsBtn') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="explorer-db-matcher-toggle"
+          class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors"
+          :class="
+            showMatcherPanel
+              ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark'
+              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+          "
+          @click="showMatcherPanel = !showMatcherPanel"
+        >
+          <Database class="h-4 w-4 text-tejon-emerald-dark" />
+          {{ t('matcher.toggleBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="import-drafts-toggle"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          @click="showImportPanel = !showImportPanel"
+        >
+          <FileJson class="h-4 w-4 text-tejon-emerald-dark" />
+          {{ t('explorer.importDraftsBtn') }}
+        </button>
+      </div>
     </header>
+
+    <DatabaseMatcherPanel
+      v-if="showMatcherPanel"
+      :servers="serversStore.servers"
+      @select-object="selectObject"
+      @open-routine="openRoutine"
+    />
 
     <ExplorerImportDraftsPanel
       v-if="showImportPanel"

@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.18.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.19.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -165,7 +165,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.18.0</code>
+                <code id="site-version-badge">2.19.0</code>
               </span>
             </div>
 
@@ -788,10 +788,16 @@
                 No. Por defecto usa el perfil Ultra-ligero (1 conexión simultánea, MAXDOP 1 en SQL Server, exclusión de bases de sistema y huella incremental para omitir bases sin cambios), permite pausar y reanudar escaneos largos, y cierra inmediatamente toda sesión al quedar inactivo o suspender el equipo.
               </p>
             </details>
-            <details class="faq-item faq-wide">
+            <details class="faq-item">
               <summary data-i18n="faq.q7">¿Las líneas base de «Historial &amp; Cambios» copian filas o alteran el catálogo actual?</summary>
               <p data-i18n="faq.a7">
                 Nunca. Cada línea base congela únicamente metadatos (tablas, columnas, FKs, rutinas, permisos y notas; 0 filas de datos), comprimidos y cifrados con AES-256-GCM en un almacenamiento histórico aislado que no se cruza con futuros escaneos y permite comparar contra el estado actual o cruzar dos bases distintas (ej. DESA vs. PROD) 100 % offline.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q8">¿Cómo mide TejonMap el último uso (DML/DDL) de una BD sin leer filas de negocio?</summary>
+              <p data-i18n="faq.a8">
+                Consulta exclusivamente catálogos y vistas de estadísticas del motor (sys.dm_db_index_usage_stats y sys.objects en SQL Server, pg_stat_database y pg_stat_user_tables en PostgreSQL, information_schema y performance_schema en MySQL/MariaDB), siempre con 0 filas de negocio leídas, mostrando la ventana desde el último arranque del servidor y permitiendo tachar BDs inactivas e identificar la BD correcta desde nombres de tu código fuente.
               </p>
             </details>
           </div>
@@ -871,7 +877,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.18.0</code>
+              <code id="footer-version-meta">2.19.0</code>
             </p>
           </div>
           <div class="footer-brand">

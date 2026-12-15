@@ -18,6 +18,8 @@ import type {
   ExportBundleRequest,
   FormatDiffReportRequest,
   GrantAmberOverrideRequest,
+  MatchDatabasesRequest,
+  MatchDatabasesResult,
   SaveServerRequest,
   SavedQueryRecord,
   SecurityAuditFilter,
@@ -1084,6 +1086,16 @@ export function createFallbackMockApi(): TejonApi {
           encrypted_count: 0,
           truncated: false,
         },
+      }
+    },
+    async matchDatabasesByIdentifiers(req: MatchDatabasesRequest): Promise<MatchDatabasesResult> {
+      const terms = req.raw_terms
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      return {
+        terms,
+        candidates: [],
       }
     },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {

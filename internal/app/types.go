@@ -131,6 +131,8 @@ type SearchObjectHit struct {
 // SearchColumnHit describes a matched column in offline search.
 type SearchColumnHit struct {
 	storage.ColumnRecord
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
 	DatabaseID   string `json:"database_id"`
 	DatabaseName string `json:"database_name"`
 	SchemaName   string `json:"schema_name"`
@@ -161,16 +163,19 @@ type SearchResults struct {
 	Annotations []storage.AnnotationRecord `json:"annotations"`
 }
 
-// ObjectDetail returns full schema, FK, and annotation context for a single object.
+// ObjectDetail returns full schema, FK, usage, and annotation context for a single object.
 type ObjectDetail struct {
-	Object               storage.DBObjectRecord     `json:"object"`
-	Database             storage.DatabaseRecord     `json:"database"`
-	Server               ServerView                 `json:"server"`
-	Columns              []storage.ColumnRecord     `json:"columns"`
-	ForeignKeys          []storage.ForeignKeyRecord `json:"foreign_keys"`
-	Annotations          []storage.AnnotationRecord `json:"annotations"`
-	AnnotationKey        string                     `json:"annotation_key"`
-	ColumnAnnotationKeys map[string]string          `json:"column_annotation_keys"`
+	Object               storage.DBObjectRecord         `json:"object"`
+	Database             storage.DatabaseRecord         `json:"database"`
+	Server               ServerView                     `json:"server"`
+	Columns              []storage.ColumnRecord         `json:"columns"`
+	ForeignKeys          []storage.ForeignKeyRecord     `json:"foreign_keys"`
+	Annotations          []storage.AnnotationRecord     `json:"annotations"`
+	AnnotationKey        string                         `json:"annotation_key"`
+	ColumnAnnotationKeys map[string]string              `json:"column_annotation_keys"`
+	Usage                *storage.ObjectUsageStatRecord `json:"usage,omitempty"`
+	UsageCaptured        bool                           `json:"usage_captured"`
+	UsageStatsSince      string                         `json:"usage_stats_since,omitempty"`
 }
 
 // PrincipalAccessView answers "what can principal X access?" including inherited role permissions.

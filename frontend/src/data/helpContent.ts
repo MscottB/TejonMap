@@ -80,6 +80,8 @@ export const HELP_TASKS: HelpTask[] = [
   { id: 't10', group: 'find', labelKey: 'helpCenter.tasks.t10', target: 'proc-9' },
   { id: 't11', group: 'find', labelKey: 'helpCenter.tasks.t11', target: 'proc-10' },
   { id: 't14', group: 'find', labelKey: 'helpCenter.tasks.t14', target: 'proc-11' },
+  { id: 't15', group: 'find', labelKey: 'helpCenter.tasks.t15', target: 'proc-12' },
+  { id: 't16', group: 'find', labelKey: 'helpCenter.tasks.t16', target: 'proc-13' },
   { id: 't12', group: 'find', labelKey: 'helpCenter.tasks.t12', target: 'glossary' },
   { id: 't13', group: 'find', labelKey: 'helpCenter.tasks.t13', target: 'troubleshooting' },
 ]
@@ -359,9 +361,34 @@ export const HELP_PROCESSES: HelpProcessGuide[] = [
       'helpCenter.proc.11.s5',
     ],
   },
+  {
+    id: 'proc-12',
+    titleKey: 'helpCenter.proc.12.title',
+    goalKey: 'helpCenter.proc.12.goal',
+    stepKeys: [
+      'helpCenter.proc.12.s1',
+      'helpCenter.proc.12.s2',
+      'helpCenter.proc.12.s3',
+      'helpCenter.proc.12.s4',
+      'helpCenter.proc.12.s5',
+    ],
+  },
+  {
+    id: 'proc-13',
+    titleKey: 'helpCenter.proc.13.title',
+    goalKey: 'helpCenter.proc.13.goal',
+    stepKeys: [
+      'helpCenter.proc.13.s1',
+      'helpCenter.proc.13.s2',
+      'helpCenter.proc.13.s3',
+      'helpCenter.proc.13.s4',
+      'helpCenter.proc.13.s5',
+    ],
+  },
 ]
 
 export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
+  { id: 'dml-ddl', letter: 'A', termKey: 'helpCenter.gloss.dmlDdl.term', defKey: 'helpCenter.gloss.dmlDdl.def' },
   { id: 'amber', letter: 'A', termKey: 'helpCenter.gloss.amber.term', defKey: 'helpCenter.gloss.amber.def' },
   { id: 'argon2id', letter: 'A', termKey: 'helpCenter.gloss.argon2id.term', defKey: 'helpCenter.gloss.argon2id.def' },
   { id: 'ast-guard', letter: 'A', termKey: 'helpCenter.gloss.astGuard.term', defKey: 'helpCenter.gloss.astGuard.def' },
@@ -369,8 +396,10 @@ export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
   { id: 'breaking-change', letter: 'B', termKey: 'helpCenter.gloss.breakingChange.term', defKey: 'helpCenter.gloss.breakingChange.def' },
   { id: 'bundle', letter: 'B', termKey: 'helpCenter.gloss.bundle.term', defKey: 'helpCenter.gloss.bundle.def' },
   { id: 'byok', letter: 'B', termKey: 'helpCenter.gloss.byok.term', defKey: 'helpCenter.gloss.byok.def' },
+  { id: 'cascade', letter: 'C', termKey: 'helpCenter.gloss.cascade.term', defKey: 'helpCenter.gloss.cascade.def' },
   { id: 'deny', letter: 'D', termKey: 'helpCenter.gloss.deny.term', defKey: 'helpCenter.gloss.deny.def' },
   { id: 'dpapi', letter: 'D', termKey: 'helpCenter.gloss.dpapi.term', defKey: 'helpCenter.gloss.dpapi.def' },
+  { id: 'domino', letter: 'E', termKey: 'helpCenter.gloss.domino.term', defKey: 'helpCenter.gloss.domino.def' },
   { id: 'fdw', letter: 'F', termKey: 'helpCenter.gloss.fdw.term', defKey: 'helpCenter.gloss.fdw.def' },
   { id: 'firewall', letter: 'F', termKey: 'helpCenter.gloss.firewall.term', defKey: 'helpCenter.gloss.firewall.def' },
   { id: 'graph-rag', letter: 'G', termKey: 'helpCenter.gloss.graphRag.term', defKey: 'helpCenter.gloss.graphRag.def' },

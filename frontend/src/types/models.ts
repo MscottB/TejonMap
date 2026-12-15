@@ -501,6 +501,8 @@ export interface SearchObjectHit extends DBObjectRecord {
 }
 
 export interface SearchColumnHit extends ColumnRecord {
+  server_id?: string
+  server_name?: string
   database_id: string
   database_name: string
   schema_name: string
@@ -538,6 +540,9 @@ export interface ObjectDetail {
   annotations: AnnotationRecord[]
   annotation_key?: string
   column_annotation_keys?: Record<string, string>
+  usage?: ObjectUsageStat | null
+  usage_captured?: boolean
+  usage_stats_since?: string
 }
 
 export interface RoutineHit {
@@ -1200,6 +1205,23 @@ export interface ActivityStat {
   captured_at: string
 }
 
+export interface ObjectUsageStat {
+  id: string
+  server_id: string
+  scope: 'database' | 'table' | string
+  database_name: string
+  schema_name: string
+  object_name: string
+  last_read_at: string
+  last_write_at: string
+  read_ops: number
+  write_ops: number
+  ddl_modified_at: string
+  created_at: string
+  stats_since: string
+  captured_at: string
+}
+
 export interface ServerActivity {
   stats: ActivityStat[]
   routine_captured_at: string
@@ -1207,6 +1229,53 @@ export interface ServerActivity {
   // "code" or "code|parameter": why a kind could not be read, or what is missing from it.
   routine_notes?: string[] | null
   job_notes?: string[] | null
+  database_usage?: ObjectUsageStat[] | null
+  table_usage?: ObjectUsageStat[] | null
+  usage_captured_at?: string
+  usage_notes?: string[] | null
+  server_started_at?: string
+}
+
+export interface MatchDatabasesRequest {
+  raw_terms: string
+  server_id?: string
+}
+
+export interface DatabaseTermMatch {
+  term: string
+  kind: 'table' | 'view' | 'synonym' | 'column' | 'routine' | string
+  match_type: 'exact' | 'partial' | string
+  object_id?: string
+  routine_id?: string
+  schema_name?: string
+  object_name?: string
+  column_name?: string
+  data_type?: string
+  is_nullable?: boolean
+  is_pk?: boolean
+  default_expr?: string
+  check_or_enum_values?: string
+}
+
+export interface DatabaseMatchCandidate {
+  server_id: string
+  server_name: string
+  engine: string
+  database_id: string
+  database_name: string
+  matched_terms_count: number
+  total_terms_count: number
+  exact_match_count: number
+  score: number
+  coverage_pct: number
+  matches: DatabaseTermMatch[]
+  missing_terms: string[]
+  usage?: ObjectUsageStat | null
+}
+
+export interface MatchDatabasesResult {
+  terms: string[]
+  candidates: DatabaseMatchCandidate[]
 }
 
 export interface LineageJob {

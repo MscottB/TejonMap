@@ -91,6 +91,7 @@ type ServerMeta struct {
 	ActivityKinds         []string
 	ActivityPerDB         []string            // kinds whose rows arrive with each database scan
 	ActivityNotes         map[string][]string // kind -> codes: why it could not be read, or caveats
+	UsageStats            []storage.ObjectUsageStatRecord
 	Warnings              []string
 	PrincipalsFailed      bool
 	PermissionsFailed     bool
@@ -113,6 +114,8 @@ func (m *ServerMeta) AddActivityNote(kind, code string) {
 type DatabaseSnapshot struct {
 	Activity          []storage.ActivityStatRecord // routine run counts, filled even when Unchanged
 	ActivityCaptured  bool
+	UsageStats        []storage.ObjectUsageStatRecord // DB/table last-use & DDL stats
+	UsageCaptured     bool
 	Objects           []storage.DBObjectRecord
 	Columns           []storage.ColumnRecord
 	ForeignKeys       []storage.ForeignKeyRecord

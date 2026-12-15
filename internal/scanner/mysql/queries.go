@@ -224,4 +224,45 @@ SELECT
 FROM information_schema.EVENTS
 WHERE EVENT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
 ORDER BY EVENT_SCHEMA, EVENT_NAME`
+
+	queryMySQLDBUsage = `
+SELECT
+	TABLE_SCHEMA,
+	COALESCE(CAST(MIN(CREATE_TIME) AS CHAR), '') AS created_at,
+	COALESCE(CAST(MAX(UPDATE_TIME) AS CHAR), '') AS last_write_at,
+	COALESCE(CAST(MAX(CREATE_TIME) AS CHAR), '') AS ddl_modified_at
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+GROUP BY TABLE_SCHEMA
+ORDER BY TABLE_SCHEMA`
+
+	queryMySQLRoutineDDLByDB = `
+SELECT
+	ROUTINE_SCHEMA,
+	COALESCE(CAST(MAX(LAST_ALTERED) AS CHAR), '') AS ddl_modified_at
+FROM information_schema.ROUTINES
+WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+GROUP BY ROUTINE_SCHEMA`
+
+	queryMySQLPerfSchemaTableIO = `
+SELECT
+	OBJECT_SCHEMA,
+	OBJECT_NAME,
+	COALESCE(COUNT_READ, 0),
+	COALESCE(COUNT_WRITE, 0)
+FROM performance_schema.table_io_waits_summary_by_table
+WHERE OBJECT_TYPE = 'TABLE'
+	AND OBJECT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+	AND (COUNT_READ > 0 OR COUNT_WRITE > 0)
+ORDER BY (COUNT_READ + COUNT_WRITE) DESC
+LIMIT 8000`
+
+	queryMySQLDBTableTimestamps = `
+SELECT
+	TABLE_NAME,
+	COALESCE(CAST(CREATE_TIME AS CHAR), ''),
+	COALESCE(CAST(UPDATE_TIME AS CHAR), '')
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ?
+ORDER BY TABLE_NAME`
 )

@@ -175,6 +175,22 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 			}
 		}
 
+		if meta.PruneMissingDatabases {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM object_usage_stats
+				WHERE server_id = ?
+				  AND database_name <> ''
+				  AND LOWER(database_name) NOT IN (SELECT LOWER(name) FROM databases WHERE server_id = ?)`,
+				serverID, serverID); err != nil {
+				return fmt.Errorf("prune object usage stats: %w", err)
+			}
+		}
+		for _, u := range meta.UsageStats {
+			if err := upsertObjectUsageStat(ctx, tx, serverID, u); err != nil {
+				return err
+			}
+		}
+
 		return nil
 	})
 }
