@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.23.0
+
+### Español
+- **Credenciales repetidas unificadas y distinción clara entre Login y Usuario de BD:** en **Accesos & Cuentas**, TejonMap ahora agrupa automáticamente los usuarios de base de datos bajo su Login de servidor homónimo y unifica credenciales idénticas repetidas en múltiples bases (con un interruptor opcional si necesitas revisar las filas individuales por base), mostrando con etiquetas claras qué es un **Login de servidor** y qué es un **Usuario de BD**.
+- **Cuentas y Roles en pestañas separadas con significado en lenguaje simple:** el módulo ahora divide la consulta en **Cuentas**, **Roles** y **Por objeto**. En la pestaña **Roles** ves cuántos miembros pertenecen a cada rol y qué nivel de acceso otorga cada rol estándar (como `db_datareader`, `db_datawriter`, `db_owner`, `sysadmin` o `pg_monitor`).
+- **Contadores claros de total frente a filtradas:** la barra superior de resultados muestra siempre el total real de cuentas o roles y, al aplicar filtros, indica exactamente cuántas quedan visibles, cuántas quedaron ocultas por filtro y cuántas repetidas fueron unificadas.
+- **Nuevo panel «Bases» para servidores con más de 100 bases de datos:** el desglose de acceso por base de datos cuenta ahora con su propia pestaña ordenada con resumen por nivel de acceso, buscador rápido, ordenamiento y tabla compacta; al hacer clic en una base se filtran directamente sus permisos y procedimientos asociados.
+
+### English
+- **Unified duplicate credentials and clear Login vs. DB User distinction:** in **Access & Accounts**, TejonMap now automatically folds database users under their matching server login and consolidates identical repeated credentials across multiple databases (with an optional toggle when you want to inspect raw per-database rows), clearly labeling **Server login** vs. **DB user**.
+- **Separate Accounts and Roles tabs with plain-language role meanings:** the view now separates **Accounts**, **Roles**, and **By object**. The **Roles** tab shows member counts and explains in plain language what access each built-in role grants (such as `db_datareader`, `db_datawriter`, `db_owner`, `sysadmin`, or `pg_monitor`).
+- **Clear total vs. filtered counters:** the summary bar always shows the unfiltered total of accounts or roles and, when filters are active, displays how many remain, how many were filtered out, and how many duplicate rows were unified.
+- **Redesigned "Databases" breakdown for servers with 100+ databases:** per-database access now lives in its own dedicated tab with level summary pills, instant search, sorting, and a compact scrollable table; clicking any database filters that account's permissions and stored procedures directly.
+
 ## v2.22.1
 
 ### Español

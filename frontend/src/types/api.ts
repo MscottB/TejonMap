@@ -203,6 +203,7 @@ export interface TejonApi {
   getRoutineLineage?(routineID: string): Promise<LineageRoutine>
   getExecutionCascade?(req: CascadeRequest): Promise<CascadeResult>
   getPrincipalAccessDetail?(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
+  getConsolidatedPrincipalAccessDetail?(serverID: string, principalIDs: string[]): Promise<PrincipalAccessDetail>
   savePrincipalCustody?(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
   createDatabaseBaseline?(req: CreateBaselineRequest): Promise<BaselineRecord>
   listDatabaseBaselines?(filter: BaselineFilter): Promise<BaselineRecord[]>
@@ -339,6 +340,7 @@ interface WailsServiceProxy {
   GetRoutineLineage(routineID: string): Promise<LineageRoutine>
   GetExecutionCascade(req: CascadeRequest): Promise<CascadeResult>
   GetPrincipalAccessDetail(serverID: string, principalID: string): Promise<PrincipalAccessDetail>
+  GetConsolidatedPrincipalAccessDetail?(serverID: string, principalIDs: string[]): Promise<PrincipalAccessDetail>
   SavePrincipalCustody(req: SavePrincipalCustodyRequest): Promise<PrincipalCustody>
   CreateDatabaseBaseline(req: CreateBaselineRequest): Promise<BaselineRecord>
   ListDatabaseBaselines(filter: BaselineFilter): Promise<BaselineRecord[]>
@@ -488,6 +490,10 @@ function wailsApi(): TejonApi | null {
     getRoutineLineage: (routineID) => svc.GetRoutineLineage(routineID),
     getExecutionCascade: (req) => svc.GetExecutionCascade(req),
     getPrincipalAccessDetail: (serverID, principalID) => svc.GetPrincipalAccessDetail(serverID, principalID),
+    getConsolidatedPrincipalAccessDetail: (serverID, principalIDs) =>
+      typeof svc.GetConsolidatedPrincipalAccessDetail === 'function'
+        ? svc.GetConsolidatedPrincipalAccessDetail(serverID, principalIDs)
+        : svc.GetPrincipalAccessDetail(serverID, principalIDs[0] ?? ''),
     savePrincipalCustody: (req) => svc.SavePrincipalCustody(req),
     createDatabaseBaseline: (req) => svc.CreateDatabaseBaseline(req),
     listDatabaseBaselines: (filter) => svc.ListDatabaseBaselines(filter),
@@ -639,6 +645,11 @@ export const api: Required<TejonApi> = {
   getExecutionCascade: (req) => requireMethod('getExecutionCascade')(req),
   getPrincipalAccessDetail: (serverID, principalID) =>
     requireMethod('getPrincipalAccessDetail')(serverID, principalID),
+  getConsolidatedPrincipalAccessDetail: (serverID, principalIDs) => {
+    const fn = getApi().getConsolidatedPrincipalAccessDetail
+    if (typeof fn === 'function') return fn(serverID, principalIDs)
+    return requireMethod('getPrincipalAccessDetail')(serverID, principalIDs[0] ?? '')
+  },
   savePrincipalCustody: (req) => requireMethod('savePrincipalCustody')(req),
   createDatabaseBaseline: (req) => requireMethod('createDatabaseBaseline')(req),
   listDatabaseBaselines: (filter) => requireMethod('listDatabaseBaselines')(filter),
