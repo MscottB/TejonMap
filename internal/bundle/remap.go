@@ -536,6 +536,26 @@ func RemapPayload(p BundlePayload, serverMapping map[string]string, local LocalS
 		}
 	}
 
+	if len(p.Applications) > 0 {
+		out.Applications = make([]storage.ApplicationBundleEntry, len(p.Applications))
+		for i, entry := range p.Applications {
+			remappedAssets := make([]storage.ApplicationAssetRecord, len(entry.Assets))
+			for j, asset := range entry.Assets {
+				if !strings.EqualFold(asset.AssetKind, "external") {
+					if remappedKey, changed := remapKeyServerPrefix(asset.AssetKey, srvMap); changed {
+						asset.AssetKey = remappedKey
+						asset.ID = ""
+					}
+				}
+				remappedAssets[j] = asset
+			}
+			out.Applications[i] = storage.ApplicationBundleEntry{
+				Application: entry.Application,
+				Assets:      remappedAssets,
+			}
+		}
+	}
+
 	out.Presets = make([]storage.ContextPresetRecord, len(p.Presets))
 	for i, pr := range p.Presets {
 		pr.SelectionJSON = remapPresetSelectionJSON(pr.SelectionJSON, srvMap, dbMap, objMap, rtMap, linkMap)

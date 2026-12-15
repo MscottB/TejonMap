@@ -3,6 +3,7 @@ import { logbookEs } from './logbook_es'
 import { helpEs } from './help_es'
 import { accessEs } from './access_es'
 import { historyEs } from './history_es'
+import { applicationsEs } from './applications_es'
 
 export const es = {
   // Common
@@ -562,6 +563,9 @@ export const es = {
   'explorer.quickCatalogRoutinesSection': 'Procedimientos, funciones y triggers ({count})',
   'explorer.quickCatalogLoading': 'Cargando catálogo offline...',
   'explorer.backToCatalogBtn': 'Volver al catálogo rápido',
+  'explorer.dismissError': 'Cerrar aviso',
+  'explorer.bookmarkNotFound': 'El elemento marcado "{label}" ya no existe en el catálogo actual (puede deberse a un re-escaneo o servidor eliminado).',
+  'explorer.removeStaleBookmarkBtn': 'Quitar marcador obsoleto',
   'explorer.clearSearchBtn': 'Limpiar',
   'explorer.objectTypeTable': 'Tabla',
   'explorer.objectTypeView': 'Vista',
@@ -1197,6 +1201,7 @@ export const es = {
   ...helpEs,
   ...accessEs,
   ...historyEs,
+  ...applicationsEs,
 } as const
 
 export type MessageKey = keyof typeof es

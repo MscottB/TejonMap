@@ -45,6 +45,7 @@ const DB_FILTER_MIN = 12
 
 const props = defineProps<{
   bookmarks?: CatalogBookmarkRecord[]
+  focusRequest?: { serverId: string; databaseId?: string; databaseName?: string; nonce: number } | null
 }>()
 
 const emit = defineEmits<{
@@ -261,7 +262,11 @@ async function loadCatalog(dbId: string): Promise<void> {
   }
 }
 
-async function loadDatabases(serverId: string): Promise<void> {
+async function loadDatabases(
+  serverId: string,
+  preferredDbId?: string,
+  preferredDbName?: string
+): Promise<void> {
   const client = getApi()
   if (!serverId || typeof client.listServerDatabases !== 'function') {
     databases.value = []
@@ -276,13 +281,28 @@ async function loadDatabases(serverId: string): Promise<void> {
     const list = (await client.listServerDatabases(serverId)) ?? []
     if (seq !== dbsSeq) return
     databases.value = list
-    const stillValid = list.some((d) => d.id === selectedDbId.value)
-    if (!stillValid) {
-      const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name))
-      const firstUser = sorted.find((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
-      const picked = firstUser ?? sorted[0] ?? null
-      selectedDbId.value = picked ? picked.id : ''
-      showSystemDbs.value = Boolean(picked && !firstUser)
+    let targetDb: DatabaseRecord | undefined
+    if (preferredDbId) {
+      targetDb = list.find((d) => d.id === preferredDbId)
+    }
+    if (!targetDb && preferredDbName) {
+      const needle = preferredDbName.trim().toLowerCase()
+      targetDb = list.find((d) => d.name.trim().toLowerCase() === needle)
+    }
+    if (targetDb) {
+      selectedDbId.value = targetDb.id
+      if (SYSTEM_DB_NAMES.has(targetDb.name.trim().toLowerCase())) {
+        showSystemDbs.value = true
+      }
+    } else {
+      const stillValid = list.some((d) => d.id === selectedDbId.value)
+      if (!stillValid) {
+        const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name))
+        const firstUser = sorted.find((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
+        const picked = firstUser ?? sorted[0] ?? null
+        selectedDbId.value = picked ? picked.id : ''
+        showSystemDbs.value = Boolean(picked && !firstUser)
+      }
     }
     if (selectedDbId.value) {
       await loadCatalog(selectedDbId.value)
@@ -349,6 +369,19 @@ watch(
   () => {
     void loadServers()
   }
+)
+
+watch(
+  () => props.focusRequest?.nonce,
+  () => {
+    const req = props.focusRequest
+    if (!req?.serverId) return
+    selectedServerId.value = req.serverId
+    dbFilterText.value = ''
+    clearFilters()
+    void loadDatabases(req.serverId, req.databaseId, req.databaseName)
+  },
+  { immediate: true }
 )
 </script>
 

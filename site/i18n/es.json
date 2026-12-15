@@ -15,7 +15,7 @@
   "hero.badge": "Solo Lectura · Windows 10 / 11 · 0 Telemetría",
   "hero.titleLead": "Mapea SQL Server, PostgreSQL, MySQL y MariaDB",
   "hero.titleAccent": "sin tocar tus datos.",
-  "hero.subtitle": "Aplicación de escritorio offline para descubrir topología en 3 niveles, auditar accesos y cuentas, documentar tu catálogo con FTS5, congelar líneas base para detectar Breaking Changes (o cruzar DESA vs. PROD) y exportar contexto anonimizado para IA.",
+  "hero.subtitle": "Aplicación de escritorio offline para descubrir topología en 3 niveles, categorizar Aplicaciones & Servicios multi-BD, auditar accesos y cuentas, documentar tu catálogo con FTS5, congelar líneas base para detectar Breaking Changes (o cruzar DESA vs. PROD) y exportar contexto anonimizado para IA.",
   "hero.downloadBtn": "Descargar para Windows",
   "hero.helpBtn": "Cómo usar TejonMap (Ayuda)",
   "hero.portableLink": "Ejecutable portable (.exe)",

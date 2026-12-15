@@ -56,6 +56,7 @@ type BundleDataset struct {
 	Bookmarks      []storage.CatalogBookmarkRecord
 	SavedQueries   []storage.SavedQueryRecord
 	Baselines      []storage.BaselineDetail
+	Applications   []storage.ApplicationBundleEntry
 	ScanTimestamps map[string]string
 }
 
@@ -84,6 +85,7 @@ type BundlePayload struct {
 	Bookmarks       []storage.CatalogBookmarkRecord   `json:"bookmarks,omitempty"`
 	SavedQueries    []storage.SavedQueryRecord        `json:"saved_queries,omitempty"`
 	Baselines       []storage.BaselineDetail          `json:"baselines,omitempty"`
+	Applications    []storage.ApplicationBundleEntry  `json:"applications,omitempty"`
 	ScanTimestamps  map[string]string                 `json:"scan_timestamps"`
 }
 
@@ -117,6 +119,8 @@ type DiffSummary struct {
 	SavedQueriesUpdated int `json:"saved_queries_updated,omitempty"`
 	BaselinesAdded      int `json:"baselines_added,omitempty"`
 	BaselinesSkipped    int `json:"baselines_skipped,omitempty"`
+	ApplicationsAdded   int `json:"applications_added,omitempty"`
+	ApplicationsUpdated int `json:"applications_updated,omitempty"`
 }
 
 // PackageSummary captures the raw contents inside a .tejonmap package regardless of target workspace.
@@ -132,6 +136,7 @@ type PackageSummary struct {
 	Bookmarks    int `json:"bookmarks"`
 	SavedQueries int `json:"saved_queries"`
 	Baselines    int `json:"baselines,omitempty"`
+	Applications int `json:"applications,omitempty"`
 }
 
 // ServerMatchCandidate describes an incoming bundle server and its suggested local match.
@@ -189,6 +194,7 @@ type LocalState struct {
 	ExistingBookmarks      map[string]storage.CatalogBookmarkRecord
 	ExistingSavedQueries   map[string]storage.SavedQueryRecord
 	ExistingBaselineHashes map[string]bool
+	ExistingApplications   map[string]storage.ApplicationRecord
 }
 
 // PreviewOptions configures server remapping and annotation conflict handling during preview.
@@ -313,6 +319,7 @@ func PreviewImportWithOptions(raw []byte, passphrase string, local LocalState, o
 		Bookmarks:    len(env.Payload.Bookmarks),
 		SavedQueries: len(env.Payload.SavedQueries),
 		Baselines:    len(env.Payload.Baselines),
+		Applications: len(env.Payload.Applications),
 	}
 
 	preview := ImportPreview{
@@ -520,6 +527,20 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 		} else {
 			summary.BaselinesAdded++
 		}
+	}
+
+	for _, entry := range p.Applications {
+		slug := storage.NormalizeApplicationSlug(entry.Application.Slug)
+		if slug == "" {
+			slug = storage.NormalizeApplicationSlug(entry.Application.Name)
+		}
+		if slug != "" && local.ExistingApplications != nil {
+			if _, exists := local.ExistingApplications[slug]; exists {
+				summary.ApplicationsUpdated++
+				continue
+			}
+		}
+		summary.ApplicationsAdded++
 	}
 
 	return summary, conflicts, annCollisions

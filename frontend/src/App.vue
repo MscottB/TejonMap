@@ -14,6 +14,7 @@ import { useAppStore, type NavTab } from './stores/app'
 import { useContextBasketStore } from './stores/contextBasket'
 import { useServersStore } from './stores/servers'
 import AccessGovernanceView from './views/AccessGovernanceView.vue'
+import ApplicationsView from './views/ApplicationsView.vue'
 import ContextBuilderView from './views/ContextBuilderView.vue'
 import ExplorerView from './views/ExplorerView.vue'
 import HelpView from './views/HelpView.vue'
@@ -35,6 +36,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   map: MapView,
   explorer: ExplorerView,
   access: AccessGovernanceView,
+  applications: ApplicationsView,
   logbook: LogbookView,
   history: HistoryView,
   queries: QueriesView,

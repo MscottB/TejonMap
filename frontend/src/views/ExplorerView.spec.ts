@@ -1236,4 +1236,108 @@ describe('Task 11: ExplorerView', () => {
     await wrapper.find('[data-testid="import-drafts-close-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="import-drafts-modal"]').exists()).toBe(false)
   })
+
+  it('opens database bookmarks in quick catalog without object-not-found and lets users dismiss or remove stale bookmarks', async () => {
+    const deleteCatalogBookmark = vi.fn().mockResolvedValue(undefined)
+    const listServerDatabases = vi.fn().mockResolvedValue([
+      {
+        id: 'db-sales',
+        server_id: 'srv-1',
+        name: 'Ventas',
+        state: 'ONLINE',
+        accessible: true,
+        owner: 'dbo',
+        collation: '',
+        size_mb: 12,
+        metadata_json: '{}',
+        last_seen_at: '2026-12-15T00:00:00Z',
+      },
+    ])
+    const listDatabaseCatalog = vi.fn().mockResolvedValue({
+      database: {
+        id: 'db-sales',
+        server_id: 'srv-1',
+        name: 'Ventas',
+        state: 'ONLINE',
+        accessible: true,
+        owner: 'dbo',
+        collation: '',
+        size_mb: 12,
+        metadata_json: '{}',
+        last_seen_at: '2026-12-15T00:00:00Z',
+      },
+      objects: [],
+      routines: [],
+    })
+    const listCatalogBookmarks = vi.fn().mockResolvedValue([
+      {
+        id: 'bm-db-1',
+        target_kind: 'database',
+        target_id: 'db-sales',
+        server_id: 'srv-1',
+        database_id: 'db-sales',
+        label: 'Ventas',
+        group_name: '',
+        tags: ['status:active'],
+        is_favorite: false,
+        recommended_account: '',
+        notes: '',
+        created_at: '2026-12-15T00:00:00Z',
+        updated_at: '2026-12-15T00:00:00Z',
+      },
+      {
+        id: 'bm-db-stale',
+        target_kind: 'database',
+        target_id: 'db-deleted',
+        server_id: 'srv-1',
+        database_id: 'db-deleted',
+        label: 'BorradaDB',
+        group_name: '',
+        tags: [],
+        is_favorite: false,
+        recommended_account: '',
+        notes: '',
+        created_at: '2026-12-15T00:00:00Z',
+        updated_at: '2026-12-15T00:00:00Z',
+      },
+    ])
+    const getObjectDetail = vi.fn()
+    setApiOverride(
+      createMockApi({
+        listServerDatabases,
+        listDatabaseCatalog,
+        listCatalogBookmarks,
+        deleteCatalogBookmark,
+        getObjectDetail,
+      })
+    )
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    // Clicking valid DB bookmark focuses quick catalog instead of calling getObjectDetail
+    await wrapper.find('[data-testid="bookmark-hit-db-sales"]').trigger('click')
+    await flushPromises()
+    expect(getObjectDetail).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="explorer-error-banner"]').exists()).toBe(false)
+
+    // Clicking stale DB bookmark shows dismissible banner with 1-click remove stale bookmark
+    await wrapper.find('[data-testid="bookmark-hit-db-deleted"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="explorer-error-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="explorer-remove-stale-bookmark-btn"]').exists()).toBe(true)
+
+    // Dismissing hides banner immediately
+    await wrapper.find('[data-testid="explorer-dismiss-error-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="explorer-error-banner"]').exists()).toBe(false)
+
+    // Re-trigger and remove stale bookmark cleanly
+    await wrapper.find('[data-testid="bookmark-hit-db-deleted"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="explorer-remove-stale-bookmark-btn"]').trigger('click')
+    await flushPromises()
+    expect(deleteCatalogBookmark).toHaveBeenCalledWith('database', 'db-deleted')
+    expect(wrapper.find('[data-testid="explorer-error-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bookmark-hit-db-deleted"]').exists()).toBe(false)
+  })
 })

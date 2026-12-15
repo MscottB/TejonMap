@@ -39,7 +39,7 @@ describe('SidebarNav zero-scroll adaptive layout', () => {
     expect(aside.classes()).toContain('overflow-hidden')
     expect(aside.classes()).not.toContain('overflow-y-auto')
 
-    for (const id of ['servers', 'map', 'explorer', 'access', 'logbook', 'queries', 'context']) {
+    for (const id of ['servers', 'map', 'explorer', 'access', 'applications', 'logbook', 'history', 'queries', 'context']) {
       expect(wrapper.find(`[data-testid="nav-${id}"]`).exists()).toBe(true)
     }
     expect(wrapper.find('[data-testid="nav-more-btn"]').exists()).toBe(false)

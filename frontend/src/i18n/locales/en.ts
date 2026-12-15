@@ -4,6 +4,7 @@ import { logbookEn } from './logbook_en'
 import { helpEn } from './help_en'
 import { accessEn } from './access_en'
 import { historyEn } from './history_en'
+import { applicationsEn } from './applications_en'
 
 export const en: Record<MessageKey, string> = {
   // Common
@@ -562,6 +563,9 @@ export const en: Record<MessageKey, string> = {
   'explorer.quickCatalogRoutinesSection': 'Procedures, functions & triggers ({count})',
   'explorer.quickCatalogLoading': 'Loading offline catalog...',
   'explorer.backToCatalogBtn': 'Back to quick catalog',
+  'explorer.dismissError': 'Dismiss alert',
+  'explorer.bookmarkNotFound': 'The bookmarked item "{label}" no longer exists in the current catalog (it may have been removed after a rescan or server deletion).',
+  'explorer.removeStaleBookmarkBtn': 'Remove stale bookmark',
   'explorer.clearSearchBtn': 'Clear',
   'explorer.objectTypeTable': 'Table',
   'explorer.objectTypeView': 'View',
@@ -1197,4 +1201,5 @@ export const en: Record<MessageKey, string> = {
   ...helpEn,
   ...accessEn,
   ...historyEn,
+  ...applicationsEn,
 }

@@ -82,6 +82,7 @@ export const HELP_TASKS: HelpTask[] = [
   { id: 't14', group: 'find', labelKey: 'helpCenter.tasks.t14', target: 'proc-11' },
   { id: 't15', group: 'find', labelKey: 'helpCenter.tasks.t15', target: 'proc-12' },
   { id: 't16', group: 'find', labelKey: 'helpCenter.tasks.t16', target: 'proc-13' },
+  { id: 't17', group: 'find', labelKey: 'helpCenter.tasks.t17', target: 'proc-14' },
   { id: 't12', group: 'find', labelKey: 'helpCenter.tasks.t12', target: 'glossary' },
   { id: 't13', group: 'find', labelKey: 'helpCenter.tasks.t13', target: 'troubleshooting' },
 ]
@@ -95,6 +96,7 @@ export const HELP_CAPABILITIES: HelpCapability[] = [
   { id: 'access', nameKey: 'helpCenter.caps.access.name', whatKey: 'helpCenter.caps.access.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.access.pg', mysqlKey: 'helpCenter.caps.access.mysql', limitsKey: 'helpCenter.caps.access.limits' },
   { id: 'logbook', nameKey: 'helpCenter.caps.logbook.name', whatKey: 'helpCenter.caps.logbook.what', sqlKey: 'helpCenter.caps.logbook.sql', pgKey: 'helpCenter.caps.logbook.pg', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.logbook.limits' },
   { id: 'history', nameKey: 'helpCenter.caps.history.name', whatKey: 'helpCenter.caps.history.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.history.limits' },
+  { id: 'applications', nameKey: 'helpCenter.caps.applications.name', whatKey: 'helpCenter.caps.applications.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.applications.limits' },
   { id: 'queries', nameKey: 'helpCenter.caps.queries.name', whatKey: 'helpCenter.caps.queries.what', sqlKey: 'helpCenter.caps.queries.sql', pgKey: 'helpCenter.caps.queries.pg', mysqlKey: 'helpCenter.caps.queries.mysql', limitsKey: 'helpCenter.caps.queries.limits' },
   { id: 'context', nameKey: 'helpCenter.caps.context.name', whatKey: 'helpCenter.caps.context.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.context.limits' },
   { id: 'bundles', nameKey: 'helpCenter.caps.bundles.name', whatKey: 'helpCenter.caps.bundles.what', sqlKey: 'helpCenter.caps.yes', pgKey: 'helpCenter.caps.yes', mysqlKey: 'helpCenter.caps.yes', limitsKey: 'helpCenter.caps.bundles.limits' },
@@ -248,6 +250,20 @@ export const HELP_MODULES: HelpModuleGuide[] = [
     screenshot: shotHistory,
     targetTab: 'history',
   },
+  {
+    id: 'applications',
+    titleKey: 'helpCenter.mod.applications.title',
+    badgeKey: 'helpCenter.mod.applications.badge',
+    summaryKey: 'helpCenter.mod.applications.summary',
+    bulletKeys: [
+      'helpCenter.mod.applications.b1',
+      'helpCenter.mod.applications.b2',
+      'helpCenter.mod.applications.b3',
+      'helpCenter.mod.applications.b4',
+    ],
+    captionKey: 'helpCenter.mod.applications.caption',
+    targetTab: 'applications',
+  },
 ]
 
 export const HELP_PROCESSES: HelpProcessGuide[] = [
@@ -385,6 +401,18 @@ export const HELP_PROCESSES: HelpProcessGuide[] = [
       'helpCenter.proc.13.s5',
     ],
   },
+  {
+    id: 'proc-14',
+    titleKey: 'helpCenter.proc.14.title',
+    goalKey: 'helpCenter.proc.14.goal',
+    stepKeys: [
+      'helpCenter.proc.14.s1',
+      'helpCenter.proc.14.s2',
+      'helpCenter.proc.14.s3',
+      'helpCenter.proc.14.s4',
+      'helpCenter.proc.14.s5',
+    ],
+  },
 ]
 
 export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
@@ -403,6 +431,7 @@ export const HELP_GLOSSARY: HelpGlossaryEntry[] = [
   { id: 'fdw', letter: 'F', termKey: 'helpCenter.gloss.fdw.term', defKey: 'helpCenter.gloss.fdw.def' },
   { id: 'firewall', letter: 'F', termKey: 'helpCenter.gloss.firewall.term', defKey: 'helpCenter.gloss.firewall.def' },
   { id: 'graph-rag', letter: 'G', termKey: 'helpCenter.gloss.graphRag.term', defKey: 'helpCenter.gloss.graphRag.def' },
+  { id: 'app-footprint', letter: 'H', termKey: 'helpCenter.gloss.appFootprint.term', defKey: 'helpCenter.gloss.appFootprint.def' },
   { id: 'lineage', letter: 'L', termKey: 'helpCenter.gloss.lineage.term', defKey: 'helpCenter.gloss.lineage.def' },
   { id: 'baseline', letter: 'L', termKey: 'helpCenter.gloss.baseline.term', defKey: 'helpCenter.gloss.baseline.def' },
   { id: 'linked-server', letter: 'L', termKey: 'helpCenter.gloss.linkedServer.term', defKey: 'helpCenter.gloss.linkedServer.def' },

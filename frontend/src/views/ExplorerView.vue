@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
-import { Activity, ArrowLeft, Database, FileJson, Search, Shield, X } from 'lucide-vue-next'
+import { Activity, ArrowLeft, Database, FileJson, Layers, Search, Shield, X } from 'lucide-vue-next'
 import DatabaseMatcherPanel from '../components/DatabaseMatcherPanel.vue'
 import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
@@ -22,6 +22,7 @@ import { useServersStore } from '../stores/servers'
 import {
   annotationKeyColumn,
   annotationKeyObject,
+  annotationKeyRoutine,
   filterObjectAnnotations,
   findScopedColumnAnnotation,
   matchesParsedTarget,
@@ -33,6 +34,7 @@ import {
   api,
   getApi,
   type AnnotationRecord,
+  type ApplicationRecord,
   type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
   type ObjectDetail,
@@ -65,6 +67,10 @@ const routineHits = ref<RoutineHit[]>([])
 const routineDetail = ref<RoutineRecord | null>(null)
 const selectedAnnotationHit = ref<AnnotationRecord | null>(null)
 const objectDependencies = ref<CatalogDependencyRecord[]>([])
+const linkedApps = ref<ApplicationRecord[]>([])
+const staleBookmark = ref<CatalogBookmarkRecord | null>(null)
+const quickCatalogFocus = ref<{ serverId: string; databaseId?: string; databaseName?: string; nonce: number } | null>(null)
+let quickFocusNonce = 0
 
 const activePrincipalAccess = ref<PrincipalAccessView | null>(null)
 const activeTargetAccess = ref<TargetAccessView | null>(null)
@@ -139,8 +145,31 @@ function resetToQuickCatalog(): void {
   routineDetail.value = null
   selectedAnnotationHit.value = null
   objectDependencies.value = []
+  linkedApps.value = []
   detailError.value = null
+  staleBookmark.value = null
   clearPermissionResults()
+}
+
+function dismissErrors(): void {
+  searchError.value = null
+  detailError.value = null
+  staleBookmark.value = null
+}
+
+async function removeStaleBookmark(): Promise<void> {
+  const rec = staleBookmark.value
+  if (!rec) return
+  try {
+    const fn = getApi().deleteCatalogBookmark
+    if (typeof fn === 'function') {
+      await fn(rec.target_kind, rec.target_id)
+    }
+    handleBookmarkDeleted(rec.target_kind, rec.target_id)
+    dismissErrors()
+  } catch (err) {
+    detailError.value = err instanceof Error ? err.message : String(err)
+  }
 }
 
 function clearSearch(): void {
@@ -223,6 +252,11 @@ watch(
     }
   }
 )
+
+watch(explorerMode, () => {
+  detailError.value = null
+  staleBookmark.value = null
+})
 
 watch(
   () => serversStore.catalogVersion,
@@ -325,16 +359,18 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
 
     if (!preserveSameObject) {
       objectDependencies.value = []
+      linkedApps.value = []
     }
     const hits = await api.findReferencingRoutines(objDetail.database.id, qName, '')
     if (seq !== detailSeq || hitsSeq !== routineHitsSeq) return
     routineHits.value = hits
 
+    const objKey =
+      objDetail.annotation_key?.trim() ||
+      annotationKeyObject(objDetail.server.id, objDetail.database.name, objDetail.object.schema_name, objDetail.object.name)
+
     const depsFn = getApi().listCatalogDependencies
     if (typeof depsFn === 'function') {
-      const objKey =
-        objDetail.annotation_key?.trim() ||
-        annotationKeyObject(objDetail.server.id, objDetail.database.name, objDetail.object.schema_name, objDetail.object.name)
       try {
         const deps = (await depsFn(objKey)) ?? []
         if (seq === detailSeq) {
@@ -342,6 +378,15 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
         }
       } catch {
         if (seq === detailSeq) objectDependencies.value = []
+      }
+    }
+    const appsFn = getApi().listApplicationsForAsset
+    if (typeof appsFn === 'function') {
+      try {
+        const foundApps = (await appsFn('object', objKey)) ?? []
+        if (seq === detailSeq) linkedApps.value = foundApps
+      } catch {
+        if (seq === detailSeq) linkedApps.value = []
       }
     }
   } catch (err) {
@@ -443,6 +488,19 @@ async function openRoutine(
     const rt = await api.getRoutineDetail(routineId)
     if (seq !== routineSeq) return
     routineDetail.value = rt
+    linkedApps.value = []
+    const appsFn = getApi().listApplicationsForAsset
+    const srvId = ctx?.serverId || detail.value?.server.id || ''
+    const dbName = ctx?.databaseName || detail.value?.database.name || ''
+    if (typeof appsFn === 'function' && srvId && dbName) {
+      const rtKey = annotationKeyRoutine(srvId, dbName, rt.schema_name, rt.name)
+      try {
+        const foundApps = (await appsFn('routine', rtKey)) ?? []
+        if (seq === routineSeq) linkedApps.value = foundApps
+      } catch {
+        if (seq === routineSeq) linkedApps.value = []
+      }
+    }
     let sId = ctx?.serverId ?? ''
     const dId = ctx?.databaseId || rt.database_id
     let dName = ctx?.databaseName ?? ''
@@ -481,13 +539,63 @@ async function handleQuickOpenRoutine(
 }
 
 async function openBookmark(rec: CatalogBookmarkRecord): Promise<void> {
-  if (rec.target_kind === 'routine') {
+  dismissErrors()
+  const kind = (rec.target_kind || '').trim().toLowerCase()
+  if (kind === 'database') {
+    const client = getApi()
+    let matchedDbId = rec.target_id
+    let found = true
+    if (typeof client.listServerDatabases === 'function' && rec.server_id) {
+      try {
+        const dbs = (await client.listServerDatabases(rec.server_id)) ?? []
+        const byId = dbs.find((d) => d.id === rec.target_id)
+        const byName = !byId && rec.label
+          ? dbs.find((d) => d.name.trim().toLowerCase() === rec.label.trim().toLowerCase())
+          : undefined
+        if (byId) {
+          matchedDbId = byId.id
+        } else if (byName) {
+          matchedDbId = byName.id
+        } else if (dbs.length >= 0) {
+          found = false
+        }
+      } catch {
+        found = false
+      }
+    }
+    if (!found) {
+      staleBookmark.value = rec
+      detailError.value = t('explorer.bookmarkNotFound', { label: rec.label || rec.target_id })
+      return
+    }
+    resetToQuickCatalog()
+    explorerMode.value = 'catalog'
+    quickCatalogFocus.value = {
+      serverId: rec.server_id,
+      databaseId: matchedDbId,
+      databaseName: rec.label || undefined,
+      nonce: ++quickFocusNonce,
+    }
+    return
+  }
+  if (kind === 'server') {
+    resetToQuickCatalog()
+    explorerMode.value = 'catalog'
+    quickCatalogFocus.value = {
+      serverId: rec.target_id || rec.server_id,
+      nonce: ++quickFocusNonce,
+    }
+    return
+  }
+  if (kind === 'routine') {
     detail.value = null
     routineHits.value = []
     await openRoutine(rec.target_id, { serverId: rec.server_id, databaseId: rec.database_id })
+    if (detailError.value) staleBookmark.value = rec
     return
   }
   await selectObject(rec.target_id)
+  if (detailError.value) staleBookmark.value = rec
 }
 
 function openDetailInLogbook(): void {
@@ -628,7 +736,7 @@ async function handleImportDrafts(): Promise<void> {
 </script>
 
 <template>
-  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]" @keydown.esc="showImportPanel = false">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:min-h-[600px]" @keydown.esc="showImportPanel = false">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('explorer.title') }}</h2>
@@ -705,9 +813,34 @@ async function handleImportDrafts(): Promise<void> {
       </button>
     </div>
 
-    <p v-if="searchError || detailError" role="alert" class="shrink-0 rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
-      {{ searchError || detailError }}
-    </p>
+    <div
+      v-if="searchError || detailError"
+      role="alert"
+      data-testid="explorer-error-banner"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"
+    >
+      <p class="min-w-0 flex-1 break-words">{{ searchError || detailError }}</p>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          v-if="staleBookmark"
+          type="button"
+          data-testid="explorer-remove-stale-bookmark-btn"
+          class="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+          @click="removeStaleBookmark"
+        >
+          {{ t('explorer.removeStaleBookmarkBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="explorer-dismiss-error-btn"
+          :aria-label="t('explorer.dismissError')"
+          class="rounded p-0.5 text-red-700 hover:bg-red-100 hover:text-red-900"
+          @click="dismissErrors"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
 
     <!-- Mode 1: Catalog & Search -->
     <div
@@ -775,6 +908,22 @@ async function handleImportDrafts(): Promise<void> {
             :saving="savingNote"
             @validate="validateAnnotation"
           />
+
+          <div v-if="linkedApps.length > 0 && (detail || routineDetail)" data-testid="explorer-linked-apps" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+            <span class="inline-flex items-center gap-1 font-semibold text-indigo-900">
+              <Layers class="h-3.5 w-3.5 text-indigo-600" />
+              {{ t('apps.explorerBadgeLabel') }}:
+            </span>
+            <button
+              v-for="appItem in linkedApps"
+              :key="appItem.id"
+              type="button"
+              class="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-tejon-navy hover:border-tejon-emerald hover:bg-emerald-50"
+              @click="appStore.openApplication(appItem.id)"
+            >
+              {{ appItem.name }}
+            </button>
+          </div>
 
           <div
             v-if="detailLoading"
@@ -946,6 +1095,7 @@ async function handleImportDrafts(): Promise<void> {
           <ExplorerQuickCatalogCard
             v-if="!(detailLoading || detail || routineDetail || selectedAnnotationHit)"
             :bookmarks="bookmarks"
+            :focus-request="quickCatalogFocus"
             @select-object="selectObject"
             @open-routine="handleQuickOpenRoutine"
           />

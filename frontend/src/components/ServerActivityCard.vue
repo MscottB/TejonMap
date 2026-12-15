@@ -60,7 +60,12 @@ watch(
 watch(
   [open, serverId, () => serversStore.catalogVersion],
   async () => {
-    if (!open.value || !serverId.value) return
+    if (!open.value) return
+    if (!serverId.value) {
+      activity.value = null
+      error.value = ''
+      return
+    }
     const current = ++seq
     loading.value = true
     error.value = ''

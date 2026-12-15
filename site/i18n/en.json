@@ -15,7 +15,7 @@
   "hero.badge": "Read-Only · Windows 10 / 11 · Zero Telemetry",
   "hero.titleLead": "Map SQL Server, PostgreSQL, MySQL & MariaDB",
   "hero.titleAccent": "without touching your data.",
-  "hero.subtitle": "Offline desktop app to visualize 3-level topology, audit accounts and permissions, document schemas with FTS5, freeze immutable baselines to catch Breaking Changes (or cross-check DEV vs. PROD), and export anonymized AI context.",
+  "hero.subtitle": "Offline desktop app to visualize 3-level topology, map multi-DB Applications & Services, audit accounts and permissions, document schemas with FTS5, freeze immutable baselines to catch Breaking Changes (or cross-check DEV vs. PROD), and export anonymized AI context.",
   "hero.downloadBtn": "Download for Windows",
   "hero.helpBtn": "How to use TejonMap (Help)",
   "hero.portableLink": "Portable executable (.exe)",

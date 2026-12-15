@@ -349,6 +349,29 @@ func (s *Service) buildBundleDataset(ctx context.Context, includeBaselines bool)
 		}
 	}
 
+	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil {
+		return bundle.BundleDataset{}, err
+	}
+	var appEntries []storage.ApplicationBundleEntry
+	if len(apps) > 0 {
+		allAppAssets, err := st.ListApplicationAssets(ctx, "")
+		if err != nil {
+			return bundle.BundleDataset{}, err
+		}
+		assetsByApp := make(map[string][]storage.ApplicationAssetRecord, len(apps))
+		for _, a := range allAppAssets {
+			assetsByApp[a.ApplicationID] = append(assetsByApp[a.ApplicationID], a)
+		}
+		appEntries = make([]storage.ApplicationBundleEntry, len(apps))
+		for i, a := range apps {
+			appEntries[i] = storage.ApplicationBundleEntry{
+				Application: a,
+				Assets:      assetsByApp[a.ID],
+			}
+		}
+	}
+
 	return bundle.BundleDataset{
 		Servers:        expDS.Servers,
 		Databases:      expDS.Databases,
@@ -365,6 +388,7 @@ func (s *Service) buildBundleDataset(ctx context.Context, includeBaselines bool)
 		Bookmarks:      bookmarks,
 		SavedQueries:   savedQueries,
 		Baselines:      baselines,
+		Applications:   appEntries,
 		ScanTimestamps: scanTS,
 	}, nil
 }
@@ -490,6 +514,17 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		}
 	}
 
+	appsList, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil {
+		return bundle.LocalState{}, err
+	}
+	existingApplications := make(map[string]storage.ApplicationRecord, len(appsList))
+	for _, a := range appsList {
+		if a.Slug != "" {
+			existingApplications[a.Slug] = a
+		}
+	}
+
 	return bundle.LocalState{
 		ImportedHashes:         hashes,
 		ServerScanTimes:        scanTimes,
@@ -506,5 +541,6 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		ExistingBookmarks:      existingBookmarks,
 		ExistingSavedQueries:   existingQueries,
 		ExistingBaselineHashes: existingBaselineHashes,
+		ExistingApplications:   existingApplications,
 	}, nil
 }
