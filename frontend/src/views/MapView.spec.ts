@@ -1319,4 +1319,72 @@ describe('Task 11: MapView', () => {
       expect(wrapper.find('[data-testid="er-relations-page"]').exists()).toBe(false)
     })
   })
+
+  it('opens SQL Cascade mode via header button and appStore deep-link intent, and returns to Level 1 cleanly', async () => {
+    const { useAppStore } = await import('../stores/app')
+    const getExecutionCascade = vi.fn().mockResolvedValue({
+      root_id: 'obj-orders',
+      root_kind: 'object',
+      server_id: 'srv-1',
+      server_name: 'Prod SQL 01',
+      engine: 'mssql',
+      direction: 'downstream',
+      max_depth: 4,
+      writes_only: true,
+      nodes: [
+        {
+          id: 'object:obj-orders',
+          kind: 'object',
+          entity_id: 'obj-orders',
+          database_id: 'db-1',
+          database_name: 'CoreERP',
+          schema_name: 'dbo',
+          name: 'Orders',
+          sub_type: 'table',
+          depth: 0,
+          direction: 'root',
+          cross_db: false,
+        },
+      ],
+      edges: [],
+      summary: {
+        total_nodes: 1,
+        total_edges: 0,
+        max_depth_reached: 0,
+        tables_affected: 1,
+        triggers_hit: 0,
+        routines_hit: 0,
+        cross_db_hops: 0,
+        cycles_detected: 0,
+        dynamic_sql_count: 0,
+        encrypted_count: 0,
+        truncated: false,
+      },
+    })
+    setApiOverride(createMockApi({ getExecutionCascade }))
+
+    const appStore = useAppStore()
+    appStore.openInMapCascade({
+      rootKind: 'object',
+      rootId: 'obj-orders',
+      rootLabel: 'dbo.Orders',
+      direction: 'downstream',
+      writesOnly: true,
+    })
+
+    const wrapper = mount(MapView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="map-cascade-view"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="level-btn-cascade"]').classes()).toContain('bg-tejon-navy')
+    expect(getExecutionCascade).toHaveBeenCalledWith(
+      expect.objectContaining({ root_kind: 'object', root_id: 'obj-orders' })
+    )
+
+    // Switch back to Level 1 Topology
+    await wrapper.get('[data-testid="level-btn-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="map-cascade-view"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="level-btn-1"]').classes()).toContain('bg-tejon-navy')
+  })
 })

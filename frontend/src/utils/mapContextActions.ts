@@ -14,6 +14,7 @@ export interface NodeMenuCallbacks {
   resolveDbName?: (dbId: string) => string
   onDrillDb: (dbId: string, dbName: string) => void
   onDrillEr: (objectId: string, label?: string) => void
+  onOpenCascade?: (objectId: string, label: string, databaseId: string, databaseName: string) => void
   onRemoveFromEr: (objectId: string) => void
   onGoLevel1: () => void
   onSwitchLevel3: () => void
@@ -120,6 +121,14 @@ export function buildNodeContextMenuSections(
         label: cb.t('mapMenu.openEr'),
         tone: 'primary' as const,
         onSelect: () => cb.onDrillEr(objectId, node.label),
+      })
+    }
+    if (cb.onOpenCascade) {
+      const resolvedDbName = getStr(node.data, 'database_name') || (dbId ? cb.resolveDbName?.(dbId) || '' : '')
+      navItems.push({
+        id: 'open-cascade',
+        label: cb.t('mapMenu.openCascade'),
+        onSelect: () => cb.onOpenCascade?.(objectId, node.label, dbId, resolvedDbName),
       })
     }
     if (cb.level > 1) {

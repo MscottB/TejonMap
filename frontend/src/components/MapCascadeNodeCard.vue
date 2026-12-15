@@ -1,0 +1,119 @@
+<script setup lang="ts">
+import { Handle, Position } from '@vue-flow/core'
+import { computed } from 'vue'
+import { useI18n } from '../i18n'
+import type { CascadeNode } from '../types/api'
+import { cascadeNodeDisplayName } from '../utils/cascadeGraph'
+import type { LayoutDirection } from '../utils/graphLayout'
+
+const props = defineProps<{
+  node: CascadeNode
+  isRoot: boolean
+  direction: LayoutDirection
+  selected: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'select', node: CascadeNode): void
+}>()
+
+const { t } = useI18n()
+
+const isTrigger = computed(() => (props.node.sub_type || '').toUpperCase() === 'TRIGGER')
+
+const cardToneClass = computed(() => {
+  if (props.selected) {
+    return 'border-tejon-emerald bg-emerald-50/50 ring-2 ring-tejon-emerald/35'
+  }
+  if (props.isRoot) {
+    return 'border-tejon-navy bg-slate-50 ring-2 ring-tejon-navy/25'
+  }
+  if (props.node.kind === 'external') {
+    return 'border-dashed border-slate-400 bg-slate-50 hover:border-slate-500'
+  }
+  if (isTrigger.value) {
+    return 'border-amber-400 bg-amber-50/75 hover:border-amber-500'
+  }
+  if (props.node.kind === 'routine') {
+    return 'border-indigo-300 bg-indigo-50/60 hover:border-indigo-400'
+  }
+  return 'border-emerald-300 bg-white hover:border-tejon-emerald'
+})
+
+const typeBadgeClass = computed(() => {
+  if (props.node.kind === 'external') return 'bg-slate-200 text-slate-700'
+  if (isTrigger.value) return 'bg-amber-200 text-amber-950'
+  if (props.node.kind === 'routine') return 'bg-indigo-100 text-indigo-900'
+  return 'bg-emerald-100 text-emerald-900'
+})
+
+const depthLabel = computed(() => {
+  if (props.isRoot || props.node.depth === 0) return t('cascade.rootBadge')
+  return props.node.depth > 0 ? `+${props.node.depth}` : `${props.node.depth}`
+})
+</script>
+
+<template>
+  <div
+    :data-testid="`cascade-node-${node.id}`"
+    class="min-w-[215px] max-w-[260px] cursor-pointer select-none rounded-xl border p-2.5 shadow-sm transition"
+    :class="cardToneClass"
+    @click.stop="emit('select', node)"
+  >
+    <Handle type="target" :position="direction === 'TB' ? Position.Top : Position.Left" />
+    <Handle type="source" :position="direction === 'TB' ? Position.Bottom : Position.Right" />
+
+    <div class="flex items-center justify-between gap-1.5 text-[10px] font-bold uppercase tracking-wide">
+      <span class="rounded px-1.5 py-0.5" :class="typeBadgeClass">
+        {{ node.sub_type || node.kind }}
+      </span>
+      <span
+        class="rounded px-1.5 py-0.5 font-mono"
+        :class="isRoot ? 'bg-tejon-navy text-white' : 'bg-slate-100 text-slate-600'"
+      >
+        {{ depthLabel }}
+      </span>
+    </div>
+
+    <p
+      class="mt-1 truncate font-mono text-xs font-bold text-tejon-navy"
+      :title="cascadeNodeDisplayName(node, true)"
+    >
+      {{ cascadeNodeDisplayName(node) }}
+    </p>
+
+    <div
+      v-if="node.trigger_event || node.cross_db || node.has_dynamic_sql || node.is_encrypted"
+      class="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]"
+    >
+      <span
+        v-if="node.trigger_event"
+        class="rounded border border-amber-300 bg-white/90 px-1.5 py-0.5 font-semibold text-amber-900"
+      >
+        {{ node.trigger_event }}
+      </span>
+      <span
+        v-if="node.cross_db"
+        class="rounded bg-sky-100 px-1.5 py-0.5 font-semibold text-sky-900"
+      >
+        {{ node.database_name }}
+      </span>
+      <span
+        v-if="node.has_dynamic_sql"
+        class="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900"
+      >
+        {{ t('lineage.dynamicSqlBadge') }}
+      </span>
+      <span
+        v-if="node.is_encrypted"
+        class="rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-700"
+      >
+        {{ t('cascade.encryptedBadge') }}
+      </span>
+    </div>
+
+    <p v-if="node.activity && node.activity.run_count > 0" class="mt-1 truncate text-[10px] text-slate-600">
+      {{ t('cascade.nodeRunsCompact', { count: node.activity.run_count }) }}
+    </p>
+  </div>
+</template>

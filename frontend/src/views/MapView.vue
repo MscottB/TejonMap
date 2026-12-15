@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { VueFlow, type Edge, type Node } from '@vue-flow/core'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
-import { Database, Layers, RefreshCw, Server, SlidersHorizontal } from 'lucide-vue-next'
+import { Database, GitFork, Layers, RefreshCw, Server, SlidersHorizontal } from 'lucide-vue-next'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ManualLinkModal, { type ServerOption } from '../components/ManualLinkModal.vue'
 import MapCanvasToolbar from '../components/MapCanvasToolbar.vue'
+import MapCascadeView from '../components/MapCascadeView.vue'
 import MapContextMenu from '../components/MapContextMenu.vue'
 import MapErImpactBoard from '../components/MapErImpactBoard.vue'
 import MapErRelationsTable from '../components/MapErRelationsTable.vue'
@@ -15,6 +16,7 @@ import MapNodeCard from '../components/MapNodeCard.vue'
 import { useErFocus } from '../composables/useErFocus'
 import { useMapContextMenu } from '../composables/useMapContextMenu'
 import { useI18n } from '../i18n'
+import { useAppStore, type ExplorerTargetIntent, type MapCascadeIntent } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import {
@@ -46,10 +48,13 @@ import {
   type GraphPayload,
 } from '../types/api'
 
+const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
 const { t } = useI18n()
 
+const mapMode = ref<'architecture' | 'cascade'>('architecture')
+const cascadeIntent = ref<MapCascadeIntent | null>(null)
 const level = ref<1 | 2 | 3>(1)
 const focusId = ref('')
 const focusLabel = ref('')
@@ -397,9 +402,41 @@ async function loadGraph(): Promise<void> {
   }
 }
 
+function openCascadeMode(intent?: MapCascadeIntent): void {
+  closeContextMenu()
+  if (intent) {
+    cascadeIntent.value = { ...intent }
+  }
+  mapMode.value = 'cascade'
+}
+
+function openCascadeForObject(objectId: string, label: string, databaseId: string, databaseName: string): void {
+  openCascadeMode({
+    rootKind: 'object',
+    rootId: objectId,
+    rootLabel: label,
+    databaseId,
+    databaseName,
+    direction: 'downstream',
+    writesOnly: true,
+  })
+}
+
+function handleOpenExplorerFromCascade(intent: ExplorerTargetIntent): void {
+  appStore.openInExplorer(intent)
+}
+
+function applyPendingMapCascade(): void {
+  const intent = appStore.consumePendingMapCascade()
+  if (intent) {
+    openCascadeMode(intent)
+  }
+}
+
 onMounted(() => {
   loadedCatalogVersion = serversStore.catalogVersion
   void loadGraph()
+  applyPendingMapCascade()
 })
 
 onActivated(() => {
@@ -408,7 +445,17 @@ onActivated(() => {
     loadedCatalogVersion = serversStore.catalogVersion
     void reloadOnCatalogChange()
   }
+  applyPendingMapCascade()
 })
+
+watch(
+  () => appStore.pendingMapCascade,
+  (intent) => {
+    if (isViewActive.value && intent) {
+      applyPendingMapCascade()
+    }
+  }
+)
 
 onDeactivated(() => {
   isViewActive.value = false
@@ -646,6 +693,7 @@ function handleAddErFocusFromNode(node: GraphNode): void {
 }
 
 function switchToLevel(target: 1 | 2 | 3): void {
+  mapMode.value = 'architecture'
   closeContextMenu()
   if (target === 1) {
     goLevel1()
@@ -717,6 +765,7 @@ const {
   findDbName,
   drillToDatabase,
   drillToER,
+  openCascadeForObject,
   removeERFocusObject,
   goLevel1,
   switchToLevel,
@@ -763,7 +812,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           type="button"
           :data-testid="`level-btn-${lv}`"
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
-          :class="level === lv ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
+          :class="mapMode === 'architecture' && level === lv ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
           @click="switchToLevel(lv)"
         >
           <Server v-if="lv === 1" class="h-3.5 w-3.5" />
@@ -772,6 +821,17 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           {{ t(`map.level${lv}Btn`) }}
         </button>
         <button
+          type="button"
+          data-testid="level-btn-cascade"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+          :class="mapMode === 'cascade' ? 'bg-tejon-navy text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'"
+          @click="openCascadeMode()"
+        >
+          <GitFork class="h-3.5 w-3.5" />
+          {{ t('map.cascadeBtn') }}
+        </button>
+        <button
+          v-if="mapMode === 'architecture'"
           type="button"
           data-testid="map-toggle-filters-btn"
           :aria-pressed="showGlobalFilters"
@@ -789,6 +849,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
           </span>
         </button>
         <button
+          v-if="mapMode === 'architecture'"
           type="button"
           data-testid="map-refresh-btn"
           class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -800,6 +861,18 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       </div>
     </header>
 
+    <div v-if="mapNotice" data-testid="map-basket-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900">
+      {{ mapNotice }}
+    </div>
+
+    <MapCascadeView
+      v-if="mapMode === 'cascade'"
+      :initial-intent="cascadeIntent"
+      @open-explorer="handleOpenExplorerFromCascade"
+      @basket-notice="showMapNotice"
+    />
+
+    <template v-else>
     <MapNavBar
       :level="level"
       :servers="knownServers"
@@ -848,9 +921,6 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
 
     <div v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
       {{ error }}
-    </div>
-    <div v-if="mapNotice" data-testid="map-basket-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-900">
-      {{ mapNotice }}
     </div>
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
@@ -991,6 +1061,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
         @open-manual-link="openManualLinkModal"
         @drill-db="drillToDatabase"
         @drill-er="drillToER"
+        @open-cascade="openCascadeForObject"
         @delete-manual-link="requestDeleteManualLink"
         @add-server-basket="(id, lbl) => addBasketItem('server', id, lbl)"
         @add-database-basket="(id, lbl) => addBasketItem('database', id, lbl)"
@@ -999,6 +1070,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
         @select-edge="selectGraphEdge"
       />
     </div>
+    </template>
 
     <MapContextMenu
       :open="ctxMenu.open"
