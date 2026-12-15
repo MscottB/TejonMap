@@ -451,7 +451,7 @@ async function runQuickSearch(): Promise<void> {
 </script>
 
 <template>
-  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:min-h-[680px]">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('context.title') }}</h2>
@@ -666,7 +666,10 @@ async function runQuickSearch(): Promise<void> {
 
       <!-- Right pane: compact inline options toolbar + full-height live preview -->
       <div class="flex flex-col lg:col-span-7 lg:h-full lg:min-h-0 lg:min-w-0">
-        <div class="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div
+          data-testid="context-preview-card"
+          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        >
           <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
             <h3 class="text-sm font-bold text-tejon-navy">{{ t('context.previewTitle') }}</h3>
 
@@ -873,7 +876,7 @@ async function runQuickSearch(): Promise<void> {
           <div
             v-if="basket.totalCount === 0"
             data-testid="context-empty-guide"
-            class="mt-2.5 shrink-0 space-y-1 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/50 p-3 text-xs text-slate-700"
+            class="mt-2 shrink-0 space-y-0.5 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/50 p-2.5 text-[11px] leading-snug text-slate-700"
           >
             <p class="font-bold text-tejon-navy">{{ t('context.emptyGuideTitle') }}</p>
             <p>{{ t('context.emptyGuideStep1') }}</p>
@@ -883,7 +886,7 @@ async function runQuickSearch(): Promise<void> {
 
           <pre
             data-testid="context-preview-code"
-            class="mt-2.5 min-h-[240px] flex-1 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
+            class="mt-2.5 min-h-[140px] lg:min-h-0 flex-1 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-relaxed text-slate-100"
           >{{ previewLoading ? t('context.generatingPreview') : visiblePreview }}</pre>
           <p
             v-if="!previewLoading && visiblePreview.length < formattedPreviewContent.length"

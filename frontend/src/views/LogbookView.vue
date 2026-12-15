@@ -618,7 +618,7 @@ async function confirmDeleteDependency(): Promise<void> {
 </script>
 
 <template>
-  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:min-h-[600px]">
     <header>
       <div class="flex items-center gap-2">
         <BookOpen class="h-5 w-5 text-tejon-emerald-dark" aria-hidden="true" />

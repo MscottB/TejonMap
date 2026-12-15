@@ -495,7 +495,7 @@ onActivated(() => {
 <template>
   <div
     data-testid="applications-view"
-    class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:overflow-hidden"
+    class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)] lg:min-h-[600px] lg:overflow-hidden"
   >
     <!-- Header + Mode Switcher -->
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">

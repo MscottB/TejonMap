@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Code2, Play, Star, Table2 } from 'lucide-vue-next'
+import { Code2, Database, Play, Server, Star, Table2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
@@ -105,7 +105,9 @@ watch([filterText, markerFilter], () => {
           @click="emit('select', item)"
         >
           <div class="flex items-center gap-1.5">
-            <Code2 v-if="item.target_kind === 'routine'" class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <Server v-if="item.target_kind === 'server'" class="h-3.5 w-3.5 shrink-0 text-slate-600" />
+            <Database v-else-if="item.target_kind === 'database'" class="h-3.5 w-3.5 shrink-0 text-sky-600" />
+            <Code2 v-else-if="item.target_kind === 'routine'" class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
             <Table2 v-else class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
             <span class="truncate font-semibold text-tejon-navy" :title="item.label || item.target_id">
               {{ item.label || item.target_id }}

@@ -30,9 +30,10 @@ type sqlExecutor interface {
 // Store manages the local SQLite database with transparent AES-256-GCM encryption
 // for sensitive metadata fields.
 type Store struct {
-	db    *sql.DB
-	tx    *sql.Tx
-	vault *secrets.Vault
+	db     *sql.DB
+	tx     *sql.Tx
+	vault  *secrets.Vault
+	dbPath string
 }
 
 func (s *Store) exec() sqlExecutor {
@@ -111,7 +112,16 @@ func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
 		db.SetMaxOpenConns(4)
 	}
 
-	s := &Store{db: db, vault: vault}
+	filePath := ""
+	if !isMemory && !strings.HasPrefix(strings.TrimSpace(dbPath), "file:") {
+		if abs, err := filepath.Abs(strings.TrimSpace(dbPath)); err == nil {
+			filePath = abs
+		} else {
+			filePath = strings.TrimSpace(dbPath)
+		}
+	}
+
+	s := &Store{db: db, vault: vault, dbPath: filePath}
 	if err := s.applyMigrations(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -172,6 +182,7 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 		return entries[i].Name() < entries[j].Name()
 	})
 
+	pending := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
@@ -185,7 +196,23 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("check migration %s: %w", version, err)
 		}
+		pending = append(pending, version)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
 
+	// On existing on-disk databases, create a safety backup before applying non-sequential or incremental migrations.
+	if s.dbPath != "" {
+		var appliedCount int
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&appliedCount)
+		if appliedCount > 0 {
+			_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+			_ = backupDatabaseBeforeMigration(s.dbPath)
+		}
+	}
+
+	for _, version := range pending {
 		sqlBytes, err := migrationsFS.ReadFile("migrations/" + version)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", version, err)
@@ -207,6 +234,28 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit migration %s: %w", version, err)
 		}
+	}
+	return nil
+}
+
+const maxPreMigrateBackups = 3
+
+func backupDatabaseBeforeMigration(dbPath string) error {
+	raw, err := os.ReadFile(dbPath)
+	if err != nil || len(raw) == 0 {
+		return err
+	}
+	backupName := fmt.Sprintf("%s.pre-migrate-%s.bak", dbPath, time.Now().UTC().Format("20060102-150405.000"))
+	if err := os.WriteFile(backupName, raw, 0o600); err != nil {
+		return err
+	}
+	matches, err := filepath.Glob(dbPath + ".pre-migrate-*.bak")
+	if err != nil || len(matches) <= maxPreMigrateBackups {
+		return nil
+	}
+	sort.Strings(matches)
+	for _, old := range matches[:len(matches)-maxPreMigrateBackups] {
+		_ = os.Remove(old)
 	}
 	return nil
 }

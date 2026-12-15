@@ -1137,5 +1137,12 @@ describe('Task 11: ContextBuilderView', () => {
     // Inline format & privacy options stay accessible regardless of left tab
     expect(wrapper.find('[data-testid="format-select"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="redact-hosts-toggle"]').exists()).toBe(true)
+
+    // Preview card clips overflow and preview code shrinks inside compact laptop viewports
+    const previewCard = wrapper.find('[data-testid="context-preview-card"]')
+    expect(previewCard.classes()).toContain('overflow-hidden')
+    const previewCode = wrapper.find('[data-testid="context-preview-code"]')
+    expect(previewCode.classes()).toContain('lg:min-h-0')
+    expect(previewCode.classes()).not.toContain('min-h-[240px]')
   })
 })
