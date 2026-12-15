@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.22.1
+
+### Español
+- **Buscador rápido de bases de datos al vincular activos en «Aplicaciones & Servicios»:** al vincular activos desde un servidor con decenas o cientos de bases de datos, ahora dispones de un mini buscador instantáneo y una lista rápida con casillas para filtrar por nombre, marcar varias bases completas en un clic o abrir directamente sus tablas y procedimientos.
+
+### English
+- **Quick database search when linking assets in "Applications & Services":** when linking assets from a server with dozens or hundreds of databases, you now have an instant mini search box and quick-pick list with checkboxes to filter by name, link multiple whole databases in one click, or jump straight into browsing their tables and routines.
+
 ## v2.22.0
 
 ### Español

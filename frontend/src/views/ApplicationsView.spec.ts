@@ -14,6 +14,7 @@ import {
   type ApplicationRecord,
   type SaveApplicationAssetsRequest,
   type SaveApplicationRequest,
+  type ServerView,
   type TejonApi,
 } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -247,6 +248,136 @@ describe('ApplicationsView', () => {
     expect(wrapper.findAll('[data-testid="coverage-shared-item"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-testid="coverage-unmapped-db"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('LegacyArchivo')
+
+    wrapper.unmount()
+  })
+
+  it('filters databases in asset picker via mini search, links a DB directly, and browses another DB catalog', async () => {
+    const app1 = makeApp()
+    const saveAssetsSpy = vi.fn(async (req: SaveApplicationAssetsRequest) =>
+      req.items.map((it, idx) => ({
+        id: `saved-${idx}`,
+        application_id: req.application_id,
+        asset_kind: it.asset_kind,
+        asset_key: it.asset_key,
+        display_name: it.display_name,
+        usage_role: it.usage_role,
+        notes: it.notes,
+        created_at: '2026-12-15T10:00:00Z',
+        updated_at: '2026-12-15T10:00:00Z',
+      }))
+    )
+
+    const sampleServers: ServerView[] = [
+      {
+        id: 'srv-147',
+        name: 'SQL-147',
+        engine: 'mssql',
+        engine_version: '11.0.3000.0',
+        engine_major_version: 11,
+        engine_edition: 'Enterprise',
+        host: '10.18.18.147',
+        port: 1433,
+        instance_name: '',
+        default_db: 'master',
+        auth_mode: 'sql',
+        username: 'tejonmap_ro',
+        tls_mode: 'true',
+        trust_server_cert: true,
+        save_password: true,
+        has_saved_password: true,
+        ro_override_allowed: false,
+        last_audit_status: 'green',
+        last_audit_json: '',
+        last_scanned_at: '2026-12-15T10:00:00Z',
+        database_count: 4,
+        scanning: false,
+      },
+    ]
+    const sampleDBs = [
+      { id: 'db-1', server_id: 'srv-147', name: 'GAO_Tareas', state: 'ONLINE', accessible: true, owner: 'dbo', collation: '', size_mb: 10, metadata_json: '{}', last_seen_at: '' },
+      { id: 'db-2', server_id: 'srv-147', name: 'DAVTEUNI', state: 'ONLINE', accessible: true, owner: 'dbo', collation: '', size_mb: 100, metadata_json: '{}', last_seen_at: '' },
+      { id: 'db-3', server_id: 'srv-147', name: 'DAVTEUNI_DESA', state: 'ONLINE', accessible: true, owner: 'dbo', collation: '', size_mb: 80, metadata_json: '{}', last_seen_at: '' },
+      { id: 'db-4', server_id: 'srv-147', name: 'ContabilidadDB', state: 'ONLINE', accessible: true, owner: 'dbo', collation: '', size_mb: 40, metadata_json: '{}', last_seen_at: '' },
+    ]
+
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listApplications: vi.fn(async () => [app1]),
+      getApplicationDetail: vi.fn(async () => makeDetail(app1)),
+      listServers: vi.fn(async () => sampleServers),
+      listServerDatabases: vi.fn(async () => sampleDBs),
+      listPrincipals: vi.fn(async () => []),
+      listDatabaseCatalog: vi.fn(async (dbId: string) => ({
+        database: sampleDBs.find((d) => d.id === dbId) ?? sampleDBs[0]!,
+        objects:
+          dbId === 'db-3'
+            ? [
+                {
+                  id: 'obj-davte-1',
+                  database_id: 'db-3',
+                  schema_name: 'dbo',
+                  name: 'Equipos',
+                  object_type: 'TABLE',
+                  parent_object_id: '',
+                  row_estimate: 50,
+                  description: '',
+                  is_encrypted: false,
+                  metadata_json: '{}',
+                  content_hash: 'h1',
+                  last_seen_at: '',
+                },
+              ]
+            : [],
+        routines: [],
+      })),
+      saveApplicationAssets: saveAssetsSpy,
+    })
+
+    const serversStore = useServersStore()
+    serversStore.servers = sampleServers
+
+    const wrapper = mount(ApplicationsView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="app-link-assets-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="app-asset-picker-modal"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="picker-db-quicklist"]').exists()).toBe(true)
+
+    // Filter 4 DBs down to the 2 DAVTE* DBs
+    await wrapper.get('[data-testid="picker-db-search"]').setValue('davte')
+    await flushPromises()
+
+    const selectOptions = wrapper.findAll('[data-testid="picker-db-select"] option').map((o) => o.text())
+    expect(selectOptions).toContain('DAVTEUNI')
+    expect(selectOptions).toContain('DAVTEUNI_DESA')
+    expect(selectOptions).not.toContain('GAO_Tareas')
+    expect(selectOptions).not.toContain('ContabilidadDB')
+
+    // Link DAVTEUNI directly from quicklist checkbox
+    await wrapper.get('[data-testid="picker-db-check-db-2"]').setValue(true)
+
+    // Browse tables/SPs of DAVTEUNI_DESA and select dbo.Equipos
+    await wrapper.get('[data-testid="picker-db-browse-db-3"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('dbo.Equipos')
+    const tableCheckbox = wrapper
+      .findAll('[data-testid="app-asset-picker-modal"] label')
+      .find((l) => l.text().includes('dbo.Equipos'))
+      ?.find('input[type="checkbox"]')
+    expect(tableCheckbox).toBeTruthy()
+    await tableCheckbox!.setValue(true)
+
+    await wrapper.get('[data-testid="picker-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(saveAssetsSpy).toHaveBeenCalledTimes(1)
+    const savedItems = saveAssetsSpy.mock.calls[0]?.[0].items ?? []
+    expect(savedItems).toHaveLength(2)
+    expect(savedItems.map((i) => i.asset_kind).sort()).toEqual(['database', 'object'])
 
     wrapper.unmount()
   })
