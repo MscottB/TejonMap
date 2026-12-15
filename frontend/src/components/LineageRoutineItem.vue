@@ -8,7 +8,7 @@ const CHIP_LIMIT = 12
 
 const props = defineProps<{
   routine: LineageRoutine
-  role: 'writer' | 'reader' | 'self'
+  role: 'writer' | 'reader' | 'trigger' | 'self'
   routineStatsCaptured: boolean
   currentDatabase?: string
 }>()
@@ -39,7 +39,11 @@ const groups = computed(() => {
             { key: 'lineage.group.feeds' as const, items: r.writes },
             { key: 'lineage.group.external' as const, items: r.external },
           ]
-  return [...rows, { key: 'lineage.group.calledBy' as const, items: r.called_by }].filter((g) => g.items.length > 0)
+  return [
+    ...rows,
+    { key: 'lineage.group.calls' as const, items: r.calls ?? [] },
+    { key: 'lineage.group.calledBy' as const, items: r.called_by },
+  ].filter((g) => g.items.length > 0)
 })
 
 const frequency = computed(() => {
@@ -60,6 +64,25 @@ const frequency = computed(() => {
         {{ routine.schema_name ? `${routine.schema_name}.${routine.name}` : routine.name }}
       </button>
       <span class="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">{{ routine.routine_type }}</span>
+      <span
+        v-if="routine.trigger_event"
+        class="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+      >
+        {{ routine.trigger_event }}
+      </span>
+      <span
+        v-if="routine.triggered_by"
+        class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
+      >
+        {{ t('lineage.triggeredBy', { table: routine.triggered_by }) }}
+      </span>
+      <span
+        v-if="routine.has_dynamic_sql"
+        data-testid="lineage-dynamic-sql-badge"
+        class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+      >
+        {{ t('lineage.dynamicSqlBadge') }}
+      </span>
       <span
         v-if="currentDatabase && routine.database_name !== currentDatabase"
         class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"

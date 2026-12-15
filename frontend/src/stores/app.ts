@@ -64,6 +64,24 @@ export interface QueryDraftIntent {
   sqlText?: string
 }
 
+export interface MapCascadeIntent {
+  rootKind: 'object' | 'routine'
+  rootId: string
+  rootLabel?: string
+  databaseId?: string
+  databaseName?: string
+  direction?: 'downstream' | 'upstream' | 'both'
+  writesOnly?: boolean
+}
+
+export interface ExplorerTargetIntent {
+  kind: 'object' | 'routine'
+  id: string
+  serverId?: string
+  databaseId?: string
+  databaseName?: string
+}
+
 export type VaultModalMode = 'unlock' | 'setup' | 'change' | 'disable' | null
 
 export const useAppStore = defineStore('app', () => {
@@ -106,6 +124,8 @@ export const useAppStore = defineStore('app', () => {
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
   const pendingBaselineCapture = ref<BaselineCaptureIntent | null>(null)
+  const pendingMapCascade = ref<MapCascadeIntent | null>(null)
+  const pendingExplorerTarget = ref<ExplorerTargetIntent | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
   const pendingSavedQueryId = ref<string | null>(null)
   const workspaces = ref<WorkspaceInfo[]>([])
@@ -510,6 +530,28 @@ export const useAppStore = defineStore('app', () => {
     return intent
   }
 
+  function openInMapCascade(intent: MapCascadeIntent): void {
+    pendingMapCascade.value = { ...intent }
+    activeTab.value = 'map'
+  }
+
+  function consumePendingMapCascade(): MapCascadeIntent | null {
+    const intent = pendingMapCascade.value
+    pendingMapCascade.value = null
+    return intent
+  }
+
+  function openInExplorer(intent: ExplorerTargetIntent): void {
+    pendingExplorerTarget.value = { ...intent }
+    activeTab.value = 'explorer'
+  }
+
+  function consumePendingExplorerTarget(): ExplorerTargetIntent | null {
+    const intent = pendingExplorerTarget.value
+    pendingExplorerTarget.value = null
+    return intent
+  }
+
   function consumePendingHelpSection(): string | null {
     const section = pendingHelpSection.value
     pendingHelpSection.value = null
@@ -538,6 +580,8 @@ export const useAppStore = defineStore('app', () => {
     pendingQueryDraft,
     pendingLogbookTarget,
     pendingBaselineCapture,
+    pendingMapCascade,
+    pendingExplorerTarget,
     pendingQueriesServerId,
     pendingSavedQueryId,
     workspaces,
@@ -570,6 +614,10 @@ export const useAppStore = defineStore('app', () => {
     consumePendingHelpSection,
     openBaselineCapture,
     consumePendingBaselineCapture,
+    openInMapCascade,
+    consumePendingMapCascade,
+    openInExplorer,
+    consumePendingExplorerTarget,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

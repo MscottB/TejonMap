@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.18.0
+
+### Español
+- **Linaje y Cascada multi-salto rediseñados en el Explorador:** ahora las tablas muestran sus **triggers** en una sección propia (separados de lectores) y cada rutina muestra a qué otras rutinas llama y si usa SQL dinámico. La nueva pestaña **Cascada multi-salto** despliega la cadena paso a paso con etiquetas `DISPARA`, `LLAMA`, `ESCRIBE` y `LEE`, filtro *Solo efecto dominó (escrituras)*, avisos de SQL dinámico, cifrado o ciclos, y botón para enviar toda la cadena directo al Constructor de Contexto IA.
+- **Nueva vista interactiva «Cascada SQL» en el Mapa de Arquitectura:** visualiza el efecto dominó completo de cualquier tabla, trigger, procedimiento o función en un grafo interactivo con buscador rápido, dirección de análisis (impacto, origen o ambas), profundidad configurable (1 a 6 saltos), inspector de saltos entrantes/salientes, botón para re-centrar la cascada en cualquier nodo y navegación bidireccional Explorador ⇄ Mapa.
+
+### English
+- **Redesigned Lineage and Multi-Hop Cascade in the Explorer:** tables now show attached **triggers** in their own section (separate from readers), and routines show direct routine calls plus dynamic-SQL indicators. The new **Multi-hop cascade** tab lists the chain hop by hop with `TRIGGERS`, `CALLS`, `WRITES`, and `READS` badges, a *Domino effect only (writes)* filter, dynamic-SQL/encrypted/cycle warnings, and one-click export of the whole chain to the AI Context Builder.
+- **New interactive "SQL Cascade" view in the Architecture Map:** visualize the full domino chain of any table, trigger, procedure, or function in an interactive graph with quick root search, impact/origin/both traversal direction, configurable depth (1–6 hops), incoming/outgoing hop inspector, one-click re-centering on any node, and two-way Explorer ⇄ Map navigation.
+
 ## v2.17.0
 
 ### Español

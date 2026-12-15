@@ -176,9 +176,24 @@ function refreshExplorerData(): void {
   }
 }
 
+function applyPendingExplorerTarget(): void {
+  const target = appStore.consumePendingExplorerTarget()
+  if (!target) return
+  if (target.kind === 'object') {
+    void selectObject(target.id)
+  } else {
+    void openRoutine(target.id, {
+      serverId: target.serverId,
+      databaseId: target.databaseId,
+      databaseName: target.databaseName,
+    })
+  }
+}
+
 onMounted(() => {
   loadedCatalogVersion = serversStore.catalogVersion
   void loadBookmarks()
+  applyPendingExplorerTarget()
 })
 
 onActivated(() => {
@@ -187,11 +202,21 @@ onActivated(() => {
     loadedCatalogVersion = serversStore.catalogVersion
     refreshExplorerData()
   }
+  applyPendingExplorerTarget()
 })
 
 onDeactivated(() => {
   isViewActive.value = false
 })
+
+watch(
+  () => appStore.pendingExplorerTarget,
+  (target) => {
+    if (isViewActive.value && target) {
+      applyPendingExplorerTarget()
+    }
+  }
+)
 
 watch(
   () => serversStore.catalogVersion,
@@ -720,7 +745,15 @@ async function handleImportDrafts(): Promise<void> {
               @bookmark-deleted="handleBookmarkDeleted"
             />
 
-            <LineageCard :object-id="detail.object.id" @open-routine="openRoutine" />
+            <LineageCard
+              :object-id="detail.object.id"
+              :root-label="qualifiedObjectName"
+              :database-id="detail.database.id"
+              :database-name="detail.database.name"
+              @open-object="selectObject"
+              @open-routine="openRoutine"
+              @open-cascade-map="(intent) => appStore.openInMapCascade(intent)"
+            />
 
             <ExplorerRoutineHitsCard
               :columns="detail.columns"
@@ -758,7 +791,16 @@ async function handleImportDrafts(): Promise<void> {
             @create-query="createQueryFromRoutine"
             @open-logbook="routineDetail && openRoutineInLogbook(routineDetail)"
           />
-          <LineageCard v-if="routineDetail" :routine-id="routineDetail.id" />
+          <LineageCard
+            v-if="routineDetail"
+            :routine-id="routineDetail.id"
+            :root-label="routineDetail.schema_name ? `${routineDetail.schema_name}.${routineDetail.name}` : routineDetail.name"
+            :database-id="routineContext.databaseId || routineDetail.database_id"
+            :database-name="routineContext.databaseName"
+            @open-object="selectObject"
+            @open-routine="openRoutine"
+            @open-cascade-map="(intent) => appStore.openInMapCascade(intent)"
+          />
         </div>
 
         <!-- KeepAlive: coming back from a detail must not reset the chosen server, database and filters. -->

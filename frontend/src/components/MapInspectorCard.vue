@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BookOpen, ChevronRight, Database, FileCode2, GitBranch, Link2, Search, Sparkles, Trash2 } from 'lucide-vue-next'
+import { BookOpen, ChevronRight, Database, FileCode2, GitBranch, GitFork, Link2, Search, Sparkles, Trash2 } from 'lucide-vue-next'
 import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
@@ -40,6 +40,7 @@ const emit = defineEmits<{
   (e: 'open-manual-link', node: GraphNode): void
   (e: 'drill-db', dbId: string, dbName: string): void
   (e: 'drill-er', objectId: string, label?: string): void
+  (e: 'open-cascade', objectId: string, label: string, databaseId: string, databaseName: string): void
   (e: 'delete-manual-link', manualLinkId: string): void
   (e: 'add-server-basket', id: string, label: string): void
   (e: 'add-database-basket', id: string, label: string): void
@@ -514,6 +515,23 @@ function querySelectedTable(): void {
         >
           <GitBranch class="h-3.5 w-3.5" />
           {{ t('mapInspector.openErBtn') }}
+        </button>
+        <button
+          type="button"
+          :data-testid="`open-cascade-${nodeObjectId(selectedNode)}`"
+          class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 font-semibold text-amber-950 hover:bg-amber-100"
+          @click="
+            emit(
+              'open-cascade',
+              nodeObjectId(selectedNode),
+              selectedNode.label,
+              getStrData(selectedNode, 'database_id') || activeContext?.id || '',
+              getStrData(selectedNode, 'database_name') || activeContext?.name || ''
+            )
+          "
+        >
+          <GitFork class="h-3.5 w-3.5" />
+          {{ t('mapInspector.openCascadeBtn') }}
         </button>
         <button
           type="button"

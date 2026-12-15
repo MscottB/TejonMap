@@ -2,7 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LineageCard from './LineageCard.vue'
-import { resetApiOverride, setApiOverride, type ActivityStat, type LineageRoutine, type ObjectLineage } from '../types/api'
+import { useContextBasketStore } from '../stores/contextBasket'
+import { resetApiOverride, setApiOverride, type ActivityStat, type CascadeResult, type LineageRoutine, type ObjectLineage } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
 
 function stat(over: Partial<ActivityStat>): ActivityStat {
@@ -106,5 +107,141 @@ describe('LineageCard', () => {
     setApiOverride(api)
     const wrapper = mount(LineageCard, { props: { objectId: 'x' } })
     expect(wrapper.find('[data-testid="lineage-card"]').exists()).toBe(false)
+  })
+
+  it('shows separate triggers section, routine calls/dynamic SQL badges, and multi-hop cascade tab with AI basket export', async () => {
+    const withTriggers: ObjectLineage = {
+      ...lineage,
+      triggers: [
+        routine({
+          routine_id: 'tr-1',
+          name: 'tr_Sabana_Sync',
+          routine_type: 'TRIGGER',
+          trigger_event: 'AFTER UPDATE',
+          calls: ['dbo.usp_Propagar'],
+          writes: ['dbo.Historial'],
+          has_dynamic_sql: true,
+        }),
+      ],
+    }
+    const cascadeRes: CascadeResult = {
+      root_id: 'obj-sabana',
+      root_kind: 'object',
+      server_id: 'srv-1',
+      server_name: 'ProdSQL',
+      engine: 'mssql',
+      direction: 'downstream',
+      max_depth: 4,
+      writes_only: true,
+      nodes: [
+        {
+          id: 'object:obj-sabana',
+          kind: 'object',
+          entity_id: 'obj-sabana',
+          database_id: 'db1',
+          database_name: 'DWH',
+          schema_name: 'dbo',
+          name: 'Sabana',
+          sub_type: 'table',
+          depth: 0,
+          direction: 'root',
+          cross_db: false,
+        },
+        {
+          id: 'routine:tr-1',
+          kind: 'routine',
+          entity_id: 'tr-1',
+          database_id: 'db1',
+          database_name: 'DWH',
+          schema_name: 'dbo',
+          name: 'tr_Sabana_Sync',
+          sub_type: 'TRIGGER',
+          depth: 1,
+          direction: 'downstream',
+          cross_db: false,
+          trigger_event: 'AFTER UPDATE',
+          has_dynamic_sql: true,
+        },
+        {
+          id: 'object:obj-hist',
+          kind: 'object',
+          entity_id: 'obj-hist',
+          database_id: 'db1',
+          database_name: 'DWH',
+          schema_name: 'dbo',
+          name: 'Historial',
+          sub_type: 'table',
+          depth: 2,
+          direction: 'downstream',
+          cross_db: false,
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'object:obj-sabana', target: 'routine:tr-1', edge_kind: 'triggers', label: 'AFTER UPDATE', cross_db: false },
+        { id: 'e2', source: 'routine:tr-1', target: 'object:obj-hist', edge_kind: 'writes', label: 'INSERT', cross_db: false },
+      ],
+      summary: {
+        total_nodes: 3,
+        total_edges: 2,
+        max_depth_reached: 2,
+        tables_affected: 2,
+        triggers_hit: 1,
+        routines_hit: 0,
+        cross_db_hops: 0,
+        cycles_detected: 0,
+        dynamic_sql_count: 1,
+        encrypted_count: 0,
+        truncated: false,
+      },
+    }
+    const getExecutionCascade = vi.fn().mockResolvedValue(cascadeRes)
+    setApiOverride({
+      ...createFallbackMockApi(),
+      getObjectLineage: vi.fn().mockResolvedValue(withTriggers),
+      getExecutionCascade,
+    })
+
+    const basket = useContextBasketStore()
+    const wrapper = mount(LineageCard, {
+      props: { objectId: 'obj-sabana', rootLabel: 'dbo.Sabana', databaseId: 'db1', databaseName: 'DWH' },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="lineage-triggers-title"]').text()).toContain('(1)')
+    expect(wrapper.find('[data-testid="lineage-dynamic-sql-badge"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('dbo.usp_Propagar')
+
+    // Switch to multi-hop cascade tab
+    await wrapper.get('[data-testid="lineage-tab-cascade"]').trigger('click')
+    await flushPromises()
+    expect(getExecutionCascade).toHaveBeenCalledWith(
+      expect.objectContaining({ root_kind: 'object', root_id: 'obj-sabana', writes_only: true })
+    )
+    expect(wrapper.get('[data-testid="cascade-hop-downstream-1"]').text()).toContain('DISPARA')
+    expect(wrapper.get('[data-testid="cascade-hop-downstream-2"]').text()).toContain('ESCRIBE')
+    expect(wrapper.find('[data-testid="cascade-warnings"]').text()).toContain('SQL dinámico')
+
+    // Toggle writesOnly off -> re-queries with writes_only: false
+    await wrapper.get('[data-testid="cascade-writes-only"]').setValue(false)
+    await flushPromises()
+    expect(getExecutionCascade).toHaveBeenLastCalledWith(
+      expect.objectContaining({ writes_only: false })
+    )
+
+    // Click object node in hop 2 -> emits open-object
+    await wrapper.get('[data-testid="cascade-step-node-object:obj-hist"] button').trigger('click')
+    expect(wrapper.emitted('open-object')?.[0]).toEqual(['obj-hist'])
+
+    // Open graph in Map -> emits open-cascade-map
+    await wrapper.get('[data-testid="cascade-open-map-btn"]').trigger('click')
+    expect(wrapper.emitted('open-cascade-map')?.[0]?.[0]).toEqual(
+      expect.objectContaining({ rootKind: 'object', rootId: 'obj-sabana', writesOnly: false })
+    )
+
+    // Send whole chain to AI Context Basket
+    await wrapper.get('[data-testid="cascade-send-basket-btn"]').trigger('click')
+    expect(basket.objectIds).toEqual(['obj-sabana', 'obj-hist'])
+    expect(basket.routineIds).toEqual(['tr-1'])
+    expect(wrapper.find('[data-testid="cascade-basket-notice"]').exists()).toBe(true)
   })
 })
