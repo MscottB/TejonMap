@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
@@ -239,22 +241,64 @@ func loginOwnsDBUser(login, user storage.PrincipalRecord) bool {
 		strings.EqualFold(user.Name, login.Name) && !isRolePrincipal(login) && !isRolePrincipal(user)
 }
 
+type executeAsHit struct {
+	DatabaseID   string
+	DatabaseName string
+	RoutineID    string
+	SchemaName   string
+	RoutineName  string
+	RoutineType  string
+}
+
+type cachedAccessContext struct {
+	workspaceID   string
+	epoch         uint64
+	lastScannedAt string
+	lastAuditJSON string
+	latestRunSig  string
+	ac            *accessCatalogContext
+}
+
 type accessCatalogContext struct {
-	server        storage.ServerRecord
-	databases     []storage.DatabaseRecord
-	dbNameByID    map[string]string
-	dbIDByNameCI  map[string]string
-	principals    []storage.PrincipalRecord
-	prinByID      map[string]storage.PrincipalRecord
-	rolesByMember map[string][]string
-	membersByRole map[string][]string
-	permissions   []storage.PermissionRecord
-	permsByPrin   map[string][]storage.PermissionRecord
-	routinesByDB  map[string][]storage.RoutineRecord
-	objectsByDB   map[string][]storage.DBObjectRecord
-	sessions      []storage.SessionSnapshotRecord
-	custodyByKey  map[string]*PrincipalCustody
-	scanWarnings  []string
+	server             storage.ServerRecord
+	databases          []storage.DatabaseRecord
+	dbNameByID         map[string]string
+	dbIDByNameCI       map[string]string
+	principals         []storage.PrincipalRecord
+	prinByID           map[string]storage.PrincipalRecord
+	loginByNameCI      map[string]storage.PrincipalRecord
+	dbUsersByNameCI    map[string][]storage.PrincipalRecord
+	rolesByMember      map[string][]string
+	membersByRole      map[string][]string
+	permissions        []storage.PermissionRecord
+	permsByPrin        map[string][]storage.PermissionRecord
+	routinesByDB       map[string][]storage.RoutineRecord
+	routinesByDBLookup map[string]map[string]storage.RoutineRecord
+	objectsByDB        map[string][]storage.DBObjectRecord
+	objectsByDBLookup  map[string]map[string]storage.DBObjectRecord
+	sessions           []storage.SessionSnapshotRecord
+	sessionsByLoginCI  map[string][]storage.SessionSnapshotRecord
+	custodyByKey       map[string]*PrincipalCustody
+	scanWarnings       []string
+
+	executeAsMu          sync.Mutex
+	executeAsLoaded      bool
+	executeAsByPrincipal map[string][]executeAsHit
+}
+
+func (s *Service) clearAccessCache() {
+	s.accessMu.Lock()
+	s.accessEpoch++
+	s.accessCache = nil
+	s.accessMu.Unlock()
+}
+
+func latestScanRunSignature(runs []storage.ScanRun) string {
+	if len(runs) == 0 {
+		return "0"
+	}
+	r := runs[0]
+	return strconv.Itoa(len(runs)) + "|" + r.ID + "|" + r.Status + "|" + r.FinishedAt + "|" + r.WarningsJSON
 }
 
 // GetServerAccessGovernance returns account visibility diagnostics, KPIs, custody records,
@@ -268,7 +312,7 @@ func (s *Service) GetServerAccessGovernance(serverID string) (AccessGovernanceRe
 		return AccessGovernanceReport{}, errors.New("serverID is required")
 	}
 
-	ac, err := s.loadAccessCatalogContext(s.baseContext(), trimmed, false)
+	ac, err := s.getAccessCatalogContext(s.baseContext(), trimmed, false)
 	if err != nil {
 		return AccessGovernanceReport{}, err
 	}
@@ -277,30 +321,15 @@ func (s *Service) GetServerAccessGovernance(serverID string) (AccessGovernanceRe
 	accounts := make([]AccessAccountSummary, 0, len(ac.principals))
 	var summary AccessGovernanceSummary
 
-	loginByNameCI := make(map[string]storage.PrincipalRecord)
-	for _, p := range ac.principals {
-		if p.DatabaseID == "" && !isRolePrincipal(p) {
-			loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))] = p
-		}
-	}
-	linkedCountByLoginID := make(map[string]int)
-	for _, p := range ac.principals {
-		if p.DatabaseID != "" && !isRolePrincipal(p) {
-			if login, ok := loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && loginOwnsDBUser(login, p) {
-				linkedCountByLoginID[login.ID]++
-			}
-		}
-	}
-
 	for _, p := range ac.principals {
 		resolved := resolvePrincipalEvaluation(ac, p, false)
 		acc := resolved.account
 		acc.IsRole = isRolePrincipal(p)
 		if acc.IsRole {
-			acc.MemberCount = len(collectRoleMembers(ac, p.ID))
+			acc.MemberCount = countRoleMembers(ac, p.ID)
 		} else if p.DatabaseID == "" {
-			acc.LinkedDBUserCount = linkedCountByLoginID[p.ID]
-		} else if login, ok := loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && loginOwnsDBUser(login, p) {
+			acc.LinkedDBUserCount = countLinkedDBUsers(ac, p)
+		} else if login, ok := ac.loginByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && loginOwnsDBUser(login, p) {
 			acc.LinkedLoginID = login.ID
 		}
 		accounts = append(accounts, acc)
@@ -376,7 +405,7 @@ func (s *Service) GetPrincipalAccessDetail(serverID, principalID string) (Princi
 		return PrincipalAccessDetail{}, errors.New("serverID and principalID are required")
 	}
 
-	ac, err := s.loadAccessCatalogContext(s.baseContext(), trimmedSrv, true)
+	ac, err := s.getAccessCatalogContext(s.baseContext(), trimmedSrv, true)
 	if err != nil {
 		return PrincipalAccessDetail{}, err
 	}
@@ -417,7 +446,7 @@ func (s *Service) GetConsolidatedPrincipalAccessDetail(serverID string, principa
 		return PrincipalAccessDetail{}, errors.New("serverID and principalIDs are required")
 	}
 
-	ac, err := s.loadAccessCatalogContext(s.baseContext(), trimmedSrv, true)
+	ac, err := s.getAccessCatalogContext(s.baseContext(), trimmedSrv, true)
 	if err != nil {
 		return PrincipalAccessDetail{}, err
 	}
@@ -516,7 +545,7 @@ func countLinkedDBUsers(ac *accessCatalogContext, login storage.PrincipalRecord)
 		return 0
 	}
 	count := 0
-	for _, p := range ac.principals {
+	for _, p := range ac.dbUsersByNameCI[strings.ToLower(strings.TrimSpace(login.Name))] {
 		if loginOwnsDBUser(login, p) {
 			count++
 		}
@@ -582,7 +611,7 @@ func (s *Service) SavePrincipalCustody(req SavePrincipalCustodyRequest) (Princip
 	return custody, nil
 }
 
-func (s *Service) loadAccessCatalogContext(ctx context.Context, serverID string, includeRoutineDefs bool) (*accessCatalogContext, error) {
+func (s *Service) getAccessCatalogContext(ctx context.Context, serverID string, needExecuteAs bool) (*accessCatalogContext, error) {
 	st := s.activeStore()
 	srv, err := st.GetServer(ctx, serverID)
 	if err != nil {
@@ -591,6 +620,106 @@ func (s *Service) loadAccessCatalogContext(ctx context.Context, serverID string,
 		}
 		return nil, err
 	}
+	runs, err := st.ListScanRuns(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	runSig := latestScanRunSignature(runs)
+	wsID := s.activeWorkspaceID()
+
+	s.accessMu.Lock()
+	startEpoch := s.accessEpoch
+	var cached *accessCatalogContext
+	if s.accessCache != nil {
+		if entry, ok := s.accessCache[serverID]; ok &&
+			entry.workspaceID == wsID &&
+			entry.epoch == startEpoch &&
+			entry.lastScannedAt == srv.LastScannedAt &&
+			entry.lastAuditJSON == srv.LastAuditJSON &&
+			entry.latestRunSig == runSig {
+			cached = entry.ac
+		}
+	}
+	s.accessMu.Unlock()
+
+	ac := cached
+	if ac == nil {
+		ac, err = s.loadAccessCatalogContextFromLoaded(ctx, st, srv, runs)
+		if err != nil {
+			return nil, err
+		}
+		s.accessMu.Lock()
+		if s.accessEpoch == startEpoch && s.vault != nil && s.vault.IsUnlocked() {
+			if s.accessCache == nil {
+				s.accessCache = make(map[string]*cachedAccessContext)
+			}
+			s.accessCache[serverID] = &cachedAccessContext{
+				workspaceID:   wsID,
+				epoch:         startEpoch,
+				lastScannedAt: srv.LastScannedAt,
+				lastAuditJSON: srv.LastAuditJSON,
+				latestRunSig:  runSig,
+				ac:            ac,
+			}
+		}
+		s.accessMu.Unlock()
+	}
+
+	if needExecuteAs {
+		if err := s.ensureExecuteAsIndex(ctx, st, ac); err != nil {
+			return nil, err
+		}
+	}
+	return ac, nil
+}
+
+func (s *Service) ensureExecuteAsIndex(ctx context.Context, st *storage.Store, ac *accessCatalogContext) error {
+	ac.executeAsMu.Lock()
+	defer ac.executeAsMu.Unlock()
+	if ac.executeAsLoaded {
+		return nil
+	}
+	rts, err := st.ListRoutinesByServer(ctx, ac.server.ID)
+	if err != nil {
+		return err
+	}
+	idx := make(map[string][]executeAsHit)
+	for _, rt := range rts {
+		if rt.Definition == "" {
+			continue
+		}
+		matches := executeAsRe.FindAllStringSubmatch(rt.Definition, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		dbName := ac.dbNameByID[rt.DatabaseID]
+		seenCand := make(map[string]bool, len(matches))
+		for _, m := range matches {
+			if len(m) < 2 {
+				continue
+			}
+			cand := strings.ToLower(strings.TrimSpace(m[1]))
+			if cand == "" || executeAsBuiltins[cand] || seenCand[cand] {
+				continue
+			}
+			seenCand[cand] = true
+			idx[cand] = append(idx[cand], executeAsHit{
+				DatabaseID:   rt.DatabaseID,
+				DatabaseName: dbName,
+				RoutineID:    rt.ID,
+				SchemaName:   rt.SchemaName,
+				RoutineName:  rt.Name,
+				RoutineType:  rt.RoutineType,
+			})
+		}
+	}
+	ac.executeAsByPrincipal = idx
+	ac.executeAsLoaded = true
+	return nil
+}
+
+func (s *Service) loadAccessCatalogContextFromLoaded(ctx context.Context, st *storage.Store, srv storage.ServerRecord, runs []storage.ScanRun) (*accessCatalogContext, error) {
+	serverID := srv.ID
 	dbs, err := st.ListDatabases(ctx, serverID)
 	if err != nil {
 		return nil, err
@@ -611,56 +740,87 @@ func (s *Service) loadAccessCatalogContext(ctx context.Context, serverID string,
 	if err != nil {
 		return nil, err
 	}
-	runs, err := st.ListScanRuns(ctx, serverID)
+	anns, err := st.ListAnnotations(ctx, principalAnnotationKind, serverID+"/")
 	if err != nil {
 		return nil, err
 	}
-	anns, err := st.ListAnnotations(ctx, principalAnnotationKind, serverID+"/")
+	allRoutines, err := st.ListRoutinesMetadataByServer(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	allObjects, err := st.ListDBObjectsByServer(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
 
 	ac := &accessCatalogContext{
-		server:        srv,
-		databases:     dbs,
-		dbNameByID:    make(map[string]string, len(dbs)),
-		dbIDByNameCI:  make(map[string]string, len(dbs)),
-		principals:    principals,
-		prinByID:      make(map[string]storage.PrincipalRecord, len(principals)),
-		rolesByMember: make(map[string][]string),
-		membersByRole: make(map[string][]string),
-		permissions:   permissions,
-		permsByPrin:   make(map[string][]storage.PermissionRecord),
-		routinesByDB:  make(map[string][]storage.RoutineRecord, len(dbs)),
-		objectsByDB:   make(map[string][]storage.DBObjectRecord, len(dbs)),
-		sessions:      sessions,
-		custodyByKey:  make(map[string]*PrincipalCustody, len(anns)),
-		scanWarnings:  extractLatestScanWarnings(runs),
+		server:             srv,
+		databases:          dbs,
+		dbNameByID:         make(map[string]string, len(dbs)),
+		dbIDByNameCI:       make(map[string]string, len(dbs)),
+		principals:         principals,
+		prinByID:           make(map[string]storage.PrincipalRecord, len(principals)),
+		loginByNameCI:      make(map[string]storage.PrincipalRecord),
+		dbUsersByNameCI:    make(map[string][]storage.PrincipalRecord),
+		rolesByMember:      make(map[string][]string),
+		membersByRole:      make(map[string][]string),
+		permissions:        permissions,
+		permsByPrin:        make(map[string][]storage.PermissionRecord),
+		routinesByDB:       make(map[string][]storage.RoutineRecord, len(dbs)),
+		routinesByDBLookup: make(map[string]map[string]storage.RoutineRecord, len(dbs)),
+		objectsByDB:        make(map[string][]storage.DBObjectRecord, len(dbs)),
+		objectsByDBLookup:  make(map[string]map[string]storage.DBObjectRecord, len(dbs)),
+		sessions:           sessions,
+		sessionsByLoginCI:  make(map[string][]storage.SessionSnapshotRecord),
+		custodyByKey:       make(map[string]*PrincipalCustody, len(anns)),
+		scanWarnings:       extractLatestScanWarnings(runs),
 	}
 
 	for _, db := range dbs {
 		ac.dbNameByID[db.ID] = db.Name
 		ac.dbIDByNameCI[strings.ToLower(db.Name)] = db.ID
-		var rts []storage.RoutineRecord
-		if includeRoutineDefs {
-			rts, err = st.ListRoutines(ctx, db.ID)
-		} else {
-			rts, err = st.ListRoutinesMetadata(ctx, db.ID)
-		}
-		if err != nil {
-			return nil, err
-		}
-		ac.routinesByDB[db.ID] = rts
+	}
 
-		objs, err := st.ListDBObjects(ctx, db.ID)
-		if err != nil {
-			return nil, err
+	for _, rt := range allRoutines {
+		ac.routinesByDB[rt.DatabaseID] = append(ac.routinesByDB[rt.DatabaseID], rt)
+		m := ac.routinesByDBLookup[rt.DatabaseID]
+		if m == nil {
+			m = make(map[string]storage.RoutineRecord)
+			ac.routinesByDBLookup[rt.DatabaseID] = m
 		}
-		ac.objectsByDB[db.ID] = objs
+		q := strings.ToLower(storage.QualifiedObjectName(rt.SchemaName, rt.Name))
+		m[q] = rt
+		nameLow := strings.ToLower(rt.Name)
+		if _, exists := m[nameLow]; !exists {
+			m[nameLow] = rt
+		}
+	}
+
+	for _, o := range allObjects {
+		ac.objectsByDB[o.DatabaseID] = append(ac.objectsByDB[o.DatabaseID], o)
+		m := ac.objectsByDBLookup[o.DatabaseID]
+		if m == nil {
+			m = make(map[string]storage.DBObjectRecord)
+			ac.objectsByDBLookup[o.DatabaseID] = m
+		}
+		q := strings.ToLower(storage.QualifiedObjectName(o.SchemaName, o.Name))
+		m[q] = o
+		nameLow := strings.ToLower(o.Name)
+		if _, exists := m[nameLow]; !exists {
+			m[nameLow] = o
+		}
 	}
 
 	for _, p := range principals {
 		ac.prinByID[p.ID] = p
+		if !isRolePrincipal(p) {
+			key := strings.ToLower(strings.TrimSpace(p.Name))
+			if p.DatabaseID == "" {
+				ac.loginByNameCI[key] = p
+			} else {
+				ac.dbUsersByNameCI[key] = append(ac.dbUsersByNameCI[key], p)
+			}
+		}
 	}
 	for _, m := range memberships {
 		ac.rolesByMember[m.MemberPrincipalID] = append(ac.rolesByMember[m.MemberPrincipalID], m.RolePrincipalID)
@@ -668,6 +828,12 @@ func (s *Service) loadAccessCatalogContext(ctx context.Context, serverID string,
 	}
 	for _, perm := range permissions {
 		ac.permsByPrin[perm.PrincipalID] = append(ac.permsByPrin[perm.PrincipalID], perm)
+	}
+	for _, snap := range sessions {
+		loginKey := strings.ToLower(strings.TrimSpace(snap.LoginName))
+		if loginKey != "" {
+			ac.sessionsByLoginCI[loginKey] = append(ac.sessionsByLoginCI[loginKey], snap)
+		}
 	}
 	for _, ann := range anns {
 		if c := decodePrincipalCustody(ann); c != nil {
@@ -944,7 +1110,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		}
 	}
 	if ac.server.Engine == storage.EngineMSSQL && target.DatabaseID == "" && !isRolePrincipal(target) {
-		for _, p := range ac.principals {
+		for _, p := range ac.dbUsersByNameCI[strings.ToLower(strings.TrimSpace(target.Name))] {
 			if loginOwnsDBUser(target, p) && !seedSeen[p.ID] {
 				seedSeen[p.ID] = true
 				seedIDs = append(seedIDs, p.ID)
@@ -1001,33 +1167,14 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		}
 	}
 
-	// Build routine & object lookups per DB.
-	routinesByDBLookup := make(map[string]map[string]storage.RoutineRecord, len(ac.routinesByDB))
-	objectsByDBLookup := make(map[string]map[string]storage.DBObjectRecord, len(ac.objectsByDB))
-	for dbID, rts := range ac.routinesByDB {
-		m := make(map[string]storage.RoutineRecord, len(rts)*2)
-		for _, rt := range rts {
-			q := strings.ToLower(storage.QualifiedObjectName(rt.SchemaName, rt.Name))
-			m[q] = rt
-			if _, exists := m[strings.ToLower(rt.Name)]; !exists {
-				m[strings.ToLower(rt.Name)] = rt
-			}
-		}
-		routinesByDBLookup[dbID] = m
-	}
-	for dbID, objs := range ac.objectsByDB {
-		m := make(map[string]storage.DBObjectRecord, len(objs)*2)
-		for _, o := range objs {
-			q := strings.ToLower(storage.QualifiedObjectName(o.SchemaName, o.Name))
-			m[q] = o
-			if _, exists := m[strings.ToLower(o.Name)]; !exists {
-				m[strings.ToLower(o.Name)] = o
-			}
-		}
-		objectsByDBLookup[dbID] = m
-	}
+	// Reuse pre-built routine & object lookups per DB from accessCatalogContext.
+	routinesByDBLookup := ac.routinesByDBLookup
+	objectsByDBLookup := ac.objectsByDBLookup
 
-	routines := make([]PrincipalRoutineAccess, 0)
+	var routines []PrincipalRoutineAccess
+	if fullDetail {
+		routines = make([]PrincipalRoutineAccess, 0)
+	}
 	seenRoutine := make(map[string]bool)
 	addRoutine := func(entry PrincipalRoutineAccess) {
 		key := strings.ToLower(entry.DatabaseID + "|" + entry.SchemaName + "." + entry.RoutineName + "|" + entry.PermissionName + "|" + entry.State + "|" + entry.ViaRole + "|" + entry.AssociationKind)
@@ -1035,10 +1182,15 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			return
 		}
 		seenRoutine[key] = true
-		routines = append(routines, entry)
+		if fullDetail {
+			routines = append(routines, entry)
+		}
 	}
 
-	objects := make([]PrincipalObjectAccess, 0)
+	var objects []PrincipalObjectAccess
+	if fullDetail {
+		objects = make([]PrincipalObjectAccess, 0)
+	}
 	seenObject := make(map[string]bool)
 	dbSet := make(map[string]bool)
 
@@ -1245,80 +1397,71 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			objKey := strings.ToLower(dbID + "|" + scopeUp + "|" + perm.ObjectName + "|" + permUp + "|" + stateUp + "|" + ep.viaRole)
 			if !seenObject[objKey] {
 				seenObject[objKey] = true
-				objects = append(objects, PrincipalObjectAccess{
-					DatabaseID:     dbID,
-					DatabaseName:   dbName,
-					ScopeType:      perm.ScopeType,
-					ObjectName:     perm.ObjectName,
-					ObjectType:     objType,
-					PermissionName: perm.PermissionName,
-					State:          perm.State,
-					ViaRole:        ep.viaRole,
-					IsWrite:        isWrite,
-				})
+				if fullDetail {
+					objects = append(objects, PrincipalObjectAccess{
+						DatabaseID:     dbID,
+						DatabaseName:   dbName,
+						ScopeType:      perm.ScopeType,
+						ObjectName:     perm.ObjectName,
+						ObjectType:     objType,
+						PermissionName: perm.PermissionName,
+						State:          perm.State,
+						ViaRole:        ep.viaRole,
+						IsWrite:        isWrite,
+					})
+				}
 			}
 		}
 	}
 
-	// On detail view, also detect routines declaring EXECUTE AS <principal>.
-	if fullDetail {
+	// On detail view, also include pre-indexed routines declaring EXECUTE AS <principal>.
+	if fullDetail && len(ac.executeAsByPrincipal) > 0 {
 		targetNames := make(map[string]bool, len(seedIDs))
 		for _, id := range seedIDs {
 			if p, ok := ac.prinByID[id]; ok {
-				targetNames[strings.ToLower(strings.TrimSpace(p.Name))] = true
+				if low := strings.ToLower(strings.TrimSpace(p.Name)); low != "" {
+					targetNames[low] = true
+				}
 			}
 		}
-		for dbID, rts := range ac.routinesByDB {
-			dbName := ac.dbNameByID[dbID]
-			for _, rt := range rts {
-				if rt.Definition == "" {
-					continue
-				}
-				matches := executeAsRe.FindAllStringSubmatch(rt.Definition, -1)
-				for _, m := range matches {
-					if len(m) < 2 {
-						continue
-					}
-					cand := strings.ToLower(strings.TrimSpace(m[1]))
-					if executeAsBuiltins[cand] || !targetNames[cand] {
-						continue
-					}
-					addRoutine(PrincipalRoutineAccess{
-						DatabaseID:      dbID,
-						DatabaseName:    dbName,
-						RoutineID:       rt.ID,
-						SchemaName:      rt.SchemaName,
-						RoutineName:     rt.Name,
-						RoutineType:     rt.RoutineType,
-						PermissionName:  "EXECUTE AS",
-						State:           "GRANT",
-						AssociationKind: "execute_as",
-					})
-					if ds := ensureDBStats(dbID, dbName); ds != nil {
-						ds.rtCount++
-					}
+		for cand := range targetNames {
+			for _, hit := range ac.executeAsByPrincipal[cand] {
+				addRoutine(PrincipalRoutineAccess{
+					DatabaseID:      hit.DatabaseID,
+					DatabaseName:    hit.DatabaseName,
+					RoutineID:       hit.RoutineID,
+					SchemaName:      hit.SchemaName,
+					RoutineName:     hit.RoutineName,
+					RoutineType:     hit.RoutineType,
+					PermissionName:  "EXECUTE AS",
+					State:           "GRANT",
+					AssociationKind: "execute_as",
+				})
+				if ds := ensureDBStats(hit.DatabaseID, hit.DatabaseName); ds != nil {
+					ds.rtCount++
 				}
 			}
 		}
 	}
 
-	// Match active session snapshots for this login (including bare user part of MySQL user@host).
-	matchedSessions := make([]storage.SessionSnapshotRecord, 0)
+	// Match active session snapshots for this login via O(1) index (including bare user part of MySQL user@host).
+	var matchedSessions []storage.SessionSnapshotRecord
+	if fullDetail {
+		matchedSessions = make([]storage.SessionSnapshotRecord, 0)
+	}
 	totalSessionCount := 0
 	appSet := make(map[string]bool)
-	targetLogin := strings.TrimSpace(target.Name)
-	targetBareUser := ""
+	targetLoginLow := strings.ToLower(strings.TrimSpace(target.Name))
+	targetBareUserLow := ""
 	if ac.server.Engine == storage.EngineMySQL || ac.server.Engine == storage.EngineMariaDB {
-		if userPart, _, hasAt := strings.Cut(targetLogin, "@"); hasAt {
-			targetBareUser = strings.TrimSpace(userPart)
+		if userPart, _, hasAt := strings.Cut(targetLoginLow, "@"); hasAt {
+			targetBareUserLow = strings.TrimSpace(userPart)
 		}
 	}
-	for _, snap := range ac.sessions {
-		sessLogin := strings.TrimSpace(snap.LoginName)
-		if !strings.EqualFold(sessLogin, targetLogin) && (targetBareUser == "" || !strings.EqualFold(sessLogin, targetBareUser)) {
-			continue
+	processSession := func(snap storage.SessionSnapshotRecord) {
+		if fullDetail {
+			matchedSessions = append(matchedSessions, snap)
 		}
-		matchedSessions = append(matchedSessions, snap)
 		totalSessionCount += snap.SessionCount
 		if app := strings.TrimSpace(snap.AppName); app != "" {
 			appSet[app] = true
@@ -1327,47 +1470,67 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			ensureDBStats(ac.dbIDByNameCI[strings.ToLower(snap.DatabaseName)], snap.DatabaseName)
 		}
 	}
+	if targetBareUserLow == "" || targetBareUserLow == targetLoginLow {
+		for _, snap := range ac.sessionsByLoginCI[targetLoginLow] {
+			processSession(snap)
+		}
+	} else {
+		seenSess := make(map[string]bool)
+		for _, snap := range ac.sessionsByLoginCI[targetLoginLow] {
+			seenSess[snap.ID] = true
+			processSession(snap)
+		}
+		for _, snap := range ac.sessionsByLoginCI[targetBareUserLow] {
+			if !seenSess[snap.ID] {
+				seenSess[snap.ID] = true
+				processSession(snap)
+			}
+		}
+	}
 	observedApps := mapKeysSorted(appSet)
 	databases := mapKeysSorted(dbSet)
 
 	// Compute overall access level.
-	accessLevel := classifyAccessLevel(hasAdmin, hasWrite, hasExecute || len(routines) > 0, hasRead, hasDeny)
+	accessLevel := classifyAccessLevel(hasAdmin, hasWrite, hasExecute || len(seenRoutine) > 0, hasRead, hasDeny)
 
-	// Build per-database breakdown.
-	dbAccess := make([]PrincipalDatabaseAccess, 0, len(dbStatsMap))
-	for _, ds := range dbStatsMap {
-		dbLevel := classifyAccessLevel(ds.isAdmin || hasAdmin, ds.writeCnt > 0, ds.execCnt > 0 || ds.rtCount > 0, ds.readCnt > 0, ds.denyCnt > 0)
-		dbAccess = append(dbAccess, PrincipalDatabaseAccess{
-			DatabaseID:           ds.dbID,
-			DatabaseName:         ds.dbName,
-			AccessLevel:          dbLevel,
-			Roles:                mapKeysSorted(ds.roles),
-			PermissionCount:      ds.permCount,
-			RoutineCount:         ds.rtCount,
-			WritePermissionCount: ds.writeCnt,
-			DenyCount:            ds.denyCnt,
+	// Build and sort detail slices only when fullDetail is requested.
+	var dbAccess []PrincipalDatabaseAccess
+	if fullDetail {
+		dbAccess = make([]PrincipalDatabaseAccess, 0, len(dbStatsMap))
+		for _, ds := range dbStatsMap {
+			dbLevel := classifyAccessLevel(ds.isAdmin || hasAdmin, ds.writeCnt > 0, ds.execCnt > 0 || ds.rtCount > 0, ds.readCnt > 0, ds.denyCnt > 0)
+			dbAccess = append(dbAccess, PrincipalDatabaseAccess{
+				DatabaseID:           ds.dbID,
+				DatabaseName:         ds.dbName,
+				AccessLevel:          dbLevel,
+				Roles:                mapKeysSorted(ds.roles),
+				PermissionCount:      ds.permCount,
+				RoutineCount:         ds.rtCount,
+				WritePermissionCount: ds.writeCnt,
+				DenyCount:            ds.denyCnt,
+			})
+		}
+		sort.Slice(dbAccess, func(i, j int) bool {
+			return strings.ToLower(dbAccess[i].DatabaseName) < strings.ToLower(dbAccess[j].DatabaseName)
+		})
+
+		sort.Slice(routines, func(i, j int) bool {
+			if routines[i].DatabaseName != routines[j].DatabaseName {
+				return strings.ToLower(routines[i].DatabaseName) < strings.ToLower(routines[j].DatabaseName)
+			}
+			return strings.ToLower(routines[i].SchemaName+"."+routines[i].RoutineName) <
+				strings.ToLower(routines[j].SchemaName+"."+routines[j].RoutineName)
+		})
+		sort.Slice(objects, func(i, j int) bool {
+			if objects[i].IsWrite != objects[j].IsWrite {
+				return objects[i].IsWrite
+			}
+			if objects[i].DatabaseName != objects[j].DatabaseName {
+				return strings.ToLower(objects[i].DatabaseName) < strings.ToLower(objects[j].DatabaseName)
+			}
+			return strings.ToLower(objects[i].ObjectName) < strings.ToLower(objects[j].ObjectName)
 		})
 	}
-	sort.Slice(dbAccess, func(i, j int) bool {
-		return strings.ToLower(dbAccess[i].DatabaseName) < strings.ToLower(dbAccess[j].DatabaseName)
-	})
-
-	sort.Slice(routines, func(i, j int) bool {
-		if routines[i].DatabaseName != routines[j].DatabaseName {
-			return strings.ToLower(routines[i].DatabaseName) < strings.ToLower(routines[j].DatabaseName)
-		}
-		return strings.ToLower(routines[i].SchemaName+"."+routines[i].RoutineName) <
-			strings.ToLower(routines[j].SchemaName+"."+routines[j].RoutineName)
-	})
-	sort.Slice(objects, func(i, j int) bool {
-		if objects[i].IsWrite != objects[j].IsWrite {
-			return objects[i].IsWrite
-		}
-		if objects[i].DatabaseName != objects[j].DatabaseName {
-			return strings.ToLower(objects[i].DatabaseName) < strings.ToLower(objects[j].DatabaseName)
-		}
-		return strings.ToLower(objects[i].ObjectName) < strings.ToLower(objects[j].ObjectName)
-	})
 
 	ownDBName := ac.dbNameByID[target.DatabaseID]
 	custodyKey := storage.AnnotationKeyPrincipal(ac.server.ID, ownDBName, target.Name)
@@ -1393,11 +1556,8 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 	if custody == nil && target.DatabaseID != "" {
 		ownedByLogin := false
 		if !isRolePrincipal(target) {
-			for _, p := range ac.principals {
-				if loginOwnsDBUser(p, target) {
-					ownedByLogin = true
-					break
-				}
+			if login, ok := ac.loginByNameCI[strings.ToLower(strings.TrimSpace(target.Name))]; ok && loginOwnsDBUser(login, target) {
+				ownedByLogin = true
 			}
 		}
 		if !ownedByLogin {
@@ -1416,8 +1576,8 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			AccessLevel:        accessLevel,
 			InheritedRoles:     inheritedRoleNames,
 			Databases:          databases,
-			RoutineCount:       len(routines),
-			ObjectCount:        len(objects),
+			RoutineCount:       len(seenRoutine),
+			ObjectCount:        len(seenObject),
 			PermissionCount:    len(effectivePerms),
 			ActiveSessionCount: totalSessionCount,
 			ObservedApps:       observedApps,
@@ -1430,6 +1590,31 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		objects:        objects,
 		sessions:       matchedSessions,
 	}
+}
+
+func countRoleMembers(ac *accessCatalogContext, roleID string) int {
+	direct := ac.membersByRole[roleID]
+	if len(direct) == 0 {
+		return 0
+	}
+	visited := map[string]bool{roleID: true}
+	queue := []string{roleID}
+	count := 0
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for _, memberID := range ac.membersByRole[curr] {
+			if visited[memberID] {
+				continue
+			}
+			visited[memberID] = true
+			queue = append(queue, memberID)
+			if _, ok := ac.prinByID[memberID]; ok {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func collectRoleMembers(ac *accessCatalogContext, roleID string) []storage.PrincipalRecord {

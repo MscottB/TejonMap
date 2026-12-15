@@ -73,7 +73,8 @@ const selectedPrincipalId = ref('')
 const selectedMergedIds = ref<string[]>([])
 const loadingDetail = ref(false)
 const detailError = ref<string | null>(null)
-const detail = ref<PrincipalAccessDetail | null>(null)
+// Shallow: a single principal can hold thousands of object/routine permissions; avoid deep reactive proxies.
+const detail = shallowRef<PrincipalAccessDetail | null>(null)
 const activeDetailTab = ref<DetailTab>('databases')
 const detailDbFilter = ref('')
 const routineFilter = ref('')
@@ -128,18 +129,19 @@ async function loadReport(): Promise<void> {
     const res = await api.getServerAccessGovernance(srvId)
     if (seq !== reportSeq) return
     report.value = res
+    loadingReport.value = false
     if (selectedDbName.value && !res.databases.some((d) => d.name === selectedDbName.value)) {
       selectedDbName.value = ''
     }
     const existingRow = activeUnified.value.rows.find((r) => r.summary.principal.id === selectedPrincipalId.value)
     if (existingRow) {
       selectedMergedIds.value = existingRow.mergedIds
-      await loadDetail(existingRow.summary.principal.id, existingRow.mergedIds)
+      void loadDetail(existingRow.summary.principal.id, existingRow.mergedIds)
     } else {
       const firstVisible =
         activeUnified.value.rows.find((r) => !r.summary.is_system) ?? activeUnified.value.rows[0] ?? null
       if (firstVisible) {
-        await selectRow(firstVisible)
+        void selectRow(firstVisible)
       } else {
         selectedPrincipalId.value = ''
         selectedMergedIds.value = []

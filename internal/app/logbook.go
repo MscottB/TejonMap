@@ -79,6 +79,7 @@ func (s *Service) GetLogbookOverview(serverID, databaseID string) (logbook.Overv
 }
 
 func (s *Service) clearLogbookCache() {
+	s.clearAccessCache()
 	s.logbookMu.Lock()
 	s.logbookEpoch++
 	old := s.logbookCache

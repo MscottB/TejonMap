@@ -32,6 +32,8 @@ const ROLE_MEANING_KEYS: Record<string, MessageKey> = {
   cloudsqlsuperuser: 'access.roleMeaning.cloudsqlsuperuser',
 }
 
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+
 const LEVEL_RANK: Record<string, number> = {
   admin: 0,
   write: 1,
@@ -147,7 +149,6 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     }
   }
 
-  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
   const mergedSummary: AccessAccountSummary = {
     ...first,
     principal: {
@@ -157,9 +158,9 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     database_name: '',
     is_system: allSystem,
     access_level: bestLevel,
-    databases: [...dbSet].sort(collator.compare),
-    inherited_roles: [...roleSet].sort(collator.compare),
-    observed_apps: [...appSet].sort(collator.compare),
+    databases: [...dbSet].sort(nameCollator.compare),
+    inherited_roles: [...roleSet].sort(nameCollator.compare),
+    observed_apps: [...appSet].sort(nameCollator.compare),
     routine_count: routineCount,
     object_count: objectCount,
     permission_count: permissionCount,

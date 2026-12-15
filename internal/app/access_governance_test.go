@@ -483,3 +483,208 @@ func TestAccessGovernanceUnificationAndRoleSeparation(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessGovernanceCacheReuseInvalidationAndScale(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv := storage.ServerRecord{
+		ID:            "srv-scale",
+		Name:          "SQL-SCALE-20DB",
+		Engine:        storage.EngineMSSQL,
+		Host:          "10.0.0.99",
+		Port:          1433,
+		AuthMode:      storage.AuthSQL,
+		Username:      "tejonmap_ro",
+		LastScannedAt: "2026-12-15T12:00:00Z",
+	}
+	if err := h.store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	const dbCount = 20
+	dbs := make([]storage.DatabaseRecord, 0, dbCount)
+	serverPrincipals := make([]storage.PrincipalRecord, 0, 12)
+	for i := 0; i < 10; i++ {
+		serverPrincipals = append(serverPrincipals, storage.PrincipalRecord{
+			ID:            "srv-login-" + string(rune('a'+i)),
+			ServerID:      srv.ID,
+			Name:          "svc_app_" + string(rune('a'+i)),
+			PrincipalType: "SQL_LOGIN",
+		})
+	}
+	for d := 0; d < dbCount; d++ {
+		dbID := "db-scale-" + string(rune('a'+d))
+		dbs = append(dbs, storage.DatabaseRecord{
+			ID:         dbID,
+			ServerID:   srv.ID,
+			Name:       "ScaleDB_" + string(rune('A'+d)),
+			State:      "ONLINE",
+			Accessible: true,
+		})
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases:  dbs,
+		Principals: serverPrincipals,
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	for d, db := range dbs {
+		objs := make([]storage.DBObjectRecord, 0, 10)
+		rts := make([]storage.RoutineRecord, 0, 10)
+		dbPrins := make([]storage.PrincipalRecord, 0, 10)
+		perms := make([]storage.PermissionRecord, 0, 10)
+		for i := 0; i < 10; i++ {
+			objs = append(objs, storage.DBObjectRecord{
+				ID:         db.ID + "-obj-" + string(rune('0'+i)),
+				DatabaseID: db.ID,
+				SchemaName: "dbo",
+				Name:       "Table_" + string(rune('0'+i)),
+				ObjectType: "table",
+			})
+			def := "CREATE PROCEDURE dbo.sp_Run AS BEGIN SELECT 1 END"
+			if d == 0 && i == 0 {
+				def = "CREATE PROCEDURE dbo.sp_Run WITH EXECUTE AS 'svc_app_a' AS BEGIN SELECT 1 END"
+			}
+			rts = append(rts, storage.RoutineRecord{
+				ID:          db.ID + "-rt-" + string(rune('0'+i)),
+				DatabaseID:  db.ID,
+				SchemaName:  "dbo",
+				Name:        "sp_Run_" + string(rune('0'+i)),
+				RoutineType: "PROCEDURE",
+				Definition:  def,
+			})
+			userID := db.ID + "-u-" + string(rune('a'+i))
+			dbPrins = append(dbPrins, storage.PrincipalRecord{
+				ID:            userID,
+				ServerID:      srv.ID,
+				DatabaseID:    db.ID,
+				Name:          "svc_app_" + string(rune('a'+i)),
+				PrincipalType: "SQL_USER",
+			})
+			perms = append(perms, storage.PermissionRecord{
+				ID:             db.ID + "-perm-" + string(rune('0'+i)),
+				ServerID:       srv.ID,
+				DatabaseID:     db.ID,
+				PrincipalID:    userID,
+				ScopeType:      "OBJECT_OR_COLUMN",
+				ObjectName:     "dbo.Table_" + string(rune('0'+i)),
+				PermissionName: "SELECT",
+				State:          "GRANT",
+			})
+		}
+		if err := h.store.ReplaceDatabaseSnapshot(ctx, db.ID, storage.DatabaseSnapshot{
+			Objects:     objs,
+			Routines:    rts,
+			Principals:  dbPrins,
+			Permissions: perms,
+		}); err != nil {
+			t.Fatalf("ReplaceDatabaseSnapshot(%s): %v", db.ID, err)
+		}
+	}
+
+	// 1) Initial report builds cache without decrypting routine definitions (executeAsLoaded == false).
+	rep, err := h.svc.GetServerAccessGovernance(srv.ID)
+	if err != nil {
+		t.Fatalf("GetServerAccessGovernance: %v", err)
+	}
+	if rep.Summary.TotalAccounts != 10 || rep.Summary.DuplicateRows != 200 {
+		t.Fatalf("unexpected scale summary: %+v", rep.Summary)
+	}
+	h.svc.accessMu.Lock()
+	cachedEntry := h.svc.accessCache[srv.ID]
+	h.svc.accessMu.Unlock()
+	if cachedEntry == nil || cachedEntry.ac == nil {
+		t.Fatal("expected accessCache populated after GetServerAccessGovernance")
+	}
+	if cachedEntry.ac.executeAsLoaded {
+		t.Fatal("expected executeAsLoaded == false before first detail call")
+	}
+	firstAC := cachedEntry.ac
+
+	// 2) First detail call lazily builds executeAs index once and reuses the same cached context.
+	detA, err := h.svc.GetPrincipalAccessDetail(srv.ID, "srv-login-a")
+	if err != nil {
+		t.Fatalf("GetPrincipalAccessDetail a: %v", err)
+	}
+	if len(detA.DatabaseAccess) != dbCount {
+		t.Fatalf("expected %d databases for svc_app_a, got %d", dbCount, len(detA.DatabaseAccess))
+	}
+	foundExecAs := false
+	for _, rt := range detA.Routines {
+		if rt.AssociationKind == "execute_as" && rt.RoutineName == "sp_Run_0" {
+			foundExecAs = true
+		}
+	}
+	if !foundExecAs {
+		t.Fatalf("expected execute_as hit on sp_Run_0, got %+v", detA.Routines)
+	}
+	if !firstAC.executeAsLoaded {
+		t.Fatal("expected executeAsLoaded == true after first detail call")
+	}
+
+	// 3) Second detail call reuses exact same *accessCatalogContext pointer (0 DB reloads, 0 SP decryptions).
+	if _, err := h.svc.GetPrincipalAccessDetail(srv.ID, "srv-login-b"); err != nil {
+		t.Fatalf("GetPrincipalAccessDetail b: %v", err)
+	}
+	h.svc.accessMu.Lock()
+	reusedAC := h.svc.accessCache[srv.ID].ac
+	h.svc.accessMu.Unlock()
+	if reusedAC != firstAC {
+		t.Fatal("expected second detail call to reuse cached accessCatalogContext")
+	}
+
+	// 4) SavePrincipalCustody invalidates cache and immediately reflects new custody.
+	if _, err := h.svc.SavePrincipalCustody(SavePrincipalCustodyRequest{
+		ServerID:      srv.ID,
+		PrincipalName: "svc_app_a",
+		AssignedTo:    "Equipo Plataforma",
+	}); err != nil {
+		t.Fatalf("SavePrincipalCustody: %v", err)
+	}
+	detAfterCustody, err := h.svc.GetPrincipalAccessDetail(srv.ID, "srv-login-a")
+	if err != nil {
+		t.Fatalf("GetPrincipalAccessDetail after custody: %v", err)
+	}
+	if detAfterCustody.Account.Custody == nil || detAfterCustody.Account.Custody.AssignedTo != "Equipo Plataforma" {
+		t.Fatalf("expected updated custody after invalidation, got %+v", detAfterCustody.Account.Custody)
+	}
+
+	// 5) Direct store scan-run write invalidates via fingerprint.
+	if err := h.store.CreateScanRun(ctx, storage.ScanRun{
+		ID:         "run-scale-new",
+		ServerID:   srv.ID,
+		StartedAt:  "2026-12-15T13:00:00Z",
+		FinishedAt: "2026-12-15T13:01:00Z",
+		Status:     "completed",
+	}); err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
+	}
+	h.svc.accessMu.Lock()
+	beforeRunAC := h.svc.accessCache[srv.ID].ac
+	h.svc.accessMu.Unlock()
+	if _, err := h.svc.GetServerAccessGovernance(srv.ID); err != nil {
+		t.Fatalf("GetServerAccessGovernance after scan run: %v", err)
+	}
+	h.svc.accessMu.Lock()
+	afterRunAC := h.svc.accessCache[srv.ID].ac
+	h.svc.accessMu.Unlock()
+	if afterRunAC == beforeRunAC {
+		t.Fatal("expected new accessCatalogContext after scan_run fingerprint changed")
+	}
+
+	// 6) LockVault clears accessCache immediately.
+	if err := h.svc.SetMasterPassphrase("test-passphrase-123"); err != nil {
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	if err := h.svc.LockVault(); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	h.svc.accessMu.Lock()
+	afterLock := h.svc.accessCache
+	h.svc.accessMu.Unlock()
+	if afterLock != nil {
+		t.Fatalf("expected accessCache == nil after LockVault, got %+v", afterLock)
+	}
+}
