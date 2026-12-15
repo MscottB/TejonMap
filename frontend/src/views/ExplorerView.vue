@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Database, FileJson, Search } from 'lucide-vue-next'
+import { Activity, ArrowLeft, Database, FileJson, Search, Shield, X } from 'lucide-vue-next'
 import DatabaseMatcherPanel from '../components/DatabaseMatcherPanel.vue'
 import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
@@ -76,7 +76,9 @@ const savingNote = ref(false)
 const noteStatus = ref<string | null>(null)
 
 const showImportPanel = ref(false)
-const showMatcherPanel = ref(false)
+const explorerMode = ref<'catalog' | 'activity' | 'matcher' | 'permissions'>('catalog')
+const detailTab = ref<'columns' | 'lineage' | 'routines' | 'notes'>('columns')
+const routineTab = ref<'source' | 'lineage'>('source')
 const importDraftsRaw = ref('')
 const importingDrafts = ref(false)
 const importedCount = ref<number | null>(null)
@@ -122,11 +124,13 @@ function clearPermissionResults(): void {
 function handlePrincipalAccess(res: PrincipalAccessView): void {
   activeTargetAccess.value = null
   activePrincipalAccess.value = res
+  explorerMode.value = 'permissions'
 }
 
 function handleTargetAccess(res: TargetAccessView): void {
   activePrincipalAccess.value = null
   activeTargetAccess.value = res
+  explorerMode.value = 'permissions'
 }
 
 function resetToQuickCatalog(): void {
@@ -281,7 +285,9 @@ async function selectObject(objectId: string, opts?: { preserveDrafts?: boolean 
     columnFilter.value = ''
     colNoteTarget.value = ''
     colNoteDraft.value = ''
+    detailTab.value = 'columns'
   }
+  explorerMode.value = 'catalog'
   try {
     const objDetail = await api.getObjectDetail(objectId)
     if (seq !== detailSeq) return
@@ -377,7 +383,10 @@ async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
       if (!objTerm) return
       const res = await api.searchCatalog(objTerm)
       const hit = res.objects.find((o) => matchesParsedTarget(o, parsed))
-      if (hit) await selectObject(hit.id)
+      if (hit) {
+        await selectObject(hit.id)
+        detailTab.value = 'notes'
+      }
     } else if (kind === 'column') {
       const colTerm = parsed.columnName
       const tblTerm = parsed.objectOrRoutine
@@ -387,6 +396,7 @@ async function openAnnotationHit(ann: AnnotationRecord): Promise<void> {
       if (hit) {
         await selectObject(hit.id)
         colNoteTarget.value = colTerm
+        detailTab.value = 'notes'
       }
     } else if (kind === 'routine') {
       const rtTerm = parsed.objectOrRoutine
@@ -422,6 +432,8 @@ async function openRoutine(
 ): Promise<void> {
   const seq = ++routineSeq
   clearPermissionResults()
+  explorerMode.value = 'catalog'
+  routineTab.value = 'source'
   detailError.value = null
   if (!detail.value || (ctx?.databaseId && detail.value.database.id !== ctx.databaseId)) {
     detail.value = null
@@ -616,29 +628,15 @@ async function handleImportDrafts(): Promise<void> {
 </script>
 
 <template>
-  <section class="space-y-5">
-    <header class="flex flex-wrap items-center justify-between gap-4">
+  <section class="flex flex-col gap-3 lg:h-[calc(100vh-4rem)]" @keydown.esc="showImportPanel = false">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('explorer.title') }}</h2>
-        <p class="text-sm text-slate-600">
+        <p class="text-xs text-slate-600">
           {{ t('explorer.subtitle') }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          data-testid="explorer-db-matcher-toggle"
-          class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors"
-          :class="
-            showMatcherPanel
-              ? 'border-tejon-emerald bg-emerald-50 text-tejon-emerald-dark'
-              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-          "
-          @click="showMatcherPanel = !showMatcherPanel"
-        >
-          <Database class="h-4 w-4 text-tejon-emerald-dark" />
-          {{ t('matcher.toggleBtn') }}
-        </button>
         <button
           type="button"
           data-testid="import-drafts-toggle"
@@ -651,48 +649,93 @@ async function handleImportDrafts(): Promise<void> {
       </div>
     </header>
 
-    <DatabaseMatcherPanel
-      v-if="showMatcherPanel"
-      :servers="serversStore.servers"
-      @select-object="selectObject"
-      @open-routine="openRoutine"
-    />
-
-    <ExplorerImportDraftsPanel
-      v-if="showImportPanel"
-      v-model="importDraftsRaw"
-      :importing-drafts="importingDrafts"
-      :imported-count="importedCount"
-      @apply="handleImportDrafts"
-    />
-
-    <div class="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <input
-        v-model="searchQuery"
-        type="text"
-        data-testid="explorer-search-input"
-        :placeholder="t('explorer.searchPlaceholder')"
-        class="min-w-[260px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-tejon-emerald focus:outline-none"
-        @keyup.enter="runSearch"
-      />
+    <!-- Unified top segmented mode bar -->
+    <div
+      role="tablist"
+      :aria-label="t('explorer.modeBarAria')"
+      class="flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-sm"
+    >
       <button
         type="button"
-        data-testid="explorer-search-btn"
-        :disabled="searching"
-        class="inline-flex items-center gap-2 rounded-lg bg-tejon-navy px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-        @click="runSearch"
+        role="tab"
+        data-testid="explorer-mode-catalog"
+        :aria-selected="explorerMode === 'catalog'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="explorerMode === 'catalog' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+        @click="explorerMode = 'catalog'"
       >
-        <Search class="h-4 w-4" />
-        {{ searching ? t('common.searching') : t('common.search') }}
+        <Search class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('explorer.mode.catalog') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-testid="explorer-mode-activity"
+        :aria-selected="explorerMode === 'activity'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="explorerMode === 'activity' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+        @click="explorerMode = 'activity'"
+      >
+        <Activity class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('explorer.mode.activity') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-testid="explorer-mode-matcher"
+        :aria-selected="explorerMode === 'matcher'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="explorerMode === 'matcher' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+        @click="explorerMode = 'matcher'"
+      >
+        <Database class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('explorer.mode.matcher') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        data-testid="explorer-mode-permissions"
+        :aria-selected="explorerMode === 'permissions'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition"
+        :class="explorerMode === 'permissions' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+        @click="explorerMode = 'permissions'"
+      >
+        <Shield class="h-3.5 w-3.5" aria-hidden="true" />
+        {{ t('explorer.mode.permissions') }}
       </button>
     </div>
 
-    <p v-if="searchError || detailError" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
+    <p v-if="searchError || detailError" role="alert" class="shrink-0 rounded-lg bg-red-50 px-4 py-2 text-xs text-red-700">
       {{ searchError || detailError }}
     </p>
 
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <div class="min-w-0 space-y-4 lg:col-span-5 xl:col-span-4">
+    <!-- Mode 1: Catalog & Search -->
+    <div
+      v-if="explorerMode === 'catalog'"
+      class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]"
+    >
+      <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-5 xl:col-span-4 lg:overflow-y-auto lg:pr-1">
+        <div class="flex shrink-0 flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <input
+            v-model="searchQuery"
+            type="text"
+            data-testid="explorer-search-input"
+            :placeholder="t('explorer.searchPlaceholder')"
+            class="min-w-[180px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+            @keyup.enter="runSearch"
+          />
+          <button
+            type="button"
+            data-testid="explorer-search-btn"
+            :disabled="searching"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            @click="runSearch"
+          >
+            <Search class="h-3.5 w-3.5" />
+            {{ searching ? t('common.searching') : t('common.search') }}
+          </button>
+        </div>
+
         <ExplorerSearchResultsCard
           v-if="searchResults !== null"
           :results="searchResults"
@@ -702,14 +745,6 @@ async function handleImportDrafts(): Promise<void> {
           @clear="clearSearch"
         />
 
-        <PermissionLensPanel
-          :default-server-id="targetServerId"
-          :default-db-name="targetDbName"
-          :default-object-name="targetObjectName"
-          @principal-access="handlePrincipalAccess"
-          @target-access="handleTargetAccess"
-        />
-
         <ExplorerBookmarksPanel
           :bookmarks="bookmarks"
           @select="openBookmark"
@@ -717,8 +752,8 @@ async function handleImportDrafts(): Promise<void> {
         />
       </div>
 
-      <div class="min-w-0 space-y-4 lg:col-span-7 xl:col-span-8">
-        <div v-if="hasRightSelection" class="flex items-center justify-start">
+      <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-7 xl:col-span-8 lg:overflow-y-auto lg:pr-1">
+        <div v-if="hasRightSelection && !(activePrincipalAccess || activeTargetAccess)" class="flex shrink-0 items-center justify-start">
           <button
             type="button"
             data-testid="explorer-back-to-catalog-btn"
@@ -730,17 +765,9 @@ async function handleImportDrafts(): Promise<void> {
           </button>
         </div>
 
-        <ExplorerPermissionResultsCard
-          v-if="activePrincipalAccess || activeTargetAccess"
-          :principal-access="activePrincipalAccess"
-          :target-access="activeTargetAccess"
-          :server-name="permissionServerName"
-          @close="clearPermissionResults"
-        />
-
         <div
-          v-else-if="detailLoading || detail || routineDetail || selectedAnnotationHit"
-          class="space-y-4"
+          v-if="detailLoading || detail || routineDetail || selectedAnnotationHit"
+          class="space-y-3"
         >
           <ExplorerAnnotationHitCard
             v-if="selectedAnnotationHit"
@@ -756,8 +783,61 @@ async function handleImportDrafts(): Promise<void> {
             {{ t('explorer.loadingObject') }}
           </div>
 
-          <div v-else-if="detail" class="space-y-4">
+          <div v-else-if="detail" class="space-y-3">
+            <!-- Sub-tabs for Table/View Detail -->
+            <div
+              role="tablist"
+              :aria-label="t('explorer.detailTabsAria')"
+              class="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-detail-tab-columns"
+                :aria-selected="detailTab === 'columns'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="detailTab === 'columns' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="detailTab = 'columns'"
+              >
+                {{ t('explorer.detailTab.columns', { count: detail.columns.length }) }}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-detail-tab-lineage"
+                :aria-selected="detailTab === 'lineage'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="detailTab === 'lineage' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="detailTab = 'lineage'"
+              >
+                {{ t('explorer.detailTab.lineage') }}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-detail-tab-routines"
+                :aria-selected="detailTab === 'routines'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="detailTab === 'routines' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="detailTab = 'routines'"
+              >
+                {{ t('explorer.detailTab.routines', { count: routineHits.length }) }}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-detail-tab-notes"
+                :aria-selected="detailTab === 'notes'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="detailTab === 'notes' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="detailTab = 'notes'"
+              >
+                {{ t('explorer.detailTab.notes', { count: objectAnnotations.length }) }}
+              </button>
+            </div>
+
             <ExplorerObjectDetailCard
+              v-show="detailTab === 'columns'"
               :detail="detail"
               :qualified-object-name="qualifiedObjectName"
               :bookmark="bookmarkMap.get(`object:${detail.object.id}`) ?? null"
@@ -771,6 +851,7 @@ async function handleImportDrafts(): Promise<void> {
             />
 
             <LineageCard
+              v-if="detailTab === 'lineage'"
               :object-id="detail.object.id"
               :root-label="qualifiedObjectName"
               :database-id="detail.database.id"
@@ -781,6 +862,7 @@ async function handleImportDrafts(): Promise<void> {
             />
 
             <ExplorerRoutineHitsCard
+              v-show="detailTab === 'routines'"
               :columns="detail.columns"
               :column-filter="columnFilter"
               :routine-hits="routineHits"
@@ -789,6 +871,7 @@ async function handleImportDrafts(): Promise<void> {
             />
 
             <ExplorerNotesCard
+              v-show="detailTab === 'notes'"
               v-model:obj-note-draft="objNoteDraft"
               v-model:col-note-target="colNoteTarget"
               v-model:col-note-draft="colNoteDraft"
@@ -803,41 +886,163 @@ async function handleImportDrafts(): Promise<void> {
             />
           </div>
 
-          <RoutineSourceCard
-            v-if="routineDetail"
-            :routine="routineDetail"
-            :server-id="routineContext.serverId"
-            :database-id="routineContext.databaseId"
-            :database-name="routineContext.databaseName"
-            :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
-            @add-to-basket="(id, label) => basket.addRoutine(id, label)"
-            @bookmark-saved="handleBookmarkSaved"
-            @bookmark-deleted="handleBookmarkDeleted"
-            @create-query="createQueryFromRoutine"
-            @open-logbook="routineDetail && openRoutineInLogbook(routineDetail)"
-          />
-          <LineageCard
-            v-if="routineDetail"
-            :routine-id="routineDetail.id"
-            :root-label="routineDetail.schema_name ? `${routineDetail.schema_name}.${routineDetail.name}` : routineDetail.name"
-            :database-id="routineContext.databaseId || routineDetail.database_id"
-            :database-name="routineContext.databaseName"
-            @open-object="selectObject"
-            @open-routine="openRoutine"
-            @open-cascade-map="(intent) => appStore.openInMapCascade(intent)"
-          />
+          <div v-if="routineDetail" class="space-y-3">
+            <div
+              role="tablist"
+              class="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs shadow-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-routine-tab-source"
+                :aria-selected="routineTab === 'source'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="routineTab === 'source' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="routineTab = 'source'"
+              >
+                {{ t('explorer.routineTab.source') }}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="explorer-routine-tab-lineage"
+                :aria-selected="routineTab === 'lineage'"
+                class="flex-1 rounded-lg px-2.5 py-1.5 font-semibold transition"
+                :class="routineTab === 'lineage' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-tejon-navy'"
+                @click="routineTab = 'lineage'"
+              >
+                {{ t('explorer.routineTab.lineage') }}
+              </button>
+            </div>
+
+            <RoutineSourceCard
+              v-show="routineTab === 'source'"
+              :routine="routineDetail"
+              :server-id="routineContext.serverId"
+              :database-id="routineContext.databaseId"
+              :database-name="routineContext.databaseName"
+              :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
+              @add-to-basket="(id, label) => basket.addRoutine(id, label)"
+              @bookmark-saved="handleBookmarkSaved"
+              @bookmark-deleted="handleBookmarkDeleted"
+              @create-query="createQueryFromRoutine"
+              @open-logbook="routineDetail && openRoutineInLogbook(routineDetail)"
+            />
+            <LineageCard
+              v-if="routineTab === 'lineage'"
+              :routine-id="routineDetail.id"
+              :root-label="routineDetail.schema_name ? `${routineDetail.schema_name}.${routineDetail.name}` : routineDetail.name"
+              :database-id="routineContext.databaseId || routineDetail.database_id"
+              :database-name="routineContext.databaseName"
+              @open-object="selectObject"
+              @open-routine="openRoutine"
+              @open-cascade-map="(intent) => appStore.openInMapCascade(intent)"
+            />
+          </div>
         </div>
 
         <!-- KeepAlive: coming back from a detail must not reset the chosen server, database and filters. -->
         <KeepAlive>
           <ExplorerQuickCatalogCard
-            v-if="!hasRightSelection"
+            v-if="!(detailLoading || detail || routineDetail || selectedAnnotationHit)"
             :bookmarks="bookmarks"
             @select-object="selectObject"
             @open-routine="handleQuickOpenRoutine"
           />
         </KeepAlive>
-        <ServerActivityCard v-if="!hasRightSelection" class="mt-4" />
+      </div>
+    </div>
+
+    <!-- Mode 2: Server Activity & Last-Use (DML/DDL) -->
+    <div v-else-if="explorerMode === 'activity'" class="min-h-0 flex-1 overflow-y-auto pr-1">
+      <ServerActivityCard :embedded="true" />
+    </div>
+
+    <!-- Mode 3: Identify DB from Source Code -->
+    <div v-else-if="explorerMode === 'matcher'" class="min-h-0 flex-1 overflow-y-auto pr-1">
+      <DatabaseMatcherPanel
+        :servers="serversStore.servers"
+        @select-object="selectObject"
+        @open-routine="openRoutine"
+      />
+    </div>
+
+    <!-- Mode 4: Dual Permission Lens -->
+    <div
+      v-else
+      class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]"
+    >
+      <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-5 xl:col-span-4 lg:overflow-y-auto lg:pr-1">
+        <PermissionLensPanel
+          :default-server-id="targetServerId"
+          :default-db-name="targetDbName"
+          :default-object-name="targetObjectName"
+          @principal-access="handlePrincipalAccess"
+          @target-access="handleTargetAccess"
+        />
+        <div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs text-slate-600">
+          <p>{{ t('explorer.permissionsFullModuleHint') }}</p>
+          <button
+            type="button"
+            data-testid="explorer-open-access-module-btn"
+            class="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-100"
+            @click="appStore.setActiveTab('access')"
+          >
+            <Shield class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+            {{ t('explorer.openFullAccessBtn') }}
+          </button>
+        </div>
+      </div>
+
+      <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-7 xl:col-span-8 lg:overflow-y-auto lg:pr-1">
+        <ExplorerPermissionResultsCard
+          v-if="activePrincipalAccess || activeTargetAccess"
+          :principal-access="activePrincipalAccess"
+          :target-access="activeTargetAccess"
+          :server-name="permissionServerName"
+          @close="clearPermissionResults"
+        />
+        <div
+          v-else
+          data-testid="explorer-permissions-empty"
+          class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500"
+        >
+          {{ t('explorer.permissionsEmptyHint') }}
+        </div>
+      </div>
+    </div>
+
+    <!-- Lightweight modal for JSON AI draft imports -->
+    <div
+      v-if="showImportPanel"
+      data-testid="import-drafts-modal"
+      role="dialog"
+      aria-modal="true"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      @click.self="showImportPanel = false"
+    >
+      <div class="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <h3 class="flex items-center gap-2 text-sm font-bold text-tejon-navy">
+            <FileJson class="h-4 w-4 text-tejon-emerald-dark" />
+            {{ t('explorer.importDraftsBtn') }}
+          </h3>
+          <button
+            type="button"
+            data-testid="import-drafts-close-btn"
+            :aria-label="t('common.close')"
+            class="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            @click="showImportPanel = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+        <ExplorerImportDraftsPanel
+          v-model="importDraftsRaw"
+          :importing-drafts="importingDrafts"
+          :imported-count="importedCount"
+          @apply="handleImportDrafts"
+        />
       </div>
     </div>
   </section>

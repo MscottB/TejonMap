@@ -26,6 +26,7 @@ export const accessEs = {
   'access.visUnscannedTitle': 'Servidor aún no escaneado',
   'access.visUnscannedDesc':
     'Ejecuta un escaneo de catálogo para relevar cuentas, roles, permisos y procedimientos almacenados asociados.',
+  'access.visLimitationsCount': 'Ver detalle de limitaciones ({count})',
   'access.remediationLabel': 'Permiso mínimo de solo lectura sugerido (ejecutar como DBA):',
   'access.copySqlBtn': 'Copiar SQL',
 

@@ -396,6 +396,8 @@ describe('Task 11: ExplorerView', () => {
     expect(highlighted.exists()).toBe(true)
     expect(highlighted.text()).toContain('[REMOTO].[Finanzas].[dbo].[Saldos]')
 
+    await wrapper.find('[data-testid="explorer-mode-permissions"]').trigger('click')
+    await flushPromises()
     await wrapper.find('[data-testid="lens-tab-target"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="target-server-select"] option[value="srv-1"]').exists()).toBe(true)
@@ -910,6 +912,8 @@ describe('Task 11: ExplorerView', () => {
 
     const wrapper = mount(ExplorerView)
     await flushPromises()
+    await wrapper.find('[data-testid="explorer-mode-permissions"]').trigger('click')
+    await flushPromises()
 
     expect(wrapper.find('[data-testid="principal-option-p-sys"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="principal-option-p-alice"]').exists()).toBe(true)
@@ -935,6 +939,9 @@ describe('Task 11: ExplorerView', () => {
     await wrapper.find('[data-testid="close-permission-results-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="permission-results-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="explorer-permissions-empty"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="explorer-mode-catalog"]').trigger('click')
+    await flushPromises()
     expect(wrapper.find('[data-testid="explorer-quick-catalog"]').exists()).toBe(true)
   })
 
@@ -1180,5 +1187,53 @@ describe('Task 11: ExplorerView', () => {
     expect((schemaSelect.element as HTMLSelectElement).value).toBe('sales')
     expect(rows()).toHaveLength(50)
     expect(listDatabaseCatalog).toHaveBeenCalledTimes(1)
+  })
+
+  it('switches cleanly across Explorer top modes, object detail sub-tabs, and import modal', async () => {
+    const getServerActivity = vi.fn().mockResolvedValue({
+      stats: [],
+      routine_captured_at: '2026-12-12T12:00:00Z',
+      job_captured_at: '2026-12-12T12:00:00Z',
+      usage_captured_at: '2026-12-12T12:00:00Z',
+      database_usage: [],
+      table_usage: [],
+    })
+    setApiOverride(createMockApi({ getServerActivity }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    // Mode 2: Activity & Last Use renders expanded directly without accordion toggle
+    await wrapper.find('[data-testid="explorer-mode-activity"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="server-activity-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="server-activity-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="server-activity-tab-database"]').exists()).toBe(true)
+
+    // Mode 3: Identify DB from code
+    await wrapper.find('[data-testid="explorer-mode-matcher"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="db-matcher-panel"]').exists()).toBe(true)
+
+    // Mode 1: Catalog & Search with 4 object detail sub-tabs
+    await wrapper.find('[data-testid="explorer-mode-catalog"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="explorer-search-input"]').setValue('Orders')
+    await wrapper.find('[data-testid="explorer-search-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="search-hit-obj-obj-orders"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="explorer-detail-tab-columns"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="explorer-detail-tab-routines"]').trigger('click')
+    expect(wrapper.find('[data-testid="explorer-detail-tab-routines"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-testid="explorer-detail-tab-notes"]').trigger('click')
+    expect(wrapper.find('[data-testid="explorer-detail-tab-notes"]').attributes('aria-selected')).toBe('true')
+
+    // Import JSON modal opens and closes cleanly
+    await wrapper.find('[data-testid="import-drafts-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="import-drafts-modal"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="import-drafts-close-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="import-drafts-modal"]').exists()).toBe(false)
   })
 })

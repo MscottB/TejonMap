@@ -378,9 +378,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.13.title': 'Process 13: Rule out unused DBs and identify a database from source code',
   'helpCenter.proc.13.goal': 'Goal: pinpoint which database a legacy codebase targets and cross off inactive databases on servers with dozens of DBs.',
   'helpCenter.proc.13.s1': 'Scan the server (0 business rows read) to capture DML/DDL last-use timestamps and the window since the last engine restart.',
-  'helpCenter.proc.13.s2': 'In Explorer, open "Server activity" → "DB usage" tab, sort by "Unused / oldest first", or check "Only unused".',
+  'helpCenter.proc.13.s2': 'In Explorer, open the "Activity & Last Use" tab → "DB usage", sort by "Unused / oldest first", or check "Only unused".',
   'helpCenter.proc.13.s3': 'Check "Cross off" on databases you rule out (or click any DB name to inspect table-level last-use timestamps).',
-  'helpCenter.proc.13.s4': 'Open "Identify DB from code" in the Explorer header and paste table, column (or table.column), and SP names from your source repository.',
+  'helpCenter.proc.13.s4': 'Switch to the "Identify DB from code" tab in Explorer and paste table, column (or table.column), and SP names from your source repository.',
   'helpCenter.proc.13.s5': 'Review ranked candidate databases by coverage (%), last-use dates, and exact column data types (PK, NULL, DEFAULT, CHECK/ENUM), hiding crossed-off DBs.',
 
   // Glossary A-Z

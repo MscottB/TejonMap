@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.20.0
+
+### Español
+- **Explorador reorganizado con pestañas y paneles de desplazamiento independiente:** separa claramente **Catálogo & Búsqueda**, **Actividad & Último uso** (a pantalla completa, sin acordeón colapsado), **Identificar BD desde código** y **Lente de Permisos** en una barra superior unificada. Dentro de cada tabla, **Columnas & FKs**, **Linaje & Cascada**, **Rutinas** y **Notas** ahora usan sub-pestañas con contador para evitar el desplazamiento vertical largo, e *Importar borradores JSON* se abre en un modal limpio.
+- **Constructor de Contexto IA con panel partido fijo:** la columna izquierda organiza **Sugerir IA**, **Catálogo**, **Canasta** y **Presets** en pestañas con desplazamiento propio (conservando tu selección al cambiar de pestaña), mientras la columna derecha mantiene siempre visibles el formato, plantilla, switches de privacidad y la vista previa a altura completa.
+- **Accesos & Cuentas alineado al estándar visual:** unifica el estilo de las pestañas **Por cuenta / Por objeto**, añade desplazamiento independiente al panel de detalle y custodia para acompañar la lista de cuentas, y compacta las advertencias largas de visibilidad parcial.
+
+### English
+- **Tabbed Explorer with independent scrolling panes:** separates **Catalog & Search**, **Activity & Last Use** (full-width, no collapsed accordion), **Identify DB from code**, and **Permission Lens** in a unified top tab bar. Inside any table, **Columns & FKs**, **Lineage & Cascade**, **Routines**, and **Notes** now live in counted sub-tabs instead of a tall vertical stack, and *Import JSON drafts* opens in a clean modal.
+- **Fixed split-pane AI Context Builder:** the left pane groups **AI Suggest**, **Catalog**, **Basket**, and **Presets** into independently scrollable tabs (preserving selections when switching tabs), while the right pane keeps format, prompt template, privacy switches, and the full-height live preview permanently in view.
+- **Access & Accounts visual alignment:** unifies the **By account / By object** tab bar style, adds independent scrolling to the right detail & custody pane alongside the accounts table, and makes long partial-visibility notices collapsible.
+
 ## v2.19.0
 
 ### Español
