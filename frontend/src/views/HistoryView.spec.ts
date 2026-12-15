@@ -407,6 +407,19 @@ describe('HistoryView', () => {
       ],
       role_memberships: [],
       notes: [],
+      impacted_apps: [
+        {
+          id: 'app-checkout',
+          name: 'Checkout API',
+          kind: 'service',
+          criticality: 'critical',
+          match_scope: 'direct',
+          matched_assets: ['dbo.Orders'],
+          breaking_hits: 1,
+          warning_hits: 1,
+          info_hits: 0,
+        },
+      ],
     }))
 
     setApiOverride({
@@ -430,6 +443,14 @@ describe('HistoryView', () => {
     expect(wrapper.find('[data-testid="baseline-diff-report"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="kpi-breaking"]').text()).toContain('1')
     expect(wrapper.text()).toContain('LegacyCode')
+
+    // Impacted applications card is shown and clickable
+    const navStore = useAppStore()
+    expect(wrapper.find('[data-testid="diff-impacted-apps"]').text()).toContain('Checkout API')
+    await wrapper.find('[data-testid="diff-impacted-app-app-checkout"]').trigger('click')
+    expect(navStore.activeTab).toBe('applications')
+    expect(navStore.pendingApplicationId).toBe('app-checkout')
+    navStore.setActiveTab('history')
 
     // Switch to Routines tab and check line-by-line SQL diff
     await wrapper.find('[data-testid="diff-tab-routines"]').trigger('click')
@@ -472,5 +493,59 @@ describe('HistoryView', () => {
     expect(formatSpy).toHaveBeenCalledWith(expect.objectContaining({ format: 'ai_markdown', redact_hosts: true }))
     expect(basket.attachedDiffContext?.markdown).toContain('0 data rows')
     expect(appStore.activeTab).toBe('context')
+  })
+
+  it('filters baselines by date range and quick presets while keeping compare dropdown complete', async () => {
+    const sample = makeSampleDetail()
+    const older: BaselineRecord = {
+      ...sample.baseline,
+      id: 'bl-old',
+      label: 'Q3 Snapshot',
+      created_at: '2026-09-15T10:00:00Z',
+    }
+    const listSpy = vi.fn(async (filter: { created_from?: string; created_to?: string }) => {
+      return [sample.baseline, older].filter((b) => {
+        const d = b.created_at.slice(0, 10)
+        if (filter.created_from && d < filter.created_from) return false
+        if (filter.created_to && d > filter.created_to) return false
+        return true
+      })
+    })
+    setApiOverride({
+      ...createFallbackMockApi(),
+      listServers: async () => [sampleServer],
+      listServerDatabases: async () => [sampleDb],
+      listDatabaseBaselines: listSpy,
+    })
+
+    const wrapper = mount(HistoryView)
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="baseline-card-"]')).toHaveLength(2)
+
+    await wrapper.get('[data-testid="history-filter-date-from"]').setValue('2026-12-01')
+    await wrapper.get('[data-testid="history-filter-date-to"]').setValue('2026-12-31')
+    await flushPromises()
+
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ created_from: '2026-12-01', created_to: '2026-12-31' })
+    )
+    expect(wrapper.findAll('[data-testid^="baseline-card-"]')).toHaveLength(1)
+
+    // Switch to compare mode -> full unfiltered baselines remain selectable
+    await wrapper.get('[data-testid="history-mode-compare"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Q3 Snapshot')
+
+    // Back to baselines and test 7d preset + toggle off
+    await wrapper.get('[data-testid="history-mode-baselines"]').trigger('click')
+    await wrapper.get('[data-testid="history-preset-7d"]').trigger('click')
+    await flushPromises()
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ created_from: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) })
+    )
+
+    await wrapper.get('[data-testid="history-clear-filters"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="baseline-card-"]')).toHaveLength(2)
   })
 })

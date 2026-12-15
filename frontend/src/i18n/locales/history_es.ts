@@ -190,6 +190,21 @@ export const historyEs = {
   'history.attachedDiffBanner': 'Diff de cambios adjunto (0 filas, hosts anonimizados): {title}',
   'history.clearAttachedDiffBtn': 'Quitar diff',
 
+  'history.filterDateFrom': 'Desde',
+  'history.filterDateTo': 'Hasta',
+  'history.presetLast7Days': 'Últimos 7 días',
+  'history.presetLast30Days': 'Últimos 30 días',
+
+  'history.impactedAppsTitle': 'Aplicaciones impactadas ({count})',
+  'history.impactedAppsSubtitle': 'Servicios o aplicaciones mapeados que usan objetos, rutinas, bases o servidores con cambios en este diff.',
+  'history.impactedBreakingBadge': '{count} críticos',
+  'history.impactedWarningBadge': '{count} atención',
+  'history.impactedInfoBadge': '{count} info',
+  'history.impactedScope_direct': 'Activo directo',
+  'history.impactedScope_database': 'Por BD',
+  'history.impactedScope_server': 'Por servidor',
+  'history.openApplicationHint': 'Abrir en Aplicaciones & Servicios',
+
   'bundle.includeBaselinesCheckbox':
     'Incluir líneas base de «Historial & Cambios» (cifradas; deduplicadas por SHA-256 al importar sin sobrescribir locales)',
   'bundle.diffBaselines': 'Líneas base',

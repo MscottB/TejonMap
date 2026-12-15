@@ -8,6 +8,7 @@ import shotBundles from '../assets/help/07-bundle-workspaces.png'
 import shotUpdates from '../assets/help/08-updates-governance.png'
 import shotAccess from '../assets/help/09-access-governance.png'
 import shotHistory from '../assets/help/10-history-drift.png'
+import shotApplications from '../assets/help/11-applications-services.png'
 import type { MessageKey } from '../i18n/locales/es'
 import type { NavTab } from '../stores/app'
 
@@ -262,6 +263,7 @@ export const HELP_MODULES: HelpModuleGuide[] = [
       'helpCenter.mod.applications.b4',
     ],
     captionKey: 'helpCenter.mod.applications.caption',
+    screenshot: shotApplications,
     targetTab: 'applications',
   },
 ]

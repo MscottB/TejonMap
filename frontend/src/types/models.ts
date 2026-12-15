@@ -1347,6 +1347,17 @@ export interface CascadeNode {
   is_encrypted?: boolean
   trigger_event?: string
   activity?: ActivityStat | null
+  applications?: ApplicationRef[]
+}
+
+export interface CascadeImpactedApp {
+  id: string
+  name: string
+  kind: string
+  environment?: string
+  criticality: string
+  match_scope: 'direct' | 'database' | 'server' | string
+  matched_nodes: string[]
 }
 
 export interface CascadeEdge {
@@ -1370,6 +1381,7 @@ export interface CascadeSummary {
   cycles_detected: number
   dynamic_sql_count: number
   encrypted_count: number
+  impacted_apps_count?: number
   truncated: boolean
 }
 
@@ -1384,6 +1396,7 @@ export interface CascadeResult {
   writes_only: boolean
   nodes: CascadeNode[]
   edges: CascadeEdge[]
+  impacted_apps?: CascadeImpactedApp[]
   summary: CascadeSummary
   truncated_reason?: string
 }
@@ -1528,6 +1541,8 @@ export interface BaselineFilter {
   database_name?: string
   category?: string
   search?: string
+  created_from?: string
+  created_to?: string
   limit?: number
   offset?: number
 }
@@ -1673,12 +1688,28 @@ export interface BaselineDiffSummary {
   cross_engine: boolean
 }
 
+export interface ImpactedApplication {
+  id: string
+  name: string
+  kind: string
+  environment?: string
+  criticality: string
+  lifecycle?: string
+  owner?: string
+  match_scope: 'direct' | 'database' | 'server' | string
+  matched_assets: string[]
+  breaking_hits: number
+  warning_hits: number
+  info_hits: number
+}
+
 export interface DiffReport {
   left: DiffSideRef
   right: DiffSideRef
   options: DiffOptions
   generated_at: string
   summary: BaselineDiffSummary
+  impacted_apps?: ImpactedApplication[]
   objects: ObjectDiff[]
   foreign_keys: ForeignKeyDiff[]
   routines: RoutineDiff[]

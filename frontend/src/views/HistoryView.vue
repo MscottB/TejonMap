@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, Database, Eye, GitCompareArrows, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
+import { Archive, Calendar, Database, Eye, GitCompareArrows, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import BaselineComparePanel, { type ComparePreset } from '../components/BaselineComparePanel.vue'
 import BaselineCreateModal from '../components/BaselineCreateModal.vue'
@@ -35,12 +35,15 @@ const { t } = useI18n()
 
 const servers = ref<ServerView[]>([])
 const baselines = ref<BaselineRecord[]>([])
+const allBaselines = ref<BaselineRecord[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
 
 const filterServerId = ref('')
 const filterCategory = ref('')
 const searchQuery = ref('')
+const filterDateFrom = ref('')
+const filterDateTo = ref('')
 
 const showCreateModal = ref(false)
 const createInitialServerId = ref('')
@@ -61,8 +64,48 @@ const exportingDiff = ref(false)
 const notice = ref<string | null>(null)
 
 const hasFilters = computed(() =>
-  Boolean(filterServerId.value || filterCategory.value || searchQuery.value.trim())
+  Boolean(
+    filterServerId.value ||
+      filterCategory.value ||
+      searchQuery.value.trim() ||
+      filterDateFrom.value ||
+      filterDateTo.value
+  )
 )
+
+function toLocalISODate(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function dateRangeForDays(days: number): { from: string; to: string } {
+  const end = new Date()
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (days - 1))
+  return { from: toLocalISODate(start), to: toLocalISODate(end) }
+}
+
+const activeDatePreset = computed<'7d' | '30d' | ''>(() => {
+  if (!filterDateFrom.value || !filterDateTo.value) return ''
+  const r7 = dateRangeForDays(7)
+  if (filterDateFrom.value === r7.from && filterDateTo.value === r7.to) return '7d'
+  const r30 = dateRangeForDays(30)
+  if (filterDateFrom.value === r30.from && filterDateTo.value === r30.to) return '30d'
+  return ''
+})
+
+function toggleDatePreset(days: 7 | 30): void {
+  const key = days === 7 ? '7d' : '30d'
+  if (activeDatePreset.value === key) {
+    filterDateFrom.value = ''
+    filterDateTo.value = ''
+    return
+  }
+  const range = dateRangeForDays(days)
+  filterDateFrom.value = range.from
+  filterDateTo.value = range.to
+}
 
 async function loadServers(): Promise<void> {
   try {
@@ -76,12 +119,20 @@ async function loadBaselines(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    baselines.value =
+    const filtered =
       (await api.listDatabaseBaselines({
         server_id: filterServerId.value || undefined,
         category: filterCategory.value || undefined,
         search: searchQuery.value.trim() || undefined,
+        created_from: filterDateFrom.value || undefined,
+        created_to: filterDateTo.value || undefined,
       })) ?? []
+    baselines.value = filtered
+    if (!hasFilters.value) {
+      allBaselines.value = filtered
+    } else if (allBaselines.value.length === 0) {
+      allBaselines.value = (await api.listDatabaseBaselines({})) ?? filtered
+    }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -207,11 +258,13 @@ async function openInspector(rec: BaselineRecord): Promise<void> {
 function handleCreated(rec: BaselineRecord): void {
   showCreateModal.value = false
   baselines.value = [rec, ...baselines.value.filter((b) => b.id !== rec.id)]
+  allBaselines.value = [rec, ...allBaselines.value.filter((b) => b.id !== rec.id)]
 }
 
 function handleUpdated(rec: BaselineRecord): void {
   editTarget.value = null
   baselines.value = baselines.value.map((b) => (b.id === rec.id ? rec : b))
+  allBaselines.value = allBaselines.value.map((b) => (b.id === rec.id ? rec : b))
   if (activeDetail.value?.baseline.id === rec.id) {
     activeDetail.value = { ...activeDetail.value, baseline: rec }
   }
@@ -225,6 +278,7 @@ async function confirmDelete(): Promise<void> {
   try {
     await api.deleteDatabaseBaseline(id)
     baselines.value = baselines.value.filter((b) => b.id !== id)
+    allBaselines.value = allBaselines.value.filter((b) => b.id !== id)
     if (activeDetail.value?.baseline.id === id) {
       activeDetail.value = null
     }
@@ -240,6 +294,8 @@ function clearFilters(): void {
   filterServerId.value = ''
   filterCategory.value = ''
   searchQuery.value = ''
+  filterDateFrom.value = ''
+  filterDateTo.value = ''
 }
 
 onMounted(async () => {
@@ -254,7 +310,7 @@ onActivated(() => {
   consumeCaptureIntent()
 })
 
-watch([filterServerId, filterCategory, searchQuery], () => {
+watch([filterServerId, filterCategory, searchQuery, filterDateFrom, filterDateTo], () => {
   void loadBaselines()
 })
 
@@ -342,7 +398,7 @@ watch(
     <template v-if="activeMode === 'compare'">
       <BaselineComparePanel
         :servers="servers"
-        :baselines="baselines"
+        :baselines="allBaselines"
         :loading="comparing"
         :preset="comparePreset"
         @run="handleRunCompare"
@@ -407,11 +463,60 @@ watch(
         <button
           v-if="hasFilters"
           type="button"
+          data-testid="history-clear-filters"
           class="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
           @click="clearFilters"
         >
           {{ t('history.clearFilters') }}
         </button>
+
+        <div class="flex w-full flex-wrap items-center gap-2 border-t border-slate-100 pt-2 text-xs">
+          <span class="inline-flex items-center gap-1 font-semibold text-slate-500">
+            <Calendar class="h-3.5 w-3.5 text-tejon-emerald-dark" />
+            {{ t('history.filterDateFrom') }}
+          </span>
+          <input
+            v-model="filterDateFrom"
+            type="date"
+            data-testid="history-filter-date-from"
+            :aria-label="t('history.filterDateFrom')"
+            class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+          />
+          <span class="font-semibold text-slate-500">{{ t('history.filterDateTo') }}</span>
+          <input
+            v-model="filterDateTo"
+            type="date"
+            data-testid="history-filter-date-to"
+            :aria-label="t('history.filterDateTo')"
+            class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-tejon-emerald focus:outline-none"
+          />
+          <button
+            type="button"
+            data-testid="history-preset-7d"
+            class="rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            :class="
+              activeDatePreset === '7d'
+                ? 'border-tejon-navy bg-tejon-navy text-white'
+                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            "
+            @click="toggleDatePreset(7)"
+          >
+            {{ t('history.presetLast7Days') }}
+          </button>
+          <button
+            type="button"
+            data-testid="history-preset-30d"
+            class="rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            :class="
+              activeDatePreset === '30d'
+                ? 'border-tejon-navy bg-tejon-navy text-white'
+                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            "
+            @click="toggleDatePreset(30)"
+          >
+            {{ t('history.presetLast30Days') }}
+          </button>
+        </div>
       </div>
 
       <p

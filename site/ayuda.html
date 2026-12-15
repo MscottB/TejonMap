@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.21.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.22.0</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -140,7 +140,7 @@
             <ul class="help-toc-list">
               <li><a href="#start" data-i18n="help.toc.start">Primeros pasos</a></li>
               <li><a href="#capabilities" data-i18n="help.toc.capabilities">Qué puede hacer y qué considerar</a></li>
-              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (10 guías)</a></li>
+              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (11 guías)</a></li>
               <li class="help-toc-sub"><a href="#mod-1" data-i18n="help.mod.1.title">1. Servidores & Seguridad</a></li>
               <li class="help-toc-sub"><a href="#mod-2" data-i18n="help.mod.2.title">2. Mapa de Arquitectura</a></li>
               <li class="help-toc-sub"><a href="#mod-3" data-i18n="help.mod.3.title">3. Explorador & Permisos</a></li>
@@ -151,6 +151,7 @@
               <li class="help-toc-sub"><a href="#mod-8" data-i18n="help.mod.8.title">8. Actualizaciones y Gobernanza TI</a></li>
               <li class="help-toc-sub"><a href="#mod-9" data-i18n="help.mod.9.title">9. Accesos &amp; Cuentas</a></li>
               <li class="help-toc-sub"><a href="#mod-10" data-i18n="help.mod.10.title">10. Historial &amp; Cambios</a></li>
+              <li class="help-toc-sub"><a href="#mod-11" data-i18n="help.mod.11.title">11. Aplicaciones &amp; Servicios</a></li>
               <li><a href="#processes" data-i18n="help.toc.processes">Procesos paso a paso</a></li>
               <li><a href="#glossary" data-i18n="help.toc.glossary">Glosario A–Z</a></li>
               <li><a href="#shortcuts" data-i18n="help.toc.shortcuts">Atajos de teclado</a></li>
@@ -188,6 +189,7 @@
                     <li data-help-item><a href="#proc-9" data-i18n="help.tasks.t10">Ver toda una base de datos en el mapa</a></li>
                     <li data-help-item><a href="#proc-10" data-i18n="help.tasks.t11">Encontrar una cuenta entre miles</a></li>
                     <li data-help-item><a href="#proc-11" data-i18n="help.tasks.t14">Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)</a></li>
+                    <li data-help-item><a href="#proc-14" data-i18n="help.tasks.t15">Categorizar aplicaciones, activos compartidos y cobertura</a></li>
                     <li data-help-item><a href="#glossary" data-i18n="help.tasks.t12">Entender un término técnico</a></li>
                     <li data-help-item><a href="#troubleshooting" data-i18n="help.tasks.t13">Resolver un problema frecuente</a></li>
                   </ul>
@@ -316,6 +318,16 @@
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.history.limits">100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).</td>
+                    </tr>
+                    <tr data-help-item>
+                      <th scope="row">
+                        <strong data-i18n="help.caps.applications.name">Aplicaciones &amp; Servicios</strong>
+                        <span data-i18n="help.caps.applications.what">Categoriza qué bases de datos, tablas, rutinas, cuentas y servicios externos utiliza cada aplicación, detecta activos compartidos y muestra aplicaciones impactadas en Cascada SQL e Historial.</span>
+                      </th>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.applications.limits">100 % local y cifrado. Sugiere activos automáticamente a partir de nombres, Bitácora, custodia y sesiones, exporta fichas a Markdown/JSON y viaja en paquetes .tejonmap.</td>
                     </tr>
                     <tr data-help-item>
                       <th scope="row">
@@ -660,6 +672,35 @@
                     </figure>
                   </div>
                 </article>
+
+                <article id="mod-11" class="help-mod-card" data-help-item>
+                  <div class="help-mod-head">
+                    <h3 data-i18n="help.mod.11.title">11. Aplicaciones &amp; Servicios</h3>
+                    <span class="help-badge" data-i18n="help.mod.11.badge">Portafolio · Activos compartidos · Impacto</span>
+                  </div>
+                  <p class="help-mod-summary" data-i18n="help.mod.11.summary">Categoriza qué servidores, bases de datos, tablas, vistas, rutinas, cuentas y servicios externos pertenecen a cada aplicación, plataforma o servicio.</p>
+                  <div class="help-mod-grid">
+                    <ul class="help-bullets">
+                      <li data-i18n="help.mod.11.b1">Mapea múltiples activos entre distintos motores (SQL Server, PostgreSQL, MySQL, MariaDB y externos) con rol de uso, criticidad y responsable cifrado.</li>
+                      <li data-i18n="help.mod.11.b2">Descubrimiento offline automático de sugerencias a partir de nombres, notas de Bitácora, custodia de cuentas y sesiones activas.</li>
+                      <li data-i18n="help.mod.11.b3">Matriz de «Activos compartidos &amp; Cobertura» para detectar tablas o BDs usadas por 2 o más aplicaciones y bases de usuario aún sin dueño.</li>
+                      <li data-i18n="help.mod.11.b4">Insignias clicables de «Aplicaciones impactadas» en Explorador, Cascada SQL y reportes de Historial &amp; Cambios (Markdown, HTML, JSON e IA), además de soporte en paquetes .tejonmap.</li>
+                    </ul>
+                    <figure class="help-figure">
+                      <button
+                        type="button"
+                        class="help-shot-btn"
+                        data-lightbox-src="assets/screenshots/11-applications-services.png"
+                        data-lightbox-title-key="help.mod.11.title"
+                        data-lightbox-caption-key="help.mod.11.caption"
+                      >
+                        <img src="assets/screenshots/11-applications-services.png" loading="lazy" alt="Aplicaciones y Servicios" data-i18n-attr="alt:help.mod.11.caption" />
+                        <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                      </button>
+                      <figcaption data-i18n="help.mod.11.caption">Módulo Aplicaciones &amp; Servicios con portafolio categorizado, activos mapeados y visibilidad de activos compartidos.</figcaption>
+                    </figure>
+                  </div>
+                </article>
               </div>
             </section>
 
@@ -825,6 +866,18 @@
                     <li data-i18n="help.proc.13.s3">Marca la casilla «Tachar» en las bases que confirmes en desuso (o haz clic en una BD para revisar el último uso de cada una de sus tablas).</li>
                     <li data-i18n="help.proc.13.s4">Abre «Identificar BD desde código» en la cabecera del Explorador y pega nombres de tablas, columnas (o tabla.columna) y SPs tomados de tu repositorio.</li>
                     <li data-i18n="help.proc.13.s5">Revisa el ranking de bases candidatas por cobertura (%), fechas de último uso y tipos de dato exactos (PK, NULL, DEFAULT, CHECK/ENUM), ocultando las BDs ya tachadas.</li>
+                  </ol>
+                </article>
+
+                <article id="proc-14" class="help-process-card" data-help-item>
+                  <h3 data-i18n="help.proc.14.title">Proceso 14: Categorizar una aplicación, mapear activos y medir impacto</h3>
+                  <p class="help-proc-goal" data-i18n="help.proc.14.goal">Meta: saber qué aplicaciones dependen de cada BD, tabla o SP y qué servicios se ven afectados ante cambios de esquema o cascadas SQL.</p>
+                  <ol class="help-steps">
+                    <li data-i18n="help.proc.14.s1">Abre «Aplicaciones &amp; Servicios» y crea la ficha con tipo, entorno, criticidad, ciclo de vida y responsable.</li>
+                    <li data-i18n="help.proc.14.s2">Usa «+ Vincular activos» o la pestaña «Descubrir sugerencias» para asociar bases, tablas, rutinas, cuentas o servicios externos con su rol de uso.</li>
+                    <li data-i18n="help.proc.14.s3">Revisa la vista «Activos compartidos &amp; Cobertura» para detectar dependencias cruzadas entre aplicaciones y bases sin dueño asignado.</li>
+                    <li data-i18n="help.proc.14.s4">Al analizar una Cascada SQL o comparar líneas base en «Historial &amp; Cambios», revisa el bloque «Aplicaciones impactadas» y haz clic en cualquier insignia para saltar directo a su ficha.</li>
+                    <li data-i18n="help.proc.14.s5">Exporta la huella completa de una aplicación a Markdown/JSON, envíala al Constructor IA o compártela en un paquete cifrado .tejonmap.</li>
                   </ol>
                 </article>
               </div>
@@ -1060,7 +1113,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.21.0</code>
+              <code id="footer-version-meta">2.22.0</code>
             </p>
           </div>
           <div class="footer-brand">

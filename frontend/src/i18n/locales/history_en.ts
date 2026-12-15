@@ -192,6 +192,21 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
   'history.attachedDiffBanner': 'Attached change diff (0 rows, hosts anonymized): {title}',
   'history.clearAttachedDiffBtn': 'Remove diff',
 
+  'history.filterDateFrom': 'From',
+  'history.filterDateTo': 'To',
+  'history.presetLast7Days': 'Last 7 days',
+  'history.presetLast30Days': 'Last 30 days',
+
+  'history.impactedAppsTitle': 'Impacted applications ({count})',
+  'history.impactedAppsSubtitle': 'Mapped applications or services using objects, routines, databases, or servers changed in this diff.',
+  'history.impactedBreakingBadge': '{count} breaking',
+  'history.impactedWarningBadge': '{count} warning',
+  'history.impactedInfoBadge': '{count} info',
+  'history.impactedScope_direct': 'Direct asset',
+  'history.impactedScope_database': 'By DB',
+  'history.impactedScope_server': 'By server',
+  'history.openApplicationHint': 'Open in Applications & Services',
+
   'bundle.includeBaselinesCheckbox':
     'Include "History & Drift" baselines (encrypted; deduplicated by SHA-256 on import without overwriting local baselines)',
   'bundle.diffBaselines': 'Baselines',

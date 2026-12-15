@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { AlertTriangle, GitFork, Lock, Network, Repeat, Sparkles } from 'lucide-vue-next'
+import { AlertTriangle, AppWindow, GitFork, Lock, Network, Repeat, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
-import type { MapCascadeIntent } from '../stores/app'
+import { useAppStore, type MapCascadeIntent } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { getApi, type CascadeDirection, type CascadeNode, type CascadeResult } from '../types/api'
 import { describeFrequency } from '../utils/activity'
@@ -28,7 +28,26 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const basket = useContextBasketStore()
+
+function appCritClass(crit: string): string {
+  switch (crit) {
+    case 'critical':
+      return 'border-red-300 bg-red-50 text-red-900 hover:bg-red-100'
+    case 'high':
+      return 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+    default:
+      return 'border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+  }
+}
+
+function scopeLabel(scope: string): string {
+  if (scope === 'direct') return t('cascade.scope_direct')
+  if (scope === 'database') return t('cascade.scope_database')
+  if (scope === 'server') return t('cascade.scope_server')
+  return scope
+}
 
 const direction = ref<CascadeDirection>('downstream')
 const maxDepth = ref<number>(4)
@@ -227,6 +246,32 @@ function openInMap(): void {
       </div>
 
       <div
+        v-if="result.impacted_apps && result.impacted_apps.length > 0"
+        data-testid="cascade-impacted-apps"
+        class="rounded-lg border border-indigo-200 bg-indigo-50/50 px-2.5 py-2 text-[11px]"
+      >
+        <p class="mb-1.5 flex items-center gap-1.5 font-bold text-tejon-navy">
+          <AppWindow class="h-3.5 w-3.5 text-indigo-600" />
+          {{ t('cascade.impactedAppsTitle', { count: result.impacted_apps.length }) }}
+        </p>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="app in result.impacted_apps"
+            :key="app.id"
+            type="button"
+            :data-testid="`cascade-impacted-app-${app.id}`"
+            class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition"
+            :class="appCritClass(app.criticality)"
+            :title="app.matched_nodes.join(', ')"
+            @click="appStore.openApplication(app.id)"
+          >
+            <span>{{ app.name }}</span>
+            <span class="text-[10px] opacity-75">· {{ scopeLabel(app.match_scope) }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div
         v-if="
           result.summary.dynamic_sql_count > 0 ||
           result.summary.encrypted_count > 0 ||
@@ -362,6 +407,19 @@ function openInMap(): void {
                   >
                     {{ t('cascade.encryptedBadge') }}
                   </span>
+
+                  <button
+                    v-for="appRef in item.node.applications ?? []"
+                    :key="appRef.id"
+                    type="button"
+                    :data-testid="`cascade-node-app-${item.node.id}-${appRef.id}`"
+                    class="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold transition"
+                    :class="appCritClass(appRef.criticality)"
+                    @click="appStore.openApplication(appRef.id)"
+                  >
+                    <AppWindow class="h-2.5 w-2.5" />
+                    {{ appRef.name }}
+                  </button>
                 </div>
 
                 <p v-if="item.links.length > 0" class="mt-1 text-[11px] text-slate-500">

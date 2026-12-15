@@ -188,3 +188,115 @@ func TestCompareDatabaseStatesBaselineVsCurrentAndCrossDB(t *testing.T) {
 		t.Fatalf("expected ErrVaultLocked, got %v", err)
 	}
 }
+
+func TestCompareDatabaseStatesImpactedApplications(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PROD-ERP", Engine: storage.EngineMSSQL, Host: "10.0.0.50", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	dbID := "db-sales-impact"
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: dbID, ServerID: srv.ID, Name: "SalesDB", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, dbID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects:  []storage.DBObjectRecord{{ID: "o-ord", DatabaseID: dbID, SchemaName: "dbo", Name: "Orders", ObjectType: "TABLE"}},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "o-ord", OrdinalPos: 1, Name: "OrderID", DataType: "int", IsPK: true},
+			{ID: "c2", ObjectID: "o-ord", OrdinalPos: 2, Name: "LegacyCol", DataType: "varchar(50)"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "r1", DatabaseID: dbID, SchemaName: "dbo", Name: "usp_GetOrders", RoutineType: "PROCEDURE", Definition: "CREATE PROCEDURE dbo.usp_GetOrders AS SELECT OrderID FROM dbo.Orders;"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot initial: %v", err)
+	}
+
+	blBefore, err := h.svc.CreateDatabaseBaseline(CreateBaselineRequest{
+		ServerID: srv.ID, DatabaseID: dbID, Label: "Before deploy", Category: storage.BaselineCategoryPreDeploy,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseBaseline: %v", err)
+	}
+
+	// Map 2 apps: one directly on dbo.Orders, one on whole SalesDB
+	appOrders, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "Checkout API", Kind: "service", Environment: "production", Criticality: "critical",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication orders: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appOrders.ID,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "object", AssetKey: storage.AnnotationKeyObject(srv.ID, "SalesDB", "dbo", "Orders"), DisplayName: "SalesDB.dbo.Orders", UsageRole: "read_write"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets orders: %v", err)
+	}
+
+	appSuite, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "Sales Suite", Kind: "platform", Environment: "production", Criticality: "high",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication suite: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appSuite.ID,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "database", AssetKey: storage.AnnotationKeyDatabase(srv.ID, "SalesDB"), DisplayName: "SalesDB", UsageRole: "owner"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets suite: %v", err)
+	}
+
+	// Zero-change diff MUST return 0 impacted apps
+	repZero, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind: diff.SideKindBaseline, LeftID: blBefore.ID,
+		RightKind: diff.SideKindCurrentDB, RightID: dbID,
+	})
+	if err != nil {
+		t.Fatalf("CompareDatabaseStates zero: %v", err)
+	}
+	if repZero.Summary.TotalChanges != 0 || len(repZero.ImpactedApps) != 0 {
+		t.Fatalf("expected 0 changes and 0 impacted apps, got changes=%d apps=%+v", repZero.Summary.TotalChanges, repZero.ImpactedApps)
+	}
+
+	// Introduce breaking column drop on dbo.Orders + warning body change on dbo.usp_GetOrders
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, dbID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects:  []storage.DBObjectRecord{{ID: "o-ord", DatabaseID: dbID, SchemaName: "dbo", Name: "Orders", ObjectType: "TABLE"}},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "o-ord", OrdinalPos: 1, Name: "OrderID", DataType: "int", IsPK: true},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "r1", DatabaseID: dbID, SchemaName: "dbo", Name: "usp_GetOrders", RoutineType: "PROCEDURE", Definition: "CREATE PROCEDURE dbo.usp_GetOrders AS SELECT OrderID FROM dbo.Orders ORDER BY OrderID DESC;"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot after: %v", err)
+	}
+
+	rep, err := h.svc.CompareDatabaseStates(CompareBaselinesRequest{
+		LeftKind: diff.SideKindBaseline, LeftID: blBefore.ID,
+		RightKind: diff.SideKindCurrentDB, RightID: dbID,
+	})
+	if err != nil {
+		t.Fatalf("CompareDatabaseStates changed: %v", err)
+	}
+	if len(rep.ImpactedApps) != 2 {
+		t.Fatalf("expected 2 impacted apps, got %+v", rep.ImpactedApps)
+	}
+	if rep.ImpactedApps[0].ID != appOrders.ID || rep.ImpactedApps[0].MatchScope != "direct" || rep.ImpactedApps[0].BreakingHits != 1 {
+		t.Fatalf("expected Checkout API direct with 1 breaking hit first, got %+v", rep.ImpactedApps[0])
+	}
+	if rep.ImpactedApps[1].ID != appSuite.ID || rep.ImpactedApps[1].MatchScope != "database" || rep.ImpactedApps[1].BreakingHits != 1 || rep.ImpactedApps[1].WarningHits != 1 {
+		t.Fatalf("expected Sales Suite database with 1 breaking + 1 warning second, got %+v", rep.ImpactedApps[1])
+	}
+}

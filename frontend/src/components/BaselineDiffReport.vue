@@ -2,6 +2,7 @@
 import {
   AlertOctagon,
   AlertTriangle,
+  AppWindow,
   Check,
   CheckCircle2,
   Code2,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import type { DiffReport, RoutineDiff } from '../types/api'
 
 const PAGE_SIZE = 50
@@ -32,6 +34,25 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
+
+function appCritClass(crit: string): string {
+  switch (crit) {
+    case 'critical':
+      return 'border-red-300 bg-red-50 text-red-900'
+    case 'high':
+      return 'border-amber-300 bg-amber-50 text-amber-900'
+    default:
+      return 'border-indigo-200 bg-indigo-50 text-indigo-900'
+  }
+}
+
+function impactedScopeLabel(scope: string): string {
+  if (scope === 'direct') return t('history.impactedScope_direct')
+  if (scope === 'database') return t('history.impactedScope_database')
+  if (scope === 'server') return t('history.impactedScope_server')
+  return scope
+}
 
 type DiffTab = 'objects' | 'fks' | 'routines' | 'permissions'
 const activeTab = ref<DiffTab>('objects')
@@ -319,6 +340,70 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
           </p>
           <p class="mt-0.5 text-xl font-bold text-sky-800">{{ report.summary.info_count }}</p>
         </button>
+      </div>
+
+      <!-- Impacted Applications -->
+      <div
+        v-if="report.impacted_apps && report.impacted_apps.length > 0"
+        data-testid="diff-impacted-apps"
+        class="rounded-xl border border-indigo-200 bg-indigo-50/45 p-3.5 text-xs shadow-xs"
+      >
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="flex items-center gap-1.5 text-xs font-bold text-tejon-navy">
+              <AppWindow class="h-4 w-4 text-indigo-600" />
+              {{ t('history.impactedAppsTitle', { count: report.impacted_apps.length }) }}
+            </h3>
+            <p class="mt-0.5 text-[11px] text-slate-600">{{ t('history.impactedAppsSubtitle') }}</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            v-for="app in report.impacted_apps"
+            :key="app.id"
+            type="button"
+            :data-testid="`diff-impacted-app-${app.id}`"
+            :title="t('history.openApplicationHint')"
+            class="flex flex-col gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left transition hover:border-indigo-400 hover:bg-indigo-50/30"
+            @click="appStore.openApplication(app.id)"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="font-bold text-tejon-navy">{{ app.name }}</span>
+              <span
+                class="rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase"
+                :class="appCritClass(app.criticality)"
+              >
+                {{ app.criticality }}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+              <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
+                {{ impactedScopeLabel(app.match_scope) }}
+              </span>
+              <span
+                v-if="app.breaking_hits > 0"
+                class="rounded bg-red-100 px-1.5 py-0.5 text-red-800"
+              >
+                {{ t('history.impactedBreakingBadge', { count: app.breaking_hits }) }}
+              </span>
+              <span
+                v-if="app.warning_hits > 0"
+                class="rounded bg-amber-100 px-1.5 py-0.5 text-amber-900"
+              >
+                {{ t('history.impactedWarningBadge', { count: app.warning_hits }) }}
+              </span>
+              <span
+                v-if="app.info_hits > 0"
+                class="rounded bg-sky-100 px-1.5 py-0.5 text-sky-900"
+              >
+                {{ t('history.impactedInfoBadge', { count: app.info_hits }) }}
+              </span>
+            </div>
+            <p v-if="app.matched_assets.length > 0" class="truncate font-mono text-[10px] text-slate-500">
+              {{ app.matched_assets.join(' · ') }}
+            </p>
+          </button>
+        </div>
       </div>
 
       <!-- Tabs & Filters -->

@@ -155,17 +155,34 @@ type DiffSummary struct {
 	CrossEngine         bool `json:"cross_engine"`
 }
 
+// ImpactedApplication summarizes a tracked business application affected by one or more changes in a diff report.
+type ImpactedApplication struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Kind          string   `json:"kind"`
+	Environment   string   `json:"environment,omitempty"`
+	Criticality   string   `json:"criticality"`
+	Lifecycle     string   `json:"lifecycle,omitempty"`
+	Owner         string   `json:"owner,omitempty"`
+	MatchScope    string   `json:"match_scope"` // "direct" | "database" | "server"
+	MatchedAssets []string `json:"matched_assets"`
+	BreakingHits  int      `json:"breaking_hits"`
+	WarningHits   int      `json:"warning_hits"`
+	InfoHits      int      `json:"info_hits"`
+}
+
 // DiffReport is the complete, deterministic comparison output between two database states.
 type DiffReport struct {
-	Left            DiffSideRef          `json:"left"`
-	Right           DiffSideRef          `json:"right"`
-	Options         DiffOptions          `json:"options"`
-	GeneratedAt     string               `json:"generated_at"`
-	Summary         DiffSummary          `json:"summary"`
-	Objects         []ObjectDiff         `json:"objects"`
-	ForeignKeys     []ForeignKeyDiff     `json:"foreign_keys"`
-	Routines        []RoutineDiff        `json:"routines"`
-	Permissions     []PermissionDiff     `json:"permissions"`
-	RoleMemberships []RoleMembershipDiff `json:"role_memberships"`
-	Notes           []string             `json:"notes"`
+	Left            DiffSideRef           `json:"left"`
+	Right           DiffSideRef           `json:"right"`
+	Options         DiffOptions           `json:"options"`
+	GeneratedAt     string                `json:"generated_at"`
+	Summary         DiffSummary           `json:"summary"`
+	ImpactedApps    []ImpactedApplication `json:"impacted_apps,omitempty"`
+	Objects         []ObjectDiff          `json:"objects"`
+	ForeignKeys     []ForeignKeyDiff      `json:"foreign_keys"`
+	Routines        []RoutineDiff         `json:"routines"`
+	Permissions     []PermissionDiff      `json:"permissions"`
+	RoleMemberships []RoleMembershipDiff  `json:"role_memberships"`
+	Notes           []string              `json:"notes"`
 }

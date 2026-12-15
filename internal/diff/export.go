@@ -49,7 +49,69 @@ func sanitizeReportForExport(rep DiffReport, redactHosts bool) DiffReport {
 		routines[i] = rtCopy
 	}
 	out.Routines = routines
+
+	if len(rep.ImpactedApps) > 0 {
+		origLeftSrv := strings.TrimSpace(rep.Left.ServerName)
+		origRightSrv := strings.TrimSpace(rep.Right.ServerName)
+		apps := make([]ImpactedApplication, len(rep.ImpactedApps))
+		for i, a := range rep.ImpactedApps {
+			aCopy := a
+			aCopy.Name = scanner.SanitizeSecrets(a.Name)
+			aCopy.Owner = scanner.SanitizeSecrets(a.Owner)
+			if len(a.MatchedAssets) > 0 {
+				assets := make([]string, len(a.MatchedAssets))
+				for j, asset := range a.MatchedAssets {
+					cleanAsset := scanner.SanitizeSecrets(asset)
+					if redactHosts {
+						if origLeftSrv != "" {
+							cleanAsset = replaceServerNameCI(cleanAsset, origLeftSrv, out.Left.ServerName)
+						}
+						if origRightSrv != "" && !strings.EqualFold(origRightSrv, origLeftSrv) {
+							cleanAsset = replaceServerNameCI(cleanAsset, origRightSrv, out.Right.ServerName)
+						}
+					}
+					assets[j] = cleanAsset
+				}
+				aCopy.MatchedAssets = assets
+			}
+			apps[i] = aCopy
+		}
+		out.ImpactedApps = apps
+	}
 	return out
+}
+
+func replaceServerNameCI(text, needle, replacement string) string {
+	if needle == "" || text == "" {
+		return text
+	}
+	if strings.EqualFold(strings.TrimSpace(text), needle) {
+		return replacement
+	}
+	lowerText := strings.ToLower(text)
+	lowerNeedle := strings.ToLower(needle)
+	idx := strings.Index(lowerText, lowerNeedle)
+	if idx < 0 {
+		return text
+	}
+	return text[:idx] + replacement + text[idx+len(needle):]
+}
+
+func impactScopeLabel(scope string, en bool) string {
+	switch scope {
+	case "direct":
+		return tern(en, "Direct asset", "Activo directo")
+	case "database":
+		return tern(en, "Database", "Base de datos")
+	case "server":
+		return tern(en, "Server", "Servidor")
+	default:
+		return scope
+	}
+}
+
+func mdEscapeCell(v string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(v), "|", "\\|"), "\n", " ")
 }
 
 func sideDisplayName(ref DiffSideRef, en bool) string {
@@ -163,6 +225,28 @@ func RenderMarkdown(rep DiffReport, opts RenderOptions) string {
 			b.WriteString("_No se detectaron diferencias con las opciones de comparación activas._\n")
 		}
 		return b.String()
+	}
+
+	if len(clean.ImpactedApps) > 0 {
+		if en {
+			fmt.Fprintf(&b, "## Impacted Applications (%d)\n\n", len(clean.ImpactedApps))
+			b.WriteString("| Application | Criticality | Scope | Breaking / Warning / Info | Matched assets |\n")
+			b.WriteString("| --- | --- | --- | --- | --- |\n")
+		} else {
+			fmt.Fprintf(&b, "## Aplicaciones impactadas (%d)\n\n", len(clean.ImpactedApps))
+			b.WriteString("| Aplicación | Criticidad | Alcance | Críticos / Atención / Info | Activos coincidentes |\n")
+			b.WriteString("| --- | --- | --- | --- | --- |\n")
+		}
+		for _, app := range clean.ImpactedApps {
+			fmt.Fprintf(&b, "| %s | %s | %s | %d / %d / %d | %s |\n",
+				mdEscapeCell(app.Name),
+				mdEscapeCell(strings.ToUpper(app.Criticality)),
+				mdEscapeCell(impactScopeLabel(app.MatchScope, en)),
+				app.BreakingHits, app.WarningHits, app.InfoHits,
+				mdEscapeCell(strings.Join(app.MatchedAssets, ", ")),
+			)
+		}
+		b.WriteString("\n")
 	}
 
 	if len(clean.Objects) > 0 {
@@ -338,6 +422,27 @@ footer{text-align:center;font-size:11px;color:#64748b;margin-top:24px}
 	if clean.Summary.TotalChanges == 0 {
 		fmt.Fprintf(&b, "<section><p>%s</p></section>\n", esc(tern(en, "No differences detected.", "No se detectaron diferencias.")))
 	} else {
+		if len(clean.ImpactedApps) > 0 {
+			fmt.Fprintf(&b, "<section><h2>%s (%d)</h2><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>\n",
+				esc(tern(en, "Impacted Applications", "Aplicaciones impactadas")),
+				len(clean.ImpactedApps),
+				esc(tern(en, "Application", "Aplicación")),
+				esc(tern(en, "Criticality", "Criticidad")),
+				esc(tern(en, "Scope", "Alcance")),
+				esc(tern(en, "Breaking / Warning / Info", "Críticos / Atención / Info")),
+				esc(tern(en, "Matched assets", "Activos coincidentes")),
+			)
+			for _, app := range clean.ImpactedApps {
+				fmt.Fprintf(&b, "<tr><td><strong>%s</strong></td><td>%s</td><td>%s</td><td>%d / %d / %d</td><td><code>%s</code></td></tr>\n",
+					esc(app.Name),
+					esc(strings.ToUpper(app.Criticality)),
+					esc(impactScopeLabel(app.MatchScope, en)),
+					app.BreakingHits, app.WarningHits, app.InfoHits,
+					esc(strings.Join(app.MatchedAssets, ", ")),
+				)
+			}
+			b.WriteString("</tbody></table></section>\n")
+		}
 		if len(clean.Objects) > 0 {
 			fmt.Fprintf(&b, "<section><h2>%s (%d)</h2>\n", esc(tern(en, "Tables & Views", "Tablas y Vistas")), len(clean.Objects))
 			for _, obj := range clean.Objects {

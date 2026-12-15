@@ -961,6 +961,13 @@ export function createFallbackMockApi(): TejonApi {
             const hay = `${b.label} ${b.database_name} ${b.server_name} ${b.schema_hash}`.toLowerCase()
             if (!hay.includes(q)) return false
           }
+          const createdDay = (b.created_at || '').slice(0, 10)
+          if (filter?.created_from?.trim() && createdDay && createdDay < filter.created_from.trim().slice(0, 10)) {
+            return false
+          }
+          if (filter?.created_to?.trim() && createdDay && createdDay > filter.created_to.trim().slice(0, 10)) {
+            return false
+          }
           return true
         })
     },
@@ -1081,6 +1088,7 @@ export function createFallbackMockApi(): TejonApi {
         writes_only: Boolean(req.writes_only),
         nodes: [],
         edges: [],
+        impacted_apps: [],
         summary: {
           total_nodes: 0,
           total_edges: 0,
@@ -1092,6 +1100,7 @@ export function createFallbackMockApi(): TejonApi {
           cycles_detected: 0,
           dynamic_sql_count: 0,
           encrypted_count: 0,
+          impacted_apps_count: 0,
           truncated: false,
         },
       }

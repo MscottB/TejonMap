@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MapCascadeView from './MapCascadeView.vue'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { resetApiOverride, setApiOverride, type CascadeResult } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -56,6 +57,7 @@ const sampleCascade: CascadeResult = {
       depth: 2,
       direction: 'downstream',
       cross_db: true,
+      applications: [{ id: 'app-audit', name: 'Portal Auditoría', criticality: 'critical', usage_role: 'write' }],
     },
   ],
   edges: [
@@ -74,6 +76,16 @@ const sampleCascade: CascadeResult = {
       edge_kind: 'writes',
       label: 'INSERT',
       cross_db: true,
+    },
+  ],
+  impacted_apps: [
+    {
+      id: 'app-audit',
+      name: 'Portal Auditoría',
+      kind: 'application',
+      criticality: 'critical',
+      match_scope: 'direct',
+      matched_nodes: ['AuditDB.dbo.AuditLog'],
     },
   ],
   summary: {
@@ -197,5 +209,12 @@ describe('MapCascadeView', () => {
     expect(getExecutionCascade).toHaveBeenCalledWith(
       expect.objectContaining({ root_kind: 'object', root_id: 'obj-orders' })
     )
+
+    // Click impacted application pill -> opens Applications module for that app
+    const appStore = useAppStore()
+    expect(wrapper.get('[data-testid="map-cascade-impacted-apps"]').text()).toContain('Portal Auditoría')
+    await wrapper.get('[data-testid="map-cascade-impacted-app-app-audit"]').trigger('click')
+    expect(appStore.activeTab).toBe('applications')
+    expect(appStore.pendingApplicationId).toBe('app-audit')
   })
 })

@@ -115,5 +115,25 @@ const depthLabel = computed(() => {
     <p v-if="node.activity && node.activity.run_count > 0" class="mt-1 truncate text-[10px] text-slate-600">
       {{ t('cascade.nodeRunsCompact', { count: node.activity.run_count }) }}
     </p>
+
+    <div
+      v-if="node.applications && node.applications.length > 0"
+      class="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]"
+    >
+      <span
+        v-for="appRef in node.applications.slice(0, 2)"
+        :key="appRef.id"
+        class="max-w-[115px] truncate rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-900"
+        :title="appRef.name"
+      >
+        {{ appRef.name }}
+      </span>
+      <span
+        v-if="node.applications.length > 2"
+        class="rounded-full bg-indigo-100 px-1.5 py-0.5 font-bold text-indigo-900"
+      >
+        +{{ node.applications.length - 2 }}
+      </span>
+    </div>
   </div>
 </template>

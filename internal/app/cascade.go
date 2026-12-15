@@ -47,6 +47,18 @@ type CascadeNode struct {
 	IsEncrypted   bool                        `json:"is_encrypted,omitempty"`
 	TriggerEvent  string                      `json:"trigger_event,omitempty"`
 	Activity      *storage.ActivityStatRecord `json:"activity,omitempty"`
+	Applications  []ApplicationRef            `json:"applications,omitempty"`
+}
+
+// CascadeImpactedApp summarizes a tracked business application affected by one or more nodes in the cascade.
+type CascadeImpactedApp struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	Environment  string   `json:"environment,omitempty"`
+	Criticality  string   `json:"criticality"`
+	MatchScope   string   `json:"match_scope"` // "direct" | "database" | "server"
+	MatchedNodes []string `json:"matched_nodes"`
 }
 
 // CascadeEdge represents a directed execution/data-flow hop in the cascade graph.
@@ -70,25 +82,27 @@ type CascadeSummary struct {
 	RoutinesHit     int  `json:"routines_hit"`
 	CrossDBHops     int  `json:"cross_db_hops"`
 	CyclesDetected  int  `json:"cycles_detected"`
-	DynamicSQLCount int  `json:"dynamic_sql_count"`
-	EncryptedCount  int  `json:"encrypted_count"`
-	Truncated       bool `json:"truncated"`
+	DynamicSQLCount   int  `json:"dynamic_sql_count"`
+	EncryptedCount    int  `json:"encrypted_count"`
+	ImpactedAppsCount int  `json:"impacted_apps_count"`
+	Truncated         bool `json:"truncated"`
 }
 
 // CascadeResult is the complete multi-hop cascade graph returned to the UI.
 type CascadeResult struct {
-	RootID          string         `json:"root_id"`
-	RootKind        string         `json:"root_kind"`
-	ServerID        string         `json:"server_id"`
-	ServerName      string         `json:"server_name"`
-	Engine          string         `json:"engine"`
-	Direction       string         `json:"direction"`
-	MaxDepth        int            `json:"max_depth"`
-	WritesOnly      bool           `json:"writes_only"`
-	Nodes           []CascadeNode  `json:"nodes"`
-	Edges           []CascadeEdge  `json:"edges"`
-	Summary         CascadeSummary `json:"summary"`
-	TruncatedReason string         `json:"truncated_reason,omitempty"`
+	RootID          string               `json:"root_id"`
+	RootKind        string               `json:"root_kind"`
+	ServerID        string               `json:"server_id"`
+	ServerName      string               `json:"server_name"`
+	Engine          string               `json:"engine"`
+	Direction       string               `json:"direction"`
+	MaxDepth        int                  `json:"max_depth"`
+	WritesOnly      bool                 `json:"writes_only"`
+	Nodes           []CascadeNode        `json:"nodes"`
+	Edges           []CascadeEdge        `json:"edges"`
+	ImpactedApps    []CascadeImpactedApp `json:"impacted_apps,omitempty"`
+	Summary         CascadeSummary       `json:"summary"`
+	TruncatedReason string               `json:"truncated_reason,omitempty"`
 }
 
 // GetExecutionCascade traces multi-hop Table <-> Trigger <-> SP/Function <-> Table chains
@@ -956,6 +970,8 @@ func (b *cascadeBuilder) finalize(rootID, rootKind, direction string) CascadeRes
 
 	summary.TotalNodes = len(nodes)
 	summary.TotalEdges = len(edges)
+	impactedApps := resolveCascadeImpactedApps(b.ctx, b.st, b.srv, nodes)
+	summary.ImpactedAppsCount = len(impactedApps)
 
 	return CascadeResult{
 		RootID:          rootID,
@@ -968,6 +984,7 @@ func (b *cascadeBuilder) finalize(rootID, rootKind, direction string) CascadeRes
 		WritesOnly:      b.writesOnly,
 		Nodes:           nodes,
 		Edges:           edges,
+		ImpactedApps:    impactedApps,
 		Summary:         summary,
 		TruncatedReason: b.truncatedReason,
 	}

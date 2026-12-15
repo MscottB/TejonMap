@@ -261,3 +261,50 @@ func TestBaselineSchemaHashCrossDBEquivalenceAndImmutability(t *testing.T) {
 		t.Fatalf("immutable fields changed: before=%+v after=%+v", bProd, updated)
 	}
 }
+
+func TestListBaselinesDateRangeFilter(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openTestStore(t)
+
+	dates := []struct {
+		label string
+		at    string
+	}{
+		{"Nov baseline", "2026-11-01T10:00:00Z"},
+		{"Dec5 end-of-day", "2026-12-05T23:59:59.999999999Z"},
+		{"Dec12 morning", "2026-12-12T08:00:00Z"},
+	}
+	for _, d := range dates {
+		if _, err := store.CreateBaseline(ctx, BaselineRecord{
+			ServerName:   "PROD-SQL",
+			Engine:       EngineMSSQL,
+			DatabaseName: "SalesDB",
+			Label:        d.label,
+			CreatedAt:    d.at,
+		}, sampleBaselinePayload("PROD-SQL", "SalesDB", 10, d.at)); err != nil {
+			t.Fatalf("CreateBaseline %s: %v", d.label, err)
+		}
+	}
+
+	got, err := store.ListBaselines(ctx, BaselineFilter{CreatedFrom: "2026-12-01"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("CreatedFrom expected 2, got %d err=%v", len(got), err)
+	}
+
+	got, err = store.ListBaselines(ctx, BaselineFilter{CreatedTo: "2026-12-05"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("CreatedTo expected 2 (including 23:59:59.999999999Z), got %d err=%v", len(got), err)
+	}
+
+	got, err = store.ListBaselines(ctx, BaselineFilter{CreatedFrom: "2026-12-01", CreatedTo: "2026-12-05"})
+	if err != nil || len(got) != 1 || got[0].Label != "Dec5 end-of-day" {
+		t.Fatalf("range expected [Dec5 end-of-day], got %+v err=%v", got, err)
+	}
+
+	if _, err := store.ListBaselines(ctx, BaselineFilter{CreatedFrom: "not-a-date"}); err == nil {
+		t.Fatalf("expected error for invalid CreatedFrom date")
+	}
+	if _, err := store.ListBaselines(ctx, BaselineFilter{CreatedTo: "2026/12/05"}); err == nil {
+		t.Fatalf("expected error for invalid CreatedTo date")
+	}
+}

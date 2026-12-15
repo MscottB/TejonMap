@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LineageCard from './LineageCard.vue'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { resetApiOverride, setApiOverride, type ActivityStat, type CascadeResult, type LineageRoutine, type ObjectLineage } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
@@ -180,6 +181,16 @@ describe('LineageCard', () => {
         { id: 'e1', source: 'object:obj-sabana', target: 'routine:tr-1', edge_kind: 'triggers', label: 'AFTER UPDATE', cross_db: false },
         { id: 'e2', source: 'routine:tr-1', target: 'object:obj-hist', edge_kind: 'writes', label: 'INSERT', cross_db: false },
       ],
+      impacted_apps: [
+        {
+          id: 'app-dwh',
+          name: 'DWH Analítico',
+          kind: 'platform',
+          criticality: 'high',
+          match_scope: 'direct',
+          matched_nodes: ['DWH.dbo.Sabana'],
+        },
+      ],
       summary: {
         total_nodes: 3,
         total_edges: 2,
@@ -243,5 +254,12 @@ describe('LineageCard', () => {
     expect(basket.objectIds).toEqual(['obj-sabana', 'obj-hist'])
     expect(basket.routineIds).toEqual(['tr-1'])
     expect(wrapper.find('[data-testid="cascade-basket-notice"]').exists()).toBe(true)
+
+    // Impacted applications banner navigates directly to Applications module
+    const appStore = useAppStore()
+    expect(wrapper.get('[data-testid="cascade-impacted-apps"]').text()).toContain('DWH Analítico')
+    await wrapper.get('[data-testid="cascade-impacted-app-app-dwh"]').trigger('click')
+    expect(appStore.activeTab).toBe('applications')
+    expect(appStore.pendingApplicationId).toBe('app-dwh')
   })
 })

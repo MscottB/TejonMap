@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.22.0
+
+### Español
+- **Aplicaciones impactadas en Cascada SQL:** al trazar una cadena multi-salto desde el **Explorador** o el **Mapa de Arquitectura**, TejonMap ahora muestra automáticamente qué aplicaciones y servicios mapeados se ven afectados (tanto por vínculo directo sobre tablas o rutinas como por base de datos o servidor), con insignias clicables para abrir directamente su ficha en **Aplicaciones & Servicios**.
+- **Aplicaciones impactadas en Historial & Cambios y sus exportaciones:** al comparar dos líneas base o contrastar un ambiente contra otro (ej. DESA vs. PROD), el reporte muestra un bloque de **Aplicaciones impactadas** con el conteo de cambios críticos y de atención por servicio, e incluye automáticamente esta sección en las exportaciones a **Markdown**, **HTML autocontenido**, **JSON** y **Constructor de Contexto IA** (respetando la anonimización de hosts).
+- **Filtro por rango de fechas en Historial & Cambios:** filtra tus líneas base guardadas con selectores explícitos **Desde / Hasta** o con los accesos rápidos **Últimos 7 días** y **Últimos 30 días**, manteniendo siempre todas tus líneas base disponibles en el comparador.
+- **Capturas reales actualizadas de los 11 módulos:** el **Centro de Ayuda** integrado y el sitio web oficial incorporan capturas actualizadas de toda la interfaz, incluyendo el nuevo módulo **Aplicaciones & Servicios**, los paneles reorganizados con pestañas y los filtros por fecha.
+
+### English
+- **Impacted applications in SQL Cascade:** when tracing a multi-hop execution chain from the **Explorer** or the **Architecture Map**, TejonMap now automatically surfaces which mapped applications and services are affected (by direct table/routine link, database, or server), with clickable badges that jump straight to their profile in **Applications & Services**.
+- **Impacted applications in History & Drift and exported reports:** when comparing baselines or cross-checking environments (e.g. DEV vs. PROD), the diff report displays an **Impacted applications** panel with per-service breaking and warning counts, and automatically includes this breakdown in **Markdown**, **standalone HTML**, **JSON**, and **AI Context Builder** exports (respecting host anonymization).
+- **Date-range filtering in History & Drift:** narrow saved baselines with explicit **From / To** date pickers or one-click **Last 7 days** and **Last 30 days** presets while keeping the full baseline catalog available in the comparator.
+- **Refreshed real UI screenshots across all 11 modules:** the built-in **Help Center** and official website now feature updated screenshots across the entire app, including the new **Applications & Services** module, redesigned tabbed views, and date-range filters.
+
 ## v2.21.0
 
 ### Español
