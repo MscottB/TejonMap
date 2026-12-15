@@ -193,6 +193,8 @@ type BaselineFilter struct {
 	DatabaseName string `json:"database_name,omitempty"`
 	Category     string `json:"category,omitempty"`
 	Search       string `json:"search,omitempty"`
+	CreatedFrom  string `json:"created_from,omitempty"`
+	CreatedTo    string `json:"created_to,omitempty"`
 	Limit        int    `json:"limit,omitempty"`
 	Offset       int    `json:"offset,omitempty"`
 }
@@ -545,10 +547,29 @@ func (s *Store) CreateBaseline(ctx context.Context, rec BaselineRecord, payload 
 	return rec, nil
 }
 
+func parseBaselineDateBound(raw string, endOfDay bool) (string, bool, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", false, nil
+	}
+	if len(v) == len("2006-01-02") {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			if endOfDay {
+				return t.AddDate(0, 0, 1).UTC().Format("2006-01-02") + "T00:00:00Z", true, nil
+			}
+			return t.UTC().Format("2006-01-02") + "T00:00:00Z", false, nil
+		}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return t.UTC().Format(time.RFC3339Nano), false, nil
+	}
+	return "", false, fmt.Errorf("invalid date filter %q (expected YYYY-MM-DD or RFC3339)", v)
+}
+
 // ListBaselines returns lightweight metadata for saved baselines without reading or decrypting payloads.
 func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]BaselineRecord, error) {
-	where := make([]string, 0, 5)
-	args := make([]any, 0, 8)
+	where := make([]string, 0, 7)
+	args := make([]any, 0, 10)
 
 	if v := strings.TrimSpace(filter.ServerID); v != "" {
 		where = append(where, "server_id = ?")
@@ -570,6 +591,22 @@ func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]Bas
 		pat := escapeLikePattern(v)
 		where = append(where, `(LOWER(label) LIKE ? ESCAPE '\' OR LOWER(database_name) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(schema_hash) LIKE ? ESCAPE '\')`)
 		args = append(args, pat, pat, pat, pat)
+	}
+	if fromBound, _, err := parseBaselineDateBound(filter.CreatedFrom, false); err != nil {
+		return nil, fmt.Errorf("list baselines created_from: %w", err)
+	} else if fromBound != "" {
+		where = append(where, "created_at >= ?")
+		args = append(args, fromBound)
+	}
+	if toBound, exclusive, err := parseBaselineDateBound(filter.CreatedTo, true); err != nil {
+		return nil, fmt.Errorf("list baselines created_to: %w", err)
+	} else if toBound != "" {
+		if exclusive {
+			where = append(where, "created_at < ?")
+		} else {
+			where = append(where, "created_at <= ?")
+		}
+		args = append(args, toBound)
 	}
 
 	limit := filter.Limit

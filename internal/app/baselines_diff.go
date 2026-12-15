@@ -36,20 +36,20 @@ func (s *Service) resolveDiffSide(
 	st *storage.Store,
 	kind string,
 	id string,
-) (diff.DiffSideRef, storage.BaselinePayload, error) {
+) (diff.DiffSideRef, storage.BaselinePayload, string, error) {
 	normKind, err := normalizeDiffSideKind(kind)
 	if err != nil {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", err
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("%s id is required", normKind)
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", fmt.Errorf("%s id is required", normKind)
 	}
 
 	if normKind == diff.SideKindBaseline {
 		detail, err := st.GetBaseline(ctx, id)
 		if err != nil {
-			return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load baseline %s: %w", id, err)
+			return diff.DiffSideRef{}, storage.BaselinePayload{}, "", fmt.Errorf("load baseline %s: %w", id, err)
 		}
 		ref := diff.DiffSideRef{
 			Kind:         diff.SideKindBaseline,
@@ -62,16 +62,27 @@ func (s *Service) resolveDiffSide(
 			SchemaHash:   detail.Baseline.SchemaHash,
 			Category:     detail.Baseline.Category,
 		}
-		return ref, detail.Payload, nil
+		srvID := strings.TrimSpace(detail.Baseline.ServerID)
+		if srvID == "" && strings.TrimSpace(detail.Baseline.ServerName) != "" {
+			if srvs, listErr := st.ListServers(ctx); listErr == nil {
+				for _, srv := range srvs {
+					if strings.EqualFold(strings.TrimSpace(srv.Name), strings.TrimSpace(detail.Baseline.ServerName)) {
+						srvID = srv.ID
+						break
+					}
+				}
+			}
+		}
+		return ref, detail.Payload, srvID, nil
 	}
 
 	dbRec, err := st.GetDatabase(ctx, id)
 	if err != nil {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load database %s: %w", id, err)
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", fmt.Errorf("load database %s: %w", id, err)
 	}
 	srv, err := st.GetServer(ctx, dbRec.ServerID)
 	if err != nil {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, fmt.Errorf("load server %s: %w", dbRec.ServerID, err)
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", fmt.Errorf("load server %s: %w", dbRec.ServerID, err)
 	}
 	capturedAt := dbRec.LastSeenAt
 	if capturedAt == "" {
@@ -79,11 +90,11 @@ func (s *Service) resolveDiffSide(
 	}
 	payload, err := buildBaselinePayloadFromStore(ctx, st, srv, dbRec, false, capturedAt)
 	if err != nil {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", err
 	}
 	schemaHash, err := storage.ComputeBaselineSchemaHash(payload)
 	if err != nil {
-		return diff.DiffSideRef{}, storage.BaselinePayload{}, err
+		return diff.DiffSideRef{}, storage.BaselinePayload{}, "", err
 	}
 	ref := diff.DiffSideRef{
 		Kind:         diff.SideKindCurrentDB,
@@ -95,7 +106,7 @@ func (s *Service) resolveDiffSide(
 		CapturedAt:   capturedAt,
 		SchemaHash:   schemaHash,
 	}
-	return ref, payload, nil
+	return ref, payload, srv.ID, nil
 }
 
 // CompareDatabaseStates performs a 100% local, read-only comparison between any combination of
@@ -111,16 +122,20 @@ func (s *Service) CompareDatabaseStates(req CompareBaselinesRequest) (diff.DiffR
 	ctx := s.baseContext()
 	st := s.activeStore()
 
-	leftRef, leftPayload, err := s.resolveDiffSide(ctx, st, req.LeftKind, req.LeftID)
+	leftRef, leftPayload, leftServerID, err := s.resolveDiffSide(ctx, st, req.LeftKind, req.LeftID)
 	if err != nil {
 		return diff.DiffReport{}, fmt.Errorf("resolve left side: %w", err)
 	}
-	rightRef, rightPayload, err := s.resolveDiffSide(ctx, st, req.RightKind, req.RightID)
+	rightRef, rightPayload, rightServerID, err := s.resolveDiffSide(ctx, st, req.RightKind, req.RightID)
 	if err != nil {
 		return diff.DiffReport{}, fmt.Errorf("resolve right side: %w", err)
 	}
 
-	return diff.Compare(leftRef, leftPayload, rightRef, rightPayload, req.Options), nil
+	rep := diff.Compare(leftRef, leftPayload, rightRef, rightPayload, req.Options)
+	if rep.Summary.TotalChanges > 0 {
+		rep.ImpactedApps = resolveDiffImpactedApps(ctx, st, rep, leftServerID, rightServerID)
+	}
+	return rep, nil
 }
 
 // FormatDiffReportRequest selects two database states and an output format (markdown, json, html, ai_markdown).

@@ -2,6 +2,7 @@
 import { VueFlow, type Edge, type Node } from '@vue-flow/core'
 import {
   AlertTriangle,
+  AppWindow,
   ArrowLeftRight,
   ArrowUpDown,
   Crosshair,
@@ -18,7 +19,7 @@ import {
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import MapCascadeNodeCard from './MapCascadeNodeCard.vue'
 import { useI18n } from '../i18n'
-import type { ExplorerTargetIntent, MapCascadeIntent } from '../stores/app'
+import { useAppStore, type ExplorerTargetIntent, type MapCascadeIntent } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import {
   api,
@@ -57,7 +58,26 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const basket = useContextBasketStore()
+
+function appCritBadgeClass(crit: string): string {
+  switch (crit) {
+    case 'critical':
+      return 'border-red-300 bg-red-50 text-red-900 hover:bg-red-100'
+    case 'high':
+      return 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+    default:
+      return 'border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+  }
+}
+
+function cascadeScopeLabel(scope: string): string {
+  if (scope === 'direct') return t('cascade.scope_direct')
+  if (scope === 'database') return t('cascade.scope_database')
+  if (scope === 'server') return t('cascade.scope_server')
+  return scope
+}
 
 const rootKind = ref<'object' | 'routine'>('object')
 const rootId = ref('')
@@ -550,6 +570,30 @@ function sendWholeCascadeToBasket(): void {
       </div>
     </div>
 
+    <div
+      v-if="result && result.impacted_apps && result.impacted_apps.length > 0"
+      data-testid="map-cascade-impacted-apps"
+      class="flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/55 px-3 py-1.5 text-[11px]"
+    >
+      <span class="inline-flex items-center gap-1 font-bold text-tejon-navy">
+        <AppWindow class="h-3.5 w-3.5 text-indigo-600" />
+        {{ t('cascade.impactedAppsTitle', { count: result.impacted_apps.length }) }}:
+      </span>
+      <button
+        v-for="app in result.impacted_apps"
+        :key="app.id"
+        type="button"
+        :data-testid="`map-cascade-impacted-app-${app.id}`"
+        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition"
+        :class="appCritBadgeClass(app.criticality)"
+        :title="app.matched_nodes.join(', ')"
+        @click="appStore.openApplication(app.id)"
+      >
+        <span>{{ app.name }}</span>
+        <span class="text-[10px] opacity-75">· {{ cascadeScopeLabel(app.match_scope) }}</span>
+      </button>
+    </div>
+
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
       <div class="relative flex min-h-[400px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9">
         <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/75 text-xs font-medium text-slate-600">
@@ -616,6 +660,23 @@ function sendWholeCascadeToBasket(): void {
               <span class="font-semibold">{{ t('lineage.runs') }}</span>
               {{ describeFrequency(selectedNode.activity, t) }}
             </p>
+            <div v-if="selectedNode.applications && selectedNode.applications.length > 0" class="pt-1">
+              <p class="mb-1 text-[10px] font-bold uppercase text-slate-500">{{ t('cascade.nodeAppsLabel') }}</p>
+              <div class="flex flex-wrap gap-1">
+                <button
+                  v-for="appRef in selectedNode.applications"
+                  :key="appRef.id"
+                  type="button"
+                  :data-testid="`map-cascade-inspector-app-${appRef.id}`"
+                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition"
+                  :class="appCritBadgeClass(appRef.criticality)"
+                  @click="appStore.openApplication(appRef.id)"
+                >
+                  <AppWindow class="h-3 w-3" />
+                  {{ appRef.name }}
+                </button>
+              </div>
+            </div>
           </div>
 
           <div v-if="selectedNode.kind !== 'external' && selectedNode.entity_id" class="space-y-1.5">

@@ -5,8 +5,13 @@ import type {
   AccessAccountSummary,
   AccessGovernanceReport,
   AnnotationRecord,
+  ApplicationAssetSuggestion,
+  ApplicationCoverageReport,
+  ApplicationDetailView,
+  ApplicationRecord,
   AppStatus,
   BaselineDetail,
+  BaselineFilter,
   BaselineRecord,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
@@ -687,15 +692,15 @@ const DEMO_AUDIT_LOG: SecurityAuditRecord[] = [
 ]
 
 const DEMO_UPDATE_CHECK: UpdateCheckResult = {
-  current_version: '2.16.0',
-  latest_version: '2.16.1',
+  current_version: '2.21.0',
+  latest_version: '2.22.0',
   update_available: true,
   release_notes:
-    '## v2.16.1\n\n### Español\n- Sitio web oficial y Centro de Ayuda renovados con capturas reales de los 10 módulos (SQL Server, PostgreSQL, MySQL y MariaDB).\n- Verificación SHA-256 automática con respaldo compatible con VPN corporativa.\n- Mejoras de estabilidad en el cierre de consultas de solo lectura.\n',
-  release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.16.1',
+    '## v2.22.0\n\n### Español\n- Aplicaciones impactadas en Cascada SQL e Historial & Cambios con salto directo y exportación a Markdown/HTML/JSON/IA.\n- Filtro por rango de fechas y accesos rápidos (7 y 30 días) en Historial & Cambios.\n- Capturas actualizadas de los 11 módulos en el Centro de Ayuda y sitio web.\n',
+  release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.22.0',
   published_at: NOW,
-  installer_name: 'TejonMap-2.16.1-windows-amd64-setup.exe',
-  installer_size: 19454937,
+  installer_name: 'TejonMap-2.22.0-windows-amd64-setup.exe',
+  installer_size: 19842100,
   install_mode: 'installed',
   checked_at: NOW,
 }
@@ -1027,7 +1032,259 @@ const DEMO_DIFF_REPORT: DiffReport = {
   ],
   role_memberships: [],
   notes: [],
+  impacted_apps: [
+    {
+      id: 'app-erp-contable',
+      name: 'Portal ERP Contable',
+      kind: 'application',
+      environment: 'production',
+      criticality: 'critical',
+      match_scope: 'direct',
+      matched_assets: ['dbo.Facturas', 'dbo.sp_CerrarPeriodoContable'],
+      breaking_hits: 1,
+      warning_hits: 1,
+      info_hits: 0,
+    },
+    {
+      id: 'app-sii-facturacion',
+      name: 'Servicio Facturación SII',
+      kind: 'service',
+      environment: 'production',
+      criticality: 'high',
+      match_scope: 'direct',
+      matched_assets: ['dbo.Facturas'],
+      breaking_hits: 1,
+      warning_hits: 0,
+      info_hits: 0,
+    },
+  ],
 }
+
+const DEMO_APPLICATIONS: ApplicationRecord[] = [
+  {
+    id: 'app-erp-contable',
+    name: 'Portal ERP Contable',
+    slug: 'portal-erp-contable',
+    kind: 'application',
+    environment: 'production',
+    criticality: 'critical',
+    lifecycle: 'active',
+    owner: 'Equipo Finanzas & ERP',
+    repo_url: 'https://git.corp.local/erp/portal-contable',
+    tags: ['finanzas', 'erp', 'cierre-mensual'],
+    notes: 'Plataforma central de contabilidad, conciliación de pagos y cierre tributario mensual.',
+    asset_count: 5,
+    created_at: NOW,
+    updated_at: NOW,
+  },
+  {
+    id: 'app-sii-facturacion',
+    name: 'Servicio Facturación SII',
+    slug: 'servicio-facturacion-sii',
+    kind: 'service',
+    environment: 'production',
+    criticality: 'critical',
+    lifecycle: 'active',
+    owner: 'Integraciones Tributarias',
+    repo_url: 'https://git.corp.local/integraciones/sii-dte',
+    tags: ['dte', 'sii', 'facturacion'],
+    notes: 'Emite y timbra documentos electrónicos leyendo y actualizando dbo.Facturas.',
+    asset_count: 3,
+    created_at: NOW,
+    updated_at: NOW,
+  },
+  {
+    id: 'app-tienda-b2c',
+    name: 'Tienda Online B2C',
+    slug: 'tienda-online-b2c',
+    kind: 'platform',
+    environment: 'production',
+    criticality: 'high',
+    lifecycle: 'active',
+    owner: 'Comercio Digital',
+    repo_url: 'https://git.corp.local/ecom/tienda-web',
+    tags: ['ecommerce', 'mysql'],
+    notes: 'Canal de ventas web sobre MySQL 8 con sincronización de pedidos hacia ERP.',
+    asset_count: 2,
+    created_at: NOW,
+    updated_at: NOW,
+  },
+  {
+    id: 'app-logistica-despachos',
+    name: 'Portal Logística & Despachos',
+    slug: 'portal-logistica-despachos',
+    kind: 'application',
+    environment: 'production',
+    criticality: 'medium',
+    lifecycle: 'active',
+    owner: 'Operaciones y Flota',
+    repo_url: 'https://git.corp.local/ops/despachos',
+    tags: ['logistica', 'mariadb'],
+    notes: 'Seguimiento de rutas, guías de despacho y entregas en terreno sobre MariaDB.',
+    asset_count: 2,
+    created_at: NOW,
+    updated_at: NOW,
+  },
+]
+
+const DEMO_APP_DETAILS: Record<string, ApplicationDetailView> = {
+  'app-erp-contable': {
+    application: DEMO_APPLICATIONS[0]!,
+    assets: [
+      {
+        id: 'aa-1',
+        application_id: 'app-erp-contable',
+        asset_kind: 'database',
+        asset_key: 'db:srv-erp-sql:ContabilidadDB',
+        display_name: 'ContabilidadDB',
+        usage_role: 'owner',
+        notes: 'Base transaccional principal del módulo contable.',
+        created_at: NOW,
+        updated_at: NOW,
+        resolved: true,
+        server_id: 'srv-erp-sql',
+        server_name: 'ERP-PROD-SQL',
+        engine: 'mssql',
+        database_id: 'db-contabilidad',
+        database_name: 'ContabilidadDB',
+        shared_with_apps: [],
+      },
+      {
+        id: 'aa-2',
+        application_id: 'app-erp-contable',
+        asset_kind: 'object',
+        asset_key: 'obj:srv-erp-sql:ContabilidadDB:dbo:Facturas',
+        display_name: 'ContabilidadDB · dbo.Facturas',
+        usage_role: 'read_write',
+        notes: 'Tabla compartida con el servicio de emisión DTE.',
+        created_at: NOW,
+        updated_at: NOW,
+        resolved: true,
+        server_id: 'srv-erp-sql',
+        server_name: 'ERP-PROD-SQL',
+        engine: 'mssql',
+        database_id: 'db-contabilidad',
+        database_name: 'ContabilidadDB',
+        object_id: 'obj-facturas',
+        object_type: 'TABLE',
+        shared_with_apps: [{ id: 'app-sii-facturacion', name: 'Servicio Facturación SII', criticality: 'critical', usage_role: 'read_write' }],
+      },
+      {
+        id: 'aa-3',
+        application_id: 'app-erp-contable',
+        asset_kind: 'routine',
+        asset_key: 'rt:srv-erp-sql:ContabilidadDB:dbo:sp_CerrarPeriodoContable',
+        display_name: 'ContabilidadDB · dbo.sp_CerrarPeriodoContable',
+        usage_role: 'execute',
+        notes: 'Proceso de cierre contable ejecutado al fin de cada mes.',
+        created_at: NOW,
+        updated_at: NOW,
+        resolved: true,
+        server_id: 'srv-erp-sql',
+        server_name: 'ERP-PROD-SQL',
+        engine: 'mssql',
+        database_id: 'db-contabilidad',
+        database_name: 'ContabilidadDB',
+        routine_id: 'rtn-cerrar-mes',
+        routine_type: 'PROCEDURE',
+        shared_with_apps: [{ id: 'app-sii-facturacion', name: 'Servicio Facturación SII', criticality: 'critical', usage_role: 'execute' }],
+      },
+      {
+        id: 'aa-4',
+        application_id: 'app-erp-contable',
+        asset_kind: 'database',
+        asset_key: 'db:srv-fin-pg:FinanzasCore',
+        display_name: 'FinanzasCore',
+        usage_role: 'read',
+        notes: 'Consulta conciliación bancaria en PostgreSQL.',
+        created_at: NOW,
+        updated_at: NOW,
+        resolved: true,
+        server_id: 'srv-fin-pg',
+        server_name: 'FINANZAS-PG16',
+        engine: 'postgres',
+        database_id: 'db-finanzas',
+        database_name: 'FinanzasCore',
+        shared_with_apps: [],
+      },
+      {
+        id: 'aa-5',
+        application_id: 'app-erp-contable',
+        asset_kind: 'external',
+        asset_key: 'ext:api-banco-central',
+        display_name: 'API Indicadores Banco Central',
+        usage_role: 'uses',
+        notes: 'Obtención diaria de UF y tipo de cambio.',
+        created_at: NOW,
+        updated_at: NOW,
+        resolved: true,
+        shared_with_apps: [],
+      },
+    ],
+    summary: {
+      total_assets: 5,
+      server_count: 0,
+      database_count: 2,
+      object_count: 1,
+      routine_count: 1,
+      principal_count: 0,
+      external_count: 1,
+      unresolved_count: 0,
+      shared_asset_count: 2,
+    },
+  },
+}
+
+const DEMO_APP_COVERAGE: ApplicationCoverageReport = {
+  total_applications: 4,
+  total_mapped_assets: 12,
+  shared_assets_count: 2,
+  total_user_databases: 6,
+  covered_user_databases: 5,
+  uncovered_user_databases: 1,
+  by_kind: { application: 2, service: 1, platform: 1 },
+  by_environment: { production: 4 },
+  by_criticality: { critical: 2, high: 1, medium: 1 },
+  by_lifecycle: { active: 4 },
+  shared_assets: [
+    {
+      asset_kind: 'object',
+      asset_key: 'obj:srv-erp-sql:ContabilidadDB:dbo:Facturas',
+      display_name: 'ContabilidadDB · dbo.Facturas',
+      server_name: 'ERP-PROD-SQL',
+      database_name: 'ContabilidadDB',
+      resolved: true,
+      applications: [
+        { id: 'app-erp-contable', name: 'Portal ERP Contable', criticality: 'critical', usage_role: 'read_write' },
+        { id: 'app-sii-facturacion', name: 'Servicio Facturación SII', criticality: 'critical', usage_role: 'read_write' },
+      ],
+    },
+  ],
+  unmapped_databases: [
+    {
+      server_id: 'srv-legacy-sql',
+      server_name: 'LEGACY-2012',
+      engine: 'mssql',
+      database_id: 'db-archivo',
+      database_name: 'ArchivoERP',
+      asset_key: 'db:srv-legacy-sql:ArchivoERP',
+    },
+  ],
+}
+
+const DEMO_APP_SUGGESTIONS: ApplicationAssetSuggestion[] = [
+  {
+    asset_kind: 'object',
+    asset_key: 'obj:srv-erp-sql:ContabilidadDB:dbo:AsientosContables',
+    display_name: 'ContabilidadDB · dbo.AsientosContables',
+    server_name: 'ERP-PROD-SQL',
+    database_name: 'ContabilidadDB',
+    suggested_role: 'read_write',
+    confidence: 'high',
+    reason_code: 'name_match',
+    reason_detail: 'Coincidencia con etiqueta «contable» en el nombre del objeto.',
+  },
+]
 
 export function createCaptureDemoApi(): TejonApi {
   const base = createFallbackMockApi()
@@ -1037,9 +1294,9 @@ export function createCaptureDemoApi(): TejonApi {
     eula_version: '2026-12-inkun-v1',
     passphrase_enabled: true,
     vault_unlocked: true,
-    app_version: '2.16.1',
+    app_version: '2.22.0',
     git_commit: 'help-demo',
-    build_date: '2026-12-12',
+    build_date: '2026-12-15',
     locale: 'es',
     active_workspace_id: 'default',
     active_workspace_name: 'Producción Corporativa',
@@ -1415,7 +1672,7 @@ export function createCaptureDemoApi(): TejonApi {
       return {
         auto_check_updates: true,
         blocked_by_policy: false,
-        current_version: '2.16.0',
+        current_version: '2.22.0',
         install_mode: 'installed',
         repo_url: 'https://github.com/MscottB/TejonMap/releases',
       }
@@ -1536,8 +1793,19 @@ export function createCaptureDemoApi(): TejonApi {
         ],
       }
     },
-    async listDatabaseBaselines() {
-      return DEMO_BASELINES.map((b) => ({ ...b, summary: { ...b.summary } }))
+    async listDatabaseBaselines(filter?: BaselineFilter) {
+      return DEMO_BASELINES.filter((b) => {
+        if (filter?.server_id && b.server_id !== filter.server_id) return false
+        if (filter?.category && b.category !== filter.category) return false
+        if (filter?.search?.trim()) {
+          const q = filter.search.trim().toLowerCase()
+          if (!`${b.label} ${b.database_name} ${b.server_name}`.toLowerCase().includes(q)) return false
+        }
+        const day = (b.created_at || '').slice(0, 10)
+        if (filter?.created_from && day < filter.created_from.slice(0, 10)) return false
+        if (filter?.created_to && day > filter.created_to.slice(0, 10)) return false
+        return true
+      }).map((b) => ({ ...b, summary: { ...b.summary } }))
     },
     async getDatabaseBaseline(id: string): Promise<BaselineDetail> {
       const rec = DEMO_BASELINES.find((b) => b.id === id) ?? DEMO_BASELINES[0]!
@@ -1568,6 +1836,41 @@ export function createCaptureDemoApi(): TejonApi {
     async formatDiffReport() {
       return '# TejonMap — Reporte de Cambios\n\n- Críticos: 2\n- Atención: 1\n- Informativos: 1\n'
     },
+    async listApplications() {
+      return DEMO_APPLICATIONS.map((a) => ({ ...a, tags: [...a.tags] }))
+    },
+    async getApplicationDetail(id: string): Promise<ApplicationDetailView> {
+      const existing = DEMO_APP_DETAILS[id]
+      if (existing) return existing
+      const app = DEMO_APPLICATIONS.find((a) => a.id === id) ?? DEMO_APPLICATIONS[0]!
+      return {
+        application: app,
+        assets: [],
+        summary: {
+          total_assets: 0,
+          server_count: 0,
+          database_count: 0,
+          object_count: 0,
+          routine_count: 0,
+          principal_count: 0,
+          external_count: 0,
+          unresolved_count: 0,
+          shared_asset_count: 0,
+        },
+      }
+    },
+    async getApplicationCoverageMatrix(): Promise<ApplicationCoverageReport> {
+      return DEMO_APP_COVERAGE
+    },
+    async suggestApplicationAssets(): Promise<ApplicationAssetSuggestion[]> {
+      return DEMO_APP_SUGGESTIONS
+    },
+    async listApplicationsForAsset(_assetKind: string, assetKey: string): Promise<ApplicationRecord[]> {
+      if (assetKey.includes('Facturas') || assetKey.includes('ContabilidadDB')) {
+        return DEMO_APPLICATIONS.slice(0, 2)
+      }
+      return []
+    },
   }
 }
 
@@ -1579,7 +1882,7 @@ export function applyCaptureQueryParams(): void {
   const params = new URLSearchParams(window.location.search)
   const appStore = useAppStore()
   const tab = params.get('tab') as NavTab | null
-  const validTabs: NavTab[] = ['servers', 'map', 'explorer', 'access', 'logbook', 'history', 'queries', 'context']
+  const validTabs: NavTab[] = ['servers', 'map', 'explorer', 'access', 'applications', 'logbook', 'history', 'queries', 'context']
   if (tab && validTabs.includes(tab)) {
     appStore.setActiveTab(tab)
   }

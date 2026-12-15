@@ -16,6 +16,7 @@ describe('HelpView', () => {
     const wrapper = mount(HelpView)
     expect(wrapper.find('[data-testid="help-view"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(11)
+    expect(wrapper.find('[data-testid="help-shot-applications"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(20)
     expect(wrapper.text()).toContain('tejonmap_ro')
     wrapper.unmount()

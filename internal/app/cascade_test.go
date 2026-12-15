@@ -267,3 +267,106 @@ func TestExecutionCascadePostgresAndMySQL(t *testing.T) {
 		t.Fatalf("unexpected MySQL cascade summary: %+v nodes=%+v", myRes.Summary, myRes.Nodes)
 	}
 }
+
+func TestGetExecutionCascadeImpactedApplications(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SRV-ERP", Engine: storage.EngineMSSQL, Host: "10.1.2.10", AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-erp", ServerID: srv.ID, Name: "CoreERP", State: "ONLINE", Accessible: true},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-erp", storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-orders", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Orders", ObjectType: "TABLE"},
+			{ID: "obj-ledger", DatabaseID: "db-erp", SchemaName: "dbo", Name: "Ledger", ObjectType: "TABLE"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID: "rt-trg", DatabaseID: "db-erp", SchemaName: "dbo", Name: "tr_Orders_Ledger", RoutineType: "TRIGGER",
+				Definition: "CREATE TRIGGER dbo.tr_Orders_Ledger ON dbo.Orders AFTER INSERT AS BEGIN INSERT INTO dbo.Ledger(Amount) SELECT Total FROM inserted; END",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	appDirect, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "Portal Contable", Kind: "application", Environment: "production", Criticality: "critical",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication direct: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appDirect.ID,
+		Items: []ApplicationAssetInput{
+			{
+				AssetKind:   "object",
+				AssetKey:    storage.AnnotationKeyObject(srv.ID, "CoreERP", "dbo", "Ledger"),
+				DisplayName: "CoreERP.dbo.Ledger",
+				UsageRole:   "read_write",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets direct: %v", err)
+	}
+
+	appDB, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "Suite ERP", Kind: "platform", Environment: "production", Criticality: "high",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication db: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appDB.ID,
+		Items: []ApplicationAssetInput{
+			{
+				AssetKind:   "database",
+				AssetKey:    storage.AnnotationKeyDatabase(srv.ID, "CoreERP"),
+				DisplayName: "CoreERP",
+				UsageRole:   "owner",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets db: %v", err)
+	}
+
+	res, err := h.svc.GetExecutionCascade(CascadeRequest{
+		RootKind: "object", RootID: "obj-orders", Direction: "downstream", MaxDepth: 4, WritesOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("GetExecutionCascade: %v", err)
+	}
+	if res.Summary.ImpactedAppsCount != 2 || len(res.ImpactedApps) != 2 {
+		t.Fatalf("expected 2 impacted apps, got count=%d list=%+v", res.Summary.ImpactedAppsCount, res.ImpactedApps)
+	}
+	if res.ImpactedApps[0].ID != appDirect.ID || res.ImpactedApps[0].MatchScope != "direct" {
+		t.Fatalf("expected critical direct app first, got %+v", res.ImpactedApps[0])
+	}
+	if res.ImpactedApps[1].ID != appDB.ID || res.ImpactedApps[1].MatchScope != "database" {
+		t.Fatalf("expected high database app second, got %+v", res.ImpactedApps[1])
+	}
+
+	var foundLedger bool
+	for _, n := range res.Nodes {
+		if n.EntityID == "obj-ledger" {
+			foundLedger = true
+			if len(n.Applications) != 1 || n.Applications[0].ID != appDirect.ID {
+				t.Fatalf("expected direct app attached to Ledger node, got %+v", n.Applications)
+			}
+		}
+	}
+	if !foundLedger {
+		t.Fatalf("expected obj-ledger node in cascade result")
+	}
+}
