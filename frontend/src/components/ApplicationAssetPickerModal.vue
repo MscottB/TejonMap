@@ -37,6 +37,7 @@ const selectedDatabaseId = ref('')
 const catalog = ref<DatabaseCatalogView | null>(null)
 const principals = ref<PrincipalRecord[]>([])
 const loadingList = ref(false)
+const dbSearchText = ref('')
 const searchText = ref('')
 const usageRole = ref('uses')
 const notes = ref('')
@@ -53,6 +54,27 @@ const selectedServer = computed(() =>
 )
 const selectedDatabase = computed(() =>
   databases.value.find((d) => d.id === selectedDatabaseId.value) ?? null
+)
+
+const sortedDatabases = computed(() =>
+  [...databases.value].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+)
+
+const filteredDatabases = computed(() => {
+  const q = dbSearchText.value.trim().toLowerCase()
+  if (!q) return sortedDatabases.value
+  return sortedDatabases.value.filter((d) => d.name.toLowerCase().includes(q))
+})
+
+const selectDatabases = computed(() => {
+  const cur = selectedDatabase.value
+  if (!cur) return filteredDatabases.value
+  if (filteredDatabases.value.some((d) => d.id === cur.id)) return filteredDatabases.value
+  return [cur, ...filteredDatabases.value]
+})
+
+const showDatabaseQuickList = computed(() =>
+  Boolean(selectedServer.value && databases.value.length > 0 && (!selectedDatabaseId.value || dbSearchText.value.trim().length > 0))
 )
 
 function principalKey(serverId: string, dbName: string, principalName: string): string {
@@ -103,6 +125,7 @@ const filteredPrincipals = computed(() => {
 })
 
 async function loadServerData(): Promise<void> {
+  dbSearchText.value = ''
   if (!selectedServerId.value) {
     databases.value = []
     selectedDatabaseId.value = ''
@@ -144,11 +167,18 @@ async function loadDatabaseCatalog(): Promise<void> {
   }
 }
 
+function selectDatabase(dbId: string): void {
+  selectedDatabaseId.value = dbId
+  searchText.value = ''
+  void loadDatabaseCatalog()
+}
+
 watch(
   () => props.open,
   (isOpen) => {
     if (!isOpen) return
     error.value = null
+    dbSearchText.value = ''
     searchText.value = ''
     notes.value = ''
     externalName.value = ''
@@ -339,19 +369,33 @@ async function handleSave(): Promise<void> {
               </select>
             </div>
             <div>
-              <label for="picker-db" class="block font-semibold text-slate-700">
-                {{ t('apps.picker.databaseLabel') }}
+              <label for="picker-db" class="flex items-center justify-between font-semibold text-slate-700">
+                <span>{{ t('apps.picker.databaseLabel') }}</span>
+                <span v-if="databases.length > 0" class="text-[10px] font-medium text-slate-500">
+                  {{ filteredDatabases.length }}/{{ databases.length }}
+                </span>
               </label>
+              <div class="relative mt-1">
+                <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  v-model="dbSearchText"
+                  type="search"
+                  data-testid="picker-db-search"
+                  :disabled="!selectedServerId || databases.length === 0"
+                  :placeholder="t('apps.picker.filterDbPlaceholder')"
+                  class="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none disabled:opacity-50"
+                />
+              </div>
               <select
                 id="picker-db"
                 v-model="selectedDatabaseId"
                 data-testid="picker-db-select"
                 :disabled="!selectedServerId"
-                class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-50"
+                class="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-50"
                 @change="loadDatabaseCatalog"
               >
                 <option value="">{{ t('apps.picker.selectDatabase') }}</option>
-                <option v-for="db in databases" :key="db.id" :value="db.id">
+                <option v-for="db in selectDatabases" :key="db.id" :value="db.id">
                   {{ db.name }}
                 </option>
               </select>
@@ -404,6 +448,60 @@ async function handleSave(): Promise<void> {
             >
               + {{ t('apps.picker.linkWholeDb', { name: selectedDatabase.name }) }}
             </button>
+          </div>
+
+          <!-- Quick-pick scrollable database list for fast filtering/multi-DB linking -->
+          <div
+            v-if="showDatabaseQuickList"
+            data-testid="picker-db-quicklist"
+            class="rounded-xl border border-slate-200 p-2.5"
+          >
+            <p class="mb-1.5 text-[11px] font-semibold text-slate-600">
+              {{ t('apps.picker.dbQuickListTitle', { shown: Math.min(filteredDatabases.length, 120), total: databases.length }) }}
+            </p>
+            <div class="max-h-40 space-y-1 overflow-y-auto">
+              <div
+                v-for="db in filteredDatabases.slice(0, 120)"
+                :key="db.id"
+                class="flex items-center justify-between gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+              >
+                <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    :data-testid="`picker-db-check-${db.id}`"
+                    :checked="isSelected('database', annotationKeyDatabase(selectedServer!.id, db.name))"
+                    class="rounded text-tejon-emerald focus:ring-tejon-emerald"
+                    @change="
+                      toggleItem({
+                        asset_kind: 'database',
+                        asset_key: annotationKeyDatabase(selectedServer!.id, db.name),
+                        display_name: db.name,
+                        usage_role: usageRole,
+                        notes: notes.trim(),
+                      })
+                    "
+                  />
+                  <span class="truncate font-mono text-[11px] text-slate-800">{{ db.name }}</span>
+                  <span
+                    v-if="selectedDatabaseId === db.id"
+                    class="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+                  >
+                    {{ t('apps.picker.selectedDbBadge') }}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  :data-testid="`picker-db-browse-${db.id}`"
+                  class="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-tejon-navy hover:border-tejon-emerald hover:text-tejon-emerald-dark"
+                  @click="selectDatabase(db.id)"
+                >
+                  {{ t('apps.picker.browseDbObjects') }}
+                </button>
+              </div>
+              <p v-if="filteredDatabases.length === 0" class="py-2 text-center text-[11px] text-slate-400">
+                {{ t('apps.picker.noMatches') }}
+              </p>
+            </div>
           </div>
 
           <div v-if="selectedDatabase && catalog" class="space-y-2">
