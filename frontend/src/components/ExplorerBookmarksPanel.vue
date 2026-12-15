@@ -1,5 +1,19 @@
 <script setup lang="ts">
-import { Code2, Database, Play, Server, Star, Table2 } from 'lucide-vue-next'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Database,
+  Folder,
+  FolderInput,
+  Pencil,
+  Play,
+  Server,
+  Star,
+  Table2,
+  X,
+} from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
@@ -18,7 +32,8 @@ import {
   type MarkerFilter,
   type MarkerType,
 } from '../utils/markers'
-import type { CatalogBookmarkRecord } from '../types/api'
+import { groupBookmarksByFolder } from '../utils/permissionGroups'
+import { getApi, type CatalogBookmarkRecord } from '../types/api'
 
 const props = defineProps<{
   bookmarks: CatalogBookmarkRecord[]
@@ -27,16 +42,34 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select', rec: CatalogBookmarkRecord): void
   (e: 'create-query', rec: CatalogBookmarkRecord): void
+  (e: 'bookmark-updated', rec: CatalogBookmarkRecord): void
 }>()
 
 const { t } = useI18n()
 const PAGE_SIZE = 50
 const filterText = ref('')
 const markerFilter = ref<MarkerFilter>('')
+const groupFilter = ref<string>('') // '' = all, '__ungrouped__' = ungrouped, else lowercase group key
 const limit = ref(PAGE_SIZE)
+const collapsedGroups = ref<Set<string>>(new Set())
+
+// Inline group rename state
+const renamingGroupKey = ref<string | null>(null)
+const renameDraft = ref('')
+const savingGroupOp = ref(false)
+const groupNotice = ref<string | null>(null)
+const groupError = ref<string | null>(null)
+
+// Inline per-item move-to-group state
+const movingItemKey = ref<string | null>(null)
+const moveDraft = ref('')
 
 // "any" is zeroed: every row here is already a bookmark, so that chip would filter nothing.
 const markerCounts = computed(() => ({ ...countMarkerFilters(props.bookmarks), any: 0 }))
+
+const allGrouping = computed(() => groupBookmarksByFolder(props.bookmarks))
+const existingGroupNames = computed(() => allGrouping.value.groupNames)
+const hasNamedGroups = computed(() => existingGroupNames.value.length > 0)
 
 function markerLabel(tier: MarkerType): string {
   switch (tier) {
@@ -53,8 +86,14 @@ function markerLabel(tier: MarkerType): string {
 
 const filtered = computed(() => {
   const needle = filterText.value.trim().toLowerCase()
+  const gf = groupFilter.value
   return props.bookmarks.filter((item) => {
     if (!matchesMarkerFilter(item, markerFilter.value)) return false
+    if (gf === '__ungrouped__') {
+      if ((item.group_name || '').trim() !== '') return false
+    } else if (gf) {
+      if ((item.group_name || '').trim().toLowerCase() !== gf) return false
+    }
     if (!needle) return true
     return (
       item.label.toLowerCase().includes(needle) ||
@@ -65,18 +104,197 @@ const filtered = computed(() => {
   })
 })
 
-watch([filterText, markerFilter], () => {
+const visibleFolders = computed(() => groupBookmarksByFolder(filtered.value.slice(0, limit.value)).folders)
+
+const allCollapsed = computed(
+  () =>
+    visibleFolders.value.length > 0 &&
+    visibleFolders.value.every((f) => collapsedGroups.value.has(f.key))
+)
+
+function toggleGroupCollapsed(key: string): void {
+  const next = new Set(collapsedGroups.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsedGroups.value = next
+}
+
+function toggleAllGroups(): void {
+  if (allCollapsed.value) {
+    collapsedGroups.value = new Set()
+  } else {
+    collapsedGroups.value = new Set(visibleFolders.value.map((f) => f.key))
+  }
+}
+
+function startRenameGroup(key: string, currentName: string): void {
+  movingItemKey.value = null
+  renamingGroupKey.value = key
+  renameDraft.value = currentName
+  groupNotice.value = null
+  groupError.value = null
+}
+
+function cancelRenameGroup(): void {
+  renamingGroupKey.value = null
+  renameDraft.value = ''
+}
+
+async function applyRenameGroup(groupKey: string): Promise<void> {
+  const client = getApi()
+  if (typeof client.upsertCatalogBookmark !== 'function' || savingGroupOp.value) return
+  const nextName = renameDraft.value.trim()
+  const targets = props.bookmarks.filter((b) => (b.group_name || '').trim().toLowerCase() === groupKey)
+  if (targets.length === 0) {
+    cancelRenameGroup()
+    return
+  }
+  savingGroupOp.value = true
+  groupError.value = null
+  groupNotice.value = null
+  try {
+    const savedList = await Promise.all(
+      targets.map((item) =>
+        client.upsertCatalogBookmark!({
+          ...item,
+          group_name: nextName,
+          tags: [...item.tags],
+          updated_at: '',
+        })
+      )
+    )
+    for (const rec of savedList) emit('bookmark-updated', rec)
+    if (groupFilter.value === groupKey) {
+      groupFilter.value = nextName ? nextName.toLowerCase() : '__ungrouped__'
+    }
+    groupNotice.value = t('bookmarks.groupUpdatedNotice', { count: savedList.length })
+    cancelRenameGroup()
+  } catch (err) {
+    groupError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingGroupOp.value = false
+  }
+}
+
+function itemKeyOf(item: CatalogBookmarkRecord): string {
+  return item.id || `${item.target_kind}:${item.target_id}`
+}
+
+function startMoveItem(item: CatalogBookmarkRecord): void {
+  renamingGroupKey.value = null
+  const key = itemKeyOf(item)
+  if (movingItemKey.value === key) {
+    movingItemKey.value = null
+    return
+  }
+  movingItemKey.value = key
+  moveDraft.value = item.group_name || ''
+  groupNotice.value = null
+  groupError.value = null
+}
+
+async function applyMoveItem(item: CatalogBookmarkRecord): Promise<void> {
+  const client = getApi()
+  if (typeof client.upsertCatalogBookmark !== 'function' || savingGroupOp.value) return
+  savingGroupOp.value = true
+  groupError.value = null
+  groupNotice.value = null
+  try {
+    const saved = await client.upsertCatalogBookmark({
+      ...item,
+      group_name: moveDraft.value.trim(),
+      tags: [...item.tags],
+      updated_at: '',
+    })
+    emit('bookmark-updated', saved)
+    groupNotice.value = t('bookmarks.groupUpdatedNotice', { count: 1 })
+    movingItemKey.value = null
+    moveDraft.value = ''
+  } catch (err) {
+    groupError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingGroupOp.value = false
+  }
+}
+
+watch([filterText, markerFilter, groupFilter], () => {
   limit.value = PAGE_SIZE
 })
+
+watch(
+  () => props.bookmarks,
+  () => {
+    if (
+      groupFilter.value &&
+      groupFilter.value !== '__ungrouped__' &&
+      !allGrouping.value.folders.some((f) => f.key === groupFilter.value)
+    ) {
+      groupFilter.value = ''
+    }
+  }
+)
 </script>
 
 <template>
   <div data-testid="explorer-bookmarks-panel" class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-    <h3 class="text-sm font-bold text-tejon-navy">
-      {{ t('bookmarks.panelTitle', { count: bookmarks.length }) }}
-    </h3>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <h3 class="text-sm font-bold text-tejon-navy">
+          {{ t('bookmarks.panelTitle', { count: bookmarks.length }) }}
+        </h3>
+        <span
+          v-if="hasNamedGroups"
+          class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800"
+        >
+          {{ t('bookmarks.groupCountBadge', { count: existingGroupNames.length }) }}
+        </span>
+      </div>
+      <button
+        v-if="visibleFolders.length > 1"
+        type="button"
+        data-testid="bookmarks-toggle-all-groups"
+        class="text-[11px] font-semibold text-slate-500 hover:text-tejon-navy"
+        @click="toggleAllGroups"
+      >
+        {{ allCollapsed ? t('bookmarks.expandAll') : t('bookmarks.collapseAll') }}
+      </button>
+    </div>
 
     <CatalogMarkerFilter v-model="markerFilter" :counts="markerCounts" test-id-prefix="bookmarks" />
+
+    <!-- Group filter chips -->
+    <div v-if="hasNamedGroups" class="flex flex-wrap items-center gap-1" role="group">
+      <button
+        type="button"
+        data-testid="bookmarks-group-chip-all"
+        :aria-pressed="groupFilter === ''"
+        class="rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors"
+        :class="
+          groupFilter === ''
+            ? 'border-tejon-navy bg-tejon-navy text-white'
+            : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+        "
+        @click="groupFilter = ''"
+      >
+        {{ t('bookmarks.allGroups', { count: bookmarks.length }) }}
+      </button>
+      <button
+        v-for="folder in allGrouping.folders"
+        :key="folder.key"
+        type="button"
+        :data-testid="folder.isUngrouped ? 'bookmarks-group-chip-ungrouped' : `bookmarks-group-chip-${folder.name}`"
+        :aria-pressed="groupFilter === folder.key"
+        class="rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors"
+        :class="
+          groupFilter === folder.key
+            ? 'border-indigo-700 bg-indigo-700 text-white'
+            : 'border-indigo-200 bg-indigo-50/60 text-indigo-900 hover:bg-indigo-100'
+        "
+        @click="groupFilter = groupFilter === folder.key ? '' : folder.key"
+      >
+        {{ folder.isUngrouped ? t('bookmarks.ungrouped') : folder.name }} ({{ folder.items.length }})
+      </button>
+    </div>
 
     <input
       v-if="bookmarks.length > 0"
@@ -88,72 +306,201 @@ watch([filterText, markerFilter], () => {
       class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
     />
 
+    <p v-if="groupError" class="rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700">
+      {{ groupError }}
+    </p>
+    <p v-if="groupNotice" class="rounded bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800">
+      {{ groupNotice }}
+    </p>
+
     <p v-if="filtered.length === 0" class="text-xs text-slate-500">
       {{ bookmarks.length === 0 ? t('bookmarks.emptyPanel') : t('explorer.bookmarksNoFilterHits') }}
     </p>
 
-    <div v-else class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5 text-xs">
+    <div v-else class="max-h-80 space-y-2 overflow-y-auto pr-0.5 text-xs">
       <div
-        v-for="item in filtered.slice(0, limit)"
-        :key="item.id || `${item.target_kind}:${item.target_id}`"
-        class="flex items-start justify-between gap-2 rounded-lg border border-slate-200 p-2 hover:border-tejon-emerald hover:bg-emerald-50/30"
+        v-for="folder in visibleFolders"
+        :key="folder.key"
+        :data-testid="`bookmark-group-${folder.key}`"
+        class="overflow-hidden rounded-lg border border-slate-200 bg-slate-50/40"
       >
-        <button
-          type="button"
-          :data-testid="`bookmark-hit-${item.target_id}`"
-          class="min-w-0 flex-1 text-left"
-          @click="emit('select', item)"
+        <!-- Group header (shown when there are named groups or multiple folders) -->
+        <div
+          v-if="hasNamedGroups || visibleFolders.length > 1"
+          class="flex items-center justify-between gap-1.5 border-b border-slate-200/80 bg-slate-50 px-2.5 py-1.5"
         >
-          <div class="flex items-center gap-1.5">
-            <Server v-if="item.target_kind === 'server'" class="h-3.5 w-3.5 shrink-0 text-slate-600" />
-            <Database v-else-if="item.target_kind === 'database'" class="h-3.5 w-3.5 shrink-0 text-sky-600" />
-            <Code2 v-else-if="item.target_kind === 'routine'" class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <Table2 v-else class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
-            <span class="truncate font-semibold text-tejon-navy" :title="item.label || item.target_id">
-              {{ item.label || item.target_id }}
+          <button
+            type="button"
+            :data-testid="`bookmark-group-toggle-${folder.key}`"
+            class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-bold text-tejon-navy hover:text-tejon-emerald-dark"
+            @click="toggleGroupCollapsed(folder.key)"
+          >
+            <ChevronRight v-if="collapsedGroups.has(folder.key)" class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <Folder class="h-3.5 w-3.5 shrink-0" :class="folder.isUngrouped ? 'text-slate-400' : 'text-indigo-600'" />
+            <span class="truncate">{{ folder.isUngrouped ? t('bookmarks.ungrouped') : folder.name }}</span>
+            <span class="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+              {{ folder.items.length }}
             </span>
-            <Star v-if="item.is_favorite" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
-          </div>
-          <div class="mt-1 flex flex-wrap gap-1">
-            <span
-              v-if="extractMarkerType(item.tags)"
-              data-testid="bookmark-marker-badge"
-              class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
-              :class="markerBadgeClass(extractMarkerType(item.tags) as MarkerType)"
-            >
-              {{ markerLabel(extractMarkerType(item.tags) as MarkerType) }}
-            </span>
-            <span
-              v-if="extractDatabaseStatus(item.tags)"
-              class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
-              :class="dbStatusBadgeClass(extractDatabaseStatus(item.tags) as DatabaseStatus)"
-            >
-              {{ t(`logbook.dbStatus_${extractDatabaseStatus(item.tags) as DatabaseStatus}`) }}
-            </span>
-            <span v-if="item.group_name" class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-800">
-              {{ item.group_name }}
-            </span>
-            <span
-              v-for="tag in stripSystemBookmarkTags(item.tags)"
-              :key="tag"
-              class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
-            >
-              #{{ tag }}
-            </span>
-            <span v-if="item.recommended_account" class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">
-              {{ item.recommended_account }}
-            </span>
-          </div>
-        </button>
-        <button
-          type="button"
-          :title="t('bookmarks.createQueryBtn')"
-          class="shrink-0 rounded border border-slate-200 bg-white p-1 text-slate-600 hover:border-tejon-emerald hover:text-tejon-emerald"
-          @click="emit('create-query', item)"
+          </button>
+
+          <button
+            v-if="!folder.isUngrouped && renamingGroupKey !== folder.key"
+            type="button"
+            :data-testid="`bookmark-group-rename-${folder.name}`"
+            :title="t('bookmarks.renameGroupBtn')"
+            :aria-label="t('bookmarks.renameGroupBtn')"
+            class="shrink-0 rounded p-1 text-slate-400 hover:bg-white hover:text-tejon-navy"
+            @click="startRenameGroup(folder.key, folder.name)"
+          >
+            <Pencil class="h-3 w-3" />
+          </button>
+        </div>
+
+        <!-- Inline group rename form -->
+        <form
+          v-if="renamingGroupKey === folder.key"
+          class="flex items-center gap-1.5 border-b border-indigo-100 bg-indigo-50/60 px-2.5 py-1.5"
+          @submit.prevent="applyRenameGroup(folder.key)"
         >
-          <Play class="h-3 w-3" />
-        </button>
+          <input
+            v-model="renameDraft"
+            data-testid="bookmark-group-rename-input"
+            type="text"
+            :placeholder="t('bookmarks.renameGroupPlaceholder')"
+            class="min-w-0 flex-1 rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          />
+          <button
+            type="submit"
+            data-testid="bookmark-group-rename-save"
+            :disabled="savingGroupOp"
+            class="inline-flex items-center gap-0.5 rounded bg-tejon-navy px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Check class="h-3 w-3" />
+            {{ t('bookmarks.groupSaveShort') }}
+          </button>
+          <button
+            type="button"
+            class="rounded border border-slate-300 bg-white p-0.5 text-slate-600 hover:bg-slate-100"
+            @click="cancelRenameGroup"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </form>
+
+        <!-- Group items -->
+        <div v-if="!collapsedGroups.has(folder.key)" class="space-y-1.5 p-1.5">
+          <div
+            v-for="item in folder.items"
+            :key="itemKeyOf(item)"
+            class="rounded-lg border border-slate-200 bg-white p-2 hover:border-tejon-emerald hover:bg-emerald-50/30"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <button
+                type="button"
+                :data-testid="`bookmark-hit-${item.target_id}`"
+                class="min-w-0 flex-1 text-left"
+                @click="emit('select', item)"
+              >
+                <div class="flex items-center gap-1.5">
+                  <Server v-if="item.target_kind === 'server'" class="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                  <Database v-else-if="item.target_kind === 'database'" class="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                  <Code2 v-else-if="item.target_kind === 'routine'" class="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                  <Table2 v-else class="h-3.5 w-3.5 shrink-0 text-tejon-emerald" />
+                  <span class="truncate font-semibold text-tejon-navy" :title="item.label || item.target_id">
+                    {{ item.label || item.target_id }}
+                  </span>
+                  <Star v-if="item.is_favorite" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
+                </div>
+                <div class="mt-1 flex flex-wrap gap-1">
+                  <span
+                    v-if="extractMarkerType(item.tags)"
+                    data-testid="bookmark-marker-badge"
+                    class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                    :class="markerBadgeClass(extractMarkerType(item.tags) as MarkerType)"
+                  >
+                    {{ markerLabel(extractMarkerType(item.tags) as MarkerType) }}
+                  </span>
+                  <span
+                    v-if="extractDatabaseStatus(item.tags)"
+                    class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                    :class="dbStatusBadgeClass(extractDatabaseStatus(item.tags) as DatabaseStatus)"
+                  >
+                    {{ t(`logbook.dbStatus_${extractDatabaseStatus(item.tags) as DatabaseStatus}`) }}
+                  </span>
+                  <span
+                    v-for="tag in stripSystemBookmarkTags(item.tags)"
+                    :key="tag"
+                    class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
+                  >
+                    #{{ tag }}
+                  </span>
+                  <span v-if="item.recommended_account" class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">
+                    {{ item.recommended_account }}
+                  </span>
+                </div>
+              </button>
+
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  :data-testid="`bookmark-move-group-${item.target_id}`"
+                  :title="t('bookmarks.moveGroupBtn')"
+                  :aria-label="t('bookmarks.moveGroupBtn')"
+                  class="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:border-indigo-400 hover:text-indigo-700"
+                  @click="startMoveItem(item)"
+                >
+                  <FolderInput class="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  :title="t('bookmarks.createQueryBtn')"
+                  class="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:border-tejon-emerald hover:text-tejon-emerald"
+                  @click="emit('create-query', item)"
+                >
+                  <Play class="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Inline move-to-group editor -->
+            <form
+              v-if="movingItemKey === itemKeyOf(item)"
+              class="mt-2 flex items-center gap-1.5 border-t border-slate-100 pt-1.5"
+              @submit.prevent="applyMoveItem(item)"
+            >
+              <input
+                v-model="moveDraft"
+                data-testid="bookmark-move-group-input"
+                type="text"
+                list="explorer-bookmark-groups-datalist"
+                :placeholder="t('bookmarks.moveGroupPlaceholder')"
+                class="min-w-0 flex-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                data-testid="bookmark-move-group-save"
+                :disabled="savingGroupOp"
+                class="rounded bg-tejon-navy px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {{ t('bookmarks.groupSaveShort') }}
+              </button>
+              <button
+                type="button"
+                class="rounded border border-slate-300 bg-white p-0.5 text-slate-600 hover:bg-slate-100"
+                @click="movingItemKey = null"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </form>
+          </div>
+        </div>
       </div>
+
+      <datalist id="explorer-bookmark-groups-datalist">
+        <option v-for="g in existingGroupNames" :key="g" :value="g" />
+      </datalist>
+
       <ExplorerShowMoreButton
         :shown="limit"
         :total="filtered.length"

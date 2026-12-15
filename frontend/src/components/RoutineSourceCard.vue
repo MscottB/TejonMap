@@ -3,6 +3,7 @@ import { BookOpen, Check, Copy, Play, ShieldCheck, Sparkles } from 'lucide-vue-n
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { formatPrincipalType } from '../utils/principals'
+import { groupTargetAccessByCategory, permissionCategoryStyle } from '../utils/permissionGroups'
 import {
   getApi,
   type CatalogBookmarkRecord,
@@ -22,6 +23,7 @@ const props = defineProps<{
   databaseId?: string
   databaseName?: string
   bookmark?: CatalogBookmarkRecord | null
+  existingGroups?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +39,13 @@ const { t } = useI18n()
 const accessEntries = ref<TargetAccessEntry[]>([])
 const accessLoading = ref(false)
 let accessSeq = 0
+
+const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t))
+const uniqueAccessPrincipalCount = computed(() => {
+  const ids = new Set<string>()
+  for (const e of accessEntries.value) ids.add(e.principal.id || e.principal.name)
+  return ids.size
+})
 
 const qualifiedName = computed(() =>
   props.routine.schema_name ? `${props.routine.schema_name}.${props.routine.name}` : props.routine.name
@@ -175,14 +184,23 @@ watch(
       :database-id="databaseId ?? routine.database_id"
       :label="qualifiedName"
       :bookmark="bookmark"
+      :existing-groups="existingGroups"
       @saved="(rec) => emit('bookmark-saved', rec)"
       @deleted="(kind, id) => emit('bookmark-deleted', kind, id)"
     />
 
     <div data-testid="routine-access-panel" class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-      <div class="flex items-center gap-1.5 font-semibold text-tejon-navy">
-        <ShieldCheck class="h-3.5 w-3.5 text-tejon-emerald" />
-        <span>{{ t('bookmarks.directAccessTitle') }}</span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 font-semibold text-tejon-navy">
+          <ShieldCheck class="h-3.5 w-3.5 text-tejon-emerald" />
+          <span>{{ t('bookmarks.directAccessTitle') }}</span>
+        </div>
+        <span
+          v-if="uniqueAccessPrincipalCount > 0"
+          class="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200"
+        >
+          {{ t('permissions.groupPrincipalsCount', { count: uniqueAccessPrincipalCount }) }}
+        </span>
       </div>
       <p v-if="accessLoading" class="mt-1.5 text-[11px] text-slate-500">
         {{ t('bookmarks.directAccessLoading') }}
@@ -190,24 +208,97 @@ watch(
       <p v-else-if="accessEntries.length === 0" class="mt-1.5 text-[11px] text-slate-500">
         {{ t('bookmarks.directAccessEmpty') }}
       </p>
-      <div v-else class="mt-2 flex flex-wrap gap-1.5">
-        <span
-          v-for="(entry, idx) in accessEntries"
-          :key="`${entry.principal.id}-${entry.permission.id}-${idx}`"
-          class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px]"
-          :class="
-            entry.permission.state.toUpperCase().includes('DENY')
-              ? 'border-red-200 bg-red-50 text-red-800'
-              : 'border-emerald-200 bg-white text-slate-800'
-          "
+      <div v-else class="mt-2.5 space-y-2">
+        <div
+          v-for="group in groupedAccess"
+          :key="group.category"
+          :data-testid="`routine-access-group-${group.category}`"
+          class="overflow-hidden rounded-lg border bg-white"
+          :class="permissionCategoryStyle(group.category).borderClass"
         >
-          <strong class="font-mono">{{ entry.principal.name }}</strong>
-          <span class="text-[10px] text-slate-500">{{ formatPrincipalType(entry.principal.principal_type, t) }}</span>
-          <span class="rounded bg-slate-100 px-1 font-mono text-[10px]">
-            {{ entry.permission.state }} {{ entry.permission.permission_name }}
-          </span>
-          <span v-if="entry.via_role" class="text-[10px] text-indigo-700">({{ entry.via_role }})</span>
-        </span>
+          <div
+            class="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5"
+            :class="permissionCategoryStyle(group.category).headerClass"
+          >
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                class="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                :class="permissionCategoryStyle(group.category).badgeClass"
+              >
+                {{ t(permissionCategoryStyle(group.category).titleKey) }}
+              </span>
+              <span class="text-[10px] opacity-85">
+                {{ t(permissionCategoryStyle(group.category).meaningKey) }}
+              </span>
+            </div>
+            <span class="text-[10px] font-semibold tabular-nums opacity-75">
+              {{ group.totalPrincipals }}
+            </span>
+          </div>
+
+          <div class="space-y-1.5 p-2">
+            <div v-if="group.accounts.length > 0" class="space-y-1">
+              <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                {{ t('permissions.sectionAccounts', { count: group.accounts.length }) }}
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="acc in group.accounts"
+                  :key="acc.principal.id || acc.principal.name"
+                  class="inline-flex flex-wrap items-center gap-1 rounded border border-slate-200 bg-slate-50/70 px-2 py-0.5 text-[11px]"
+                >
+                  <strong class="font-mono text-tejon-navy">{{ acc.principal.name }}</strong>
+                  <span class="text-[10px] text-slate-500">{{ formatPrincipalType(acc.principal.principal_type, t) }}</span>
+                  <span
+                    v-for="perm in acc.permissions"
+                    :key="`${perm.state}-${perm.name}`"
+                    class="rounded px-1 font-mono text-[10px] font-semibold"
+                    :class="
+                      perm.state.toUpperCase().includes('DENY')
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                    "
+                  >
+                    {{ perm.state }} {{ perm.name }}
+                  </span>
+                  <span v-if="acc.viaRoles.length > 0" class="text-[10px] text-indigo-700">
+                    ({{ acc.viaRoles.join(', ') }})
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div v-if="group.roles.length > 0" class="space-y-1">
+              <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                {{ t('permissions.sectionRoles', { count: group.roles.length }) }}
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="role in group.roles"
+                  :key="role.principal.id || role.principal.name"
+                  :title="role.roleMeaning ?? undefined"
+                  class="inline-flex flex-wrap items-center gap-1 rounded border border-indigo-200 bg-indigo-50/40 px-2 py-0.5 text-[11px]"
+                >
+                  <strong class="font-mono text-indigo-950">{{ role.principal.name }}</strong>
+                  <span class="text-[10px] text-indigo-700">{{ formatPrincipalType(role.principal.principal_type, t) }}</span>
+                  <span
+                    v-for="perm in role.permissions"
+                    :key="`${perm.state}-${perm.name}`"
+                    class="rounded px-1 font-mono text-[10px] font-semibold"
+                    :class="
+                      perm.state.toUpperCase().includes('DENY')
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-white text-indigo-900 ring-1 ring-indigo-200'
+                    "
+                  >
+                    {{ perm.state }} {{ perm.name }}
+                  </span>
+                  <span v-if="role.roleMeaning" class="text-[10px] text-slate-600">— {{ role.roleMeaning }}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 

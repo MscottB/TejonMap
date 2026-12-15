@@ -23,6 +23,7 @@ const props = defineProps<{
   databaseId?: string
   label: string
   bookmark?: CatalogBookmarkRecord | null
+  existingGroups?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -222,9 +223,13 @@ const idPrefix = `bm-${Math.random().toString(36).slice(2, 8)}`
           :id="`${idPrefix}-group`"
           v-model="groupName"
           type="text"
+          :list="existingGroups && existingGroups.length > 0 ? `${idPrefix}-group-list` : undefined"
           :placeholder="t('bookmarks.groupPlaceholder')"
           class="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
         />
+        <datalist v-if="existingGroups && existingGroups.length > 0" :id="`${idPrefix}-group-list`">
+          <option v-for="g in existingGroups" :key="g" :value="g" />
+        </datalist>
       </div>
       <div>
         <label :for="`${idPrefix}-tags`" class="block text-[11px] font-semibold text-slate-600">{{ t('bookmarks.tagsLabel') }}</label>

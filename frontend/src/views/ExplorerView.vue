@@ -102,6 +102,14 @@ const bookmarkMap = computed(() => {
   for (const b of bookmarks.value) m.set(`${b.target_kind}:${b.target_id}`, b)
   return m
 })
+const bookmarkGroups = computed(() => {
+  const set = new Set<string>()
+  for (const b of bookmarks.value) {
+    const g = (b.group_name || '').trim()
+    if (g) set.add(g)
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+})
 
 const hasRightSelection = computed(() =>
   Boolean(
@@ -882,6 +890,7 @@ async function handleImportDrafts(): Promise<void> {
           :bookmarks="bookmarks"
           @select="openBookmark"
           @create-query="createQueryFromBookmark"
+          @bookmark-updated="handleBookmarkSaved"
         />
       </div>
 
@@ -990,6 +999,7 @@ async function handleImportDrafts(): Promise<void> {
               :detail="detail"
               :qualified-object-name="qualifiedObjectName"
               :bookmark="bookmarkMap.get(`object:${detail.object.id}`) ?? null"
+              :existing-groups="bookmarkGroups"
               :dependencies="objectDependencies"
               :servers="serversStore.servers"
               @create-query="createQueryFromObject"
@@ -1071,6 +1081,7 @@ async function handleImportDrafts(): Promise<void> {
               :database-id="routineContext.databaseId"
               :database-name="routineContext.databaseName"
               :bookmark="bookmarkMap.get(`routine:${routineDetail.id}`) ?? null"
+              :existing-groups="bookmarkGroups"
               @add-to-basket="(id, label) => basket.addRoutine(id, label)"
               @bookmark-saved="handleBookmarkSaved"
               @bookmark-deleted="handleBookmarkDeleted"

@@ -1340,4 +1340,214 @@ describe('Task 11: ExplorerView', () => {
     expect(wrapper.find('[data-testid="explorer-error-banner"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="bookmark-hit-db-deleted"]').exists()).toBe(false)
   })
+
+  it('organizes bookmarks in collapsible groups with filter chips, group rename preserving tags, and inline move', async () => {
+    const upsertCatalogBookmark = vi.fn().mockImplementation(async (rec) => ({ ...rec, updated_at: '2026-12-15T12:00:00Z' }))
+    const listCatalogBookmarks = vi.fn().mockResolvedValue([
+      {
+        id: 'bm-v1',
+        target_kind: 'object',
+        target_id: 'obj-orders',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'dbo.Orders',
+        group_name: 'Ventas',
+        tags: ['marker:critical', 'erp'],
+        is_favorite: true,
+        recommended_account: '',
+        notes: '',
+        created_at: '',
+        updated_at: '',
+      },
+      {
+        id: 'bm-f1',
+        target_kind: 'routine',
+        target_id: 'rt-close',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'dbo.sp_Close',
+        group_name: 'Finanzas',
+        tags: [],
+        is_favorite: true,
+        recommended_account: '',
+        notes: '',
+        created_at: '',
+        updated_at: '',
+      },
+      {
+        id: 'bm-u1',
+        target_kind: 'object',
+        target_id: 'obj-misc',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        label: 'dbo.Misc',
+        group_name: '',
+        tags: [],
+        is_favorite: false,
+        recommended_account: '',
+        notes: '',
+        created_at: '',
+        updated_at: '',
+      },
+    ])
+    setApiOverride(createMockApi({ listCatalogBookmarks, upsertCatalogBookmark }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+
+    // All 3 folders exist and start expanded
+    expect(wrapper.find('[data-testid="bookmark-group-ventas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bookmark-group-finanzas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bookmark-group-__ungrouped__"]').exists()).toBe(true)
+
+    // Group chip narrows to Ventas only
+    await wrapper.find('[data-testid="bookmarks-group-chip-Ventas"]').trigger('click')
+    expect(wrapper.find('[data-testid="bookmark-hit-obj-orders"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bookmark-hit-rt-close"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="bookmarks-group-chip-all"]').trigger('click')
+
+    // Collapsing a folder hides its items
+    await wrapper.find('[data-testid="bookmark-group-toggle-finanzas"]').trigger('click')
+    expect(wrapper.find('[data-testid="bookmark-hit-rt-close"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="bookmark-group-toggle-finanzas"]').trigger('click')
+    expect(wrapper.find('[data-testid="bookmark-hit-rt-close"]').exists()).toBe(true)
+
+    // Renaming Ventas -> Comercial preserves marker:critical tag
+    await wrapper.find('[data-testid="bookmark-group-rename-Ventas"]').trigger('click')
+    await wrapper.find('[data-testid="bookmark-group-rename-input"]').setValue('Comercial')
+    await wrapper.find('[data-testid="bookmark-group-rename-save"]').trigger('submit')
+    await flushPromises()
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'bm-v1',
+        group_name: 'Comercial',
+        tags: ['marker:critical', 'erp'],
+      })
+    )
+
+    // Moving ungrouped item inline into Finanzas
+    await wrapper.find('[data-testid="bookmark-move-group-obj-misc"]').trigger('click')
+    await wrapper.find('[data-testid="bookmark-move-group-input"]').setValue('Finanzas')
+    await wrapper.find('[data-testid="bookmark-move-group-save"]').trigger('submit')
+    await flushPromises()
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'bm-u1',
+        group_name: 'Finanzas',
+      })
+    )
+  })
+
+  it('separates accounts vs roles in PermissionLensPanel and groups permissions with plain-language meanings', async () => {
+    const listPrincipals = vi.fn().mockResolvedValue([
+      {
+        id: 'p-alice',
+        server_id: 'srv-1',
+        database_id: '',
+        name: 'alice',
+        principal_type: 'SQL_LOGIN',
+        is_superuser_or_sysadmin: false,
+        is_disabled: false,
+        metadata_json: '{}',
+      },
+      {
+        id: 'p-role-ro',
+        server_id: 'srv-1',
+        database_id: 'db-1',
+        name: 'rol_consulta',
+        principal_type: 'DATABASE_ROLE',
+        is_superuser_or_sysadmin: false,
+        is_disabled: false,
+        metadata_json: '{}',
+      },
+    ])
+    const queryPrincipalAccess = vi.fn().mockResolvedValue({
+      principal: {
+        id: 'p-alice',
+        server_id: 'srv-1',
+        database_id: '',
+        name: 'alice',
+        principal_type: 'SQL_LOGIN',
+        is_superuser_or_sysadmin: false,
+        is_disabled: false,
+        metadata_json: '{}',
+      },
+      inherited_roles: [
+        {
+          id: 'r-reader',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          name: 'db_datareader',
+          principal_type: 'DATABASE_ROLE',
+          is_superuser_or_sysadmin: false,
+          is_disabled: false,
+          metadata_json: '{}',
+        },
+      ],
+      permissions: [
+        { id: 'perm-1', server_id: 'srv-1', database_id: 'db-1', principal_id: 'p-alice', scope_type: 'OBJECT', object_name: 'dbo.Orders', permission_name: 'UPDATE', state: 'GRANT' },
+        { id: 'perm-2', server_id: 'srv-1', database_id: 'db-1', principal_id: 'p-alice', scope_type: 'OBJECT', object_name: 'dbo.Orders', permission_name: 'SELECT', state: 'GRANT' },
+      ],
+    })
+    const queryTargetAccess = vi.fn().mockResolvedValue({
+      server_id: 'srv-1',
+      db_name: 'CoreERP',
+      object_name: 'dbo.Orders',
+      entries: [
+        {
+          principal: { id: 'p-alice', server_id: 'srv-1', database_id: '', name: 'alice', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+          permission: { id: 'tp-1', server_id: 'srv-1', database_id: 'db-1', principal_id: 'p-alice', scope_type: 'OBJECT', object_name: 'dbo.Orders', permission_name: 'INSERT', state: 'GRANT' },
+        },
+        {
+          principal: { id: 'p-alice', server_id: 'srv-1', database_id: '', name: 'alice', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+          permission: { id: 'tp-2', server_id: 'srv-1', database_id: 'db-1', principal_id: 'p-alice', scope_type: 'OBJECT', object_name: 'dbo.Orders', permission_name: 'UPDATE', state: 'GRANT' },
+        },
+        {
+          principal: { id: 'p-role-ro', server_id: 'srv-1', database_id: 'db-1', name: 'db_datareader', principal_type: 'DATABASE_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+          permission: { id: 'tp-3', server_id: 'srv-1', database_id: 'db-1', principal_id: 'p-role-ro', scope_type: 'DATABASE', object_name: 'CoreERP', permission_name: 'SELECT', state: 'GRANT' },
+        },
+      ],
+    })
+
+    setApiOverride(createMockApi({ listPrincipals, queryPrincipalAccess, queryTargetAccess }))
+
+    const wrapper = mount(ExplorerView)
+    await flushPromises()
+    await wrapper.find('[data-testid="explorer-mode-permissions"]').trigger('click')
+    await flushPromises()
+
+    // Kind filter separates Accounts vs Roles cleanly
+    await wrapper.find('[data-testid="lens-kind-roles"]').trigger('click')
+    expect(wrapper.find('[data-testid="principal-option-p-role-ro"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="principal-option-p-alice"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="lens-kind-accounts"]').trigger('click')
+    expect(wrapper.find('[data-testid="principal-option-p-alice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="principal-option-p-role-ro"]').exists()).toBe(false)
+
+    // Clicking alice renders grouped permission categories + db_datareader meaning
+    await wrapper.find('[data-testid="principal-option-p-alice"]').trigger('click')
+    await flushPromises()
+    const card = wrapper.find('[data-testid="permission-results-card"]')
+    expect(card.find('[data-testid="perm-group-write"]').exists()).toBe(true)
+    expect(card.find('[data-testid="perm-group-read"]').exists()).toBe(true)
+    expect(card.text()).toContain('Escritura de datos')
+    expect(card.text()).toContain('Solo lectura')
+    expect(card.text()).toContain('db_datareader')
+
+    // Toggle to detailed table view and back
+    await card.find('[data-testid="permission-view-table"]').trigger('click')
+    expect(card.find('[data-testid="perm-group-write"]').exists()).toBe(false)
+    await card.find('[data-testid="permission-view-grouped"]').trigger('click')
+    expect(card.find('[data-testid="perm-group-write"]').exists()).toBe(true)
+
+    // Target access groups by category and consolidates alice's INSERT+UPDATE
+    await wrapper.find('[data-testid="lens-tab-target"]').trigger('click')
+    await wrapper.find('[data-testid="query-target-access-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="target-perm-group-write"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="target-perm-group-read"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="target-perm-group-write"]').text()).toContain('GRANT INSERT')
+    expect(wrapper.find('[data-testid="target-perm-group-write"]').text()).toContain('GRANT UPDATE')
+  })
 })
