@@ -148,6 +148,8 @@ export const queriesEn: Record<QueriesKey, string> = {
   'bookmarks.directAccessTitle': 'Accounts & roles with access permission',
   'bookmarks.directAccessEmpty': 'No permissions recorded for this object yet (verify server security scan covered roles).',
   'bookmarks.directAccessLoading': 'Loading accounts with access...',
+  'bookmarks.directAccessError': 'Could not load access permissions: {error}',
+  'queries.loadDatabasesError': 'Could not load databases: {error}',
 
   // Graph-RAG FTS5 Smart Context
   'smartContext.title': 'Smart Context (SQLite Graph-RAG)',

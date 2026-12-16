@@ -38,25 +38,36 @@ func TestScanServerSecurityFullWithRolesAndWildcards(t *testing.T) {
 		"User", "Host", "Super", "Grant", "Locked", "IsRole",
 		"Sel", "Ins", "Upd", "Del", "Cre", "Drp", "Alt", "Exe",
 		"Proc", "ShowV", "Trg", "Evt", "CreR", "AltR",
+		"File", "Reload", "Shut", "Ref", "Idx", "Tmp", "Lock",
+		"RepS", "RepC", "CreV", "CreU", "ShowDB",
 	}
 	mock.ExpectQuery(`FROM mysql\.user`).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow("root", "localhost", "Y", "Y", "N", "N", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y").
-			AddRow("role_readers", "%", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
-			AddRow("analyst", "10.0.%", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
+			AddRow("root", "localhost", "Y", "Y", "N", "N", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y").
+			AddRow("role_readers", "%", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
+			AddRow("analyst", "10.0.%", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
 
 	mock.ExpectQuery(`FROM mysql\.role_edges`).
 		WillReturnRows(sqlmock.NewRows([]string{"fu", "fh", "tu", "th"}).
 			AddRow("role_readers", "%", "analyst", "10.0.%"))
 
+	mock.ExpectQuery(`FROM mysql\.global_grants`).
+		WillReturnRows(sqlmock.NewRows([]string{"u", "h", "p", "g"}).
+			AddRow("analyst", "10.0.%", "BACKUP_ADMIN", "N"))
+
+	mock.ExpectQuery(`FROM mysql\.proxies_priv`).
+		WillReturnRows(sqlmock.NewRows([]string{"h", "u", "ph", "pu", "g"}).
+			AddRow("localhost", "root", "", "", 1))
+
 	dbCols := []string{
 		"Host", "Db", "User",
 		"Sel", "Ins", "Upd", "Del", "Cre", "Drp", "Alt", "Exe",
 		"Gnt", "Trg", "Evt", "CVw", "SVw", "CRt", "ARt",
+		"Ref", "Idx", "Tmp", "Lock",
 	}
 	mock.ExpectQuery(`FROM mysql\.db`).
 		WillReturnRows(sqlmock.NewRows(dbCols).
-			AddRow("%", "app_%", "role_readers", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N"))
+			AddRow("%", "app_%", "role_readers", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N"))
 
 	mock.ExpectQuery(`FROM information_schema\.PROCESSLIST`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user", "host", "db", "cmd", "state"}))

@@ -3,6 +3,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -82,12 +83,15 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 	}
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
 		usage := dbDDLUsage()
-		return report, scanner.DatabaseSnapshot{
+		snap := scanner.DatabaseSnapshot{
 			Unchanged:         true,
 			SchemaFingerprint: fp,
 			UsageStats:        usage,
 			UsageCaptured:     len(usage) > 0,
-		}, nil
+		}
+		// D16: always refresh DB principals, role memberships, and permissions even when schema structure is unchanged.
+		s.scanDBSecuritySection(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB, &snap)
+		return report, snap, nil
 	}
 
 	snap, err := s.scanDatabaseWithDB(ctx, ro, cfg, targetDB, opts)
@@ -127,7 +131,7 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadO
 		return "", "", err
 	}
 	trimmed := strings.TrimSpace(maxModify)
-	return fmt.Sprintf("v1:%d:%s", objCount, trimmed), trimmed, nil
+	return fmt.Sprintf("v2:%d:%s", objCount, trimmed), trimmed, nil
 }
 
 func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {
@@ -568,6 +572,30 @@ func (s *Scanner) scanDBSynonyms(ctx context.Context, ro *scanner.ReadOnlyDB, se
 	return rows.Err()
 }
 
+func marshalSIDMetadata(sidHex string) string {
+	b, _ := json.Marshal(struct {
+		SID string `json:"sid"`
+	}{SID: strings.TrimSpace(sidHex)})
+	return string(b)
+}
+
+func (s *Scanner) scanDBSecuritySection(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot) {
+	principalMap := make(map[int]string)
+	if err := s.scanDBPrincipals(ctx, ro, serverID, serverKey, dbName, snap, principalMap); err != nil {
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("db principals skipped: %v", err))
+		return
+	}
+	if err := s.scanDBRoleMembers(ctx, ro, serverID, serverKey, dbName, snap, principalMap); err != nil {
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("db role memberships skipped: %v", err))
+	}
+	if err := s.scanDBPermissions(ctx, ro, serverID, serverKey, dbName, snap, principalMap); err != nil {
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("db permissions skipped: %v", err))
+	}
+}
+
 func (s *Scanner) scanDBPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
@@ -580,10 +608,10 @@ func (s *Scanner) scanDBPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, 
 
 	for rows.Next() {
 		var (
-			pid            int
-			name, typeDesc string
+			pid                    int
+			name, typeDesc, sidHex string
 		)
-		if err := rows.Scan(&pid, &name, &typeDesc); err != nil {
+		if err := rows.Scan(&pid, &name, &typeDesc, &sidHex); err != nil {
 			return err
 		}
 		id := makeStableID("dprin", serverKey, dbName, strconv.Itoa(pid), name)
@@ -594,6 +622,7 @@ func (s *Scanner) scanDBPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, 
 			Name:                  name,
 			PrincipalType:         typeDesc,
 			IsSuperuserOrSysadmin: strings.EqualFold(name, "dbo") || strings.EqualFold(name, "db_owner"),
+			MetadataJSON:          marshalSIDMetadata(sidHex),
 		})
 	}
 	return rows.Err()

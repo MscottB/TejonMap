@@ -75,37 +75,45 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 		}
 
 		if !meta.PreserveSecurity {
-			if !meta.PrincipalsFailed {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM principal_memberships WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
-					return fmt.Errorf("clear server memberships: %w", err)
+			skipFallbackServerSecurity := false
+			if meta.PrincipalsFallbackOnly {
+				var existingCount int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM principals WHERE server_id = ? AND database_id IS NULL`, serverID).Scan(&existingCount); err != nil {
+					return fmt.Errorf("count existing server principals: %w", err)
 				}
-				if !meta.PermissionsFailed {
+				if existingCount > 0 {
+					skipFallbackServerSecurity = true
+				}
+			}
+			if !skipFallbackServerSecurity {
+				if !meta.PrincipalsFailed {
+					// Upsert/prune instead of DELETE+INSERT so SQLite ON DELETE CASCADE never wipes DB-level permissions attached to server principals (MySQL).
+					if err := upsertPrincipalsAndPruneMissing(ctx, tx, serverID, "", meta.Principals); err != nil {
+						return err
+					}
+					if !meta.PermissionsFailed {
+						if _, err := tx.ExecContext(ctx, `DELETE FROM permissions WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
+							return fmt.Errorf("clear server permissions: %w", err)
+						}
+						if err := insertPermissions(ctx, tx, serverID, "", meta.Permissions); err != nil {
+							return err
+						}
+					}
+					if !meta.MembershipsFailed {
+						if _, err := tx.ExecContext(ctx, `DELETE FROM principal_memberships WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
+							return fmt.Errorf("clear server memberships: %w", err)
+						}
+						if err := insertMemberships(ctx, tx, serverID, "", meta.Memberships); err != nil {
+							return err
+						}
+					}
+				} else if !meta.PermissionsFailed {
 					if _, err := tx.ExecContext(ctx, `DELETE FROM permissions WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
 						return fmt.Errorf("clear server permissions: %w", err)
-					}
-					if _, err := tx.ExecContext(ctx, `DELETE FROM principals WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
-						return fmt.Errorf("clear server principals: %w", err)
-					}
-					if err := insertPrincipals(ctx, tx, serverID, "", meta.Principals); err != nil {
-						return err
 					}
 					if err := insertPermissions(ctx, tx, serverID, "", meta.Permissions); err != nil {
 						return err
 					}
-				} else {
-					if err := upsertPrincipalsAndPruneMissing(ctx, tx, serverID, "", meta.Principals); err != nil {
-						return err
-					}
-				}
-				if err := insertMemberships(ctx, tx, serverID, "", meta.Memberships); err != nil {
-					return err
-				}
-			} else if !meta.PermissionsFailed {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM permissions WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
-					return fmt.Errorf("clear server permissions: %w", err)
-				}
-				if err := insertPermissions(ctx, tx, serverID, "", meta.Permissions); err != nil {
-					return err
 				}
 			}
 		}
@@ -314,15 +322,16 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 			}
 		}
 
-		if !snap.PreserveSecurity && !snap.SecurityFailed {
-			for _, stmt := range []string{
-				`DELETE FROM permissions WHERE database_id = ?`,
-				`DELETE FROM principal_memberships WHERE database_id = ?`,
-				`DELETE FROM principals WHERE database_id = ?`,
-			} {
-				if _, err := tx.ExecContext(ctx, stmt, dbID); err != nil {
-					return fmt.Errorf("clear database security: %w", err)
-				}
+		applySecurity := !snap.PreserveSecurity && !snap.SecurityFailed
+		if applySecurity && snap.SecurityFallbackOnly {
+			var existingSec int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT (SELECT COUNT(*) FROM permissions WHERE database_id = ?)
+				     + (SELECT COUNT(*) FROM principals WHERE database_id = ?)`, dbID, dbID).Scan(&existingSec); err != nil {
+				return fmt.Errorf("count existing database security: %w", err)
+			}
+			if existingSec > 0 {
+				applySecurity = false
 			}
 		}
 
@@ -435,14 +444,8 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 			}
 		}
 
-		if !snap.PreserveSecurity && !snap.SecurityFailed {
-			if err := insertPrincipals(ctx, tx, serverID, dbID, snap.Principals); err != nil {
-				return err
-			}
-			if err := insertMemberships(ctx, tx, serverID, dbID, snap.Memberships); err != nil {
-				return err
-			}
-			if err := insertPermissions(ctx, tx, serverID, dbID, snap.Permissions); err != nil {
+		if applySecurity {
+			if err := replaceDatabaseSecurityTx(ctx, tx, serverID, dbID, snap.Principals, snap.Memberships, snap.Permissions, snap.SecurityFallbackOnly); err != nil {
 				return err
 			}
 		}
@@ -455,6 +458,88 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 
 		return nil
 	})
+}
+
+// ReplaceDatabaseSecurity refreshes database-level principals, memberships, and permissions
+// without touching catalog objects, columns, foreign keys, or routines (used on unchanged DBs).
+func (s *Store) ReplaceDatabaseSecurity(
+	ctx context.Context,
+	serverID, dbID string,
+	principals []PrincipalRecord,
+	memberships []MembershipRecord,
+	permissions []PermissionRecord,
+	securityFailed, securityFallbackOnly bool,
+) error {
+	if dbID == "" || securityFailed {
+		return nil
+	}
+	return s.withTx(ctx, "ReplaceDatabaseSecurity", func(tx sqlExecutor) error {
+		if serverID == "" {
+			if err := tx.QueryRowContext(ctx, `SELECT server_id FROM databases WHERE id = ?`, dbID).Scan(&serverID); err != nil {
+				return fmt.Errorf("lookup database %s: %w", dbID, err)
+			}
+		}
+		if securityFallbackOnly {
+			var existingSec int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT (SELECT COUNT(*) FROM permissions WHERE database_id = ?)
+				     + (SELECT COUNT(*) FROM principals WHERE database_id = ?)`, dbID, dbID).Scan(&existingSec); err != nil {
+				return fmt.Errorf("count existing database security: %w", err)
+			}
+			if existingSec > 0 {
+				return nil
+			}
+		}
+		return replaceDatabaseSecurityTx(ctx, tx, serverID, dbID, principals, memberships, permissions, securityFallbackOnly)
+	})
+}
+
+func replaceDatabaseSecurityTx(
+	ctx context.Context,
+	tx sqlExecutor,
+	serverID, dbID string,
+	principals []PrincipalRecord,
+	memberships []MembershipRecord,
+	permissions []PermissionRecord,
+	filterMissingPrincipals bool,
+) error {
+	if err := upsertPrincipalsAndPruneMissing(ctx, tx, serverID, dbID, principals); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM principal_memberships WHERE database_id = ?`, dbID); err != nil {
+		return fmt.Errorf("clear database memberships: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM permissions WHERE database_id = ?`, dbID); err != nil {
+		return fmt.Errorf("clear database permissions: %w", err)
+	}
+	if err := insertMemberships(ctx, tx, serverID, dbID, memberships); err != nil {
+		return err
+	}
+	permsToInsert := permissions
+	if filterMissingPrincipals && len(permissions) > 0 {
+		known := make(map[string]bool)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM principals WHERE server_id = ?`, serverID)
+		if err != nil {
+			return fmt.Errorf("list known principals for fallback permissions: %w", err)
+		}
+		for rows.Next() {
+			var pid string
+			if err := rows.Scan(&pid); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			known[pid] = true
+		}
+		_ = rows.Close()
+		filtered := make([]PermissionRecord, 0, len(permissions))
+		for _, perm := range permissions {
+			if known[perm.PrincipalID] {
+				filtered = append(filtered, perm)
+			}
+		}
+		permsToInsert = filtered
+	}
+	return insertPermissions(ctx, tx, serverID, dbID, permsToInsert)
 }
 
 // HasDatabaseCatalog reports whether dbID already contains locally scanned objects or routines.
@@ -475,8 +560,11 @@ func (s *Store) HasDatabaseCatalog(ctx context.Context, dbID string) (bool, erro
 }
 
 func upsertPrincipalsAndPruneMissing(ctx context.Context, tx sqlExecutor, serverID, dbID string, items []PrincipalRecord) error {
-	args := make([]any, 0, len(items)+1)
+	args := make([]any, 0, len(items)+2)
 	args = append(args, serverID)
+	if dbID != "" {
+		args = append(args, dbID)
+	}
 	for _, p := range items {
 		if p.ServerID == "" {
 			p.ServerID = serverID
@@ -500,15 +588,26 @@ func upsertPrincipalsAndPruneMissing(ctx context.Context, tx sqlExecutor, server
 		}
 	}
 	if len(items) == 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM principals WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
-			return fmt.Errorf("prune server principals: %w", err)
+		if dbID == "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM principals WHERE server_id = ? AND database_id IS NULL`, serverID); err != nil {
+				return fmt.Errorf("prune server principals: %w", err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM principals WHERE server_id = ? AND database_id = ?`, serverID, dbID); err != nil {
+				return fmt.Errorf("prune database principals: %w", err)
+			}
 		}
 		return nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(items)), ",")
-	query := fmt.Sprintf(`DELETE FROM principals WHERE server_id = ? AND database_id IS NULL AND id NOT IN (%s)`, placeholders)
+	var query string
+	if dbID == "" {
+		query = fmt.Sprintf(`DELETE FROM principals WHERE server_id = ? AND database_id IS NULL AND id NOT IN (%s)`, placeholders)
+	} else {
+		query = fmt.Sprintf(`DELETE FROM principals WHERE server_id = ? AND database_id = ? AND id NOT IN (%s)`, placeholders)
+	}
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-		return fmt.Errorf("prune missing server principals: %w", err)
+		return fmt.Errorf("prune missing principals: %w", err)
 	}
 	return nil
 }
@@ -549,14 +648,15 @@ func insertMemberships(ctx context.Context, tx sqlExecutor, serverID, dbID strin
 			m.DatabaseID = dbID
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO principal_memberships (id, server_id, database_id, member_principal_id, role_principal_id)
-			VALUES (?, ?, ?, ?, ?)
+			INSERT INTO principal_memberships (id, server_id, database_id, member_principal_id, role_principal_id, metadata_json)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				server_id = excluded.server_id,
 				database_id = excluded.database_id,
 				member_principal_id = excluded.member_principal_id,
-				role_principal_id = excluded.role_principal_id`,
-			m.ID, m.ServerID, nullStr(m.DatabaseID), m.MemberPrincipalID, m.RolePrincipalID); err != nil {
+				role_principal_id = excluded.role_principal_id,
+				metadata_json = excluded.metadata_json`,
+			m.ID, m.ServerID, nullStr(m.DatabaseID), m.MemberPrincipalID, m.RolePrincipalID, m.MetadataJSON); err != nil {
 			return fmt.Errorf("insert membership %s: %w", m.ID, err)
 		}
 	}

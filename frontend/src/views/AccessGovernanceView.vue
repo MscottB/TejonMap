@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import {
   AlertTriangle,
   Check,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import AccessByObjectPanel from '../components/AccessByObjectPanel.vue'
 import AccessDatabaseBreakdown from '../components/AccessDatabaseBreakdown.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
@@ -103,6 +104,17 @@ const custodyForm = reactive({
 
 let reportSeq = 0
 let detailSeq = 0
+let custodySaveSeq = 0
+const showClearCustodyConfirm = ref(false)
+const isViewActive = ref(true)
+let loadedCatalogVersion = -1
+
+function clearDetailState(): void {
+  detailSeq++
+  detail.value = null
+  loadingDetail.value = false
+  detailError.value = null
+}
 
 function syncFormFromAccount(acc: AccessAccountSummary | null): void {
   custodyForm.assigned_to = acc?.custody?.assigned_to ?? ''
@@ -118,12 +130,18 @@ function syncFormFromAccount(acc: AccessAccountSummary | null): void {
 async function loadReport(): Promise<void> {
   const srvId = selectedServerId.value.trim()
   if (!srvId) {
+    reportSeq++
     report.value = null
-    detail.value = null
+    loadingReport.value = false
+    reportError.value = null
     selectedPrincipalId.value = ''
+    selectedMergedIds.value = []
+    clearDetailState()
+    syncFormFromAccount(null)
     return
   }
   const seq = ++reportSeq
+  clearDetailState()
   loadingReport.value = true
   reportError.value = null
   exportNotice.value = null
@@ -131,6 +149,7 @@ async function loadReport(): Promise<void> {
     const res = await api.getServerAccessGovernance(srvId)
     if (seq !== reportSeq) return
     report.value = res
+    loadedCatalogVersion = serversStore.catalogVersion
     loadingReport.value = false
     if (selectedDbName.value && !res.databases.some((d) => d.name === selectedDbName.value)) {
       selectedDbName.value = ''
@@ -147,7 +166,7 @@ async function loadReport(): Promise<void> {
       } else {
         selectedPrincipalId.value = ''
         selectedMergedIds.value = []
-        detail.value = null
+        clearDetailState()
         syncFormFromAccount(null)
       }
     }
@@ -155,6 +174,9 @@ async function loadReport(): Promise<void> {
     if (seq !== reportSeq) return
     reportError.value = err instanceof Error ? err.message : String(err)
     report.value = null
+    selectedPrincipalId.value = ''
+    selectedMergedIds.value = []
+    clearDetailState()
   } finally {
     if (seq === reportSeq) loadingReport.value = false
   }
@@ -163,7 +185,7 @@ async function loadReport(): Promise<void> {
 async function loadDetail(principalID: string, mergedIds: string[] = []): Promise<void> {
   const srvId = selectedServerId.value.trim()
   if (!srvId || !principalID) {
-    detail.value = null
+    clearDetailState()
     return
   }
   const seq = ++detailSeq
@@ -275,10 +297,10 @@ const roleSuggestions = computed<string[]>(() => {
 const activeListMode = computed<'accounts' | 'roles'>(() => (viewMode.value === 'roles' ? 'roles' : 'accounts'))
 
 const accountsUnified = computed(() =>
-  unifyAccessPrincipals(report.value?.accounts ?? [], 'accounts', unifyDuplicates.value)
+  unifyAccessPrincipals(report.value?.accounts ?? [], 'accounts', unifyDuplicates.value, report.value?.engine)
 )
 const rolesUnified = computed(() =>
-  unifyAccessPrincipals(report.value?.accounts ?? [], 'roles', unifyDuplicates.value)
+  unifyAccessPrincipals(report.value?.accounts ?? [], 'roles', unifyDuplicates.value, report.value?.engine)
 )
 const activeUnified = computed(() =>
   activeListMode.value === 'roles' ? rolesUnified.value : accountsUnified.value
@@ -430,8 +452,19 @@ const selectedRowMeta = computed<UnifiedAccessRow | null>(
 
 const selectedRoleMeaning = computed<string | null>(() => {
   if (!detail.value || !isRoleSummary(detail.value.account)) return null
-  return describeRoleMeaning(detail.value.account.principal.name, t)
+  const acc = detail.value.account
+  const scope = acc.database_name || acc.principal.database_id ? 'database' : 'server'
+  return describeRoleMeaning(acc.principal.name, t, report.value?.engine, scope)
 })
+
+function custodySourceLabel(acc: AccessAccountSummary | null | undefined): string {
+  if (!acc?.custody_inherited) return ''
+  const dbPart = acc.custody_source_database === '_server'
+    ? t('access.serverScope')
+    : acc.custody_source_database || ''
+  const prinPart = acc.custody_source_principal || acc.principal.name
+  return dbPart ? `${dbPart} / ${prinPart}` : prinPart
+}
 
 const detailIdentityText = computed<string>(() => {
   const d = detail.value
@@ -458,6 +491,12 @@ const detailIdentityText = computed<string>(() => {
   }
   if (mergedCount > 1) {
     return t('access.identityDbUserUnified', { type: typeLabel, count: mergedCount })
+  }
+  if (acc.linked_login_id) {
+    return t('access.identityDbUserLinked', { type: typeLabel, db: acc.database_name || t('access.serverScope') })
+  }
+  if (acc.possible_login_name) {
+    return `${t('access.identityDbUser', { type: typeLabel, db: acc.database_name || t('access.serverScope') })} ${t('access.possibleSameLoginDetail', { login: acc.possible_login_name })}`
   }
   return t('access.identityDbUser', { type: typeLabel, db: acc.database_name || t('access.serverScope') })
 })
@@ -571,14 +610,26 @@ const accessNotice = computed<string | null>(() => {
 
 async function handleSaveCustody(clearAll = false): Promise<void> {
   const activeAcc = detail.value?.account
-  if (!activeAcc || !report.value) return
+  const currentReport = report.value
+  if (!activeAcc || !currentReport) return
+
+  // N12: snapshot target identity & sequence BEFORE await so slow saves never overwrite another account/server.
+  const targetServerId = currentReport.server_id
+  const targetPrincipalId = activeAcc.principal.id
+  const targetCustodyKey = activeAcc.custody_key
+  const targetMergedIds = [...selectedMergedIds.value]
+  const targetDetailSeq = detailSeq
+  const clearSourceKey = clearAll && activeAcc.custody_inherited ? (activeAcc.custody_source_key ?? '') : ''
+  const saveSeq = ++custodySaveSeq
+
   savingCustody.value = true
   custodyMessage.value = null
   custodyError.value = null
+  showClearCustodyConfirm.value = false
   try {
-    const isUnifiedMulti = selectedMergedIds.value.length > 1
+    const isUnifiedMulti = targetMergedIds.length > 1
     const saved = await api.savePrincipalCustody({
-      server_id: report.value.server_id,
+      server_id: targetServerId,
       database_name: isUnifiedMulti ? '' : activeAcc.database_name,
       principal_name: activeAcc.principal.name,
       assigned_to: clearAll ? '' : custodyForm.assigned_to,
@@ -587,24 +638,37 @@ async function handleSaveCustody(clearAll = false): Promise<void> {
       granted_at: clearAll ? '' : custodyForm.granted_at,
       purpose: clearAll ? '' : custodyForm.purpose,
       notes: clearAll ? '' : custodyForm.notes,
+      clear_source_key: clearSourceKey || undefined,
     })
     const hasData = Boolean(
       saved.assigned_to || saved.owner_area || saved.ticket_ref || saved.granted_at || saved.purpose || saved.notes
     )
     const nextCustody = hasData ? saved : null
-    if (detail.value) {
-      detail.value = {
-        ...detail.value,
-        account: { ...detail.value.account, custody: nextCustody },
-      }
-    }
-    if (report.value) {
-      const mergedSet = new Set(selectedMergedIds.value)
-      const updatedAccounts = report.value.accounts.map((acc) =>
-        acc.custody_key === activeAcc.custody_key || mergedSet.has(acc.principal.id)
-          ? { ...acc, custody: nextCustody }
-          : acc
-      )
+    const stillSameSelection =
+      report.value?.server_id === targetServerId &&
+      selectedPrincipalId.value === targetPrincipalId &&
+      detail.value?.account.principal.id === targetPrincipalId &&
+      detailSeq === targetDetailSeq
+
+    if (report.value?.server_id === targetServerId) {
+      const mergedSet = new Set(targetMergedIds)
+      const updatedAccounts = report.value.accounts.map((acc) => {
+        const matchesDirect = acc.custody_key === targetCustodyKey || mergedSet.has(acc.principal.id)
+        const matchesClearedSource = Boolean(
+          clearSourceKey &&
+            (acc.custody_key.toLowerCase() === clearSourceKey.toLowerCase() ||
+              acc.custody_source_key?.toLowerCase() === clearSourceKey.toLowerCase())
+        )
+        if (!matchesDirect && !matchesClearedSource) return acc
+        return {
+          ...acc,
+          custody: nextCustody,
+          custody_inherited: false,
+          custody_source_key: '',
+          custody_source_database: '',
+          custody_source_principal: '',
+        }
+      })
       const nonSys = updatedAccounts.filter((a) => !a.is_system && !a.linked_login_id && !isRoleSummary(a))
       const documented = nonSys.filter((a) => Boolean(a.custody?.assigned_to?.trim())).length
       report.value = {
@@ -617,12 +681,31 @@ async function handleSaveCustody(clearAll = false): Promise<void> {
         },
       }
     }
-    syncFormFromAccount(detail.value?.account ?? null)
-    custodyMessage.value = clearAll ? t('access.custodyCleared') : t('access.custodySaved')
+    if (stillSameSelection && detail.value) {
+      detail.value = {
+        ...detail.value,
+        account: {
+          ...detail.value.account,
+          custody: nextCustody,
+          custody_inherited: false,
+          custody_source_key: '',
+          custody_source_database: '',
+          custody_source_principal: '',
+        },
+      }
+      syncFormFromAccount(detail.value.account)
+      custodyMessage.value = clearAll ? t('access.custodyCleared') : t('access.custodySaved')
+    }
   } catch (err) {
-    custodyError.value = err instanceof Error ? err.message : String(err)
+    if (
+      report.value?.server_id === targetServerId &&
+      selectedPrincipalId.value === targetPrincipalId &&
+      detailSeq === targetDetailSeq
+    ) {
+      custodyError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    savingCustody.value = false
+    if (saveSeq === custodySaveSeq) savingCustody.value = false
   }
 }
 
@@ -733,7 +816,7 @@ watch(viewMode, (next) => {
     } else {
       selectedPrincipalId.value = ''
       selectedMergedIds.value = []
-      detail.value = null
+      clearDetailState()
       syncFormFromAccount(null)
     }
   }
@@ -746,10 +829,44 @@ watch(
   }
 )
 
+function refreshIfCatalogStale(): void {
+  const curVer = serversStore.catalogVersion
+  if (curVer === loadedCatalogVersion) return
+  loadedCatalogVersion = curVer
+  const stillExists = serversStore.servers.some((s) => s.id === selectedServerId.value)
+  if (!stillExists) {
+    const preferred =
+      serversStore.servers.find((s) => Boolean(s.last_scanned_at)) ?? serversStore.servers[0] ?? null
+    selectedServerId.value = preferred?.id ?? ''
+    return
+  }
+  if (selectedServerId.value) {
+    void loadReport()
+  }
+}
+
+watch(
+  () => serversStore.catalogVersion,
+  () => {
+    if (isViewActive.value) refreshIfCatalogStale()
+  }
+)
+
+onActivated(() => {
+  isViewActive.value = true
+  refreshIfCatalogStale()
+})
+
+onDeactivated(() => {
+  isViewActive.value = false
+})
+
 onMounted(async () => {
+  isViewActive.value = true
   if (serversStore.servers.length === 0) {
     await serversStore.fetchServers()
   }
+  loadedCatalogVersion = serversStore.catalogVersion
   const preferred =
     serversStore.servers.find((s) => Boolean(s.last_scanned_at)) ?? serversStore.servers[0] ?? null
   if (preferred) {
@@ -1228,6 +1345,13 @@ onMounted(async () => {
                       >
                         {{ t('access.linkedToLoginBadge') }}
                       </span>
+                      <span
+                        v-else-if="row.summary.possible_login_name"
+                        data-testid="possible-same-login-badge"
+                        class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                      >
+                        {{ t('access.possibleSameLoginBadge') }}
+                      </span>
                       <span v-else class="text-[10px] text-slate-500">
                         {{ row.summary.database_name || t('access.serverOnlyScope') }}
                       </span>
@@ -1243,7 +1367,12 @@ onMounted(async () => {
                       class="mt-1 text-[10px] leading-snug text-slate-500"
                     >
                       {{
-                        describeRoleMeaning(row.summary.principal.name, t) ??
+                        describeRoleMeaning(
+                          row.summary.principal.name,
+                          t,
+                          report?.engine,
+                          row.originKind === 'server_role' ? 'server' : 'database'
+                        ) ??
                         t('access.customRoleSummary', {
                           perms: row.summary.permission_count,
                           routines: row.summary.routine_count,
@@ -1537,6 +1666,13 @@ onMounted(async () => {
                 </label>
               </div>
 
+              <div
+                v-if="detail.account.custody_inherited"
+                data-testid="custody-inherited-notice"
+                class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+              >
+                {{ t('access.custodyInheritedNotice', { source: custodySourceLabel(detail.account) }) }}
+              </div>
               <div v-if="custodyError" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
                 {{ custodyError }}
               </div>
@@ -1555,7 +1691,7 @@ onMounted(async () => {
                     data-testid="custody-clear-btn"
                     :disabled="savingCustody"
                     class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    @click="handleSaveCustody(true)"
+                    @click="showClearCustodyConfirm = true"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
                     {{ t('access.clearCustodyBtn') }}
@@ -1746,5 +1882,23 @@ onMounted(async () => {
         </div>
       </div>
     </template>
+
+    <ConfirmDialog
+      :open="showClearCustodyConfirm"
+      :title="t('access.custodyClearConfirmTitle')"
+      :message="
+        detail?.account.custody_inherited
+          ? t('access.custodyClearInheritedConfirmMessage', {
+              name: detail.account.principal.name,
+              source: custodySourceLabel(detail.account),
+            })
+          : t('access.custodyClearConfirmMessage', { name: detail?.account.principal.name ?? '' })
+      "
+      :confirm-label="t('access.custodyClearConfirmBtn')"
+      :loading="savingCustody"
+      variant="danger"
+      @confirm="handleSaveCustody(true)"
+      @cancel="showClearCustodyConfirm = false"
+    />
   </section>
 </template>

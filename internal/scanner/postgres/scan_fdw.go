@@ -151,6 +151,7 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro queryRunner, serverID, 
 			PrincipalType:         r.pType,
 			IsSuperuserOrSysadmin: r.isSuper,
 			IsDisabled:            r.isDisabled,
+			MetadataJSON:          marshalPGRoleMetadata(r),
 		})
 	}
 
@@ -224,71 +225,175 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro queryRunner, serverID, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		snap.SecurityFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions in %q skipped: %v", dbName, rtErr))
-		return nil
-	}
-	defer rtRows.Close()
-
-	for rtRows.Next() {
-		var (
-			schemaName, routineName, privType string
-			granteeOID                        uint32
-			isGrantable                       bool
-		)
-		if err := rtRows.Scan(&schemaName, &routineName, &granteeOID, &privType, &isGrantable); err != nil {
+	} else {
+		defer rtRows.Close()
+		for rtRows.Next() {
+			var (
+				schemaName, routineName, privType string
+				granteeOID                        uint32
+				isGrantable                       bool
+			)
+			if err := rtRows.Scan(&schemaName, &routineName, &granteeOID, &privType, &isGrantable); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				snap.SecurityFailed = true
+				snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permission row in %q skipped: %v", dbName, err))
+				break
+			}
+			if isSystemSchema(schemaName) {
+				continue
+			}
+			granteeID := resolvePGGranteeID(granteeOID, serverID, serverKey, dbName, principalMap, &hasPublic, snap)
+			if granteeID == "" {
+				continue
+			}
+			state := pgPermState(isGrantable)
+			qualifiedRt := schemaName + "." + routineName
+			appendPGPerm(snap, seen, serverID, serverKey, dbName, granteeID, "ROUTINE", qualifiedRt, privType, state)
+		}
+		if err := rtRows.Err(); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permission row in %q skipped: %v", dbName, err))
-			return nil
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions iteration in %q skipped: %v", dbName, err))
 		}
-		if isSystemSchema(schemaName) {
-			continue
-		}
-		granteeID := principalMap[granteeOID]
-		if granteeOID == 0 && granteeID == "" {
-			granteeID = makeStableID("dprin", serverKey, dbName, "0", "PUBLIC")
-			principalMap[0] = granteeID
-			if !hasPublic {
-				snap.Principals = append(snap.Principals, storage.PrincipalRecord{
-					ID:            granteeID,
-					ServerID:      serverID,
-					Name:          "PUBLIC",
-					PrincipalType: "PSEUDO_ROLE",
-				})
-				hasPublic = true
-			}
-		}
-		if granteeID == "" {
-			continue
-		}
-		state := "GRANT"
-		if isGrantable {
-			state = "GRANT_WITH_GRANT_OPTION"
-		}
-		qualifiedRt := schemaName + "." + routineName
-		id := makeStableID("dperm", serverKey, dbName, granteeID, "ROUTINE", qualifiedRt, privType, state)
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
-			ID:             id,
-			ServerID:       serverID,
-			PrincipalID:    granteeID,
-			ScopeType:      "ROUTINE",
-			ObjectName:     qualifiedRt,
-			PermissionName: privType,
-			State:          state,
-		})
 	}
-	if err := rtRows.Err(); err != nil {
+
+	// D19: schema-level permissions (pg_namespace.nspacl).
+	sCtx, sCancel := withQueryTimeout(ctx)
+	defer sCancel()
+	schRows, schErr := ro.Query(sCtx, queryDBSchemaPermissions)
+	if schErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		snap.Warnings = append(snap.Warnings, fmt.Sprintf("routine permissions iteration in %q skipped: %v", dbName, err))
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("schema permissions in %q skipped: %v", dbName, schErr))
+	} else {
+		defer schRows.Close()
+		for schRows.Next() {
+			var (
+				schemaName, privType string
+				granteeOID           uint32
+				isGrantable          bool
+			)
+			if err := schRows.Scan(&schemaName, &granteeOID, &privType, &isGrantable); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				snap.SecurityFailed = true
+				snap.Warnings = append(snap.Warnings, fmt.Sprintf("schema permission row in %q skipped: %v", dbName, err))
+				break
+			}
+			if isSystemSchema(schemaName) {
+				continue
+			}
+			granteeID := resolvePGGranteeID(granteeOID, serverID, serverKey, dbName, principalMap, &hasPublic, snap)
+			if granteeID == "" {
+				continue
+			}
+			appendPGPerm(snap, seen, serverID, serverKey, dbName, granteeID, "SCHEMA", schemaName, privType, pgPermState(isGrantable))
+		}
+		if err := schRows.Err(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("schema permissions iteration in %q skipped: %v", dbName, err))
+		}
+	}
+
+	// D19: column-level permissions (pg_attribute.attacl).
+	cCtx, cCancel := withQueryTimeout(ctx)
+	defer cCancel()
+	colRows, colErr := ro.Query(cCtx, queryDBColumnPermissions)
+	if colErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snap.SecurityFailed = true
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("column permissions in %q skipped: %v", dbName, colErr))
+	} else {
+		defer colRows.Close()
+		for colRows.Next() {
+			var (
+				schemaName, tableName, colName, privType string
+				granteeOID                               uint32
+				isGrantable                              bool
+			)
+			if err := colRows.Scan(&schemaName, &tableName, &colName, &granteeOID, &privType, &isGrantable); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				snap.SecurityFailed = true
+				snap.Warnings = append(snap.Warnings, fmt.Sprintf("column permission row in %q skipped: %v", dbName, err))
+				break
+			}
+			if isSystemSchema(schemaName) {
+				continue
+			}
+			granteeID := resolvePGGranteeID(granteeOID, serverID, serverKey, dbName, principalMap, &hasPublic, snap)
+			if granteeID == "" {
+				continue
+			}
+			qualifiedCol := schemaName + "." + tableName + "." + colName
+			appendPGPerm(snap, seen, serverID, serverKey, dbName, granteeID, "COLUMN", qualifiedCol, privType, pgPermState(isGrantable))
+		}
+		if err := colRows.Err(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("column permissions iteration in %q skipped: %v", dbName, err))
+		}
 	}
 	return nil
+}
+
+func resolvePGGranteeID(granteeOID uint32, serverID, serverKey, dbName string, principalMap map[uint32]string, hasPublic *bool, snap *scanner.DatabaseSnapshot) string {
+	granteeID := principalMap[granteeOID]
+	if granteeOID == 0 && granteeID == "" {
+		granteeID = makeStableID("dprin", serverKey, dbName, "0", "PUBLIC")
+		principalMap[0] = granteeID
+		if !*hasPublic {
+			snap.Principals = append(snap.Principals, storage.PrincipalRecord{
+				ID:            granteeID,
+				ServerID:      serverID,
+				Name:          "PUBLIC",
+				PrincipalType: "PSEUDO_ROLE",
+			})
+			*hasPublic = true
+		}
+	}
+	return granteeID
+}
+
+func pgPermState(isGrantable bool) string {
+	if isGrantable {
+		return "GRANT_WITH_GRANT_OPTION"
+	}
+	return "GRANT"
+}
+
+func appendPGPerm(snap *scanner.DatabaseSnapshot, seen map[string]struct{}, serverID, serverKey, dbName, granteeID, scopeType, objectName, privType, state string) {
+	id := makeStableID("dperm", serverKey, dbName, granteeID, strings.ToLower(scopeType), objectName, privType, state)
+	if _, dup := seen[id]; dup {
+		return
+	}
+	seen[id] = struct{}{}
+	snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
+		ID:             id,
+		ServerID:       serverID,
+		PrincipalID:    granteeID,
+		ScopeType:      scopeType,
+		ObjectName:     objectName,
+		PermissionName: privType,
+		State:          state,
+	})
 }
 
 func parseFDWOptionPairs(pairs []string) map[string]string {

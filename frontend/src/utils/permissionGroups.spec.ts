@@ -19,7 +19,9 @@ describe('permissionGroups', () => {
     expect(classifyPermissionCategory('GRANT', 'EXECUTE')).toBe('execute')
     expect(classifyPermissionCategory('GRANT', 'SELECT')).toBe('read')
     expect(classifyPermissionCategory('GRANT', 'VIEW DEFINITION')).toBe('read')
-    expect(classifyPermissionCategory('GRANT', 'CONNECT')).toBe('other')
+    expect(classifyPermissionCategory('GRANT', 'CONNECT')).toBe('basic')
+    expect(classifyPermissionCategory('GRANT', 'USAGE')).toBe('basic')
+    expect(classifyPermissionCategory('GRANT', 'SOME_CUSTOM_PRIV')).toBe('other')
   })
 
   it('classifies role principal types while keeping PostgreSQL LOGIN_ROLE as account', () => {
@@ -39,7 +41,7 @@ describe('permissionGroups', () => {
       { id: '5', server_id: 's', database_id: 'd', principal_id: 'p', scope_type: 'OBJECT', object_name: 'dbo.A', permission_name: 'INSERT', state: 'GRANT' },
     ]
     const groups = groupPermissionsByCategory(perms)
-    expect(groups.map((g) => g.category)).toEqual(['deny', 'write', 'execute', 'read', 'other'])
+    expect(groups.map((g) => g.category)).toEqual(['deny', 'write', 'execute', 'read', 'basic'])
   })
 
   it('consolidates repeated permissions per principal, separates accounts vs roles, and attaches built-in role meanings', () => {

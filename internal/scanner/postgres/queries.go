@@ -139,14 +139,26 @@ ORDER BY d.datname`
 	r.rolcreatedb,
 	r.rolcreaterole,
 	r.rolbypassrls,
-	r.rolreplication
+	r.rolreplication,
+	r.rolinherit
 FROM pg_catalog.pg_roles r
 ORDER BY r.oid`
 
-	queryRoleMemberships = `SELECT DISTINCT
+	queryRoleMemberships = `SELECT
 	m.member,
-	m.roleid
-FROM pg_catalog.pg_auth_members m`
+	m.roleid,
+	bool_or(m.inherit_option) AS inherit_option,
+	bool_or(m.set_option) AS set_option,
+	bool_or(m.admin_option) AS admin_option
+FROM pg_catalog.pg_auth_members m
+GROUP BY m.member, m.roleid`
+
+	queryRoleMembershipsLegacy = `SELECT
+	m.member,
+	m.roleid,
+	bool_or(m.admin_option) AS admin_option
+FROM pg_catalog.pg_auth_members m
+GROUP BY m.member, m.roleid`
 
 	queryDatabaseACL = `SELECT DISTINCT
 	d.datname,
@@ -429,11 +441,46 @@ FROM pg_catalog.pg_class c
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
 WHERE c.relacl IS NOT NULL
+  AND c.relkind NOT IN ('S', 'i', 't', 'c')
   AND n.nspname <> 'pg_catalog'
   AND n.nspname <> 'information_schema'
   AND n.nspname NOT LIKE 'pg_toast%'
   AND n.nspname NOT LIKE 'pg_temp_%'
 ORDER BY n.nspname, c.relname, a.grantee, a.privilege_type`
+
+	queryDBSchemaPermissions = `SELECT DISTINCT
+	n.nspname AS schema_name,
+	a.grantee,
+	a.privilege_type,
+	a.is_grantable
+FROM pg_catalog.pg_namespace n
+CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+WHERE n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, a.grantee, a.privilege_type`
+
+	queryDBColumnPermissions = `SELECT DISTINCT
+	n.nspname AS schema_name,
+	c.relname AS table_name,
+	att.attname AS column_name,
+	a.grantee,
+	a.privilege_type,
+	a.is_grantable
+FROM pg_catalog.pg_attribute att
+INNER JOIN pg_catalog.pg_class c ON c.oid = att.attrelid
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL pg_catalog.aclexplode(att.attacl) a
+WHERE att.attnum > 0
+  AND NOT att.attisdropped
+  AND att.attacl IS NOT NULL
+  AND c.relkind NOT IN ('S', 'i', 't', 'c')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'
+ORDER BY n.nspname, c.relname, att.attname, a.grantee, a.privilege_type`
 
 	// A NULL proacl means the built-in default (owner + PUBLIC may EXECUTE), so it is expanded too.
 	queryDBRoutinePermissions = `SELECT DISTINCT
@@ -458,11 +505,20 @@ ORDER BY n.nspname, p.proname, a.grantee, a.privilege_type`
 	cls.max_obj_xmin,
 	prc.proc_count,
 	prc.max_proc_xmin,
-	con.con_count
+	con.con_count,
+	con.max_con_oid,
+	con.max_con_xmin,
+	rw.rw_count,
+	rw.max_rw_xmin,
+	trg.trg_count,
+	trg.max_trg_oid,
+	trg.max_trg_xmin,
+	enm.enm_count,
+	enm.max_enm_oid
 FROM (
 	SELECT
 		COUNT(*) AS obj_count,
-		COALESCE(MAX(c.oid), 0) AS max_obj_oid,
+		COALESCE(MAX(c.oid)::bigint, 0) AS max_obj_oid,
 		COALESCE(SUM(c.relnatts), 0) AS total_attrs,
 		COALESCE(MAX(CAST(c.xmin::text AS bigint)), 0) AS max_obj_xmin
 	FROM pg_catalog.pg_class c
@@ -486,14 +542,56 @@ CROSS JOIN (
 ) prc
 CROSS JOIN (
 	SELECT
-		COUNT(*) AS con_count
+		COUNT(*) AS con_count,
+		COALESCE(MAX(k.oid)::bigint, 0) AS max_con_oid,
+		COALESCE(MAX(CAST(k.xmin::text AS bigint)), 0) AS max_con_xmin
 	FROM pg_catalog.pg_constraint k
 	INNER JOIN pg_catalog.pg_namespace n ON n.oid = k.connamespace
 	WHERE n.nspname <> 'pg_catalog'
 	  AND n.nspname <> 'information_schema'
 	  AND n.nspname NOT LIKE 'pg_toast%'
 	  AND n.nspname NOT LIKE 'pg_temp_%'
-) con`
+) con
+CROSS JOIN (
+	SELECT
+		COUNT(*) AS rw_count,
+		COALESCE(MAX(CAST(r.xmin::text AS bigint)), 0) AS max_rw_xmin
+	FROM pg_catalog.pg_rewrite r
+	INNER JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.relkind IN ('v', 'm')
+	  AND n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) rw
+CROSS JOIN (
+	SELECT
+		COUNT(*) AS trg_count,
+		COALESCE(MAX(t.oid)::bigint, 0) AS max_trg_oid,
+		COALESCE(MAX(CAST(t.xmin::text AS bigint)), 0) AS max_trg_xmin
+	FROM pg_catalog.pg_trigger t
+	INNER JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE NOT t.tgisinternal
+	  AND n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) trg
+CROSS JOIN (
+	SELECT
+		COUNT(*) AS enm_count,
+		COALESCE(MAX(e.oid)::bigint, 0) AS max_enm_oid
+	FROM pg_catalog.pg_enum e
+	INNER JOIN pg_catalog.pg_type ty ON ty.oid = e.enumtypid
+	INNER JOIN pg_catalog.pg_namespace n ON n.oid = ty.typnamespace
+	WHERE ty.typtype = 'e'
+	  AND n.nspname <> 'pg_catalog'
+	  AND n.nspname <> 'information_schema'
+	  AND n.nspname NOT LIKE 'pg_toast%'
+	  AND n.nspname NOT LIKE 'pg_temp_%'
+) enm`
 )
 
 // Activity: optional server features (track_functions, pg_cron). All of it is catalog reads.
@@ -622,6 +720,7 @@ func allCatalogQueries() map[string]string {
 		"databases_low_impact":      queryDatabasesLowImpact,
 		"roles":                     queryRoles,
 		"role_memberships":          queryRoleMemberships,
+		"role_memberships_legacy":   queryRoleMembershipsLegacy,
 		"database_acl":              queryDatabaseACL,
 		"sessions":                  querySessions,
 		"db_objects_legacy":         queryDBObjectsLegacy,
@@ -637,6 +736,8 @@ func allCatalogQueries() map[string]string {
 		"db_foreign_servers":        queryDBForeignServers,
 		"db_user_mappings":          queryDBUserMappings,
 		"db_table_permissions":      queryDBTablePermissions,
+		"db_schema_permissions":     queryDBSchemaPermissions,
+		"db_column_permissions":     queryDBColumnPermissions,
 		"db_routine_permissions":    queryDBRoutinePermissions,
 		"db_schema_fingerprint":     queryDBSchemaFingerprint,
 		"activity_settings":         queryActivitySettings,

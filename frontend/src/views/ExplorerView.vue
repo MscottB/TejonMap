@@ -122,6 +122,14 @@ const hasRightSelection = computed(() =>
   )
 )
 
+const permissionServerEngine = computed(() => {
+  const srvId =
+    activeTargetAccess.value?.server_id ||
+    activePrincipalAccess.value?.principal.server_id ||
+    ''
+  return serversStore.servers.find((s) => s.id === srvId)?.engine ?? ''
+})
+
 const permissionServerName = computed(() => {
   const srvId =
     activeTargetAccess.value?.server_id ||
@@ -1221,6 +1229,7 @@ async function handleImportDrafts(): Promise<void> {
           :principal-access="activePrincipalAccess"
           :target-access="activeTargetAccess"
           :server-name="permissionServerName"
+          :engine="permissionServerEngine"
           @close="clearPermissionResults"
         />
         <div

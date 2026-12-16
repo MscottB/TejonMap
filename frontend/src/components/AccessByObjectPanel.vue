@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
 import { getApi, type DatabaseCatalogView, type DatabaseRecord } from '../types/api'
 import { isViewObjectType } from '../utils/logbook'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
@@ -16,6 +17,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 const client = getApi()
 const available =
@@ -38,8 +40,8 @@ let catalogSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(
-  () => props.serverId,
-  async (serverId) => {
+  () => [props.serverId, serversStore.catalogVersion] as const,
+  async ([serverId]) => {
     const seq = ++dbSeq
     databases.value = []
     databaseId.value = ''

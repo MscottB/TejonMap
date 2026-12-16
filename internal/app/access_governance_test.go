@@ -73,10 +73,10 @@ func TestAccessGovernanceVisibilityLimitationsAndCustody(t *testing.T) {
 			{ID: "db-erp", ServerID: srv.ID, Name: "CoreERP", State: "ONLINE", Accessible: true},
 		},
 		Principals: []storage.PrincipalRecord{
-			{ID: "p-login-ventas", ServerID: srv.ID, Name: "app_ventas", PrincipalType: "SQL_LOGIN"},
-			{ID: "p-login-bi", ServerID: srv.ID, Name: "svc_bi_ro", PrincipalType: "SQL_LOGIN"},
-			{ID: "p-login-old", ServerID: srv.ID, Name: "old_vendor", PrincipalType: "SQL_LOGIN", IsDisabled: true},
-			{ID: "p-sa", ServerID: srv.ID, Name: "sa", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true},
+			{ID: "p-login-ventas", ServerID: srv.ID, Name: "app_ventas", PrincipalType: "SQL_LOGIN", MetadataJSON: `{"sid":"0x1001"}`},
+			{ID: "p-login-bi", ServerID: srv.ID, Name: "svc_bi_ro", PrincipalType: "SQL_LOGIN", MetadataJSON: `{"sid":"0x1002"}`},
+			{ID: "p-login-old", ServerID: srv.ID, Name: "old_vendor", PrincipalType: "SQL_LOGIN", IsDisabled: true, MetadataJSON: `{"sid":"0x1003"}`},
+			{ID: "p-sa", ServerID: srv.ID, Name: "sa", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true, MetadataJSON: `{"sid":"0x01"}`},
 		},
 		Sessions: []storage.SessionSnapshotRecord{
 			{ID: "sess-1", ScanRunID: "run-1", ServerID: srv.ID, CapturedAt: "2026-12-09T10:00:00Z", DatabaseName: "CoreERP", LoginName: "app_ventas", ClientHost: "APP-01", ClientIP: "10.0.1.5", AppName: "VentasAPI", SessionCount: 4},
@@ -95,9 +95,9 @@ func TestAccessGovernanceVisibilityLimitationsAndCustody(t *testing.T) {
 			{ID: "rt-report", DatabaseID: "db-erp", SchemaName: "rep", Name: "sp_DailySales", RoutineType: "PROCEDURE", Definition: "CREATE PROCEDURE rep.sp_DailySales AS BEGIN SELECT 1 END"},
 		},
 		Principals: []storage.PrincipalRecord{
-			{ID: "dp-ventas", ServerID: srv.ID, DatabaseID: "db-erp", Name: "app_ventas", PrincipalType: "SQL_USER"},
+			{ID: "dp-ventas", ServerID: srv.ID, DatabaseID: "db-erp", Name: "app_ventas", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x1001"}`},
 			{ID: "dp-role-exec", ServerID: srv.ID, DatabaseID: "db-erp", Name: "rol_ventas_exec", PrincipalType: "DATABASE_ROLE"},
-			{ID: "dp-bi", ServerID: srv.ID, DatabaseID: "db-erp", Name: "svc_bi_ro", PrincipalType: "SQL_USER"},
+			{ID: "dp-bi", ServerID: srv.ID, DatabaseID: "db-erp", Name: "svc_bi_ro", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x1002"}`},
 		},
 		Memberships: []storage.MembershipRecord{
 			{ID: "m-ventas-role", ServerID: srv.ID, DatabaseID: "db-erp", MemberPrincipalID: "dp-ventas", RolePrincipalID: "dp-role-exec"},
@@ -324,8 +324,8 @@ func TestAccessGovernanceUnificationAndRoleSeparation(t *testing.T) {
 			{ID: "db-2", ServerID: srv.ID, Name: "Reporting", State: "ONLINE", Accessible: true},
 		},
 		Principals: []storage.PrincipalRecord{
-			{ID: "p-login-ventas", ServerID: srv.ID, Name: "app_ventas", PrincipalType: "SQL_LOGIN"},
-			{ID: "p-sa", ServerID: srv.ID, Name: "sa", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true},
+			{ID: "p-login-ventas", ServerID: srv.ID, Name: "app_ventas", PrincipalType: "SQL_LOGIN", MetadataJSON: `{"sid":"0x2001"}`},
+			{ID: "p-sa", ServerID: srv.ID, Name: "sa", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true, MetadataJSON: `{"sid":"0x01"}`},
 		},
 	}); err != nil {
 		t.Fatalf("ReplaceServerMeta: %v", err)
@@ -335,8 +335,8 @@ func TestAccessGovernanceUnificationAndRoleSeparation(t *testing.T) {
 			{ID: "obj-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "Ventas", ObjectType: "table"},
 		},
 		Principals: []storage.PrincipalRecord{
-			{ID: "dp-ventas-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "app_ventas", PrincipalType: "SQL_USER"},
-			{ID: "dp-orphan-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "svc_orphan", PrincipalType: "SQL_USER"},
+			{ID: "dp-ventas-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "app_ventas", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x2001"}`},
+			{ID: "dp-orphan-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "svc_orphan", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x9991"}`},
 			{ID: "dp-role-1", ServerID: srv.ID, DatabaseID: "db-1", Name: "rol_consulta", PrincipalType: "DATABASE_ROLE"},
 		},
 		Memberships: []storage.MembershipRecord{
@@ -354,8 +354,8 @@ func TestAccessGovernanceUnificationAndRoleSeparation(t *testing.T) {
 			{ID: "obj-2", DatabaseID: "db-2", SchemaName: "dbo", Name: "Resumen", ObjectType: "table"},
 		},
 		Principals: []storage.PrincipalRecord{
-			{ID: "dp-ventas-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "app_ventas", PrincipalType: "SQL_USER"},
-			{ID: "dp-orphan-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "svc_orphan", PrincipalType: "SQL_USER"},
+			{ID: "dp-ventas-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "app_ventas", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x2001"}`},
+			{ID: "dp-orphan-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "svc_orphan", PrincipalType: "SQL_USER", MetadataJSON: `{"sid":"0x9991"}`},
 			{ID: "dp-role-2", ServerID: srv.ID, DatabaseID: "db-2", Name: "rol_consulta", PrincipalType: "DATABASE_ROLE"},
 		},
 		Memberships: []storage.MembershipRecord{
@@ -511,6 +511,7 @@ func TestAccessGovernanceCacheReuseInvalidationAndScale(t *testing.T) {
 			ServerID:      srv.ID,
 			Name:          "svc_app_" + string(rune('a'+i)),
 			PrincipalType: "SQL_LOGIN",
+			MetadataJSON:  `{"sid":"0x30` + string(rune('0'+i)) + `"}`,
 		})
 	}
 	for d := 0; d < dbCount; d++ {
@@ -562,6 +563,7 @@ func TestAccessGovernanceCacheReuseInvalidationAndScale(t *testing.T) {
 				DatabaseID:    db.ID,
 				Name:          "svc_app_" + string(rune('a'+i)),
 				PrincipalType: "SQL_USER",
+				MetadataJSON:  `{"sid":"0x30` + string(rune('0'+i)) + `"}`,
 			})
 			perms = append(perms, storage.PermissionRecord{
 				ID:             db.ID + "-perm-" + string(rune('0'+i)),

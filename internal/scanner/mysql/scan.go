@@ -241,10 +241,19 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 
 	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro, targetDB)
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
-		return report, scanner.DatabaseSnapshot{
+		snap := scanner.DatabaseSnapshot{
 			Unchanged:         true,
 			SchemaFingerprint: fp,
-		}, nil
+		}
+		// D16: always refresh DB permissions even when schema structure is unchanged.
+		if secErr := s.scanDBSecurity(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB, &snap); secErr != nil {
+			if ctx.Err() != nil {
+				return report, scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, secErr))
+		}
+		return report, snap, nil
 	}
 
 	snap, err := s.scanDatabaseWithRO(ctx, ro, cfg, targetDB, opts)
@@ -264,15 +273,41 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro *scanner.ReadO
 	var (
 		objCount, colCount, rtCount, trigCount int64
 		maxTblTS, maxRtTS                      string
+		viewCount, viewCRC                     uint64
+		maxTrigTS                              string
+		trigCRC                                uint64
 	)
 	if err := ro.QueryRowContext(
 		qCtx,
 		queryDBSchemaFingerprint,
-		dbName, dbName, dbName, dbName, dbName, dbName,
-	).Scan(&objCount, &colCount, &rtCount, &trigCount, &maxTblTS, &maxRtTS); err != nil {
+		dbName, dbName, dbName, dbName, dbName, dbName, dbName, dbName, dbName, dbName,
+	).Scan(&objCount, &colCount, &rtCount, &trigCount, &maxTblTS, &maxRtTS, &viewCount, &viewCRC, &maxTrigTS, &trigCRC); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("myv1:%d:%d:%d:%d:%s:%s", objCount, colCount, rtCount, trigCount, strings.TrimSpace(maxTblTS), strings.TrimSpace(maxRtTS)), nil
+	permTok := s.readDBPermFingerprint(ctx, ro, dbName)
+	return fmt.Sprintf("myv2:%d:%d:%d:%d:%s:%s:%d:%d:%s:%d:%s",
+		objCount, colCount, rtCount, trigCount,
+		strings.TrimSpace(maxTblTS), strings.TrimSpace(maxRtTS),
+		viewCount, viewCRC, strings.TrimSpace(maxTrigTS), trigCRC,
+		permTok,
+	), nil
+}
+
+func (s *Scanner) readDBPermFingerprint(ctx context.Context, ro *scanner.ReadOnlyDB, dbName string) string {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	var tpCnt, ppCnt, cpCnt int64
+	var tpCRC uint64
+	if err := ro.QueryRowContext(qCtx, queryDBPermFingerprintMySQL, dbName, dbName, dbName, dbName).Scan(&tpCnt, &tpCRC, &ppCnt, &cpCnt); err == nil {
+		return fmt.Sprintf("m:%d:%d:%d:%d", tpCnt, tpCRC, ppCnt, cpCnt)
+	}
+	qCtx2, cancel2 := withQueryTimeout(ctx)
+	defer cancel2()
+	var isTP, isCP int64
+	if err := ro.QueryRowContext(qCtx2, queryDBPermFingerprintInfoSchema, dbName, dbName).Scan(&isTP, &isCP); err == nil {
+		return fmt.Sprintf("i:%d:%d", isTP, isCP)
+	}
+	return "none"
 }
 
 func waitIfPausedStep(ctx context.Context, opts scanner.ScanDatabaseOptions, closeIdle func()) error {

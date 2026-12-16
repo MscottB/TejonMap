@@ -92,14 +92,16 @@ type ServerMeta struct {
 	ActivityPerDB         []string            // kinds whose rows arrive with each database scan
 	ActivityNotes         map[string][]string // kind -> codes: why it could not be read, or caveats
 	UsageStats            []storage.ObjectUsageStatRecord
-	Warnings              []string
-	PrincipalsFailed      bool
-	PermissionsFailed     bool
-	LinksFailed           bool
-	JobStepsFailed        bool
-	SessionsFailed        bool
-	PreserveSecurity      bool
-	PruneMissingDatabases bool
+	Warnings               []string
+	PrincipalsFailed       bool
+	PrincipalsFallbackOnly bool
+	MembershipsFailed      bool
+	PermissionsFailed      bool
+	LinksFailed            bool
+	JobStepsFailed         bool
+	SessionsFailed         bool
+	PreserveSecurity       bool
+	PruneMissingDatabases  bool
 }
 
 // AddActivityNote records why a kind of activity could not be read, or a caveat about what was read.
@@ -126,13 +128,14 @@ type DatabaseSnapshot struct {
 	ExternalLinks     []storage.ExternalLinkRecord
 	CodeReferences    []storage.CodeReferenceRecord
 	Warnings          []string
-	ConstraintsFailed bool
-	RoutinesFailed    bool
-	SecurityFailed    bool
-	LinksFailed       bool
-	PreserveSecurity  bool
-	Unchanged         bool
-	SchemaFingerprint string
+	ConstraintsFailed    bool
+	RoutinesFailed       bool
+	SecurityFailed       bool
+	SecurityFallbackOnly bool
+	LinksFailed          bool
+	PreserveSecurity     bool
+	Unchanged            bool
+	SchemaFingerprint    string
 }
 
 // ScanDatabaseOptions tunes single-session database audit+scan pacing, pause/resume,

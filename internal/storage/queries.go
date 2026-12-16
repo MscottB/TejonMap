@@ -324,7 +324,7 @@ func (s *Store) ListPrincipals(ctx context.Context, serverID string) ([]Principa
 // ListMemberships returns all principal memberships for serverID.
 func (s *Store) ListMemberships(ctx context.Context, serverID string) ([]MembershipRecord, error) {
 	rows, err := s.exec().QueryContext(ctx, `
-		SELECT id, server_id, database_id, member_principal_id, role_principal_id
+		SELECT id, server_id, database_id, member_principal_id, role_principal_id, metadata_json
 		FROM principal_memberships WHERE server_id = ? ORDER BY id ASC`, serverID)
 	if err != nil {
 		return nil, fmt.Errorf("list memberships: %w", err)
@@ -335,7 +335,7 @@ func (s *Store) ListMemberships(ctx context.Context, serverID string) ([]Members
 	for rows.Next() {
 		var m MembershipRecord
 		var dbID sql.NullString
-		if err := rows.Scan(&m.ID, &m.ServerID, &dbID, &m.MemberPrincipalID, &m.RolePrincipalID); err != nil {
+		if err := rows.Scan(&m.ID, &m.ServerID, &dbID, &m.MemberPrincipalID, &m.RolePrincipalID, &m.MetadataJSON); err != nil {
 			return nil, fmt.Errorf("scan membership: %w", err)
 		}
 		m.DatabaseID = dbID.String
