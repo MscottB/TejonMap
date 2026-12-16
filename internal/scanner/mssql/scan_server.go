@@ -20,34 +20,55 @@ func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) (
 		return nil, err
 	}
 	defer ro.Close()
-	return s.listDatabasesWithDB(ctx, ro)
+	dbs, _, err := s.listDatabasesWithWarnings(ctx, ro)
+	return dbs, err
 }
 
-func (s *Scanner) listDatabasesWithDB(ctx context.Context, ro *scanner.ReadOnlyDB) ([]scanner.DatabaseInfo, error) {
+func (s *Scanner) listDatabasesWithWarnings(ctx context.Context, ro *scanner.ReadOnlyDB) ([]scanner.DatabaseInfo, []string, error) {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.QueryContext(qCtx, queryDatabases)
 	if err != nil {
-		return nil, fmt.Errorf("list mssql databases: %w", err)
+		return nil, nil, fmt.Errorf("list mssql databases: %w", err)
 	}
 	defer rows.Close()
 
-	var out []scanner.DatabaseInfo
+	var (
+		out           []scanner.DatabaseInfo
+		singleUserDBs []string
+		autoCloseDBs  []string
+	)
 	for rows.Next() {
 		var (
-			name, state, owner, collation, recovery string
-			accessible                              bool
-			sizeMB                                  float64
-			compatLevel                             int
+			name, state, owner, collation, recovery, userAccess string
+			accessible, isAutoClose                             bool
+			sizeMB                                              float64
+			compatLevel                                         int
 		)
-		if err := rows.Scan(&name, &state, &accessible, &owner, &collation, &sizeMB, &compatLevel, &recovery); err != nil {
-			return nil, fmt.Errorf("scan mssql database row: %w", err)
+		if err := rows.Scan(&name, &state, &accessible, &owner, &collation, &sizeMB, &compatLevel, &recovery, &userAccess, &isAutoClose); err != nil {
+			return nil, nil, fmt.Errorf("scan mssql database row: %w", err)
 		}
-		metaBytes, _ := json.Marshal(map[string]any{
+		isSingleUser := strings.EqualFold(strings.TrimSpace(userAccess), "SINGLE_USER")
+		if isSingleUser || isAutoClose {
+			accessible = false
+		}
+		metaMap := map[string]any{
 			"compatibility_level": compatLevel,
 			"recovery_model":      recovery,
-		})
+			"user_access":         userAccess,
+			"auto_close":          isAutoClose,
+		}
+		if strings.EqualFold(strings.TrimSpace(state), "ONLINE") {
+			if isSingleUser {
+				metaMap["skip_reason"] = "SINGLE_USER"
+				singleUserDBs = append(singleUserDBs, name)
+			} else if isAutoClose {
+				metaMap["skip_reason"] = "AUTO_CLOSE"
+				autoCloseDBs = append(autoCloseDBs, name)
+			}
+		}
+		metaBytes, _ := json.Marshal(metaMap)
 		out = append(out, scanner.DatabaseInfo{
 			Name:         name,
 			State:        state,
@@ -59,9 +80,16 @@ func (s *Scanner) listDatabasesWithDB(ctx context.Context, ro *scanner.ReadOnlyD
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate mssql databases: %w", err)
+		return nil, nil, fmt.Errorf("iterate mssql databases: %w", err)
 	}
-	return out, nil
+	var warnings []string
+	if len(singleUserDBs) > 0 {
+		warnings = append(warnings, fmt.Sprintf("mssql single_user databases skipped (%d): %s", len(singleUserDBs), strings.Join(singleUserDBs, ", ")))
+	}
+	if len(autoCloseDBs) > 0 {
+		warnings = append(warnings, fmt.Sprintf("mssql auto_close databases skipped (%d): %s", len(autoCloseDBs), strings.Join(autoCloseDBs, ", ")))
+	}
+	return out, warnings, nil
 }
 
 // ScanServerMeta extracts databases, server principals/roles/permissions, linked servers,
@@ -76,11 +104,12 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	var meta scanner.ServerMeta
 	serverKey := effectiveServerKey(cfg)
 
-	dbs, err := s.listDatabasesWithDB(ctx, ro)
+	dbs, dbWarnings, err := s.listDatabasesWithWarnings(ctx, ro)
 	if err != nil {
 		return scanner.ServerMeta{}, err
 	}
 	meta.Databases = dbs
+	meta.Warnings = append(meta.Warnings, dbWarnings...)
 
 	principalMap := make(map[int]string)
 	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {

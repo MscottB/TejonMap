@@ -24,9 +24,15 @@ func TestScanServerSecurityFullWithRolesAndWildcards(t *testing.T) {
 
 	mock.ExpectQuery(`FROM information_schema\.SCHEMATA`).
 		WillReturnRows(sqlmock.NewRows([]string{"name", "collation", "charset", "size"}).
-			AddRow("app_prod", "utf8mb4_0900_ai_ci", "utf8mb4", 12.5).
-			AddRow("app_desa", "utf8mb4_0900_ai_ci", "utf8mb4", 4.0).
-			AddRow("billing", "utf8mb4_0900_ai_ci", "utf8mb4", 8.0))
+			AddRow("app_prod", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0).
+			AddRow("app_desa", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0).
+			AddRow("billing", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0))
+
+	mock.ExpectQuery(`FROM information_schema\.TABLES`).
+		WillReturnRows(sqlmock.NewRows([]string{"schema", "size"}).
+			AddRow("app_prod", 12.5).
+			AddRow("app_desa", 4.0).
+			AddRow("billing", 8.0))
 
 	userCols := []string{
 		"User", "Host", "Super", "Grant", "Locked", "IsRole",

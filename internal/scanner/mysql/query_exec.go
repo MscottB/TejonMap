@@ -123,7 +123,7 @@ func (s *Scanner) ExecuteReadOnlyQuery(
 	}
 	defer ro.Close()
 
-	qCtx, cancel := context.WithTimeout(ctx, timeout)
+	qCtx, cancel := context.WithTimeout(ctx, timeout+2*time.Second)
 	defer cancel()
 
 	start := time.Now()

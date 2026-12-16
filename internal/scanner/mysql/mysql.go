@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -171,16 +173,134 @@ func defaultOpenDB(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	serverTimeout := mc.ReadTimeout
+	if serverTimeout <= 0 {
+		serverTimeout = defaultQueryTimeout
+	}
+	// Give the server margin to return its own timeout error (3024/1969) before client ReadTimeout drops the socket.
+	mc.ReadTimeout = serverTimeout + 2*time.Second
+
 	connector, err := mysqldriver.NewConnector(mc)
 	if err != nil {
 		return nil, fmt.Errorf("create mysql connector: %w", err)
 	}
-	db := sql.OpenDB(connector)
+	guarded := &sessionGuardConnector{
+		inner:   connector,
+		timeout: serverTimeout,
+	}
+	db := sql.OpenDB(guarded)
 	db.SetMaxOpenConns(maxOpenConns)
 	db.SetMaxIdleConns(maxOpenConns)
 	db.SetConnMaxIdleTime(defaultConnMaxIdleTime)
 	db.SetConnMaxLifetime(defaultConnMaxLifetime)
 	return db, nil
+}
+
+type sessionGuardConnector struct {
+	inner   driver.Connector
+	timeout time.Duration
+}
+
+func (c *sessionGuardConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.inner.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := configureReadOnlySession(ctx, conn, c.timeout); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (c *sessionGuardConnector) Driver() driver.Driver {
+	return c.inner.Driver()
+}
+
+func isVersionAtLeast(ver serverVersionInfo, major, minor, patch int) bool {
+	if ver.major != major {
+		return ver.major > major
+	}
+	if ver.minor != minor {
+		return ver.minor > minor
+	}
+	return ver.patch >= patch
+}
+
+func isMySQLErrorCode(err error, code uint16) bool {
+	var myErr *mysqldriver.MySQLError
+	return errors.As(err, &myErr) && myErr.Number == code
+}
+
+// configureReadOnlySession sets server-side statement timeout and session read-only mode
+// after connecting (without Config.Params, which fails on unknown variables in older servers).
+func configureReadOnlySession(ctx context.Context, conn driver.Conn, timeout time.Duration) error {
+	queryer, okQ := conn.(driver.QueryerContext)
+	execer, okE := conn.(driver.ExecerContext)
+	if !okQ || !okE {
+		return nil
+	}
+
+	verStr, err := queryConnSingleString(ctx, queryer, "SELECT @@version")
+	if err != nil {
+		return fmt.Errorf("query mysql session version: %w", err)
+	}
+	ver := parseServerVersion(verStr, "")
+
+	if timeout > 0 {
+		if !ver.isMariaDB && isVersionAtLeast(ver, 5, 7, 8) {
+			ms := timeout.Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_execution_time = %d", ms), nil); err != nil && !isMySQLErrorCode(err, 1193) {
+				return fmt.Errorf("set mysql max_execution_time: %w", err)
+			}
+		} else if ver.isMariaDB && isVersionAtLeast(ver, 10, 1, 1) {
+			sec := timeout.Seconds()
+			if sec < 0.001 {
+				sec = 0.001
+			}
+			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_statement_time = %.3f", sec), nil); err != nil && !isMySQLErrorCode(err, 1193) {
+				return fmt.Errorf("set mariadb max_statement_time: %w", err)
+			}
+		}
+	}
+
+	if _, err := execer.ExecContext(ctx, "SET SESSION transaction_read_only = 1", nil); err != nil {
+		if isMySQLErrorCode(err, 1193) {
+			if _, fbErr := execer.ExecContext(ctx, "SET SESSION tx_read_only = 1", nil); fbErr != nil && !isMySQLErrorCode(fbErr, 1193) {
+				return fmt.Errorf("set mysql tx_read_only: %w", fbErr)
+			}
+		} else {
+			return fmt.Errorf("set mysql transaction_read_only: %w", err)
+		}
+	}
+	return nil
+}
+
+func queryConnSingleString(ctx context.Context, queryer driver.QueryerContext, query string) (string, error) {
+	rows, err := queryer.QueryContext(ctx, query, nil)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	vals := make([]driver.Value, len(rows.Columns()))
+	if err := rows.Next(vals); err != nil {
+		if errors.Is(err, io.EOF) {
+			return "", nil
+		}
+		return "", err
+	}
+	switch v := vals[0].(type) {
+	case string:
+		return v, nil
+	case []byte:
+		return string(v), nil
+	default:
+		return fmt.Sprint(v), nil
+	}
 }
 
 func (s *Scanner) openReadOnly(cfg scanner.ServerConfig, dbName string) (*scanner.ReadOnlyDB, error) {

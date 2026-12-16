@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -533,5 +535,466 @@ func TestExecuteAndStreamReadOnlyQuery(t *testing.T) {
 
 	if err := streamMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock stream: %v", err)
+	}
+}
+
+func TestAuditAllowlistAndRoleGrantsA3(t *testing.T) {
+	adminPrivs := []string{
+		"BINLOG ADMIN",
+		"READ_ONLY ADMIN",
+		"CONNECTION ADMIN",
+		"SET USER",
+		"REPLICATION SLAVE ADMIN",
+		"GROUP_REPLICATION_ADMIN",
+		"CLONE_ADMIN",
+		"SET_ANY_DEFINER",
+		"FIREWALL_ADMIN",
+		"BACKUP_ADMIN",
+		"CREATE ROLE",
+		"DROP ROLE",
+	}
+	for _, priv := range adminPrivs {
+		t.Run("amber_for_"+strings.ReplaceAll(priv, " ", "_"), func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New: %v", err)
+			}
+			defer db.Close()
+
+			mock.ExpectQuery(`SELECT VERSION\(\)`).
+				WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("11.4.2-MariaDB", "MariaDB Server", "admin@%"))
+			mock.ExpectQuery(`SHOW GRANTS`).
+				WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+					AddRow("GRANT SELECT, PROCESS, SHOW VIEW, " + priv + " ON *.* TO `admin`@`%`"))
+
+			sc := newWithOpener(storage.EngineMariaDB, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+			rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "admin"})
+			if err != nil {
+				t.Fatalf("TestAndAudit: %v", err)
+			}
+			if rep.Status != storage.AuditAmber {
+				t.Fatalf("privilege %q must be AMBER, got %q (issues=%+v)", priv, rep.Status, rep.Issues)
+			}
+		})
+	}
+
+	t.Run("mysql_write_role_expanded_is_amber", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`SELECT VERSION\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("8.4.2", "MySQL", "u@%"))
+		mock.ExpectQuery(`SHOW GRANTS$`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT USAGE ON *.* TO `u`@`%`").
+				AddRow("GRANT `rol_admin`@`%` TO `u`@`%`"))
+		mock.ExpectQuery(`SHOW GRANTS FOR CURRENT_USER\(\) USING 'rol_admin'@'%'`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE ON *.* TO `u`@`%`").
+				AddRow("GRANT INSERT ON `sales`.* TO `u`@`%`"))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "u"})
+		if err != nil {
+			t.Fatalf("TestAndAudit: %v", err)
+		}
+		if rep.Status != storage.AuditAmber {
+			t.Fatalf("expected AMBER for user with write role, got %q (issues=%+v)", rep.Status, rep.Issues)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+
+	t.Run("mysql_readonly_role_expanded_is_green", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`SELECT VERSION\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("8.4.2", "MySQL", "u@%"))
+		mock.ExpectQuery(`SHOW GRANTS$`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT USAGE ON *.* TO `u`@`%`").
+				AddRow("GRANT `rol_ro`@`%` TO `u`@`%`"))
+		mock.ExpectQuery(`SHOW GRANTS FOR CURRENT_USER\(\) USING 'rol_ro'@'%'`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE ON *.* TO `u`@`%`"))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "u"})
+		if err != nil {
+			t.Fatalf("TestAndAudit: %v", err)
+		}
+		if rep.Status != storage.AuditGreen {
+			t.Fatalf("expected GREEN for user with verified read-only role, got %q (issues=%+v)", rep.Status, rep.Issues)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+
+	t.Run("mysql_unverifiable_role_fails_closed_amber", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`SELECT VERSION\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("8.4.2", "MySQL", "u@%"))
+		mock.ExpectQuery(`SHOW GRANTS$`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE ON *.* TO `u`@`%`").
+				AddRow("GRANT `rol_mystery`@`%` TO `u`@`%`"))
+		mock.ExpectQuery(`SHOW GRANTS FOR CURRENT_USER\(\) USING 'rol_mystery'@'%'`).
+			WillReturnError(errors.New("access denied"))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "u"})
+		if err != nil {
+			t.Fatalf("TestAndAudit: %v", err)
+		}
+		if rep.Status != storage.AuditAmber {
+			t.Fatalf("expected AMBER when role cannot be verified, got %q (issues=%+v)", rep.Status, rep.Issues)
+		}
+	})
+
+	t.Run("mariadb_write_role_expanded_is_amber", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`SELECT VERSION\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("11.4.2-MariaDB", "MariaDB", "u@%"))
+		mock.ExpectQuery(`SHOW GRANTS$`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT SELECT, PROCESS, SHOW VIEW ON *.* TO `u`@`%`").
+				AddRow("GRANT `rol_admin` TO `u`@`%`"))
+		mock.ExpectQuery(`SHOW GRANTS FOR 'rol_admin'`).
+			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+				AddRow("GRANT UPDATE ON `sales`.* TO `rol_admin`"))
+
+		sc := newWithOpener(storage.EngineMariaDB, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "u"})
+		if err != nil {
+			t.Fatalf("TestAndAudit: %v", err)
+		}
+		if rep.Status != storage.AuditAmber {
+			t.Fatalf("expected AMBER for MariaDB write role, got %q (issues=%+v)", rep.Status, rep.Issues)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+}
+
+func TestReadOnlyScriptAndGlobalSelectA8(t *testing.T) {
+	scMySQL := New(storage.EngineMySQL)
+
+	// 1. Escaping '_' and '%' and separate GRANT statements per mysql.* table.
+	script84 := scMySQL.GenerateReadOnlyScript(
+		scanner.ServerConfig{DefaultDB: "my_app%1"},
+		scanner.AuditReport{EngineVersion: "8.4.2", EngineMajorVersion: 8, Status: storage.AuditRed},
+	)
+	if !strings.Contains(script84, "GRANT SELECT, SHOW VIEW ON `my\\_app\\%1`.* TO 'tejonmap_ro'@'%';") {
+		t.Fatalf("expected escaped wildcard schema in script, got:\n%s", script84)
+	}
+	if strings.Contains(script84, "mysql.user, mysql.db") {
+		t.Fatalf("must not emit invalid comma-separated GRANT ON mysql.user, mysql.db:\n%s", script84)
+	}
+	for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv", "mysql.role_edges"} {
+		if !strings.Contains(script84, "GRANT SELECT ON "+tbl+" TO 'tejonmap_ro'@'%';") {
+			t.Fatalf("expected individual GRANT SELECT for %s, got:\n%s", tbl, script84)
+		}
+	}
+
+	// 2. MySQL 8.0.0-8.0.19 must NOT request mysql.proc or SHOW_ROUTINE.
+	script8015 := scMySQL.GenerateReadOnlyScript(
+		scanner.ServerConfig{DefaultDB: "sales"},
+		scanner.AuditReport{EngineVersion: "8.0.15", EngineMajorVersion: 8, Status: storage.AuditRed},
+	)
+	if strings.Contains(script8015, "ON mysql.proc ") {
+		t.Fatalf("MySQL 8.0.15 script must NOT grant mysql.proc:\n%s", script8015)
+	}
+	if strings.Contains(script8015, "GRANT SHOW_ROUTINE") {
+		t.Fatalf("MySQL 8.0.15 script must NOT emit GRANT SHOW_ROUTINE:\n%s", script8015)
+	}
+
+	// 3. MariaDB emits individual GRANT SELECT statements including mysql.roles_mapping.
+	scMaria := New(storage.EngineMariaDB)
+	scriptMaria := scMaria.GenerateReadOnlyScript(
+		scanner.ServerConfig{},
+		scanner.AuditReport{EngineVersion: "11.4.2-MariaDB", EngineMajorVersion: 11, Status: storage.AuditRed},
+	)
+	if strings.Contains(scriptMaria, "mysql.user, mysql.db") {
+		t.Fatalf("MariaDB script must not emit comma-separated GRANT:\n%s", scriptMaria)
+	}
+	if !strings.Contains(scriptMaria, "GRANT SELECT ON mysql.roles_mapping TO 'tejonmap_ro'@'%';") {
+		t.Fatalf("expected separate mysql.roles_mapping grant, got:\n%s", scriptMaria)
+	}
+
+	// 4. Global SELECT on *.* satisfies routine visibility on MySQL 8.0.20+ without SHOW_ROUTINE.
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`SELECT VERSION\(\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"v", "c", "u"}).AddRow("8.4.2", "MySQL", "ro@%"))
+	mock.ExpectQuery(`SHOW GRANTS`).
+		WillReturnRows(sqlmock.NewRows([]string{"Grants"}).
+			AddRow("GRANT SELECT, PROCESS, SHOW VIEW ON *.* TO `ro`@`%`"))
+	sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+	rep, err := sc.TestAndAudit(context.Background(), scanner.ServerConfig{Host: "localhost", Username: "ro"})
+	if err != nil {
+		t.Fatalf("TestAndAudit: %v", err)
+	}
+	if rep.Status != storage.AuditGreen {
+		t.Fatalf("expected GREEN with global SELECT without SHOW_ROUTINE, got %q (issues=%+v)", rep.Status, rep.Issues)
+	}
+}
+
+type fakeSessionConn struct {
+	version   string
+	execLog   []string
+	execErrs  map[string]error
+	closed    bool
+}
+
+func (f *fakeSessionConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (f *fakeSessionConn) Close() error                        { f.closed = true; return nil }
+func (f *fakeSessionConn) Begin() (driver.Tx, error)           { return nil, errors.New("unused") }
+
+type singleValRows struct {
+	val  string
+	done bool
+}
+
+func (r *singleValRows) Columns() []string { return []string{"@@version"} }
+func (r *singleValRows) Close() error      { return nil }
+func (r *singleValRows) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = r.val
+	return nil
+}
+
+func (f *fakeSessionConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "@@version") {
+		return &singleValRows{val: f.version}, nil
+	}
+	return nil, errors.New("unexpected query: " + query)
+}
+
+func (f *fakeSessionConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	f.execLog = append(f.execLog, query)
+	for prefix, err := range f.execErrs {
+		if strings.HasPrefix(query, prefix) {
+			return nil, err
+		}
+	}
+	return driver.RowsAffected(0), nil
+}
+
+func TestConfigureReadOnlySessionA4(t *testing.T) {
+	err1193 := &mysqldriver.MySQLError{Number: 1193, Message: "Unknown system variable"}
+
+	t.Run("mysql_8_4_sets_max_execution_time_and_tx_ro", func(t *testing.T) {
+		conn := &fakeSessionConn{version: "8.4.2"}
+		if err := configureReadOnlySession(context.Background(), conn, 3*time.Second); err != nil {
+			t.Fatalf("configureReadOnlySession: %v", err)
+		}
+		want := []string{
+			"SET SESSION max_execution_time = 3000",
+			"SET SESSION transaction_read_only = 1",
+		}
+		if strings.Join(conn.execLog, "|") != strings.Join(want, "|") {
+			t.Fatalf("execLog = %v, want %v", conn.execLog, want)
+		}
+	})
+
+	t.Run("mysql_5_7_falls_back_to_tx_read_only_on_1193", func(t *testing.T) {
+		conn := &fakeSessionConn{
+			version:  "5.7.44",
+			execErrs: map[string]error{"SET SESSION transaction_read_only": err1193},
+		}
+		if err := configureReadOnlySession(context.Background(), conn, 5*time.Second); err != nil {
+			t.Fatalf("configureReadOnlySession: %v", err)
+		}
+		want := []string{
+			"SET SESSION max_execution_time = 5000",
+			"SET SESSION transaction_read_only = 1",
+			"SET SESSION tx_read_only = 1",
+		}
+		if strings.Join(conn.execLog, "|") != strings.Join(want, "|") {
+			t.Fatalf("execLog = %v, want %v", conn.execLog, want)
+		}
+	})
+
+	t.Run("mariadb_11_4_sets_max_statement_time_in_seconds", func(t *testing.T) {
+		conn := &fakeSessionConn{version: "11.4.2-MariaDB"}
+		if err := configureReadOnlySession(context.Background(), conn, 1500*time.Millisecond); err != nil {
+			t.Fatalf("configureReadOnlySession: %v", err)
+		}
+		want := []string{
+			"SET SESSION max_statement_time = 1.500",
+			"SET SESSION transaction_read_only = 1",
+		}
+		if strings.Join(conn.execLog, "|") != strings.Join(want, "|") {
+			t.Fatalf("execLog = %v, want %v", conn.execLog, want)
+		}
+	})
+
+	t.Run("old_mysql_5_6_skips_max_execution_time_and_ignores_1193", func(t *testing.T) {
+		conn := &fakeSessionConn{
+			version: "5.6.50",
+			execErrs: map[string]error{
+				"SET SESSION transaction_read_only": err1193,
+				"SET SESSION tx_read_only":          err1193,
+			},
+		}
+		if err := configureReadOnlySession(context.Background(), conn, 5*time.Second); err != nil {
+			t.Fatalf("configureReadOnlySession: %v", err)
+		}
+		for _, stmt := range conn.execLog {
+			if strings.Contains(stmt, "max_execution_time") {
+				t.Fatalf("MySQL 5.6 must not set max_execution_time: %v", conn.execLog)
+			}
+		}
+	})
+
+	t.Run("non_1193_error_fails_fast", func(t *testing.T) {
+		conn := &fakeSessionConn{
+			version:  "8.4.2",
+			execErrs: map[string]error{"SET SESSION max_execution_time": errors.New("broken pipe")},
+		}
+		if err := configureReadOnlySession(context.Background(), conn, 2*time.Second); err == nil {
+			t.Fatalf("expected error on non-1193 failure")
+		}
+	})
+}
+
+func TestListDatabasesLowImpactAndBoundedSizesD4(t *testing.T) {
+	t.Run("list_databases_default_never_joins_tables", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		// Must query SCHEMATA directly (no LEFT JOIN information_schema.TABLES) even with LowImpact=false.
+		mock.ExpectQuery(`FROM information_schema\.SCHEMATA\s+ORDER BY`).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "collation", "charset", "size"}).
+				AddRow("sales", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		dbs, err := sc.ListDatabases(context.Background(), scanner.ServerConfig{Host: "db.local", Username: "ro", LowImpact: false})
+		if err != nil {
+			t.Fatalf("ListDatabases: %v", err)
+		}
+		if len(dbs) != 1 || dbs[0].Name != "sales" {
+			t.Fatalf("unexpected dbs: %+v", dbs)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+
+	t.Run("scan_server_meta_loads_sizes_separately_and_tolerates_timeout", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`FROM information_schema\.SCHEMATA\s+ORDER BY`).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "collation", "charset", "size"}).
+				AddRow("sales", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0))
+		mock.ExpectQuery(`FROM information_schema\.TABLES`).
+			WillReturnError(context.DeadlineExceeded)
+		mock.ExpectQuery(`FROM mysql\.user`).
+			WillReturnError(errors.New("denied"))
+		mock.ExpectQuery(`FROM information_schema\.USER_PRIVILEGES`).
+			WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "PRIVILEGE_TYPE"}))
+		mock.ExpectQuery(`FROM information_schema\.SCHEMA_PRIVILEGES`).
+			WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "TABLE_SCHEMA", "PRIVILEGE_TYPE"}))
+		mock.ExpectQuery(`FROM information_schema\.PROCESSLIST`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user", "host", "db", "cmd", "state"}))
+		mock.ExpectQuery(`SELECT CAST\(@@performance_schema AS CHAR\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"ps"}).AddRow("0"))
+		mock.ExpectQuery(`SELECT CAST\(@@event_scheduler AS CHAR\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"es"}).AddRow("OFF"))
+		mock.ExpectQuery(`FROM information_schema\.EVENTS`).
+			WillReturnRows(sqlmock.NewRows([]string{"s", "n", "st", "et", "iv", "if", "le", "def"}))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		meta, err := sc.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "db.local", Username: "ro", LowImpact: false})
+		if err != nil {
+			t.Fatalf("ScanServerMeta should not fail when size query times out: %v", err)
+		}
+		if len(meta.Databases) != 1 || meta.Databases[0].SizeMB != 0 {
+			t.Fatalf("unexpected databases: %+v", meta.Databases)
+		}
+		if !strings.Contains(strings.Join(meta.Warnings, "\n"), "mysql database sizes skipped:") {
+			t.Fatalf("expected size skip warning, got %v", meta.Warnings)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+}
+
+func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
+	queries := map[string]string{
+		"server_version":          queryServerVersion,
+		"show_grants":             queryShowGrants,
+		"db_exists":               queryDBExists,
+		"databases_low_impact":    queryDatabasesLowImpact,
+		"database_sizes":          queryDatabaseSizes,
+		"sessions":                querySessions,
+		"db_schema_fingerprint":   queryDBSchemaFingerprint,
+		"db_objects":              queryDBObjects,
+		"db_partitions":           queryDBPartitions,
+		"db_columns":              queryDBColumns,
+		"db_foreign_keys":         queryDBForeignKeys,
+		"db_routines":             queryDBRoutines,
+		"db_triggers":             queryDBTriggers,
+		"mysql_users_8":           queryMySQLUsers8,
+		"mysql_users_mariadb":     queryMySQLUsersMariaDB,
+		"mysql_users_legacy":      queryMySQLUsersLegacy,
+		"mysql_role_edges":        queryMySQLRoleEdges,
+		"mariadb_roles_mapping":   queryMariaDBRolesMapping,
+		"mysql_db_grants":         queryMySQLDBGrants,
+		"mysql_tables_priv":       queryMySQLTablesPriv,
+		"mysql_procs_priv":        queryMySQLProcsPriv,
+		"info_schema_user_privs":  queryInfoSchemaUserPrivs,
+		"info_schema_schema_priv": queryInfoSchemaSchemaPrivs,
+		"info_schema_table_privs": queryInfoSchemaTablePrivs,
+		"perf_schema_setting":     queryPerfSchemaSetting,
+		"server_uptime":           queryServerUptime,
+		"perf_schema_programs":    queryPerfSchemaProgramStats,
+		"event_scheduler_setting": queryEventSchedulerSetting,
+		"scheduled_events":        queryScheduledEvents,
+		"mysql_db_usage":          queryMySQLDBUsage,
+		"mysql_routine_ddl":       queryMySQLRoutineDDLByDB,
+		"mysql_perf_table_io":     queryMySQLPerfSchemaTableIO,
+		"mysql_db_table_ts":       queryMySQLDBTableTimestamps,
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for name, q := range queries {
+			if err := scanner.ValidateReadOnlyQueryForEngine(eng, q); err != nil {
+				t.Fatalf("catalog query %q failed ValidateReadOnlyQueryForEngine(%s): %v", name, eng, err)
+			}
+		}
 	}
 }

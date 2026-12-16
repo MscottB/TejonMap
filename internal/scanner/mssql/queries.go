@@ -48,12 +48,20 @@ const (
 	queryDatabases = sessionGuardrailsPrefix + `SELECT
 	ISNULL(d.name, '') AS name,
 	ISNULL(d.state_desc, '') AS state_desc,
-	CAST(CASE WHEN d.state_desc = 'ONLINE' AND ISNULL(HAS_DBACCESS(d.name), 0) = 1 THEN 1 ELSE 0 END AS BIT) AS accessible,
+	CAST(CASE
+		WHEN d.state_desc <> 'ONLINE' THEN 0
+		WHEN ISNULL(d.user_access_desc, '') = 'SINGLE_USER' THEN 0
+		WHEN ISNULL(d.is_auto_close_on, 0) = 1 THEN 0
+		WHEN ISNULL(HAS_DBACCESS(d.name), 0) = 1 THEN 1
+		ELSE 0
+	END AS BIT) AS accessible,
 	ISNULL(SUSER_SNAME(d.owner_sid), '') AS owner,
 	ISNULL(d.collation_name, '') AS collation,
 	ISNULL(mf.size_mb, 0) AS size_mb,
 	CAST(ISNULL(d.compatibility_level, 0) AS INT) AS compatibility_level,
-	ISNULL(d.recovery_model_desc, '') AS recovery_model_desc
+	ISNULL(d.recovery_model_desc, '') AS recovery_model_desc,
+	ISNULL(d.user_access_desc, '') AS user_access_desc,
+	CAST(ISNULL(d.is_auto_close_on, 0) AS BIT) AS is_auto_close_on
 FROM sys.databases d
 LEFT JOIN (
 	SELECT database_id, SUM(CAST(size AS FLOAT)) * 8.0 / 1024.0 AS size_mb

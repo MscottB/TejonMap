@@ -365,9 +365,9 @@ func TestScanServerMetaGracefulMsdbDenied(t *testing.T) {
 	})
 
 	mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 512.5, 130, "FULL").
-			AddRow("Archive_Offline", "OFFLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 100, "SIMPLE"),
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 512.5, 130, "FULL", "MULTI_USER", false).
+			AddRow("Archive_Offline", "OFFLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 100, "SIMPLE", "MULTI_USER", false),
 	)
 	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
 		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
@@ -764,8 +764,8 @@ func TestMSSQLScanFailedFlagsAndContextCancellation(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 		)
 		// Cancel parent ctx right before optional query fails.
 		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnError(errors.New("context canceled"))
@@ -788,8 +788,8 @@ func TestMSSQLScanFailedFlagsAndContextCancellation(t *testing.T) {
 		defer db.Close()
 
 		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 		)
 		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnError(errors.New("denied"))
 		mock.ExpectQuery(`FROM sys\.servers`).WillReturnError(errors.New("denied"))
@@ -816,8 +816,8 @@ func TestScanServerMetaDistinctSessionIDsAcrossScans(t *testing.T) {
 
 	expectServerMeta := func(mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+			sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 		)
 		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
 			sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}),
@@ -1016,8 +1016,8 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 	defer metaDB.Close()
 
 	metaMock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-			AddRow("NullMetaDB", "", false, "", "", 0.0, 0, ""),
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("NullMetaDB", "", false, "", "", 0.0, 0, "", "", false),
 	)
 	metaMock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
 		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
@@ -1130,8 +1130,8 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 	defer srvDB.Close()
 
 	srvMock.ExpectQuery(prefix + `.*FROM sys\.databases`).WillReturnRows(
-		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-			AddRow("master", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 4.0, 160, "SIMPLE"),
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("master", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 4.0, 160, "SIMPLE", "MULTI_USER", false),
 	)
 	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_principals`).WillReturnRows(
 		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
@@ -1425,8 +1425,8 @@ func TestMSSQLROScriptCommentSanitizationWindowsLoginAndAuditedAt(t *testing.T) 
 	}
 	defer dbMeta.Close()
 	mockMeta.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 	)
 	mockMeta.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
 	mockMeta.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
@@ -1680,8 +1680,8 @@ func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
-		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc"}).
-			AddRow("DWH", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL"),
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("DWH", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 	)
 	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
 	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
@@ -1720,5 +1720,53 @@ func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
 	}
 	if idle.LastStatus != "" || idle.Enabled || idle.RunCount != 0 {
 		t.Fatalf("unexpected never-run job stat: %+v", idle)
+	}
+}
+
+func TestScanServerMetaSkipsSingleUserAndAutoCloseD3(t *testing.T) {
+	// Verify queryDatabases checks SINGLE_USER and is_auto_close_on BEFORE calling HAS_DBACCESS.
+	idxSingle := strings.Index(queryDatabases, "SINGLE_USER")
+	idxAuto := strings.Index(queryDatabases, "is_auto_close_on")
+	idxHas := strings.Index(queryDatabases, "HAS_DBACCESS")
+	if idxSingle < 0 || idxAuto < 0 || idxHas < 0 || idxSingle > idxHas || idxAuto > idxHas {
+		t.Fatalf("queryDatabases must check SINGLE_USER and is_auto_close_on before HAS_DBACCESS:\n%s", queryDatabases)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`FROM sys\.databases`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
+			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 150, "FULL", "MULTI_USER", false).
+			AddRow("Maint_Single", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 20.0, 150, "SIMPLE", "SINGLE_USER", false).
+			AddRow("Legacy_AutoClose", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 15.0, 110, "SIMPLE", "MULTI_USER", true),
+	)
+	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
+	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
+	mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}))
+	mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}))
+	mock.ExpectQuery(`FROM sys\.dm_exec_sessions`).WillReturnRows(sqlmock.NewRows([]string{"database_name", "login_name", "client_host", "client_ip", "app_name", "session_count"}))
+	mock.ExpectQuery(`FROM msdb\.dbo\.sysjobsteps`).WillReturnRows(sqlmock.NewRows([]string{"job_id", "job_name", "enabled", "step_id", "step_name", "subsystem", "database_name", "command"}))
+
+	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) { return db, nil })
+	meta, err := s.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10", AuthMode: storage.AuthSQL, Username: "tejonmap_ro"})
+	if err != nil {
+		t.Fatalf("ScanServerMeta: %v", err)
+	}
+	if len(meta.Databases) != 3 {
+		t.Fatalf("expected 3 databases, got %d", len(meta.Databases))
+	}
+	if !meta.Databases[0].Accessible || meta.Databases[1].Accessible || meta.Databases[2].Accessible {
+		t.Fatalf("expected ERP accessible and SINGLE_USER/AUTO_CLOSE inaccessible: %+v", meta.Databases)
+	}
+	joined := strings.Join(meta.Warnings, "\n")
+	if !strings.Contains(joined, "Maint_Single") || !strings.Contains(joined, "single_user") {
+		t.Fatalf("expected SINGLE_USER skip warning, got %v", meta.Warnings)
+	}
+	if !strings.Contains(joined, "Legacy_AutoClose") || !strings.Contains(joined, "auto_close") {
+		t.Fatalf("expected AUTO_CLOSE skip warning, got %v", meta.Warnings)
 	}
 }

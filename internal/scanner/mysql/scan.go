@@ -17,25 +17,26 @@ import (
 
 var connectionOptionRe = regexp.MustCompile(`(?i)\bCONNECTION\s*=\s*'([^']+)'`)
 
-// ListDatabases returns databases visible in information_schema.SCHEMATA.
+const (
+	mysqlDBSizesTimeout = 3 * time.Second
+	maxDBsForSizeScan   = 100
+)
+
+// ListDatabases returns databases visible in information_schema.SCHEMATA without opening tables.
 func (s *Scanner) ListDatabases(ctx context.Context, cfg scanner.ServerConfig) ([]scanner.DatabaseInfo, error) {
 	ro, err := s.openReadOnly(cfg, "")
 	if err != nil {
 		return nil, err
 	}
 	defer ro.Close()
-	return s.listDatabasesWithRO(ctx, ro, cfg.LowImpact)
+	return s.listDatabasesWithRO(ctx, ro)
 }
 
-func (s *Scanner) listDatabasesWithRO(ctx context.Context, ro *scanner.ReadOnlyDB, lowImpact bool) ([]scanner.DatabaseInfo, error) {
+func (s *Scanner) listDatabasesWithRO(ctx context.Context, ro *scanner.ReadOnlyDB) ([]scanner.DatabaseInfo, error) {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
-	q := queryDatabases
-	if lowImpact {
-		q = queryDatabasesLowImpact
-	}
-	rows, err := ro.QueryContext(qCtx, q)
+	rows, err := ro.QueryContext(qCtx, queryDatabasesLowImpact)
 	if err != nil {
 		return nil, fmt.Errorf("list mysql databases: %w", err)
 	}
@@ -68,6 +69,35 @@ func (s *Scanner) listDatabasesWithRO(ctx context.Context, ro *scanner.ReadOnlyD
 	return out, nil
 }
 
+func (s *Scanner) loadDatabaseSizesWithRO(ctx context.Context, ro *scanner.ReadOnlyDB, dbs []scanner.DatabaseInfo) error {
+	sizeCtx, cancel := context.WithTimeout(ctx, mysqlDBSizesTimeout)
+	defer cancel()
+
+	rows, err := ro.QueryContext(sizeCtx, queryDatabaseSizes)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	byName := make(map[string]int, len(dbs))
+	for i := range dbs {
+		byName[strings.ToLower(strings.TrimSpace(dbs[i].Name))] = i
+	}
+	for rows.Next() {
+		var (
+			schema string
+			sizeMB float64
+		)
+		if err := rows.Scan(&schema, &sizeMB); err != nil {
+			return err
+		}
+		if idx, ok := byName[strings.ToLower(strings.TrimSpace(schema))]; ok {
+			dbs[idx].SizeMB = sizeMB
+		}
+	}
+	return rows.Err()
+}
+
 // ScanServerMeta extracts visible databases and active client sessions from PROCESSLIST.
 func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
 	ro, err := s.openReadOnly(cfg, "")
@@ -79,11 +109,30 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	var meta scanner.ServerMeta
 	serverKey := effectiveServerKey(cfg)
 
-	dbs, err := s.listDatabasesWithRO(ctx, ro, cfg.LowImpact)
+	dbs, err := s.listDatabasesWithRO(ctx, ro)
 	if err != nil {
 		return scanner.ServerMeta{}, err
 	}
 	meta.Databases = dbs
+
+	if !cfg.LowImpact {
+		userDBCount := 0
+		for _, d := range meta.Databases {
+			if !isMySQLSystemDB(d.Name) {
+				userDBCount++
+			}
+		}
+		if userDBCount > maxDBsForSizeScan {
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql database sizes skipped: server has %d user databases (limit %d)", userDBCount, maxDBsForSizeScan))
+		} else if userDBCount > 0 {
+			if err := s.loadDatabaseSizesWithRO(ctx, ro, meta.Databases); err != nil {
+				if ctx.Err() != nil {
+					return scanner.ServerMeta{}, ctx.Err()
+				}
+				meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql database sizes skipped: %v", err))
+			}
+		}
+	}
 
 	if err := s.scanServerSecurity(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
 		return scanner.ServerMeta{}, err

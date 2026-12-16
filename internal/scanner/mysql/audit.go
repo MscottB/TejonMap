@@ -25,77 +25,47 @@ type serverVersionInfo struct {
 }
 
 type parsedGrant struct {
-	privileges  []string
-	targetDB    string
-	targetObj   string
-	grantOption bool
-	isGlobal    bool
-	valid       bool
+	privileges       []string
+	targetDB         string
+	targetObj        string
+	grantOption      bool
+	isGlobal         bool
+	isRoleGrant      bool
+	grantedRoles     []string
+	roleExpanded     bool
+	unrecognizedLine string
+	valid            bool
 }
 
 var (
 	versionTripleRe = regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`)
 	grantLineRe     = regexp.MustCompile(`(?is)^\s*GRANT\s+(.+?)\s+ON\s+(?:(?:PROCEDURE|FUNCTION)\s+)?(.+?)\s+TO\s+`)
+	roleGrantLineRe = regexp.MustCompile(`(?is)^\s*GRANT\s+(.+?)\s+TO\s+(.+?)(?:\s+WITH\s+ADMIN\s+OPTION)?\s*$`)
 
-	writeServerPrivileges = map[string]bool{
-		"ALL":                      true,
-		"ALL PRIVILEGES":           true,
-		"SUPER":                    true,
-		"GRANT OPTION":             true,
-		"FILE":                     true,
-		"SHUTDOWN":                 true,
-		"RELOAD":                   true,
-		"CREATE USER":              true,
-		"SYSTEM_USER":              true,
-		"ROLE_ADMIN":               true,
-		"SYSTEM_VARIABLES_ADMIN":   true,
-		"CONNECTION_ADMIN":         true,
-		"BINLOG_ADMIN":             true,
-		"REPLICATION SLAVE":        true,
-		"REPLICATION_SLAVE_ADMIN":  true,
-		"CREATE TABLESPACE":        true,
-		"SET_USER_ID":              true,
-		"SERVICE_CONNECTION_ADMIN": true,
-		"CREATE":                   true,
-		"INSERT":                   true,
-		"UPDATE":                   true,
-		"DELETE":                   true,
-		"ALTER":                    true,
-		"DROP":                     true,
-		"INDEX":                    true,
-		"REFERENCES":               true,
-		"CREATE TEMPORARY TABLES":  true,
-		"LOCK TABLES":              true,
-		"CREATE VIEW":              true,
-		"CREATE ROUTINE":           true,
-		"ALTER ROUTINE":            true,
-		"EXECUTE":                  true,
-		"EVENT":                    true,
-		"TRIGGER":                  true,
-	}
-
-	writeDBPrivileges = map[string]bool{
-		"ALL":                     true,
-		"ALL PRIVILEGES":          true,
-		"GRANT OPTION":            true,
-		"CREATE":                  true,
-		"INSERT":                  true,
-		"UPDATE":                  true,
-		"DELETE":                  true,
-		"ALTER":                   true,
-		"DROP":                    true,
-		"INDEX":                   true,
-		"REFERENCES":              true,
-		"CREATE TEMPORARY TABLES": true,
-		"LOCK TABLES":             true,
-		"CREATE VIEW":             true,
-		"CREATE ROUTINE":          true,
-		"ALTER ROUTINE":           true,
-		"EXECUTE":                 true,
-		"EVENT":                   true,
-		"TRIGGER":                 true,
+	// Strict read-only allowlist (normalized: '_' replaced with space, uppercased).
+	// Everything outside this set is treated as excessive (AMBER).
+	allowedReadOnlyPrivileges = map[string]bool{
+		"USAGE":               true,
+		"SELECT":              true,
+		"SHOW VIEW":           true,
+		"SHOW DATABASES":      true,
+		"PROCESS":             true,
+		"SHOW ROUTINE":        true,
+		"SHOW CREATE ROUTINE": true, // MariaDB 11.3+ read-only equivalent of SHOW_ROUTINE
 	}
 )
+
+func normalizeMySQLPrivilege(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), "_", " ")
+	return strings.ToUpper(strings.Join(strings.Fields(s), " "))
+}
+
+func quoteMySQLGrantSchemaPattern(db string) string {
+	escaped := strings.ReplaceAll(db, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `_`, `\_`)
+	escaped = strings.ReplaceAll(escaped, `%`, `\%`)
+	return quoteMySQLIdent(escaped)
+}
 
 // TestAndAudit checks connectivity, version/engine detection, server & database privileges
 // via SHOW GRANTS, and returns an AuditReport with amber > red > green precedence.
@@ -111,7 +81,7 @@ func (s *Scanner) TestAndAudit(ctx context.Context, cfg scanner.ServerConfig) (s
 		return scanner.AuditReport{}, err
 	}
 
-	grants, err := s.readShowGrants(ctx, ro)
+	grants, err := s.readShowGrants(ctx, ro, verInfo)
 	if err != nil {
 		return scanner.AuditReport{}, err
 	}
@@ -173,7 +143,7 @@ func (s *Scanner) auditDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyD
 		}
 	}
 
-	grants, err := s.readShowGrants(ctx, ro)
+	grants, err := s.readShowGrants(ctx, ro, verInfo)
 	if err != nil {
 		return scanner.AuditReport{}, err
 	}
@@ -214,7 +184,7 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 
 	targetDB := strings.TrimSpace(cfg.DefaultDB)
 	if targetDB != "" && !isMySQLSystemDB(targetDB) {
-		fmt.Fprintf(&b, "GRANT SELECT, SHOW VIEW ON %s.* TO 'tejonmap_ro'@'%%';\n", quoteMySQLIdent(targetDB))
+		fmt.Fprintf(&b, "GRANT SELECT, SHOW VIEW ON %s.* TO 'tejonmap_ro'@'%%';\n", quoteMySQLGrantSchemaPattern(targetDB))
 		b.WriteString("GRANT PROCESS ON *.* TO 'tejonmap_ro'@'%';\n")
 		b.WriteString("-- To scan all databases on the server instead of a single database:\n")
 		b.WriteString("-- GRANT SELECT, SHOW VIEW, PROCESS ON *.* TO 'tejonmap_ro'@'%';\n")
@@ -225,15 +195,26 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 	if isMySQL8020Plus(verInfo, isMariaDB) {
 		b.WriteString("GRANT SHOW_ROUTINE ON *.* TO 'tejonmap_ro'@'%';\n")
 		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
-		b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv, mysql.role_edges TO 'tejonmap_ro'@'%';\n")
+		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv", "mysql.role_edges"} {
+			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
+		}
+	} else if !isMariaDB && verInfo.major == 8 {
+		b.WriteString("-- Note: MySQL 8.0.0-8.0.19 has neither mysql.proc nor SHOW_ROUTINE.\n")
+		b.WriteString("-- Reading stored routine definitions requires global SELECT on *.* (or upgrading to MySQL 8.0.20+).\n")
+		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
+		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv", "mysql.role_edges"} {
+			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
+		}
 	} else {
 		b.WriteString("-- Needed on MySQL 5.7 / MariaDB to read stored routine definitions:\n")
 		b.WriteString("GRANT SELECT ON mysql.proc TO 'tejonmap_ro'@'%';\n")
 		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
+		optTables := []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv"}
 		if isMariaDB {
-			b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv, mysql.roles_mapping TO 'tejonmap_ro'@'%';\n")
-		} else {
-			b.WriteString("-- GRANT SELECT ON mysql.user, mysql.db, mysql.tables_priv, mysql.procs_priv TO 'tejonmap_ro'@'%';\n")
+			optTables = append(optTables, "mysql.roles_mapping")
+		}
+		for _, tbl := range optTables {
+			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
 		}
 	}
 
@@ -277,30 +258,242 @@ func (s *Scanner) checkDatabaseVisible(ctx context.Context, ro *scanner.ReadOnly
 	return strings.TrimSpace(found) != "", nil
 }
 
-func (s *Scanner) readShowGrants(ctx context.Context, ro *scanner.ReadOnlyDB) ([]parsedGrant, error) {
-	qCtx, cancel := withQueryTimeout(ctx)
-	defer cancel()
-
-	rows, err := ro.QueryContext(qCtx, queryShowGrants)
+func (s *Scanner) readShowGrants(ctx context.Context, ro *scanner.ReadOnlyDB, ver serverVersionInfo) ([]parsedGrant, error) {
+	lines, err := s.queryGrantLines(ctx, ro, queryShowGrants)
 	if err != nil {
 		return nil, fmt.Errorf("audit mysql grants: %w", err)
 	}
+
+	out := make([]parsedGrant, 0, len(lines))
+	var roleGrantIdxs []int
+	var allRoles []string
+	seenRole := make(map[string]bool)
+	for _, line := range lines {
+		pg := parseGrantLine(line)
+		if !pg.valid {
+			continue
+		}
+		if pg.isRoleGrant {
+			roleGrantIdxs = append(roleGrantIdxs, len(out))
+			for _, r := range pg.grantedRoles {
+				if !seenRole[r] {
+					seenRole[r] = true
+					allRoles = append(allRoles, r)
+				}
+			}
+		}
+		out = append(out, pg)
+	}
+
+	if len(allRoles) == 0 {
+		return out, nil
+	}
+
+	if !ver.isMariaDB {
+		// MySQL 8.0+: inspect effective grants with all granted roles active.
+		roleLiterals := make([]string, 0, len(allRoles))
+		validSpecs := true
+		for _, r := range allRoles {
+			lit, ok := formatMySQLRoleLiteral(r)
+			if !ok {
+				validSpecs = false
+				break
+			}
+			roleLiterals = append(roleLiterals, lit)
+		}
+		if validSpecs && len(roleLiterals) > 0 {
+			usingSQL := "SHOW GRANTS FOR CURRENT_USER() USING " + strings.Join(roleLiterals, ", ")
+			if roleLines, roleErr := s.queryGrantLines(ctx, ro, usingSQL); roleErr == nil {
+				for _, idx := range roleGrantIdxs {
+					out[idx].roleExpanded = true
+				}
+				for _, rl := range roleLines {
+					if pg := parseGrantLine(rl); pg.valid && !pg.isRoleGrant {
+						out = append(out, pg)
+					}
+				}
+			}
+		}
+		return out, nil
+	}
+
+	// MariaDB: SHOW GRANTS FOR <role> (bounded BFS up to 20 roles).
+	const maxRolesToInspect = 20
+	queue := append([]string(nil), allRoles...)
+	visited := make(map[string]bool, len(allRoles))
+	allExpanded := true
+	for len(queue) > 0 {
+		if len(visited) >= maxRolesToInspect {
+			allExpanded = false
+			break
+		}
+		role := queue[0]
+		queue = queue[1:]
+		if visited[role] {
+			continue
+		}
+		visited[role] = true
+		lit, ok := formatMySQLRoleLiteral(role)
+		if !ok {
+			allExpanded = false
+			continue
+		}
+		roleLines, roleErr := s.queryGrantLines(ctx, ro, "SHOW GRANTS FOR "+lit)
+		if roleErr != nil {
+			allExpanded = false
+			continue
+		}
+		for _, rl := range roleLines {
+			pg := parseGrantLine(rl)
+			if !pg.valid {
+				continue
+			}
+			if pg.isRoleGrant {
+				if pg.grantOption {
+					// Propagate WITH ADMIN OPTION from nested role grants.
+					out = append(out, pg)
+				}
+				for _, nested := range pg.grantedRoles {
+					if !visited[nested] {
+						queue = append(queue, nested)
+					}
+				}
+				continue
+			}
+			out = append(out, pg)
+		}
+	}
+	if allExpanded {
+		for _, idx := range roleGrantIdxs {
+			out[idx].roleExpanded = true
+		}
+	}
+	return out, nil
+}
+
+func (s *Scanner) queryGrantLines(ctx context.Context, ro *scanner.ReadOnlyDB, query string) ([]string, error) {
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, query)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 
-	var out []parsedGrant
+	var lines []string
 	for rows.Next() {
 		var line string
 		if err := rows.Scan(&line); err != nil {
 			return nil, fmt.Errorf("scan mysql grant row: %w", err)
 		}
-		if pg := parseGrantLine(line); pg.valid {
-			out = append(out, pg)
-		}
+		lines = append(lines, line)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate mysql grants: %w", err)
 	}
-	return out, nil
+	return lines, nil
+}
+
+func splitRoleList(raw string) []string {
+	var parts []string
+	inTick := false
+	inSingle := false
+	start := 0
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '`':
+			if !inSingle {
+				if inTick && i+1 < len(raw) && raw[i+1] == '`' {
+					i++
+					continue
+				}
+				inTick = !inTick
+			}
+		case '\'':
+			if !inTick {
+				if inSingle && i+1 < len(raw) && raw[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = !inSingle
+			}
+		case ',':
+			if !inTick && !inSingle {
+				if p := strings.TrimSpace(raw[start:i]); p != "" {
+					parts = append(parts, p)
+				}
+				start = i + 1
+			}
+		}
+	}
+	if p := strings.TrimSpace(raw[start:]); p != "" {
+		parts = append(parts, p)
+	}
+	return parts
+}
+
+func unquoteRolePart(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) >= 2 && trimmed[0] == '`' && trimmed[len(trimmed)-1] == '`' {
+		return strings.ReplaceAll(trimmed[1:len(trimmed)-1], "``", "`")
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'' {
+		return strings.ReplaceAll(trimmed[1:len(trimmed)-1], "''", "'")
+	}
+	return trimmed
+}
+
+func escapeMySQLSingleQuote(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+// formatMySQLRoleLiteral turns a role token like `rol`@`%` or `rol` into a safely single-quoted literal.
+func formatMySQLRoleLiteral(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	inTick := false
+	inSingle := false
+	atIdx := -1
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '`':
+			if !inSingle {
+				if inTick && i+1 < len(s) && s[i+1] == '`' {
+					i++
+					continue
+				}
+				inTick = !inTick
+			}
+		case '\'':
+			if !inTick {
+				if inSingle && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = !inSingle
+			}
+		case '@':
+			if !inTick && !inSingle {
+				atIdx = i
+			}
+		}
+	}
+	if atIdx < 0 {
+		name := unquoteRolePart(s)
+		if name == "" {
+			return "", false
+		}
+		return "'" + escapeMySQLSingleQuote(name) + "'", true
+	}
+	name := unquoteRolePart(s[:atIdx])
+	host := unquoteRolePart(s[atIdx+1:])
+	if name == "" || host == "" {
+		return "", false
+	}
+	return "'" + escapeMySQLSingleQuote(name) + "'@'" + escapeMySQLSingleQuote(host) + "'", true
 }
 
 func parseServerVersion(verStr, comment string) serverVersionInfo {
@@ -368,37 +561,58 @@ func engineMismatchWarning(configured storage.EngineKind, ver serverVersionInfo)
 }
 
 func parseGrantLine(line string) parsedGrant {
-	m := grantLineRe.FindStringSubmatch(line)
-	if len(m) < 3 {
-		return parsedGrant{}
-	}
-	privRaw := strings.TrimSpace(m[1])
-	targetRaw := strings.TrimSpace(m[2])
+	if m := grantLineRe.FindStringSubmatch(line); len(m) >= 3 {
+		privRaw := strings.TrimSpace(m[1])
+		targetRaw := strings.TrimSpace(m[2])
 
-	privs := make([]string, 0, 4)
-	for _, part := range splitCommaOutsideParens(privRaw) {
-		p := strings.TrimSpace(part)
-		if idx := strings.IndexByte(p, '('); idx >= 0 {
-			p = strings.TrimSpace(p[:idx])
+		privs := make([]string, 0, 4)
+		for _, part := range splitCommaOutsideParens(privRaw) {
+			p := strings.TrimSpace(part)
+			if idx := strings.IndexByte(p, '('); idx >= 0 {
+				p = strings.TrimSpace(p[:idx])
+			}
+			p = strings.ToUpper(strings.Join(strings.Fields(p), " "))
+			if p == "" || p == "USAGE" {
+				continue
+			}
+			privs = append(privs, p)
 		}
-		p = strings.ToUpper(strings.Join(strings.Fields(p), " "))
-		if p == "" || p == "USAGE" {
-			continue
+
+		targetDB, targetObj := splitGrantTarget(targetRaw)
+		hasGrantOpt := strings.Contains(strings.ToUpper(line), "WITH GRANT OPTION")
+
+		return parsedGrant{
+			privileges:  privs,
+			targetDB:    targetDB,
+			targetObj:   targetObj,
+			grantOption: hasGrantOpt,
+			isGlobal:    targetDB == "*" && targetObj == "*",
+			valid:       true,
 		}
-		privs = append(privs, p)
 	}
 
-	targetDB, targetObj := splitGrantTarget(targetRaw)
-	hasGrantOpt := strings.Contains(strings.ToUpper(line), "WITH GRANT OPTION")
-
-	return parsedGrant{
-		privileges:  privs,
-		targetDB:    targetDB,
-		targetObj:   targetObj,
-		grantOption: hasGrantOpt,
-		isGlobal:    targetDB == "*" && targetObj == "*",
-		valid:       true,
+	if m := roleGrantLineRe.FindStringSubmatch(line); len(m) >= 3 {
+		roles := splitRoleList(m[1])
+		if len(roles) > 0 {
+			return parsedGrant{
+				isRoleGrant:  true,
+				grantedRoles: roles,
+				grantOption:  strings.Contains(strings.ToUpper(line), "WITH ADMIN OPTION"),
+				isGlobal:     true,
+				valid:        true,
+			}
+		}
 	}
+
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) >= 6 && strings.EqualFold(trimmed[:6], "GRANT ") {
+		return parsedGrant{
+			unrecognizedLine: trimmed,
+			isGlobal:         true,
+			valid:            true,
+		}
+	}
+	return parsedGrant{}
 }
 
 func splitCommaOutsideParens(s string) []string {
@@ -510,6 +724,35 @@ func evaluateGrants(grants []parsedGrant, ver serverVersionInfo, targetDB string
 	hasMysqlProcSelect := false
 
 	for _, g := range grants {
+		if g.unrecognizedLine != "" {
+			addIssue(scanner.AuditIssue{
+				Code:     "EXCESSIVE_SERVER_PERMISSION",
+				Severity: string(storage.AuditAmber),
+				Message:  "Unrecognized GRANT statement could not be verified as read-only",
+				Detail:   "TejonMap only treats explicitly verified read-only privileges as safe.",
+			})
+			continue
+		}
+		if g.isRoleGrant {
+			if g.grantOption {
+				addIssue(scanner.AuditIssue{
+					Code:     "EXCESSIVE_SERVER_PERMISSION",
+					Severity: string(storage.AuditAmber),
+					Message:  "Account holds WITH ADMIN OPTION on granted role(s)",
+					Detail:   "TejonMap recommends a dedicated read-only account without role delegation privileges.",
+				})
+			}
+			if !g.roleExpanded {
+				addIssue(scanner.AuditIssue{
+					Code:     "EXCESSIVE_SERVER_PERMISSION",
+					Severity: string(storage.AuditAmber),
+					Message:  fmt.Sprintf("Account is granted role(s) (%s) whose privileges could not be verified as read-only", strings.Join(g.grantedRoles, ", ")),
+					Detail:   "Granted roles may confer write or administrative privileges; use a dedicated least-privilege read-only account.",
+				})
+			}
+			continue
+		}
+
 		appliesToTarget := g.isGlobal || targetDB == "" || targetMatchesDB(g.targetDB, targetDB)
 
 		if g.grantOption && appliesToTarget {
@@ -528,25 +771,26 @@ func evaluateGrants(grants []parsedGrant, ver serverVersionInfo, targetDB string
 		}
 
 		for _, priv := range g.privileges {
+			normPriv := normalizeMySQLPrivilege(priv)
 			if g.isGlobal {
-				if priv == "ALL" || priv == "ALL PRIVILEGES" || priv == "SUPER" {
+				if normPriv == "ALL" || normPriv == "ALL PRIVILEGES" || normPriv == "SUPER" {
 					hasProcess = true
 					hasShowView = true
 					hasShowRoutine = true
 				}
-				if priv == "PROCESS" {
+				if normPriv == "PROCESS" {
 					hasProcess = true
 				}
-				if priv == "SHOW VIEW" {
+				if normPriv == "SHOW VIEW" {
 					hasShowView = true
 				}
-				if priv == "SHOW_ROUTINE" {
+				if normPriv == "SHOW ROUTINE" || normPriv == "SHOW CREATE ROUTINE" {
 					hasShowRoutine = true
 				}
-				if priv == "SELECT" {
+				if normPriv == "SELECT" {
 					hasGlobalSelect = true
 				}
-				if writeServerPrivileges[priv] {
+				if !allowedReadOnlyPrivileges[normPriv] {
 					addIssue(scanner.AuditIssue{
 						Code:     "EXCESSIVE_SERVER_PERMISSION",
 						Severity: string(storage.AuditAmber),
@@ -557,17 +801,20 @@ func evaluateGrants(grants []parsedGrant, ver serverVersionInfo, targetDB string
 				continue
 			}
 
-			if strings.EqualFold(g.targetDB, "mysql") && (g.targetObj == "*" || strings.EqualFold(g.targetObj, "proc")) && priv == "SELECT" {
+			if strings.EqualFold(g.targetDB, "mysql") && (g.targetObj == "*" || strings.EqualFold(g.targetObj, "proc")) && normPriv == "SELECT" {
 				hasMysqlProcSelect = true
 			}
 			if !appliesToTarget {
 				continue
 			}
 
-			if priv == "SHOW VIEW" || priv == "ALL" || priv == "ALL PRIVILEGES" {
+			if normPriv == "SHOW VIEW" || normPriv == "ALL" || normPriv == "ALL PRIVILEGES" {
 				hasShowView = true
 			}
-			if writeDBPrivileges[priv] {
+			if normPriv == "SHOW ROUTINE" || normPriv == "SHOW CREATE ROUTINE" {
+				hasShowRoutine = true
+			}
+			if !allowedReadOnlyPrivileges[normPriv] {
 				code := "EXCESSIVE_DB_PRIVILEGE"
 				scopeDesc := fmt.Sprintf("on database %s", g.targetDB)
 				if g.targetObj != "*" {
@@ -601,13 +848,17 @@ func evaluateGrants(grants []parsedGrant, ver serverVersionInfo, targetDB string
 		})
 	}
 	if isMySQL8020Plus(ver, ver.isMariaDB) {
-		if !hasShowRoutine {
+		if !hasShowRoutine && !hasGlobalSelect {
 			addIssue(scanner.AuditIssue{
 				Code:     "MISSING_SHOW_ROUTINE",
 				Severity: string(storage.AuditRed),
 				Message:  "Missing SHOW_ROUTINE server privilege",
-				Detail:   "Required on MySQL 8.0.20+ to read stored procedure and function definitions in information_schema.ROUTINES.",
+				Detail:   "Required on MySQL 8.0.20+ (unless global SELECT on *.* is granted) to read stored procedure and function definitions in information_schema.ROUTINES.",
 			})
+		}
+	} else if !ver.isMariaDB && ver.major == 8 {
+		if !hasGlobalSelect {
+			warnings = append(warnings, "On MySQL 8.0.0-8.0.19, mysql.proc does not exist and SHOW_ROUTINE is unavailable; global SELECT on *.* (or upgrading to 8.0.20+) is needed to read stored routine definitions.")
 		}
 	} else if !hasGlobalSelect && !hasMysqlProcSelect {
 		warnings = append(warnings, "Without SELECT on mysql.proc, stored procedure/function bodies may be empty on MySQL 5.7 / MariaDB.")
