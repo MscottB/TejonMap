@@ -84,6 +84,10 @@ type ScanRun struct {
 	ErrorMessage string `json:"error_message"`
 }
 
+// DatabaseStateNotVisibleInLastScan marks a previously cataloged database that was not
+// returned by the most recent server scan. Its catalog is preserved until explicitly removed.
+const DatabaseStateNotVisibleInLastScan = "NOT_VISIBLE_IN_LAST_SCAN"
+
 // DatabaseRecord represents a cataloged database inside a server.
 type DatabaseRecord struct {
 	ID           string  `json:"id"`

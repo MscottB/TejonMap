@@ -183,6 +183,13 @@ func cleanupWorkspaceFiles(dbPath string) {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		_ = os.Remove(dbPath + suffix)
 	}
+	for _, pattern := range []string{dbPath + ".pre-migrate-*.bak", dbPath + ".pre-migrate-*.bak.tmp"} {
+		if matches, err := filepath.Glob(pattern); err == nil {
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+		}
+	}
 }
 
 func (s *Service) loadWorkspaceRegistry(ctx context.Context) ([]workspaceRegistryEntry, error) {

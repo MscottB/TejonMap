@@ -1,5 +1,41 @@
 import type { AssetApplicationLink } from '../types/api'
 
+/** Mirrors Go storage.NormalizeApplicationSlug: accent-folded lowercase slug preserving # (sharp) and + (plus). */
+export function normalizeApplicationSlug(name: string): string {
+  const trimmed = (name ?? '').trim().toLowerCase()
+  if (!trimmed) return ''
+  const folded = trimmed.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  let out = ''
+  let prevDash = false
+  const pushDash = () => {
+    if (!prevDash && out.length > 0) {
+      out += '-'
+      prevDash = true
+    }
+  }
+  for (const ch of folded) {
+    if (ch === '#') {
+      pushDash()
+      out += 'sharp'
+      prevDash = false
+      continue
+    }
+    if (ch === '+') {
+      pushDash()
+      out += 'plus'
+      prevDash = false
+      continue
+    }
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      out += ch
+      prevDash = false
+    } else {
+      pushDash()
+    }
+  }
+  return out.replace(/^-+|-+$/g, '')
+}
+
 export function assetLinkLookupKey(kind: string, canonicalKey: string): string {
   return `${kind.trim().toLowerCase()}|${canonicalKey.trim().toLowerCase()}`
 }

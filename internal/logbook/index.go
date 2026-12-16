@@ -60,6 +60,7 @@ type docRecord struct {
 	NativeDescription string
 	Marker            string
 	DBStatus          string
+	DatabaseState     string
 	MarkerTags        []string
 	BookmarkGroup     string
 	BookmarkNotes     string

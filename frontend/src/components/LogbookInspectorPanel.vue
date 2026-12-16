@@ -40,6 +40,7 @@ import {
   assetLinkLookupKey,
   indexAppLinksByAsset,
   mergeAppAndShortLabels,
+  normalizeApplicationSlug,
 } from '../utils/assetAppLinks'
 import {
   applyDatabaseStatusTag,
@@ -114,6 +115,7 @@ const emit = defineEmits<{
   (e: 'view-in-db', node: LogbookNodeSelection): void
   (e: 'view-in-tree', node: LogbookNodeSelection): void
   (e: 'go-to-source', dep: CatalogDependencyRecord): void
+  (e: 'request-delete-db', payload: { id: string; name: string }): void
 }>()
 
 const appStore = useAppStore()
@@ -221,20 +223,65 @@ const unlinkedMatchingApps = computed(() => {
   })
 })
 
+const selectedDatabaseRecord = computed<DatabaseRecord | null>(() => {
+  const cur = props.selected
+  if (!cur || cur.kind !== 'database' || !cur.serverId || !cur.databaseId) return null
+  return (props.databasesByServer[cur.serverId] ?? []).find((d) => d.id === cur.databaseId) ?? null
+})
+
+const selectedDbNotVisible = computed(() => selectedDatabaseRecord.value?.state === 'NOT_VISIBLE_IN_LAST_SCAN')
+
 const canCreateAndLinkApp = computed(() => {
   const clean = linkAppQuery.value.trim()
   if (!clean) return false
-  return !(props.applications ?? []).some((a) => a.name.trim().toLowerCase() === clean.toLowerCase())
+  const targetSlug = normalizeApplicationSlug(clean)
+  return !(props.applications ?? []).some((a) => {
+    if (a.name.trim().toLowerCase() === clean.toLowerCase()) return true
+    if (targetSlug && (a.slug === targetSlug || normalizeApplicationSlug(a.name) === targetSlug)) return true
+    return false
+  })
 })
 
 const canPromoteShortLabel = computed(() => {
   const lbl = selectedAppLabel.value.trim()
   if (!lbl || !props.selected || props.selected.kind === 'column') return false
-  return !linkedAppsForNode.value.some((l) => l.application_name.trim().toLowerCase() === lbl.toLowerCase())
+  const targetSlug = normalizeApplicationSlug(lbl)
+  return !linkedAppsForNode.value.some((l) => {
+    if (l.application_name.trim().toLowerCase() === lbl.toLowerCase()) return true
+    if (targetSlug && normalizeApplicationSlug(l.application_name) === targetSlug) return true
+    return false
+  })
 })
 
 function defaultUsageRoleForNode(kind: LogbookNodeSelection['kind']): string {
   return kind === 'routine' ? 'execute' : 'uses'
+}
+
+function isSameSelectedNode(node: LogbookNodeSelection): boolean {
+  return Boolean(
+    props.selected &&
+      props.selected.kind === node.kind &&
+      props.selected.canonicalKey.toLowerCase() === node.canonicalKey.toLowerCase()
+  )
+}
+
+interface BookmarkMutationSnapshot {
+  node: LogbookNodeSelection
+  target: { targetKind: string; targetId: string }
+  bookmark: CatalogBookmarkRecord | null
+}
+
+function captureBookmarkSnapshot(): BookmarkMutationSnapshot | null {
+  const node = props.selected
+  const target = selectedBookmarkTarget.value
+  if (!node || !target) return null
+  return {
+    node,
+    target: { ...target },
+    bookmark: selectedBookmark.value
+      ? { ...selectedBookmark.value, tags: [...selectedBookmark.value.tags] }
+      : null,
+  }
 }
 
 async function linkExistingApplication(appRec: ApplicationRecord): Promise<void> {
@@ -246,6 +293,7 @@ async function linkExistingApplication(appRec: ApplicationRecord): Promise<void>
   try {
     await client.saveApplicationAssets({
       application_id: appRec.id,
+      create_only: true,
       items: [
         {
           asset_kind: cur.kind,
@@ -256,18 +304,22 @@ async function linkExistingApplication(appRec: ApplicationRecord): Promise<void>
         },
       ],
     })
-    linkAppQuery.value = ''
-    linkAppDropdownOpen.value = false
+    if (isSameSelectedNode(cur)) {
+      linkAppQuery.value = ''
+      linkAppDropdownOpen.value = false
+    }
     emit('apps-changed')
   } catch (err) {
-    linkAppError.value = err instanceof Error ? err.message : String(err)
+    if (isSameSelectedNode(cur)) {
+      linkAppError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     linkingApp.value = false
   }
 }
 
-async function createAndLinkApplication(rawName?: string): Promise<void> {
-  const cur = props.selected
+async function createAndLinkApplication(rawName?: string, targetNode?: LogbookNodeSelection): Promise<boolean> {
+  const cur = targetNode ?? props.selected
   const client = getApi()
   const name = (rawName ?? linkAppQuery.value).trim()
   if (
@@ -278,12 +330,17 @@ async function createAndLinkApplication(rawName?: string): Promise<void> {
     typeof client.saveApplication !== 'function' ||
     typeof client.saveApplicationAssets !== 'function'
   ) {
-    return
+    return false
   }
   linkingApp.value = true
   linkAppError.value = null
   try {
-    const existing = (props.applications ?? []).find((a) => a.name.trim().toLowerCase() === name.toLowerCase())
+    const targetSlug = normalizeApplicationSlug(name)
+    const existing = (props.applications ?? []).find((a) => {
+      if (a.name.trim().toLowerCase() === name.toLowerCase()) return true
+      if (targetSlug && (a.slug === targetSlug || normalizeApplicationSlug(a.name) === targetSlug)) return true
+      return false
+    })
     const appRec =
       existing ??
       (await client.saveApplication({
@@ -299,6 +356,7 @@ async function createAndLinkApplication(rawName?: string): Promise<void> {
       }))
     await client.saveApplicationAssets({
       application_id: appRec.id,
+      create_only: true,
       items: [
         {
           asset_kind: cur.kind,
@@ -309,11 +367,17 @@ async function createAndLinkApplication(rawName?: string): Promise<void> {
         },
       ],
     })
-    linkAppQuery.value = ''
-    linkAppDropdownOpen.value = false
+    if (isSameSelectedNode(cur)) {
+      linkAppQuery.value = ''
+      linkAppDropdownOpen.value = false
+    }
     emit('apps-changed')
+    return true
   } catch (err) {
-    linkAppError.value = err instanceof Error ? err.message : String(err)
+    if (isSameSelectedNode(cur)) {
+      linkAppError.value = err instanceof Error ? err.message : String(err)
+    }
+    return false
   } finally {
     linkingApp.value = false
   }
@@ -329,19 +393,23 @@ async function unlinkApplication(link: AssetApplicationLink): Promise<void> {
     await client.unlinkApplicationAsset(link.application_id, cur.kind, cur.canonicalKey)
     emit('apps-changed')
   } catch (err) {
-    linkAppError.value = err instanceof Error ? err.message : String(err)
+    if (isSameSelectedNode(cur)) {
+      linkAppError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     linkingApp.value = false
   }
 }
 
 async function promoteShortLabelToApplication(): Promise<void> {
+  const snapshot = captureBookmarkSnapshot()
   const lbl = selectedAppLabel.value.trim()
-  if (!lbl || linkingApp.value) return
-  await createAndLinkApplication(lbl)
-  if (!linkAppError.value) {
+  if (!snapshot || !lbl || linkingApp.value) return
+  const cleanedTags = applyAppLabel(snapshot.bookmark?.tags ?? [], '')
+  const linked = await createAndLinkApplication(lbl, snapshot.node)
+  if (linked) {
     try {
-      await saveSelectedBookmarkTags(applyAppLabel(selectedBookmark.value?.tags ?? [], ''))
+      await saveBookmarkTagsForSnapshot(snapshot, cleanedTags)
     } catch {
       // Non-fatal if bookmark cleanup fails after linking
     }
@@ -368,20 +436,18 @@ watch(
   { immediate: true }
 )
 
-// Upserts the selected node's bookmark (creating it if missing) changing only its tags.
-async function saveSelectedBookmarkTags(tags: string[]): Promise<boolean> {
-  const cur = props.selected
-  const target = selectedBookmarkTarget.value
+// Upserts a captured node's bookmark (creating it if missing) changing only its tags.
+async function saveBookmarkTagsForSnapshot(snapshot: BookmarkMutationSnapshot, tags: string[]): Promise<boolean> {
   const client = getApi()
-  if (!cur || !target || typeof client.upsertCatalogBookmark !== 'function') return false
-  const bm = selectedBookmark.value
+  if (typeof client.upsertCatalogBookmark !== 'function') return false
+  const { node, target, bookmark: bm } = snapshot
   const saved = await client.upsertCatalogBookmark({
     id: bm?.id ?? '',
     target_kind: target.targetKind,
     target_id: target.targetId,
-    server_id: cur.serverId ?? bm?.server_id ?? '',
-    database_id: cur.databaseId ?? bm?.database_id ?? '',
-    label: cur.label,
+    server_id: node.serverId ?? bm?.server_id ?? '',
+    database_id: node.databaseId ?? bm?.database_id ?? '',
+    label: node.label,
     group_name: bm?.group_name ?? '',
     tags,
     is_favorite: Boolean(bm?.is_favorite),
@@ -396,16 +462,23 @@ async function saveSelectedBookmarkTags(tags: string[]): Promise<boolean> {
 
 async function toggleDatabaseStatus(status: DatabaseStatus): Promise<void> {
   if (props.selected?.kind !== 'database' || savingDbStatus.value) return
+  const snapshot = captureBookmarkSnapshot()
+  if (!snapshot) return
+  const nextStatus: DatabaseStatus | '' = selectedDbStatus.value === status ? '' : status
+  const nextTags = applyDatabaseStatusTag(snapshot.bookmark?.tags ?? [], nextStatus)
   savingDbStatus.value = true
   dbStatusError.value = null
   dbStatusNotice.value = null
   try {
-    const nextStatus: DatabaseStatus | '' = selectedDbStatus.value === status ? '' : status
-    if (await saveSelectedBookmarkTags(applyDatabaseStatusTag(selectedBookmark.value?.tags ?? [], nextStatus))) {
-      dbStatusNotice.value = t('logbook.dbStatusSavedNotice')
+    if (await saveBookmarkTagsForSnapshot(snapshot, nextTags)) {
+      if (isSameSelectedNode(snapshot.node)) {
+        dbStatusNotice.value = t('logbook.dbStatusSavedNotice')
+      }
     }
   } catch (err) {
-    dbStatusError.value = err instanceof Error ? err.message : String(err)
+    if (isSameSelectedNode(snapshot.node)) {
+      dbStatusError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     savingDbStatus.value = false
   }
@@ -413,17 +486,20 @@ async function toggleDatabaseStatus(status: DatabaseStatus): Promise<void> {
 
 async function saveAppLabel(): Promise<void> {
   const next = appLabelDraft.value.trim()
-  const savedForKey = props.selected?.canonicalKey
-  if (next === selectedAppLabel.value || savingAppLabel.value) return
+  const snapshot = captureBookmarkSnapshot()
+  if (!snapshot || next === selectedAppLabel.value || savingAppLabel.value) return
+  const nextTags = applyAppLabel(snapshot.bookmark?.tags ?? [], next)
   savingAppLabel.value = true
   appLabelError.value = null
   appLabelSaved.value = false
   try {
-    const ok = await saveSelectedBookmarkTags(applyAppLabel(selectedBookmark.value?.tags ?? [], next))
+    const ok = await saveBookmarkTagsForSnapshot(snapshot, nextTags)
     // Saving on blur can finish after the user already moved to another node.
-    appLabelSaved.value = ok && props.selected?.canonicalKey === savedForKey
+    appLabelSaved.value = ok && isSameSelectedNode(snapshot.node)
   } catch (err) {
-    appLabelError.value = err instanceof Error ? err.message : String(err)
+    if (isSameSelectedNode(snapshot.node)) {
+      appLabelError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     savingAppLabel.value = false
   }
@@ -705,6 +781,26 @@ function openSavedQueryInQueries(): void {
                 {{ t('logbook.viewInTreeBtn') }}
               </button>
             </div>
+          </div>
+
+          <div
+            v-if="selectedDbNotVisible && selected.databaseId"
+            data-testid="inspector-db-not-visible-banner"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-amber-950"
+          >
+            <div class="space-y-0.5">
+              <p class="text-[11px] font-bold">{{ t('logbook.dbNotVisibleBadge') }}</p>
+              <p class="text-[11px] text-amber-900">{{ t('logbook.dbNotVisibleHint') }}</p>
+            </div>
+            <button
+              type="button"
+              data-testid="delete-missing-db-btn"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+              @click="emit('request-delete-db', { id: selected.databaseId!, name: selected.label })"
+            >
+              <Trash2 class="h-3 w-3" aria-hidden="true" />
+              {{ t('logbook.deleteMissingDbBtn') }}
+            </button>
           </div>
 
           <div

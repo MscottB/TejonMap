@@ -70,14 +70,31 @@ func NormalizeApplicationSlug(name string) string {
 	}
 	var b strings.Builder
 	prevDash := false
+	writeDash := func() {
+		if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
 	for _, r := range strings.ToLower(trimmed) {
+		switch r {
+		case '#':
+			writeDash()
+			b.WriteString("sharp")
+			prevDash = false
+			continue
+		case '+':
+			writeDash()
+			b.WriteString("plus")
+			prevDash = false
+			continue
+		}
 		r = foldSimpleLatin(r)
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			prevDash = false
-		} else if !prevDash && b.Len() > 0 {
-			b.WriteByte('-')
-			prevDash = true
+		} else {
+			writeDash()
 		}
 	}
 	return strings.Trim(b.String(), "-")
@@ -448,7 +465,7 @@ func (s *Store) DeleteApplication(ctx context.Context, id string) error {
 	return nil
 }
 
-func upsertApplicationAssetTx(ctx context.Context, tx sqlExecutor, vault *Store, rec ApplicationAssetRecord) (ApplicationAssetRecord, error) {
+func upsertApplicationAssetTx(ctx context.Context, tx sqlExecutor, vault *Store, rec ApplicationAssetRecord, createOnly bool) (ApplicationAssetRecord, error) {
 	rec.ApplicationID = strings.TrimSpace(rec.ApplicationID)
 	if rec.ApplicationID == "" {
 		return ApplicationAssetRecord{}, errors.New("application_id must not be empty")
@@ -478,16 +495,26 @@ func upsertApplicationAssetTx(ctx context.Context, tx sqlExecutor, vault *Store,
 		return ApplicationAssetRecord{}, fmt.Errorf("encrypt application asset notes: %w", err)
 	}
 
-	var existingID, existingCreated string
+	var existing ApplicationAssetRecord
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, created_at FROM application_assets
+		SELECT id, application_id, asset_kind, asset_key, display_name, usage_role, notes, created_at, updated_at
+		FROM application_assets
 		WHERE application_id = ? AND asset_kind = ? AND asset_key = ?`,
 		rec.ApplicationID, rec.AssetKind, rec.AssetKey,
-	).Scan(&existingID, &existingCreated)
+	).Scan(
+		&existing.ID, &existing.ApplicationID, &existing.AssetKind, &existing.AssetKey,
+		&existing.DisplayName, &existing.UsageRole, &existing.Notes, &existing.CreatedAt, &existing.UpdatedAt,
+	)
 	switch {
 	case err == nil:
-		rec.ID = existingID
-		rec.CreatedAt = existingCreated
+		if createOnly {
+			if decErr := decryptStrings(vault.vault, &existing.Notes); decErr != nil {
+				return ApplicationAssetRecord{}, fmt.Errorf("decrypt existing application asset %s: %w", existing.ID, decErr)
+			}
+			return existing, nil
+		}
+		rec.ID = existing.ID
+		rec.CreatedAt = existing.CreatedAt
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE application_assets
 			SET display_name = ?, usage_role = ?, notes = ?, updated_at = ?
@@ -522,7 +549,21 @@ func (s *Store) UpsertApplicationAsset(ctx context.Context, rec ApplicationAsset
 	var saved ApplicationAssetRecord
 	err := s.withTx(ctx, "UpsertApplicationAsset", func(tx sqlExecutor) error {
 		var txErr error
-		saved, txErr = upsertApplicationAssetTx(ctx, tx, s, rec)
+		saved, txErr = upsertApplicationAssetTx(ctx, tx, s, rec, false)
+		return txErr
+	})
+	if err != nil {
+		return ApplicationAssetRecord{}, err
+	}
+	return saved, nil
+}
+
+// EnsureApplicationAsset creates a link only if it does not already exist, preserving existing role/name/notes.
+func (s *Store) EnsureApplicationAsset(ctx context.Context, rec ApplicationAssetRecord) (ApplicationAssetRecord, error) {
+	var saved ApplicationAssetRecord
+	err := s.withTx(ctx, "EnsureApplicationAsset", func(tx sqlExecutor) error {
+		var txErr error
+		saved, txErr = upsertApplicationAssetTx(ctx, tx, s, rec, true)
 		return txErr
 	})
 	if err != nil {
@@ -533,6 +574,15 @@ func (s *Store) UpsertApplicationAsset(ctx context.Context, rec ApplicationAsset
 
 // UpsertApplicationAssetsBatch atomically links or updates multiple assets on one application.
 func (s *Store) UpsertApplicationAssetsBatch(ctx context.Context, appID string, items []ApplicationAssetRecord) ([]ApplicationAssetRecord, error) {
+	return s.upsertApplicationAssetsBatchMode(ctx, appID, items, false)
+}
+
+// EnsureApplicationAssetsBatch atomically creates missing asset links without modifying existing links.
+func (s *Store) EnsureApplicationAssetsBatch(ctx context.Context, appID string, items []ApplicationAssetRecord) ([]ApplicationAssetRecord, error) {
+	return s.upsertApplicationAssetsBatchMode(ctx, appID, items, true)
+}
+
+func (s *Store) upsertApplicationAssetsBatchMode(ctx context.Context, appID string, items []ApplicationAssetRecord, createOnly bool) ([]ApplicationAssetRecord, error) {
 	appID = strings.TrimSpace(appID)
 	if appID == "" {
 		return nil, errors.New("application_id must not be empty")
@@ -541,7 +591,7 @@ func (s *Store) UpsertApplicationAssetsBatch(ctx context.Context, appID string, 
 	if err := s.withTx(ctx, "UpsertApplicationAssetsBatch", func(tx sqlExecutor) error {
 		for _, item := range items {
 			item.ApplicationID = appID
-			rec, err := upsertApplicationAssetTx(ctx, tx, s, item)
+			rec, err := upsertApplicationAssetTx(ctx, tx, s, item, createOnly)
 			if err != nil {
 				return err
 			}

@@ -52,14 +52,24 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 
 		if meta.PruneMissingDatabases {
 			if len(meta.Databases) == 0 {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM databases WHERE server_id = ?`, serverID); err != nil {
-					return fmt.Errorf("prune server databases: %w", err)
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE databases
+					SET state = ?, accessible = 0
+					WHERE server_id = ?`,
+					DatabaseStateNotVisibleInLastScan, serverID); err != nil {
+					return fmt.Errorf("mark server databases not visible: %w", err)
 				}
 			} else {
 				placeholders := strings.TrimSuffix(strings.Repeat("?,", len(meta.Databases)), ",")
-				query := fmt.Sprintf(`DELETE FROM databases WHERE server_id = ? AND id NOT IN (%s)`, placeholders)
-				if _, err := tx.ExecContext(ctx, query, keepDBIDs...); err != nil {
-					return fmt.Errorf("prune missing databases: %w", err)
+				args := make([]any, 0, len(keepDBIDs)+1)
+				args = append(args, DatabaseStateNotVisibleInLastScan)
+				args = append(args, keepDBIDs...)
+				query := fmt.Sprintf(`
+					UPDATE databases
+					SET state = ?, accessible = 0
+					WHERE server_id = ? AND id NOT IN (%s)`, placeholders)
+				if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+					return fmt.Errorf("mark missing databases not visible: %w", err)
 				}
 			}
 		}
@@ -175,16 +185,6 @@ func (s *Store) ReplaceServerMeta(ctx context.Context, serverID string, meta Ser
 			}
 		}
 
-		if meta.PruneMissingDatabases {
-			if _, err := tx.ExecContext(ctx, `
-				DELETE FROM object_usage_stats
-				WHERE server_id = ?
-				  AND database_name <> ''
-				  AND LOWER(database_name) NOT IN (SELECT LOWER(name) FROM databases WHERE server_id = ?)`,
-				serverID, serverID); err != nil {
-				return fmt.Errorf("prune object usage stats: %w", err)
-			}
-		}
 		for _, u := range meta.UsageStats {
 			if err := upsertObjectUsageStat(ctx, tx, serverID, u); err != nil {
 				return err

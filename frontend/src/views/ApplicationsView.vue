@@ -73,6 +73,9 @@ const notice = ref<string | null>(null)
 
 let loadedCatalogVersion = 0
 let loadedAppsVersion = 0
+let listSeq = 0
+let detailSeq = 0
+let suggestSeq = 0
 
 const filteredAssets = computed(() => {
   const list = detail.value?.assets ?? []
@@ -119,6 +122,7 @@ function lifecycleBadgeClass(life: string): string {
 }
 
 async function loadApplications(selectId?: string): Promise<void> {
+  const seq = ++listSeq
   loadingList.value = true
   listError.value = null
   try {
@@ -129,6 +133,7 @@ async function loadApplications(selectId?: string): Promise<void> {
         criticality: filterCriticality.value || undefined,
         search: searchQuery.value.trim() || undefined,
       })) ?? []
+    if (seq !== listSeq) return
     applications.value = list
     const targetId = selectId ?? selectedAppId.value
     if (targetId && list.some((a) => a.id === targetId)) {
@@ -136,29 +141,49 @@ async function loadApplications(selectId?: string): Promise<void> {
     } else if (list.length > 0 && !selectedAppId.value) {
       await selectApplication(list[0]!.id)
     } else if (list.length === 0) {
+      detailSeq++
+      suggestSeq++
       selectedAppId.value = null
       detail.value = null
+      suggestions.value = []
+      selectedSuggestionKeys.value = {}
     }
   } catch (err) {
-    listError.value = err instanceof Error ? err.message : String(err)
+    if (seq === listSeq) {
+      listError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
-    loadingList.value = false
+    if (seq === listSeq) {
+      loadingList.value = false
+    }
   }
 }
 
 async function selectApplication(appId: string): Promise<void> {
+  const seq = ++detailSeq
+  suggestSeq++
+  const switching = selectedAppId.value !== appId
   selectedAppId.value = appId
+  if (switching) {
+    detail.value = null
+  }
   loadingDetail.value = true
   detailError.value = null
   suggestions.value = []
   selectedSuggestionKeys.value = {}
+  loadingSuggestions.value = false
   try {
-    detail.value = await api.getApplicationDetail(appId)
+    const res = await api.getApplicationDetail(appId)
+    if (seq !== detailSeq || selectedAppId.value !== appId) return
+    detail.value = res
   } catch (err) {
+    if (seq !== detailSeq || selectedAppId.value !== appId) return
     detailError.value = err instanceof Error ? err.message : String(err)
     detail.value = null
   } finally {
-    loadingDetail.value = false
+    if (seq === detailSeq) {
+      loadingDetail.value = false
+    }
   }
 }
 
@@ -233,10 +258,11 @@ async function handleAssetsLinked(): Promise<void> {
 }
 
 async function handleUpdateAssetRole(asset: ResolvedApplicationAsset, nextRole: string): Promise<void> {
-  if (!selectedAppId.value) return
+  const appId = detail.value?.application.id
+  if (!appId) return
   try {
     await api.saveApplicationAssets({
-      application_id: selectedAppId.value,
+      application_id: appId,
       items: [
         {
           asset_kind: asset.asset_kind,
@@ -249,35 +275,49 @@ async function handleUpdateAssetRole(asset: ResolvedApplicationAsset, nextRole: 
     })
     appStore.bumpApplicationsVersion()
     loadedAppsVersion = appStore.applicationsVersion
-    await selectApplication(selectedAppId.value)
+    if (selectedAppId.value === appId) {
+      await selectApplication(appId)
+    }
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
+    if (selectedAppId.value === appId) {
+      detailError.value = err instanceof Error ? err.message : String(err)
+    }
   }
 }
 
 async function handleRemoveAsset(assetId: string): Promise<void> {
-  if (!selectedAppId.value) return
+  const appId = detail.value?.application.id
+  if (!appId) return
   try {
     await api.deleteApplicationAsset(assetId)
     appStore.bumpApplicationsVersion()
     loadedAppsVersion = appStore.applicationsVersion
-    await loadApplications(selectedAppId.value)
+    await loadApplications(selectedAppId.value ?? undefined)
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
+    if (selectedAppId.value === appId) {
+      detailError.value = err instanceof Error ? err.message : String(err)
+    }
   }
 }
 
 async function runDiscoverSuggestions(): Promise<void> {
-  if (!selectedAppId.value) return
+  const appId = detail.value?.application.id ?? selectedAppId.value
+  if (!appId) return
+  const seq = ++suggestSeq
   loadingSuggestions.value = true
   detailError.value = null
   selectedSuggestionKeys.value = {}
   try {
-    suggestions.value = (await api.suggestApplicationAssets(selectedAppId.value)) ?? []
+    const res = (await api.suggestApplicationAssets(appId)) ?? []
+    if (seq !== suggestSeq || selectedAppId.value !== appId) return
+    suggestions.value = res
   } catch (err) {
+    if (seq !== suggestSeq || selectedAppId.value !== appId) return
     detailError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loadingSuggestions.value = false
+    if (seq === suggestSeq) {
+      loadingSuggestions.value = false
+    }
   }
 }
 
@@ -292,13 +332,16 @@ function toggleAllSuggestions(checked: boolean): void {
 }
 
 async function applySelectedSuggestions(): Promise<void> {
-  if (!selectedAppId.value || selectedSuggestionsList.value.length === 0) return
+  const appId = detail.value?.application.id
+  const chosen = [...selectedSuggestionsList.value]
+  if (!appId || chosen.length === 0) return
   applyingSuggestions.value = true
   detailError.value = null
   try {
     await api.saveApplicationAssets({
-      application_id: selectedAppId.value,
-      items: selectedSuggestionsList.value.map((s) => ({
+      application_id: appId,
+      create_only: true,
+      items: chosen.map((s) => ({
         asset_kind: s.asset_kind,
         asset_key: s.asset_key,
         display_name: s.display_name,
@@ -306,12 +349,16 @@ async function applySelectedSuggestions(): Promise<void> {
         notes: '',
       })),
     })
-    detailTab.value = 'assets'
     appStore.bumpApplicationsVersion()
     loadedAppsVersion = appStore.applicationsVersion
-    await loadApplications(selectedAppId.value)
+    if (selectedAppId.value === appId) {
+      detailTab.value = 'assets'
+      await loadApplications(appId)
+    }
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
+    if (selectedAppId.value === appId) {
+      detailError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     applyingSuggestions.value = false
   }
@@ -1139,6 +1186,7 @@ onActivated(() => {
       :application-id="detail.application.id"
       :application-name="detail.application.name"
       :servers="serversStore.servers"
+      :existing-assets="detail.assets"
       @close="showPickerModal = false"
       @linked="handleAssetsLinked"
     />

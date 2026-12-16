@@ -323,6 +323,7 @@ export interface ImportPreview {
   server_matches?: ServerMatchCandidate[]
   annotation_collisions?: number
   conflicts?: ImportConflict[]
+  warnings?: string[]
   blocked_reason?: string
 }
 
@@ -915,6 +916,7 @@ export interface LogbookDatabaseSummary {
   has_ai_draft: boolean
   marker: string
   db_status?: string
+  database_state?: string
   object_count: number
   routine_count: number
   documented_objects: number
@@ -994,6 +996,7 @@ export interface LogbookDatabaseDetail {
   ai_drafts: AnnotationRecord[]
   marker: string
   db_status?: string
+  database_state?: string
   total_objects: number
   total_routines: number
   documented_object_count: number
@@ -1843,6 +1846,7 @@ export interface ApplicationAssetInput {
 export interface SaveApplicationAssetsRequest {
   application_id: string
   items: ApplicationAssetInput[]
+  create_only?: boolean
 }
 
 export interface ApplicationRef {
@@ -1869,6 +1873,7 @@ export interface MigrateAppLabelsResult {
   linked_assets: number
   cleaned_bookmarks: number
   skipped_bookmarks: number
+  skipped_details?: string[]
 }
 
 export interface ResolvedApplicationAsset extends ApplicationAssetRecord {

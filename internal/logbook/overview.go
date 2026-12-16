@@ -157,6 +157,7 @@ func (idx *Index) buildDatabaseSummary(db storage.DatabaseRecord, b *dbDocsBucke
 		sum.HasAIDraft = b.dbDoc.HasAIDraft
 		sum.Marker = b.dbDoc.Marker
 		sum.DBStatus = b.dbDoc.DBStatus
+		sum.DatabaseState = b.dbDoc.DatabaseState
 		sum.OutgoingDepCount = len(b.dbDoc.OutgoingDeps)
 		sum.IncomingDepCount = len(b.dbDoc.IncomingDeps)
 		sum.UpdatedAt = maxTimestamp(sum.UpdatedAt, b.dbDoc.UpdatedAt)
@@ -213,6 +214,7 @@ func buildDatabaseDetail(
 		AIDrafts:                 make([]storage.AnnotationRecord, 0),
 		Marker:                   sum.Marker,
 		DBStatus:                 sum.DBStatus,
+		DatabaseState:            sum.DatabaseState,
 		TotalObjects:             sum.ObjectCount,
 		TotalRoutines:            sum.RoutineCount,
 		DocumentedObjectCount:    sum.DocumentedObjects,

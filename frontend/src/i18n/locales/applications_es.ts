@@ -123,6 +123,8 @@ export const applicationsEs = {
   'apps.picker.browseDbObjects': 'Ver tablas/SPs',
   'apps.picker.selectedDbBadge': 'Activa',
   'apps.picker.noMatches': 'Sin coincidencias.',
+  'apps.picker.alreadyLinkedBadge': 'Ya vinculado',
+  'apps.picker.showMoreBtn': 'Mostrar más ({remaining} restantes)',
   'apps.picker.externalLabel': 'Nombre del sistema, API o servicio externo',
   'apps.picker.externalPlaceholder': 'Ej. API Pagos, Databricks / lakehouse_ventas, SFTP...',
   'apps.picker.addToQueue': 'Agregar',

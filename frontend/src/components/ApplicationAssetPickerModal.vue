@@ -8,6 +8,7 @@ import {
   type DatabaseCatalogView,
   type DatabaseRecord,
   type PrincipalRecord,
+  type ResolvedApplicationAsset,
   type ServerView,
 } from '../types/api'
 import {
@@ -21,6 +22,7 @@ const props = defineProps<{
   applicationId: string
   applicationName: string
   servers: ServerView[]
+  existingAssets?: ResolvedApplicationAsset[]
 }>()
 
 const emit = defineEmits<{
@@ -82,8 +84,28 @@ function principalKey(serverId: string, dbName: string, principalName: string): 
   return `${serverId}/${scope}/${principalName.trim()}`
 }
 
+const PAGE_SIZE = 120
+const objectLimit = ref(PAGE_SIZE)
+const routineLimit = ref(PAGE_SIZE)
+const principalLimit = ref(PAGE_SIZE)
+let serverSeq = 0
+let catalogSeq = 0
+
+const existingAssetKeySet = computed(() => {
+  const set = new Set<string>()
+  for (const a of props.existingAssets ?? []) {
+    set.add(`${a.asset_kind}|${a.asset_key}`.toLowerCase())
+  }
+  return set
+})
+
+function isAlreadyLinked(kind: string, key: string): boolean {
+  return existingAssetKeySet.value.has(`${kind}|${key}`.toLowerCase())
+}
+
 function toggleItem(item: ApplicationAssetInput): void {
   const sig = `${item.asset_kind}|${item.asset_key}`.toLowerCase()
+  if (existingAssetKeySet.value.has(sig)) return
   if (selectedItems.value[sig]) {
     const next = { ...selectedItems.value }
     delete next[sig]
@@ -97,73 +119,101 @@ function isSelected(kind: string, key: string): boolean {
   return Boolean(selectedItems.value[`${kind}|${key}`.toLowerCase()])
 }
 
-const filteredObjects = computed(() => {
+const allFilteredObjects = computed(() => {
   const list = catalog.value?.objects ?? []
   const q = searchText.value.trim().toLowerCase()
-  if (!q) return list.slice(0, 120)
-  return list
-    .filter((o) => `${o.schema_name}.${o.name} ${o.object_type}`.toLowerCase().includes(q))
-    .slice(0, 120)
+  if (!q) return list
+  return list.filter((o) => `${o.schema_name}.${o.name} ${o.object_type}`.toLowerCase().includes(q))
 })
 
-const filteredRoutines = computed(() => {
+const filteredObjects = computed(() => allFilteredObjects.value.slice(0, objectLimit.value))
+
+const allFilteredRoutines = computed(() => {
   const list = catalog.value?.routines ?? []
   const q = searchText.value.trim().toLowerCase()
-  if (!q) return list.slice(0, 120)
-  return list
-    .filter((r) => `${r.schema_name}.${r.name} ${r.routine_type}`.toLowerCase().includes(q))
-    .slice(0, 120)
+  if (!q) return list
+  return list.filter((r) => `${r.schema_name}.${r.name} ${r.routine_type}`.toLowerCase().includes(q))
 })
 
-const filteredPrincipals = computed(() => {
+const filteredRoutines = computed(() => allFilteredRoutines.value.slice(0, routineLimit.value))
+
+const allFilteredPrincipals = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   const list = principals.value
-  if (!q) return list.slice(0, 120)
-  return list
-    .filter((p) => `${p.name} ${p.principal_type}`.toLowerCase().includes(q))
-    .slice(0, 120)
+  if (!q) return list
+  return list.filter((p) => `${p.name} ${p.principal_type}`.toLowerCase().includes(q))
 })
 
+const filteredPrincipals = computed(() => allFilteredPrincipals.value.slice(0, principalLimit.value))
+
 async function loadServerData(): Promise<void> {
+  const seq = ++serverSeq
+  catalogSeq++
+  const srvId = selectedServerId.value
   dbSearchText.value = ''
-  if (!selectedServerId.value) {
-    databases.value = []
-    selectedDatabaseId.value = ''
-    catalog.value = null
-    principals.value = []
+  databases.value = []
+  selectedDatabaseId.value = ''
+  catalog.value = null
+  principals.value = []
+  objectLimit.value = PAGE_SIZE
+  routineLimit.value = PAGE_SIZE
+  principalLimit.value = PAGE_SIZE
+  error.value = null
+  if (!srvId) {
+    loadingList.value = false
     return
   }
   loadingList.value = true
-  error.value = null
   try {
-    const [dbs, prins] = await Promise.all([
-      api.listServerDatabases(selectedServerId.value).catch(() => []),
-      api.listPrincipals(selectedServerId.value, '').catch(() => []),
+    const [dbsRes, prinsRes] = await Promise.allSettled([
+      api.listServerDatabases(srvId),
+      api.listPrincipals(srvId, ''),
     ])
-    databases.value = dbs ?? []
-    principals.value = prins ?? []
-    selectedDatabaseId.value = ''
-    catalog.value = null
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq !== serverSeq || selectedServerId.value !== srvId) return
+    const errs: string[] = []
+    if (dbsRes.status === 'fulfilled') {
+      databases.value = dbsRes.value ?? []
+    } else {
+      errs.push(dbsRes.reason instanceof Error ? dbsRes.reason.message : String(dbsRes.reason))
+    }
+    if (prinsRes.status === 'fulfilled') {
+      principals.value = prinsRes.value ?? []
+    } else {
+      errs.push(prinsRes.reason instanceof Error ? prinsRes.reason.message : String(prinsRes.reason))
+    }
+    if (errs.length > 0) {
+      error.value = errs.join(' · ')
+    }
   } finally {
-    loadingList.value = false
+    if (seq === serverSeq) {
+      loadingList.value = false
+    }
   }
 }
 
 async function loadDatabaseCatalog(): Promise<void> {
-  if (!selectedDatabaseId.value) {
-    catalog.value = null
+  const seq = ++catalogSeq
+  const dbId = selectedDatabaseId.value
+  catalog.value = null
+  objectLimit.value = PAGE_SIZE
+  routineLimit.value = PAGE_SIZE
+  error.value = null
+  if (!dbId) {
+    loadingList.value = false
     return
   }
   loadingList.value = true
-  error.value = null
   try {
-    catalog.value = await api.listDatabaseCatalog(selectedDatabaseId.value)
+    const res = await api.listDatabaseCatalog(dbId)
+    if (seq !== catalogSeq || selectedDatabaseId.value !== dbId) return
+    catalog.value = res
   } catch (err) {
+    if (seq !== catalogSeq || selectedDatabaseId.value !== dbId) return
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loadingList.value = false
+    if (seq === catalogSeq) {
+      loadingList.value = false
+    }
   }
 }
 
@@ -239,6 +289,7 @@ async function handleSave(): Promise<void> {
   try {
     await api.saveApplicationAssets({
       application_id: props.applicationId,
+      create_only: true,
       items,
     })
     emit('linked')
@@ -407,11 +458,14 @@ async function handleSave(): Promise<void> {
             <button
               type="button"
               data-testid="picker-toggle-server"
-              class="rounded-lg border px-2.5 py-1 font-semibold transition"
+              :disabled="isAlreadyLinked('server', selectedServer.id)"
+              class="rounded-lg border px-2.5 py-1 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60"
               :class="
-                isSelected('server', selectedServer.id)
-                  ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                isAlreadyLinked('server', selectedServer.id)
+                  ? 'border-slate-200 bg-slate-100 text-slate-500'
+                  : isSelected('server', selectedServer.id)
+                    ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               "
               @click="
                 toggleItem({
@@ -424,17 +478,21 @@ async function handleSave(): Promise<void> {
               "
             >
               + {{ t('apps.picker.linkWholeServer', { name: selectedServer.name }) }}
+              <span v-if="isAlreadyLinked('server', selectedServer.id)" class="ml-1 text-[10px]">({{ t('apps.picker.alreadyLinkedBadge') }})</span>
             </button>
 
             <button
               v-if="selectedDatabase"
               type="button"
               data-testid="picker-toggle-db"
-              class="rounded-lg border px-2.5 py-1 font-semibold transition"
+              :disabled="isAlreadyLinked('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))"
+              class="rounded-lg border px-2.5 py-1 font-semibold transition disabled:cursor-not-allowed disabled:opacity-60"
               :class="
-                isSelected('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))
-                  ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                isAlreadyLinked('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))
+                  ? 'border-slate-200 bg-slate-100 text-slate-500'
+                  : isSelected('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))
+                    ? 'border-tejon-emerald bg-emerald-50 text-emerald-800'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               "
               @click="
                 toggleItem({
@@ -447,6 +505,10 @@ async function handleSave(): Promise<void> {
               "
             >
               + {{ t('apps.picker.linkWholeDb', { name: selectedDatabase.name }) }}
+              <span
+                v-if="isAlreadyLinked('database', annotationKeyDatabase(selectedServer.id, selectedDatabase.name))"
+                class="ml-1 text-[10px]"
+              >({{ t('apps.picker.alreadyLinkedBadge') }})</span>
             </button>
           </div>
 
@@ -469,8 +531,12 @@ async function handleSave(): Promise<void> {
                   <input
                     type="checkbox"
                     :data-testid="`picker-db-check-${db.id}`"
-                    :checked="isSelected('database', annotationKeyDatabase(selectedServer!.id, db.name))"
-                    class="rounded text-tejon-emerald focus:ring-tejon-emerald"
+                    :disabled="isAlreadyLinked('database', annotationKeyDatabase(selectedServer!.id, db.name))"
+                    :checked="
+                      isAlreadyLinked('database', annotationKeyDatabase(selectedServer!.id, db.name)) ||
+                      isSelected('database', annotationKeyDatabase(selectedServer!.id, db.name))
+                    "
+                    class="rounded text-tejon-emerald focus:ring-tejon-emerald disabled:opacity-50"
                     @change="
                       toggleItem({
                         asset_kind: 'database',
@@ -482,6 +548,12 @@ async function handleSave(): Promise<void> {
                     "
                   />
                   <span class="truncate font-mono text-[11px] text-slate-800">{{ db.name }}</span>
+                  <span
+                    v-if="isAlreadyLinked('database', annotationKeyDatabase(selectedServer!.id, db.name))"
+                    class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+                  >
+                    {{ t('apps.picker.alreadyLinkedBadge') }}
+                  </span>
                   <span
                     v-if="selectedDatabaseId === db.id"
                     class="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
@@ -518,22 +590,28 @@ async function handleSave(): Promise<void> {
 
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div class="rounded-xl border border-slate-200 p-2.5">
-                <p class="mb-1.5 font-semibold text-slate-700">
-                  {{ t('apps.picker.objectsTitle') }} ({{ filteredObjects.length }})
+                <p class="mb-1.5 font-semibold text-slate-700" data-testid="picker-objects-header">
+                  {{ t('apps.picker.objectsTitle') }} ({{ filteredObjects.length }}/{{ allFilteredObjects.length }})
                 </p>
                 <div class="max-h-52 space-y-1 overflow-y-auto">
                   <label
                     v-for="obj in filteredObjects"
                     :key="obj.id"
-                    class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                    class="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                    :class="
+                      isAlreadyLinked('object', annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name))
+                        ? 'cursor-not-allowed opacity-65'
+                        : 'cursor-pointer'
+                    "
                   >
                     <input
                       type="checkbox"
+                      :disabled="
+                        isAlreadyLinked('object', annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name))
+                      "
                       :checked="
-                        isSelected(
-                          'object',
-                          annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name)
-                        )
+                        isAlreadyLinked('object', annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name)) ||
+                        isSelected('object', annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name))
                       "
                       class="rounded text-tejon-emerald focus:ring-tejon-emerald"
                       @change="
@@ -551,10 +629,25 @@ async function handleSave(): Promise<void> {
                         })
                       "
                     />
-                    <span class="truncate font-mono text-[11px] text-slate-800">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-800">
                       {{ obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name }}
                     </span>
+                    <span
+                      v-if="isAlreadyLinked('object', annotationKeyObject(selectedServer!.id, selectedDatabase.name, obj.schema_name, obj.name))"
+                      class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+                    >
+                      {{ t('apps.picker.alreadyLinkedBadge') }}
+                    </span>
                   </label>
+                  <button
+                    v-if="filteredObjects.length < allFilteredObjects.length"
+                    type="button"
+                    data-testid="picker-objects-more-btn"
+                    class="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    @click="objectLimit += PAGE_SIZE"
+                  >
+                    {{ t('apps.picker.showMoreBtn', { remaining: allFilteredObjects.length - filteredObjects.length }) }}
+                  </button>
                   <p v-if="filteredObjects.length === 0" class="py-2 text-center text-[11px] text-slate-400">
                     {{ t('apps.picker.noMatches') }}
                   </p>
@@ -562,22 +655,28 @@ async function handleSave(): Promise<void> {
               </div>
 
               <div class="rounded-xl border border-slate-200 p-2.5">
-                <p class="mb-1.5 font-semibold text-slate-700">
-                  {{ t('apps.picker.routinesTitle') }} ({{ filteredRoutines.length }})
+                <p class="mb-1.5 font-semibold text-slate-700" data-testid="picker-routines-header">
+                  {{ t('apps.picker.routinesTitle') }} ({{ filteredRoutines.length }}/{{ allFilteredRoutines.length }})
                 </p>
                 <div class="max-h-52 space-y-1 overflow-y-auto">
                   <label
                     v-for="rt in filteredRoutines"
                     :key="rt.id"
-                    class="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                    class="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-slate-50"
+                    :class="
+                      isAlreadyLinked('routine', annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name))
+                        ? 'cursor-not-allowed opacity-65'
+                        : 'cursor-pointer'
+                    "
                   >
                     <input
                       type="checkbox"
+                      :disabled="
+                        isAlreadyLinked('routine', annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name))
+                      "
                       :checked="
-                        isSelected(
-                          'routine',
-                          annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name)
-                        )
+                        isAlreadyLinked('routine', annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name)) ||
+                        isSelected('routine', annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name))
                       "
                       class="rounded text-tejon-emerald focus:ring-tejon-emerald"
                       @change="
@@ -595,10 +694,25 @@ async function handleSave(): Promise<void> {
                         })
                       "
                     />
-                    <span class="truncate font-mono text-[11px] text-slate-800">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-800">
                       {{ rt.schema_name ? `${rt.schema_name}.${rt.name}` : rt.name }}
                     </span>
+                    <span
+                      v-if="isAlreadyLinked('routine', annotationKeyRoutine(selectedServer!.id, selectedDatabase.name, rt.schema_name, rt.name))"
+                      class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+                    >
+                      {{ t('apps.picker.alreadyLinkedBadge') }}
+                    </span>
                   </label>
+                  <button
+                    v-if="filteredRoutines.length < allFilteredRoutines.length"
+                    type="button"
+                    data-testid="picker-routines-more-btn"
+                    class="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                    @click="routineLimit += PAGE_SIZE"
+                  >
+                    {{ t('apps.picker.showMoreBtn', { remaining: allFilteredRoutines.length - filteredRoutines.length }) }}
+                  </button>
                   <p v-if="filteredRoutines.length === 0" class="py-2 text-center text-[11px] text-slate-400">
                     {{ t('apps.picker.noMatches') }}
                   </p>
@@ -633,12 +747,30 @@ async function handleSave(): Promise<void> {
             <label
               v-for="pr in filteredPrincipals"
               :key="pr.id"
-              class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 hover:bg-slate-50"
+              class="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-slate-50"
+              :class="
+                isAlreadyLinked(
+                  'principal',
+                  principalKey(selectedServerId, databases.find((d) => d.id === pr.database_id)?.name || '', pr.name)
+                )
+                  ? 'cursor-not-allowed opacity-65'
+                  : 'cursor-pointer'
+              "
             >
               <span class="flex min-w-0 items-center gap-2">
                 <input
                   type="checkbox"
+                  :disabled="
+                    isAlreadyLinked(
+                      'principal',
+                      principalKey(selectedServerId, databases.find((d) => d.id === pr.database_id)?.name || '', pr.name)
+                    )
+                  "
                   :checked="
+                    isAlreadyLinked(
+                      'principal',
+                      principalKey(selectedServerId, databases.find((d) => d.id === pr.database_id)?.name || '', pr.name)
+                    ) ||
                     isSelected(
                       'principal',
                       principalKey(
@@ -664,11 +796,31 @@ async function handleSave(): Promise<void> {
                   "
                 />
                 <span class="truncate font-mono text-[11px] font-semibold text-slate-800">{{ pr.name }}</span>
+                <span
+                  v-if="
+                    isAlreadyLinked(
+                      'principal',
+                      principalKey(selectedServerId, databases.find((d) => d.id === pr.database_id)?.name || '', pr.name)
+                    )
+                  "
+                  class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500"
+                >
+                  {{ t('apps.picker.alreadyLinkedBadge') }}
+                </span>
               </span>
               <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
                 {{ pr.principal_type }}
               </span>
             </label>
+            <button
+              v-if="filteredPrincipals.length < allFilteredPrincipals.length"
+              type="button"
+              data-testid="picker-principals-more-btn"
+              class="mt-1 w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              @click="principalLimit += PAGE_SIZE"
+            >
+              {{ t('apps.picker.showMoreBtn', { remaining: allFilteredPrincipals.length - filteredPrincipals.length }) }}
+            </button>
             <p v-if="filteredPrincipals.length === 0" class="py-4 text-center text-[11px] text-slate-400">
               {{ loadingList ? t('common.searching') : t('apps.picker.noMatches') }}
             </p>

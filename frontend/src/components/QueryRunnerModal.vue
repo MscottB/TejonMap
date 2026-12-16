@@ -298,7 +298,7 @@ watch(
             <button
               type="button"
               class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
-              @click="emit('edit', query)"
+              @click="emit('edit', { ...query, sql_text: sqlDraft })"
             >
               <Pencil class="h-3.5 w-3.5" />
               {{ t('queries.editBtn') }}

@@ -684,15 +684,57 @@ async function saveHumanAnnotation(
   successMsg: string,
   onSaved?: (saved: AnnotationRecord) => void
 ): Promise<void> {
+  const expectedObjId = detail.value?.object.id ?? ''
   savingNote.value = true
   detailError.value = null
   try {
     const saved = await api.upsertAnnotation({ target_kind: targetKind, target_key: targetKey, notes, source: 'human' })
-    replaceOrAppendAnnotation(saved)
-    onSaved?.(saved)
-    noteStatus.value = successMsg
+    if (expectedObjId) {
+      if (detail.value?.object.id === expectedObjId) {
+        replaceOrAppendAnnotation(saved)
+        onSaved?.(saved)
+        noteStatus.value = successMsg
+      }
+    } else {
+      onSaved?.(saved)
+      noteStatus.value = successMsg
+    }
+    void serversStore.refreshNotes()
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
+    if (!expectedObjId || detail.value?.object.id === expectedObjId) {
+      detailError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    savingNote.value = false
+  }
+}
+
+async function clearHumanAnnotation(
+  existing: AnnotationRecord | undefined,
+  onCleared?: () => void
+): Promise<void> {
+  if (!existing) {
+    noteStatus.value = t('explorer.noteEmptyNotice')
+    return
+  }
+  const expectedObjId = detail.value?.object.id ?? ''
+  savingNote.value = true
+  detailError.value = null
+  try {
+    await api.deleteAnnotation(existing.id)
+    if (detail.value && detail.value.object.id === expectedObjId) {
+      detail.value = {
+        ...detail.value,
+        annotations: detail.value.annotations.filter((a) => a.id !== existing.id),
+      }
+      onCleared?.()
+      noteStatus.value = t('explorer.noteCleared')
+    }
+    void serversStore.refreshNotes()
+  } catch (err) {
+    if (!expectedObjId || detail.value?.object.id === expectedObjId) {
+      detailError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     savingNote.value = false
   }
@@ -705,22 +747,40 @@ async function validateAnnotation(ann: AnnotationRecord): Promise<void> {
 }
 
 async function saveObjectNote(): Promise<void> {
-  if (!detail.value || !objNoteDraft.value.trim()) return
+  if (!detail.value) return
+  const trimmed = objNoteDraft.value.trim()
+  if (!trimmed) {
+    const existing = objectAnnotations.value.find(
+      (a) => a.target_kind.toLowerCase() === 'object' && a.source !== 'ai_draft'
+    )
+    await clearHumanAnnotation(existing, () => {
+      objNoteDraft.value = ''
+    })
+    return
+  }
   const d = detail.value
   const targetKey =
     d.annotation_key?.trim() || annotationKeyObject(d.server.id, d.database.name, d.object.schema_name, d.object.name)
-  await saveHumanAnnotation('object', targetKey, objNoteDraft.value.trim(), t('explorer.noteObjSaved'))
+  await saveHumanAnnotation('object', targetKey, trimmed, t('explorer.noteObjSaved'))
 }
 
 async function saveColumnNote(): Promise<void> {
-  if (!detail.value || !colNoteTarget.value || !colNoteDraft.value.trim()) return
+  if (!detail.value || !colNoteTarget.value) return
   const d = detail.value
   const col = colNoteTarget.value
+  const trimmed = colNoteDraft.value.trim()
+  if (!trimmed) {
+    const existing = findColumnAnnotation(col)
+    await clearHumanAnnotation(existing && existing.source !== 'ai_draft' ? existing : undefined, () => {
+      if (colNoteTarget.value === col) colNoteDraft.value = ''
+    })
+    return
+  }
   const targetKey =
     d.column_annotation_keys?.[col]?.trim() ||
     annotationKeyColumn(d.server.id, d.database.name, d.object.schema_name, d.object.name, col)
-  await saveHumanAnnotation('column', targetKey, colNoteDraft.value.trim(), t('explorer.noteColSaved', { column: col }), (saved) => {
-    colNoteDraft.value = saved.notes
+  await saveHumanAnnotation('column', targetKey, trimmed, t('explorer.noteColSaved', { column: col }), (saved) => {
+    if (colNoteTarget.value === col) colNoteDraft.value = saved.notes
   })
 }
 

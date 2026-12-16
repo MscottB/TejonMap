@@ -16,6 +16,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import {
@@ -140,10 +141,16 @@ function cancelRenameGroup(): void {
   renameDraft.value = ''
 }
 
-async function applyRenameGroup(groupKey: string): Promise<void> {
+const pendingRenameConfirm = ref<{
+  groupKey: string
+  nextName: string
+  mode: 'merge' | 'ungroup'
+  count: number
+} | null>(null)
+
+async function executeRenameGroup(groupKey: string, nextName: string): Promise<void> {
   const client = getApi()
   if (typeof client.upsertCatalogBookmark !== 'function' || savingGroupOp.value) return
-  const nextName = renameDraft.value.trim()
   const targets = props.bookmarks.filter((b) => (b.group_name || '').trim().toLowerCase() === groupKey)
   if (targets.length === 0) {
     cancelRenameGroup()
@@ -153,7 +160,7 @@ async function applyRenameGroup(groupKey: string): Promise<void> {
   groupError.value = null
   groupNotice.value = null
   try {
-    const savedList = await Promise.all(
+    const results = await Promise.allSettled(
       targets.map((item) =>
         client.upsertCatalogBookmark!({
           ...item,
@@ -163,17 +170,65 @@ async function applyRenameGroup(groupKey: string): Promise<void> {
         })
       )
     )
-    for (const rec of savedList) emit('bookmark-updated', rec)
-    if (groupFilter.value === groupKey) {
-      groupFilter.value = nextName ? nextName.toLowerCase() : '__ungrouped__'
+    let succeeded = 0
+    let firstError: string | null = null
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        succeeded++
+        emit('bookmark-updated', r.value)
+      } else if (!firstError) {
+        firstError = r.reason instanceof Error ? r.reason.message : String(r.reason)
+      }
     }
-    groupNotice.value = t('bookmarks.groupUpdatedNotice', { count: savedList.length })
-    cancelRenameGroup()
-  } catch (err) {
-    groupError.value = err instanceof Error ? err.message : String(err)
+    const failed = targets.length - succeeded
+    if (failed === 0) {
+      if (groupFilter.value === groupKey) {
+        groupFilter.value = nextName ? nextName.toLowerCase() : '__ungrouped__'
+      }
+      groupNotice.value = t('bookmarks.groupUpdatedNotice', { count: succeeded })
+      cancelRenameGroup()
+    } else {
+      groupNotice.value = t('bookmarks.groupPartialNotice', {
+        succeeded,
+        total: targets.length,
+        failed,
+      })
+      groupError.value = firstError
+    }
   } finally {
     savingGroupOp.value = false
   }
+}
+
+async function applyRenameGroup(groupKey: string): Promise<void> {
+  const client = getApi()
+  if (typeof client.upsertCatalogBookmark !== 'function' || savingGroupOp.value) return
+  const nextName = renameDraft.value.trim()
+  const targets = props.bookmarks.filter((b) => (b.group_name || '').trim().toLowerCase() === groupKey)
+  if (targets.length === 0) {
+    cancelRenameGroup()
+    return
+  }
+  const nextKey = nextName.toLowerCase()
+  if (!nextName) {
+    pendingRenameConfirm.value = { groupKey, nextName: '', mode: 'ungroup', count: targets.length }
+    return
+  }
+  if (
+    nextKey !== groupKey &&
+    props.bookmarks.some((b) => (b.group_name || '').trim().toLowerCase() === nextKey)
+  ) {
+    pendingRenameConfirm.value = { groupKey, nextName, mode: 'merge', count: targets.length }
+    return
+  }
+  await executeRenameGroup(groupKey, nextName)
+}
+
+async function confirmPendingRename(): Promise<void> {
+  const pending = pendingRenameConfirm.value
+  if (!pending) return
+  pendingRenameConfirm.value = null
+  await executeRenameGroup(pending.groupKey, pending.nextName)
 }
 
 function itemKeyOf(item: CatalogBookmarkRecord): string {
@@ -508,5 +563,31 @@ watch(
         @more="limit += PAGE_SIZE"
       />
     </div>
+
+    <ConfirmDialog
+      :open="Boolean(pendingRenameConfirm)"
+      :title="
+        pendingRenameConfirm?.mode === 'merge'
+          ? t('bookmarks.groupMergeConfirmTitle')
+          : t('bookmarks.groupUngroupConfirmTitle')
+      "
+      :message="
+        pendingRenameConfirm
+          ? pendingRenameConfirm.mode === 'merge'
+            ? t('bookmarks.groupMergeConfirmMessage', {
+                target: pendingRenameConfirm.nextName,
+                count: pendingRenameConfirm.count,
+              })
+            : t('bookmarks.groupUngroupConfirmMessage', { count: pendingRenameConfirm.count })
+          : ''
+      "
+      :confirm-label="t('bookmarks.groupConfirmBtn')"
+      :loading="savingGroupOp"
+      test-id="bookmark-group-rename-confirm-modal"
+      confirm-test-id="bookmark-group-rename-confirm-btn"
+      cancel-test-id="bookmark-group-rename-cancel-btn"
+      @confirm="confirmPendingRename"
+      @cancel="pendingRenameConfirm = null"
+    />
   </div>
 </template>

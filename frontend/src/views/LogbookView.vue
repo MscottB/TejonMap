@@ -7,6 +7,7 @@ import LogbookInspectorPanel from '../components/LogbookInspectorPanel.vue'
 import LogbookSearchBar from '../components/LogbookSearchBar.vue'
 import LogbookSearchResults from '../components/LogbookSearchResults.vue'
 import LogbookTreePanel from '../components/LogbookTreePanel.vue'
+import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
@@ -89,6 +90,16 @@ const savingDesc = ref(false)
 const savingDep = ref(false)
 const deleteDepTarget = ref<CatalogDependencyRecord | null>(null)
 const deletingDep = ref(false)
+const deleteDbTarget = ref<{ id: string; name: string } | null>(null)
+const deletingDb = ref(false)
+const pendingDirtyAction = ref<(() => void | Promise<void>) | null>(null)
+const unsavedModalRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => Boolean(pendingDirtyAction.value),
+  containerRef: unsavedModalRef,
+  dismissible: () => !savingDesc.value,
+  onClose: () => { pendingDirtyAction.value = null },
+})
 
 const filterKindSingle = computed(() => (filters.kinds.length === 1 ? (filters.kinds[0] ?? '') : ''))
 const selectedCompoundKey = computed(() => (selectedNode.value ? `${selectedNode.value.kind}|${selectedNode.value.canonicalKey}` : ''))
@@ -114,6 +125,39 @@ const selectedObjectColumns = computed<ColumnRecord[]>(() =>
 
 const isDescDirty = () => Boolean(selectedNode.value && descDraft.value !== savedDescText.value)
 const setErr = (err: unknown) => { error.value = err instanceof Error ? err.message : String(err) }
+
+function isSameSelection(kind?: string, canonicalKey?: string): boolean {
+  if (!selectedNode.value || !kind || !canonicalKey) return false
+  return selectedNode.value.kind === kind && selectedNode.value.canonicalKey.toLowerCase() === canonicalKey.toLowerCase()
+}
+
+function guardDirtySelection(target: { kind?: string; key?: string } | null, action: () => void | Promise<void>): void {
+  if (savingDesc.value || !isDescDirty() || (target && isSameSelection(target.kind, target.key))) {
+    void action()
+    return
+  }
+  pendingDirtyAction.value = action
+}
+
+async function handleUnsavedSaveAndContinue(): Promise<void> {
+  const action = pendingDirtyAction.value
+  if (!action) return
+  await saveDescription()
+  if (error.value) return
+  pendingDirtyAction.value = null
+  await action()
+}
+
+async function handleUnsavedDiscardAndContinue(): Promise<void> {
+  const action = pendingDirtyAction.value
+  pendingDirtyAction.value = null
+  descDraft.value = savedDescText.value
+  if (action) await action()
+}
+
+function handleUnsavedCancel(): void {
+  pendingDirtyAction.value = null
+}
 
 function selectNode(node: LogbookNodeSelection, preserveUnsaved = false): void {
   const sameKey = preserveUnsaved && selectedNode.value?.kind === node.kind &&
@@ -496,22 +540,40 @@ async function migrateLegacyAppLabels(): Promise<void> {
   if (migratingLegacyApps.value || typeof client.migrateBookmarkAppLabelsToApplications !== 'function') return
   migratingLegacyApps.value = true
   error.value = null
+  let res: Awaited<ReturnType<NonNullable<typeof client.migrateBookmarkAppLabelsToApplications>>> | null = null
   try {
-    const res = await client.migrateBookmarkAppLabelsToApplications()
-    if (typeof client.listCatalogBookmarks === 'function') {
-      bookmarks.value = (await client.listCatalogBookmarks('', '', '', false, '')) ?? []
-    }
-    appStore.bumpApplicationsVersion()
-    await loadApplicationsAndLinks()
-    await refreshAfterMutation()
-    notice.value = t('logbook.legacyMigrateSuccess', {
-      linked: res.linked_assets,
-      apps: res.created_apps,
-      cleaned: res.cleaned_bookmarks,
-    })
+    res = await client.migrateBookmarkAppLabelsToApplications()
   } catch (err) {
     setErr(err)
   } finally {
+    try {
+      if (typeof client.listCatalogBookmarks === 'function') {
+        bookmarks.value = (await client.listCatalogBookmarks('', '', '', false, '')) ?? []
+      }
+      appStore.bumpApplicationsVersion()
+      await loadApplicationsAndLinks()
+      await refreshAfterMutation()
+    } catch {
+      // Keep primary error if reload also fails
+    }
+    if (res) {
+      if (res.skipped_bookmarks > 0) {
+        const details = (res.skipped_details ?? []).join(', ') || '—'
+        notice.value = t('logbook.legacyMigratePartial', {
+          linked: res.linked_assets,
+          apps: res.created_apps,
+          cleaned: res.cleaned_bookmarks,
+          skipped: res.skipped_bookmarks,
+          details,
+        })
+      } else {
+        notice.value = t('logbook.legacyMigrateSuccess', {
+          linked: res.linked_assets,
+          apps: res.created_apps,
+          cleaned: res.cleaned_bookmarks,
+        })
+      }
+    }
     migratingLegacyApps.value = false
   }
 }
@@ -630,9 +692,16 @@ async function upsertHumanNote(kind: string, key: string, notes: string): Promis
 async function saveDescription(): Promise<void> {
   const cur = selectedNode.value
   if (!cur || savingDesc.value) return
+  const targetKind = cur.kind
+  const targetKey = cur.canonicalKey
+  const draftToSave = descDraft.value
   await runMutation(savingDesc, async () => {
-    const saved = await upsertHumanNote(cur.kind, cur.canonicalKey, descDraft.value)
-    savedDescText.value = saved.notes; descDraft.value = saved.notes; descSaved.value = true
+    const saved = await upsertHumanNote(targetKind, targetKey, draftToSave)
+    if (isSameSelection(targetKind, targetKey)) {
+      savedDescText.value = saved.notes
+      descDraft.value = saved.notes
+      descSaved.value = true
+    }
     return t('logbook.descSavedNotice')
   })
 }
@@ -648,7 +717,11 @@ async function acceptDraft(draft: AnnotationRecord): Promise<void> {
     const saved = await api.upsertAnnotation({ target_kind: draft.target_kind, target_key: draft.target_key, notes: draft.notes, source: 'human' })
     await api.deleteAnnotation(draft.id)
     annotations.value = [saved, ...annotations.value.filter((a) => a.id !== draft.id && a.id !== saved.id)]
-    savedDescText.value = saved.notes; descDraft.value = saved.notes; void serversStore.refreshNotes()
+    if (isSameSelection(draft.target_kind, draft.target_key)) {
+      savedDescText.value = saved.notes
+      descDraft.value = saved.notes
+    }
+    void serversStore.refreshNotes()
     return t('logbook.draftAcceptedNotice')
   })
 }
@@ -680,6 +753,29 @@ async function confirmDeleteDependency(): Promise<void> {
     deleteDepTarget.value = null
     return t('logbook.depDeletedNotice')
   })
+}
+
+async function confirmDeleteMissingDatabase(): Promise<void> {
+  const target = deleteDbTarget.value
+  if (!target || deletingDb.value) return
+  deletingDb.value = true
+  error.value = null
+  try {
+    await api.deleteDatabase(target.id)
+    deleteDbTarget.value = null
+    if (selectedNode.value?.databaseId === target.id) {
+      selectedNode.value = null
+      descDraft.value = ''
+      savedDescText.value = ''
+    }
+    serversStore.bumpCatalogVersion()
+    await loadAll(false)
+    notice.value = t('logbook.deleteMissingDbNotice', { name: target.name })
+  } catch (err) {
+    setErr(err)
+  } finally {
+    deletingDb.value = false
+  }
 }
 </script>
 
@@ -796,15 +892,15 @@ async function confirmDeleteDependency(): Promise<void> {
             :selected-key="selectedCompoundKey"
             :bookmarks="bookmarks"
             :asset-app-links="assetAppLinks"
-            @select-database="handleSelectOverviewDatabase"
-            @select-database-node="selectOverviewDbNode"
-            @explore-in-tree="handleOverviewExploreInTree"
+            @select-database="guardDirtySelection(null, () => handleSelectOverviewDatabase($event))"
+            @select-database-node="guardDirtySelection({ kind: 'database', key: $event.canonical_key }, () => selectOverviewDbNode($event))"
+            @explore-in-tree="guardDirtySelection(null, () => handleOverviewExploreInTree($event))"
             @view-undocumented="handleOverviewViewUndocumented"
-            @select-object="(obj, db) => void handleSelectNode(buildObjectNodeFromOverview(obj, db))"
-            @select-column="(col, obj, db) => void handleSelectNode(buildColumnNodeFromOverview(col, obj, db))"
-            @select-routine="(rt, db) => void handleSelectNode(buildRoutineNodeFromOverview(rt, db))"
-            @select-saved-query="applySelectedSavedQuery"
-            @navigate-key="navigateToCanonicalTarget($event.kind, $event.key)"
+            @select-object="(obj, db) => { const n = buildObjectNodeFromOverview(obj, db); guardDirtySelection({ kind: n.kind, key: n.canonicalKey }, () => handleSelectNode(n)) }"
+            @select-column="(col, obj, db) => { const n = buildColumnNodeFromOverview(col, obj, db); guardDirtySelection({ kind: n.kind, key: n.canonicalKey }, () => handleSelectNode(n)) }"
+            @select-routine="(rt, db) => { const n = buildRoutineNodeFromOverview(rt, db); guardDirtySelection({ kind: n.kind, key: n.canonicalKey }, () => handleSelectNode(n)) }"
+            @select-saved-query="guardDirtySelection(null, () => applySelectedSavedQuery($event))"
+            @navigate-key="guardDirtySelection({ kind: $event.kind, key: $event.key }, () => navigateToCanonicalTarget($event.kind, $event.key))"
           />
           <LogbookSearchResults
             v-else-if="activeMode === 'search'"
@@ -814,8 +910,8 @@ async function confirmDeleteDependency(): Promise<void> {
             :selected-key="selectedCompoundKey"
             :limit="SEARCH_PAGE_LIMIT"
             :offset="filters.offset"
-            @select-hit="handleSearchSelectHit"
-            @open-in-tree="async (hit) => { const n = buildSelectionFromSearchHit(hit); if (n) await openNodeInTree(n) }"
+            @select-hit="guardDirtySelection({ kind: $event.kind, key: $event.canonical_key }, () => handleSearchSelectHit($event))"
+            @open-in-tree="(hit) => { const n = buildSelectionFromSearchHit(hit); if (n) guardDirtySelection({ kind: n.kind, key: n.canonicalKey }, () => openNodeInTree(n)) }"
             @select-kind-facet="applyImmediateFilter(() => { filters.kinds = $event ? [$event] : [] })"
             @page-change="runSearch($event)"
           />
@@ -838,7 +934,7 @@ async function confirmDeleteDependency(): Promise<void> {
             :loading="loading"
             :hide-local-filters="true"
             :external-filters="treeExternalFilters"
-            @select="handleSelectNode"
+            @select="guardDirtySelection({ kind: $event.kind, key: $event.canonicalKey }, () => handleSelectNode($event))"
             @toggle-server="toggleServer"
             @toggle-db="toggleDb"
             @toggle-object="toggleObject"
@@ -876,16 +972,76 @@ async function confirmDeleteDependency(): Promise<void> {
           @discard-draft="discardDraft"
           @add-dep="handleAddDependency"
           @request-delete-dep="deleteDepTarget = $event"
-          @select-column="selectObjectColumnFromList"
+          @request-delete-db="deleteDbTarget = $event"
+          @select-column="guardDirtySelection(null, () => selectObjectColumnFromList($event))"
           @bookmark-saved="handleBookmarkSaved"
           @bookmark-deleted="handleBookmarkDeleted"
           @apps-changed="handleAppsChanged"
           @view-in-db="handleInspectorViewInDb"
           @view-in-tree="openNodeInTree"
-          @go-to-source="navigateToCanonicalTarget($event.source_kind, $event.source_key)"
+          @go-to-source="guardDirtySelection({ kind: $event.source_kind, key: $event.source_key }, () => navigateToCanonicalTarget($event.source_kind, $event.source_key))"
         />
       </div>
     </div>
+
+    <div
+      v-if="pendingDirtyAction"
+      ref="unsavedModalRef"
+      role="dialog"
+      aria-modal="true"
+      data-testid="logbook-unsaved-modal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+    >
+      <div class="w-full max-w-md space-y-3 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xl">
+        <h3 class="text-sm font-bold text-tejon-navy">{{ t('logbook.unsavedTitle') }}</h3>
+        <p class="text-slate-600">
+          {{ t('logbook.unsavedMessage', { label: selectedNode?.label || '' }) }}
+        </p>
+        <div class="flex flex-wrap justify-end gap-2 pt-2">
+          <button
+            type="button"
+            data-testid="logbook-unsaved-cancel-btn"
+            :disabled="savingDesc"
+            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            @click="handleUnsavedCancel"
+          >
+            {{ t('logbook.unsavedCancel') }}
+          </button>
+          <button
+            type="button"
+            data-testid="logbook-unsaved-discard-btn"
+            :disabled="savingDesc"
+            class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+            @click="handleUnsavedDiscardAndContinue"
+          >
+            {{ t('logbook.unsavedDiscard') }}
+          </button>
+          <button
+            type="button"
+            data-testid="logbook-unsaved-save-btn"
+            :disabled="savingDesc"
+            class="rounded-lg bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            @click="handleUnsavedSaveAndContinue"
+          >
+            {{ t('logbook.unsavedSaveAndContinue') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      :open="Boolean(deleteDbTarget)"
+      :title="t('logbook.deleteMissingDbTitle')"
+      :message="deleteDbTarget ? t('logbook.deleteMissingDbBody', { name: deleteDbTarget.name }) : ''"
+      :confirm-label="t('logbook.deleteMissingDbConfirm')"
+      :loading="deletingDb"
+      variant="danger"
+      test-id="logbook-delete-db-modal"
+      confirm-test-id="confirm-delete-db-btn"
+      cancel-test-id="cancel-delete-db-btn"
+      @confirm="confirmDeleteMissingDatabase"
+      @cancel="deleteDbTarget = null"
+    />
 
     <ConfirmDialog
       :open="Boolean(deleteDepTarget)"

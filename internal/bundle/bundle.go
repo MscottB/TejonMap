@@ -175,6 +175,7 @@ type ImportPreview struct {
 	ServerMatches        []ServerMatchCandidate `json:"server_matches,omitempty"`
 	AnnotationCollisions int                    `json:"annotation_collisions"`
 	Conflicts            []ImportConflict       `json:"conflicts,omitempty"`
+	Warnings             []string               `json:"warnings,omitempty"`
 	BlockedReason        string                 `json:"blocked_reason,omitempty"`
 }
 
@@ -350,9 +351,10 @@ func PreviewImportWithOptions(raw []byte, passphrase string, local LocalState, o
 	}
 
 	diffPayload := RemapPayload(*env.Payload, effectiveMapping, local)
-	summary, conflicts, annCollisions := computeMergeDiffAndConflicts(diffPayload, local, annStrategy)
+	summary, conflicts, warnings, annCollisions := computeMergeDiffAndConflicts(diffPayload, local, annStrategy)
 	preview.DiffSummary = summary
 	preview.AnnotationCollisions = annCollisions
+	preview.Warnings = warnings
 
 	if len(conflicts) > 0 {
 		preview.Status = "downgrade_blocked"
@@ -378,9 +380,10 @@ func resolveEffectiveServerMapping(explicit map[string]string, matches []ServerM
 	return out
 }
 
-func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy AnnotationStrategy) (DiffSummary, []ImportConflict, int) {
+func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy AnnotationStrategy) (DiffSummary, []ImportConflict, []string, int) {
 	var (
 		conflicts     []ImportConflict
+		warnings      []string
 		summary       DiffSummary
 		annCollisions int
 	)
@@ -530,10 +533,46 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 		}
 	}
 
+	incomingDBHasContent := make(map[string]bool, len(p.Databases))
+	for _, obj := range p.Objects {
+		if obj.DatabaseID != "" {
+			incomingDBHasContent[obj.DatabaseID] = true
+		}
+	}
+	for _, rt := range p.Routines {
+		if rt.DatabaseID != "" {
+			incomingDBHasContent[rt.DatabaseID] = true
+		}
+	}
+	for _, fk := range p.ForeignKeys {
+		if fk.DatabaseID != "" {
+			incomingDBHasContent[fk.DatabaseID] = true
+		}
+	}
+	for _, ref := range p.Refs {
+		if ref.SourceDatabaseID != "" {
+			incomingDBHasContent[ref.SourceDatabaseID] = true
+		}
+	}
+	for _, lnk := range p.Links {
+		if lnk.SourceDatabaseID != "" {
+			incomingDBHasContent[lnk.SourceDatabaseID] = true
+		}
+	}
+	for _, db := range p.Databases {
+		localHasContent := len(local.ExistingObjectsByDB[db.ID]) > 0 || len(local.ExistingRoutinesByDB[db.ID]) > 0
+		if localHasContent && (!db.Accessible || !incomingDBHasContent[db.ID]) {
+			warnings = append(warnings, fmt.Sprintf(
+				"Database %q: local catalog preserved because the incoming bundle copy is empty or inaccessible.",
+				db.Name,
+			))
+		}
+	}
+
 	for _, entry := range p.Applications {
-		slug := storage.NormalizeApplicationSlug(entry.Application.Slug)
+		slug := storage.NormalizeApplicationSlug(entry.Application.Name)
 		if slug == "" {
-			slug = storage.NormalizeApplicationSlug(entry.Application.Name)
+			slug = storage.NormalizeApplicationSlug(entry.Application.Slug)
 		}
 		if slug != "" && local.ExistingApplications != nil {
 			if _, exists := local.ExistingApplications[slug]; exists {
@@ -544,7 +583,7 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 		summary.ApplicationsAdded++
 	}
 
-	return summary, conflicts, annCollisions
+	return summary, conflicts, warnings, annCollisions
 }
 
 func savedQuerySignature(q storage.SavedQueryRecord) string {
