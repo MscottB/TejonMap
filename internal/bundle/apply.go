@@ -183,7 +183,21 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			if err := txStore.UpsertServer(ctx, srv); err != nil {
 				return fmt.Errorf("apply server %s: %w", srv.ID, err)
 			}
-			serverDBs := dbsByServer[srv.ID]
+			serverDBs := make([]storage.DatabaseRecord, 0, len(dbsByServer[srv.ID]))
+			for _, db := range dbsByServer[srv.ID] {
+				if !db.Accessible {
+					if hasLocal, checkErr := txStore.HasDatabaseCatalog(ctx, db.ID); checkErr == nil && hasLocal {
+						for _, prevDB := range localInTx.ExistingDatabases[srv.ID] {
+							if prevDB.ID == db.ID {
+								db.State = prevDB.State
+								db.Accessible = prevDB.Accessible
+								break
+							}
+						}
+					}
+				}
+				serverDBs = append(serverDBs, db)
+			}
 			serverLinks := serverLinksByServer[srv.ID]
 			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
 			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
@@ -204,8 +218,10 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 		objsByDB := make(map[string][]storage.DBObjectRecord)
 		objDBMap := make(map[string]string, len(p.Objects))
 		dbIDSet := make(map[string]bool)
+		dbAccessibleMap := make(map[string]bool, len(p.Databases))
 		for _, db := range p.Databases {
 			dbIDSet[db.ID] = true
+			dbAccessibleMap[db.ID] = db.Accessible
 		}
 		for _, obj := range p.Objects {
 			objsByDB[obj.DatabaseID] = append(objsByDB[obj.DatabaseID], obj)
@@ -265,6 +281,21 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 					}
 				}
 				if hasScan {
+					continue
+				}
+			}
+			incomingHasContent := len(objsByDB[dbID]) > 0 ||
+				len(rtsByDB[dbID]) > 0 ||
+				len(fksByDB[dbID]) > 0 ||
+				len(refsByDB[dbID]) > 0 ||
+				len(dbLinksByDB[dbID]) > 0
+			incomingAccessible, hasDBRecord := dbAccessibleMap[dbID]
+			if !incomingHasContent || (hasDBRecord && !incomingAccessible) {
+				hasLocal, checkErr := txStore.HasDatabaseCatalog(ctx, dbID)
+				if checkErr != nil {
+					return checkErr
+				}
+				if hasLocal {
 					continue
 				}
 			}
@@ -449,9 +480,9 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 
 		for _, entry := range p.Applications {
 			inApp := entry.Application
-			slug := storage.NormalizeApplicationSlug(inApp.Slug)
+			slug := storage.NormalizeApplicationSlug(inApp.Name)
 			if slug == "" {
-				slug = storage.NormalizeApplicationSlug(inApp.Name)
+				slug = storage.NormalizeApplicationSlug(inApp.Slug)
 			}
 			if slug == "" {
 				continue
@@ -488,10 +519,34 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 				return fmt.Errorf("apply application %q: %w", inApp.Name, err)
 			}
 			if len(entry.Assets) > 0 {
+				var existingAssetsByKey map[string]storage.ApplicationAssetRecord
+				if policy != ConflictForceOverwrite {
+					existingList, err := txStore.ListApplicationAssets(ctx, savedApp.ID)
+					if err != nil {
+						return fmt.Errorf("list existing assets for application %q: %w", savedApp.Name, err)
+					}
+					existingAssetsByKey = make(map[string]storage.ApplicationAssetRecord, len(existingList))
+					for _, ex := range existingList {
+						k := strings.ToLower(strings.TrimSpace(ex.AssetKind) + "|" + strings.TrimSpace(ex.AssetKey))
+						existingAssetsByKey[k] = ex
+					}
+				}
 				batch := make([]storage.ApplicationAssetRecord, 0, len(entry.Assets))
 				for _, a := range entry.Assets {
 					a.ID = ""
 					a.ApplicationID = savedApp.ID
+					if policy != ConflictForceOverwrite && existingAssetsByKey != nil {
+						k := strings.ToLower(strings.TrimSpace(a.AssetKind) + "|" + strings.TrimSpace(a.AssetKey))
+						if ex, ok := existingAssetsByKey[k]; ok {
+							if strings.TrimSpace(ex.DisplayName) != "" {
+								a.DisplayName = ex.DisplayName
+							}
+							if strings.TrimSpace(ex.UsageRole) != "" {
+								a.UsageRole = ex.UsageRole
+							}
+							a.Notes = combineAnnotationNotes(ex.Notes, a.Notes, bnd.ExportedBy, a.UpdatedAt)
+						}
+					}
 					batch = append(batch, a)
 				}
 				if _, err := txStore.UpsertApplicationAssetsBatch(ctx, savedApp.ID, batch); err != nil {

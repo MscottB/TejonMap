@@ -1084,3 +1084,221 @@ func TestAnonymizedBundleHasZeroLeaksAndConsistentKeysA5(t *testing.T) {
 		t.Fatalf("A5 annotation TargetKey (%q) and principal AssetKey (%q) must match after anonymization", annKey, principalAssetKey)
 	}
 }
+
+func TestImportDoesNotWipeLocalDatabaseWithEmptyOrInaccessibleBundleD11(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+
+	if err := store.UpsertServer(ctx, storage.ServerRecord{
+		ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL,
+		LastScannedAt: "2026-12-01T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-1", storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true},
+			{ID: "db-empty-inc", ServerID: "srv-1", Name: "Billing", State: "ONLINE", Accessible: true},
+		},
+		ScannedAt: "2026-12-01T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-sales", storage.DatabaseSnapshot{
+		ServerID: "srv-1",
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+			{ID: "obj-2", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Customers", ObjectType: "table"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "sp_LoadOrders", RoutineType: "procedure", Definition: "SELECT 1"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot(Sales): %v", err)
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-empty-inc", storage.DatabaseSnapshot{
+		ServerID: "srv-1",
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-b1", DatabaseID: "db-empty-inc", SchemaName: "dbo", Name: "Invoices", ObjectType: "table"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot(Billing): %v", err)
+	}
+
+	// Incoming bundle has NEWER timestamp T2: Sales is Accessible=false with 0 objects, Billing is Accessible=true with 0 objects.
+	incoming := BundleDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-10T10:00:00Z"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "OFFLINE", Accessible: false},
+			{ID: "db-empty-inc", ServerID: "srv-1", Name: "Billing", State: "ONLINE", Accessible: true},
+		},
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-10T10:00:00Z"},
+	}
+	raw, err := ExportBundle(incoming, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+
+	local := LocalState{
+		ExistingServers: map[string]storage.ServerRecord{
+			"srv-1": {ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", LastScannedAt: "2026-12-01T10:00:00Z"},
+		},
+		ExistingDatabases: map[string][]storage.DatabaseRecord{
+			"srv-1": {
+				{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true},
+				{ID: "db-empty-inc", ServerID: "srv-1", Name: "Billing", State: "ONLINE", Accessible: true},
+			},
+		},
+		ExistingObjectsByDB: map[string][]storage.DBObjectRecord{
+			"db-sales": {
+				{ID: "obj-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+				{ID: "obj-2", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Customers", ObjectType: "table"},
+			},
+			"db-empty-inc": {
+				{ID: "obj-b1", DatabaseID: "db-empty-inc", SchemaName: "dbo", Name: "Invoices", ObjectType: "table"},
+			},
+		},
+		ExistingRoutinesByDB: map[string][]storage.RoutineRecord{
+			"db-sales": {{ID: "rt-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "sp_LoadOrders", RoutineType: "procedure"}},
+		},
+		ServerScanTimes: map[string]string{"srv-1": "2026-12-01T10:00:00Z"},
+	}
+	preview, parsed, err := PreviewImport(raw, testBundlePassphrase, local)
+	if err != nil {
+		t.Fatalf("PreviewImport: %v", err)
+	}
+	if len(preview.Warnings) < 2 {
+		t.Fatalf("D11: expected preview warnings for both empty/inaccessible DBs, got %+v", preview.Warnings)
+	}
+
+	if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport: %v", err)
+	}
+	objs, err := store.ListDBObjects(ctx, "db-sales")
+	if err != nil || len(objs) != 2 {
+		t.Fatalf("D11: local Sales tables were wiped! got len=%d err=%v", len(objs), err)
+	}
+	rts, err := store.ListRoutines(ctx, "db-sales")
+	if err != nil || len(rts) != 1 {
+		t.Fatalf("D11: local Sales routines were wiped! got len=%d err=%v", len(rts), err)
+	}
+	objsB, err := store.ListDBObjects(ctx, "db-empty-inc")
+	if err != nil || len(objsB) != 1 {
+		t.Fatalf("D11: local Billing tables were wiped by empty Accessible=true DB! got len=%d err=%v", len(objsB), err)
+	}
+	dbs, err := store.ListDatabases(ctx, "srv-1")
+	if err != nil || len(dbs) != 2 {
+		t.Fatalf("D11: expected 2 local DBs, got %+v err=%v", dbs, err)
+	}
+	for _, db := range dbs {
+		if !db.Accessible {
+			t.Fatalf("D11: expected local DB %q to stay accessible, got %+v", db.Name, db)
+		}
+	}
+}
+
+func TestBundleMergePreservesLocalApplicationAssetMetadataB2(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+
+	localApp, err := store.SaveApplication(ctx, storage.ApplicationRecord{
+		Name: "Portal ERP", Kind: "application", Criticality: "high", Lifecycle: "active",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication: %v", err)
+	}
+	if _, err := store.UpsertApplicationAsset(ctx, storage.ApplicationAssetRecord{
+		ApplicationID: localApp.ID,
+		AssetKind:     "database",
+		AssetKey:      "srv-1/Sales",
+		DisplayName:   "Sales Principal",
+		UsageRole:     "owner",
+		Notes:         "Nota local importante",
+	}); err != nil {
+		t.Fatalf("UpsertApplicationAsset: %v", err)
+	}
+
+	incoming := BundleDataset{
+		Applications: []storage.ApplicationBundleEntry{
+			{
+				Application: storage.ApplicationRecord{
+					Name: "Portal ERP", Slug: "portal-erp", Kind: "application", Criticality: "medium", Lifecycle: "active",
+				},
+				Assets: []storage.ApplicationAssetRecord{
+					{
+						AssetKind:   "database",
+						AssetKey:    "srv-1/Sales",
+						DisplayName: "Sales",
+						UsageRole:   "uses",
+						Notes:       "Nota del paquete",
+						UpdatedAt:   "2026-12-10T10:00:00Z",
+					},
+				},
+			},
+		},
+	}
+	raw, err := ExportBundle(incoming, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{
+		ExistingApplications: map[string]storage.ApplicationRecord{"portal-erp": localApp},
+	})
+	if err != nil {
+		t.Fatalf("PreviewImport: %v", err)
+	}
+	if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport merge: %v", err)
+	}
+
+	assets, err := store.ListApplicationAssets(ctx, localApp.ID)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("ListApplicationAssets: %+v err=%v", assets, err)
+	}
+	if assets[0].UsageRole != "owner" || assets[0].DisplayName != "Sales Principal" {
+		t.Fatalf("B2: merge overwrote local role/display_name: got role=%q display=%q", assets[0].UsageRole, assets[0].DisplayName)
+	}
+	if !strings.Contains(assets[0].Notes, "Nota local importante") || !strings.Contains(assets[0].Notes, "Nota del paquete") {
+		t.Fatalf("B2: merge should combine local and bundle asset notes, got %q", assets[0].Notes)
+	}
+
+	if err := ApplyImportWithOptions(ctx, store, preview, parsed, ApplyOptions{Policy: ConflictForceOverwrite}); err != nil {
+		t.Fatalf("ApplyImport force_overwrite: %v", err)
+	}
+	assetsForce, err := store.ListApplicationAssets(ctx, localApp.ID)
+	if err != nil || len(assetsForce) != 1 {
+		t.Fatalf("ListApplicationAssets force: %+v err=%v", assetsForce, err)
+	}
+	if assetsForce[0].UsageRole != "uses" || assetsForce[0].DisplayName != "Sales" || assetsForce[0].Notes != "Nota del paquete" {
+		t.Fatalf("B2: force_overwrite should apply bundle asset values, got %+v", assetsForce[0])
+	}
+}
+
+func TestBundleImportPreservesDistinctCSharpAndCppSlugsN7(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+
+	incoming := BundleDataset{
+		Applications: []storage.ApplicationBundleEntry{
+			{Application: storage.ApplicationRecord{Name: "C#", Slug: "c", Kind: "application"}},
+			{Application: storage.ApplicationRecord{Name: "C++", Slug: "c", Kind: "application"}},
+		},
+	}
+	raw, err := ExportBundle(incoming, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	preview, parsed, err := PreviewImport(raw, testBundlePassphrase, LocalState{})
+	if err != nil {
+		t.Fatalf("PreviewImport: %v", err)
+	}
+	if err := ApplyImport(ctx, store, preview, parsed, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport: %v", err)
+	}
+	apps, err := store.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("N7 bundle import: expected 2 distinct apps (C# and C++), got %+v err=%v", apps, err)
+	}
+}

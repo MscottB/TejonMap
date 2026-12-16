@@ -172,13 +172,20 @@ func TestServerActivityNotesAndPerDatabaseCounters(t *testing.T) {
 		t.Fatalf("expected jobs + per-database counters, got %+v", act)
 	}
 
-	// The database is gone: its counters go with it.
+	// D12: Empty database list preserves the database (marked NOT_VISIBLE_IN_LAST_SCAN) and its counters;
+	// explicit DeleteDatabase removes the database and its per-database activity counters.
 	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
 		ActivityPerDB: []string{"routine"}, PruneMissingDatabases: true, ScannedAt: "2026-12-10T12:00:00Z",
 	}); err != nil {
 		t.Fatalf("ReplaceServerMeta: %v", err)
 	}
+	if act = activity(); len(act.Stats) != 2 {
+		t.Fatalf("D12: expected counters preserved when DB is only marked not visible, got %+v", act.Stats)
+	}
+	if err := h.svc.DeleteDatabase("db-crm"); err != nil {
+		t.Fatalf("DeleteDatabase(db-crm): %v", err)
+	}
 	if act = activity(); len(act.Stats) != 1 || act.Stats[0].Kind != "job" {
-		t.Fatalf("expected only the job to remain, got %+v", act.Stats)
+		t.Fatalf("expected only the job to remain after explicit DeleteDatabase, got %+v", act.Stats)
 	}
 }

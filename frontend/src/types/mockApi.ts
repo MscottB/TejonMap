@@ -163,6 +163,9 @@ export function createFallbackMockApi(): TejonApi {
       servers = servers.filter((s) => s.id !== id)
       databases = databases.filter((d) => d.server_id !== id)
     },
+    async deleteDatabase(databaseId: string) {
+      databases = databases.filter((d) => d.id !== databaseId)
+    },
     async testConnectionDraft(req: SaveServerRequest) {
       const isPg = req.engine === 'postgres'
       const isMysql = req.engine === 'mysql'

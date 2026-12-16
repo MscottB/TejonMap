@@ -565,12 +565,16 @@ func (s *Service) runScan(
 
 	for _, info := range meta.Databases {
 		lookupKey := dbNameLookupKey(srv.Engine, info.Name)
+		prevRec, hasPrev := existingByName[lookupKey]
 		if !isSelective && !req.IncludeSystemDBs && isSystemDatabaseName(srv.Engine, info.Name) {
 			skippedSystemNames = append(skippedSystemNames, info.Name)
+			if hasPrev {
+				// Preserve previously cataloged system DB without scanning or marking it missing.
+				dbRecords = append(dbRecords, prevRec)
+			}
 			continue
 		}
 
-		prevRec, hasPrev := existingByName[lookupKey]
 		dbID := prevRec.ID
 		if dbID == "" {
 			dbID = stableDBID(srv.Engine, srv.ID, info.Name)
@@ -637,6 +641,24 @@ func (s *Service) runScan(
 		return
 	}
 	catalogMutated = true
+
+	if !isSelective && len(existingDBs) > 0 {
+		seenIDs := make(map[string]bool, len(dbRecords))
+		for _, rec := range dbRecords {
+			seenIDs[rec.ID] = true
+		}
+		missingCount := 0
+		for _, prev := range existingDBs {
+			if !seenIDs[prev.ID] {
+				missingCount++
+			}
+		}
+		if len(meta.Databases) == 0 {
+			recordWarning("", msg(loc, "scan.empty_db_list_preserved", len(existingDBs)), true)
+		} else if missingCount > 0 {
+			recordWarning("", msg(loc, "scan.missing_dbs_marked", missingCount), false)
+		}
+	}
 
 	stats.DatabasesTotal = len(accessibleDBs)
 	total := len(accessibleDBs)

@@ -102,7 +102,7 @@ func TestObjectUsageStatsMergeAndPrune(t *testing.T) {
 		t.Fatalf("expected DDL fields merged, got %+v", got)
 	}
 
-	// Prune missing DBs removes Legacy usage stats.
+	// Missing DB in scan preserves Legacy usage stats (D12); explicit DeleteDatabase removes them.
 	err = st.ReplaceServerMeta(ctx, srv.ID, ServerMetaSnapshot{
 		Databases: []DatabaseRecord{
 			{ID: "db-1", ServerID: srv.ID, Name: "Ventas", State: "ONLINE", Accessible: true},
@@ -110,13 +110,20 @@ func TestObjectUsageStatsMergeAndPrune(t *testing.T) {
 		PruneMissingDatabases: true,
 	})
 	if err != nil {
-		t.Fatalf("ReplaceServerMeta prune: %v", err)
+		t.Fatalf("ReplaceServerMeta mark missing: %v", err)
+	}
+	dbUsagePreserved, err := st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if err != nil || len(dbUsagePreserved) != 2 {
+		t.Fatalf("D12: expected Legacy usage stats preserved when DB not visible in scan, got %+v err=%v", dbUsagePreserved, err)
+	}
+	if err := st.DeleteDatabase(ctx, "db-2"); err != nil {
+		t.Fatalf("DeleteDatabase(db-2): %v", err)
 	}
 	dbUsage, err := st.ListObjectUsageStats(ctx, srv.ID, "database")
 	if err != nil {
 		t.Fatalf("ListObjectUsageStats: %v", err)
 	}
 	if len(dbUsage) != 1 || dbUsage[0].DatabaseName != "Ventas" {
-		t.Fatalf("expected only Ventas after prune, got %+v", dbUsage)
+		t.Fatalf("expected only Ventas after explicit DeleteDatabase, got %+v", dbUsage)
 	}
 }

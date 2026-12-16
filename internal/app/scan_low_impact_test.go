@@ -441,3 +441,85 @@ func TestMySQLAndMariaDBSystemDBAndAdHocTargetDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestScanEmptyOrPartialDBListPreservesCatalogD12(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EnginePostgres,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.8"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "AppDB", State: "ONLINE", Accessible: true},
+				{Name: "FinanceDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB":     {Objects: []storage.DBObjectRecord{{ID: "obj-users", SchemaName: "public", Name: "users", ObjectType: "table"}}},
+			"FinanceDB": {Objects: []storage.DBObjectRecord{{ID: "obj-ledger", SchemaName: "public", Name: "ledger", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PG-D12", Engine: storage.EnginePostgres, Host: "10.0.0.51", AuthMode: storage.AuthPGPassword, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	// 1. Full scan catalogs both AppDB and FinanceDB.
+	run1, err := h.svc.StartScanWithOptions(StartScanRequest{ServerID: srv.ID})
+	if err != nil {
+		t.Fatalf("StartScan 1: %v", err)
+	}
+	done1 := waitForScanDoneByID(t, h, run1, 5*time.Second)
+	if done1.Status != "completed" || done1.DBCount != 2 {
+		t.Fatalf("expected initial completed scan with 2 DBs, got %+v", done1)
+	}
+
+	// 2. Limited account sees only AppDB -> FinanceDB is preserved as NOT_VISIBLE_IN_LAST_SCAN with its objects intact.
+	fake.meta.Databases = []scanner.DatabaseInfo{{Name: "AppDB", State: "ONLINE", Accessible: true}}
+	run2, err := h.svc.StartScanWithOptions(StartScanRequest{ServerID: srv.ID})
+	if err != nil {
+		t.Fatalf("StartScan 2: %v", err)
+	}
+	_ = waitForScanDoneByID(t, h, run2, 5*time.Second)
+	dbs2, err := h.store.ListDatabases(context.Background(), srv.ID)
+	if err != nil || len(dbs2) != 2 {
+		t.Fatalf("D12: expected 2 DBs preserved after partial visibility scan, got %+v err=%v", dbs2, err)
+	}
+	var financeID string
+	for _, d := range dbs2 {
+		if d.Name == "FinanceDB" {
+			financeID = d.ID
+			if d.State != storage.DatabaseStateNotVisibleInLastScan || d.Accessible {
+				t.Fatalf("D12: expected FinanceDB marked NOT_VISIBLE_IN_LAST_SCAN, got %+v", d)
+			}
+		}
+	}
+	if objs, err := h.store.ListDBObjects(context.Background(), financeID); err != nil || len(objs) != 1 {
+		t.Fatalf("D12: expected FinanceDB objects preserved, got %+v err=%v", objs, err)
+	}
+
+	// 3. Empty DB list -> BOTH DBs preserved AND scan status must be partial (never completed).
+	fake.meta.Databases = nil
+	run3, err := h.svc.StartScanWithOptions(StartScanRequest{ServerID: srv.ID})
+	if err != nil {
+		t.Fatalf("StartScan 3: %v", err)
+	}
+	done3 := waitForScanDoneByID(t, h, run3, 5*time.Second)
+	if done3.Status != "partial" {
+		t.Fatalf("D12: expected status=partial when server returns empty DB list over existing catalog, got %+v", done3)
+	}
+	dbs3, err := h.store.ListDatabases(context.Background(), srv.ID)
+	if err != nil || len(dbs3) != 2 {
+		t.Fatalf("D12: empty DB list must never delete cataloged DBs, got %+v err=%v", dbs3, err)
+	}
+
+	// 4. Explicit DeleteDatabase removes FinanceDB cleanly.
+	if err := h.svc.DeleteDatabase(financeID); err != nil {
+		t.Fatalf("DeleteDatabase: %v", err)
+	}
+	dbs4, err := h.store.ListDatabases(context.Background(), srv.ID)
+	if err != nil || len(dbs4) != 1 || dbs4[0].Name != "AppDB" {
+		t.Fatalf("D12: expected only AppDB after explicit DeleteDatabase, got %+v err=%v", dbs4, err)
+	}
+}

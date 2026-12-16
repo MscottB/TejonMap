@@ -312,3 +312,36 @@ func TestWorkspaceSwitchBlockedDuringActiveScan(t *testing.T) {
 	}
 	_ = h.svc.CancelScan(srv.ID)
 }
+
+func TestCleanupWorkspaceFilesRemovesPreMigrateBackupsA7(t *testing.T) {
+	dir := t.TempDir()
+	wsPath := filepath.Join(dir, "ws-test.db")
+	files := []string{
+		wsPath,
+		wsPath + "-wal",
+		wsPath + "-shm",
+		wsPath + ".pre-migrate-20261216-100000.000.bak",
+		wsPath + ".pre-migrate-20261216-100001.000.bak",
+		wsPath + ".pre-migrate-20261216-100002.000.bak.tmp",
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+	otherFile := filepath.Join(dir, "ws-other.db.pre-migrate-20261216-100000.000.bak")
+	if err := os.WriteFile(otherFile, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write other: %v", err)
+	}
+
+	cleanupWorkspaceFiles(wsPath)
+
+	for _, f := range files {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("A7: expected %s to be deleted by cleanupWorkspaceFiles, err=%v", f, err)
+		}
+	}
+	if _, err := os.Stat(otherFile); err != nil {
+		t.Fatalf("A7: unrelated workspace backup should not be deleted: %v", err)
+	}
+}

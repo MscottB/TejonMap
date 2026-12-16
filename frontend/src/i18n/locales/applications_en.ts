@@ -125,6 +125,8 @@ export const applicationsEn: Record<keyof typeof applicationsEs, string> = {
   'apps.picker.browseDbObjects': 'Browse tables/SPs',
   'apps.picker.selectedDbBadge': 'Active',
   'apps.picker.noMatches': 'No matches.',
+  'apps.picker.alreadyLinkedBadge': 'Already linked',
+  'apps.picker.showMoreBtn': 'Show more ({remaining} remaining)',
   'apps.picker.externalLabel': 'External system, API, or service name',
   'apps.picker.externalPlaceholder': 'e.g. Payments API, Databricks / sales_lakehouse, SFTP...',
   'apps.picker.addToQueue': 'Add',

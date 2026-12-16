@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.26.4
+
+### Español
+- **Protección del catálogo local frente a paquetes vacíos y escaneos limitados:** importar un paquete con una base vacía o inaccesible ya no sobrescribe el catálogo local (y muestra una advertencia en la vista previa), y escanear con una cuenta que ve menos bases (o ninguna) ya no borra el catálogo existente sino que marca las bases ausentes como no visibles en el último escaneo y permite eliminarlas solo con confirmación explícita.
+- **Respaldos de actualización atómicos y limpieza completa de espacios:** el respaldo previo a una migración de la bóveda se escribe de forma atómica, aborta la actualización con un error claro si el respaldo falla y limpia sus archivos de respaldo previos cuando eliminas un espacio de trabajo.
+- **Edición segura en Bitácora, Explorador, Consultas y grupos de favoritos:** la Bitácora pregunta antes de descartar cambios sin guardar y evita que un guardado lento o la conversión de etiquetas afecte a otro elemento seleccionado; el Explorador protege las notas ante cambios rápidos y permite borrar una nota existente dejándola vacía; el botón «Editar» desde el ejecutor de consultas conserva el SQL modificado; y renombrar grupos de favoritos pide confirmación antes de fusionar o desagrupar e informa resultados parciales.
+- **Vínculos de Aplicaciones & Servicios más confiables:** unificar etiquetas antiguas o fusionar paquetes ya no sobrescribe roles, nombres ni notas de vínculos existentes, distingue correctamente nombres como `C#` y `C++`, reutiliza aplicaciones existentes al variar solo tildes, informa etiquetas omitidas, evita guardar en la aplicación equivocada ante respuestas tardías y en el selector de activos limpia resultados anteriores, muestra errores reales, indica totales exactos más allá de 120 elementos y marca los activos ya vinculados.
+
+### English
+- **Local catalog protection against empty bundles and narrower scans:** importing a bundle with an empty or inaccessible database no longer wipes your local catalog (and warns in the preview), and scanning with an account that sees fewer databases (or none) no longer deletes existing catalog data—instead marking missing databases as not visible in the last scan with explicit confirmation to remove them.
+- **Atomic pre-migration backups and cleaner workspace removal:** vault pre-migration backups are now written atomically, abort the migration with a clear error if backup creation fails, and are cleaned up automatically when deleting a workspace.
+- **Safer editing across Logbook, Explorer, Queries, and bookmark groups:** Logbook prompts before discarding unsaved edits and prevents slow saves or label promotions from modifying another selected item; Explorer protects notes across rapid switches and lets you clear an existing note by saving it empty; clicking Edit from the query runner keeps your modified SQL; and renaming bookmark groups asks for confirmation before merging or ungrouping while reporting partial progress.
+- **More reliable Applications & Services links:** unifying legacy labels or merging bundles no longer overwrites existing asset roles, display names, or notes, keeps names like `C#` and `C++` distinct, matches accent-equivalent existing applications, reports skipped labels, prevents writing into the wrong application on slow responses, and updates the asset picker to clear stale rows, surface load errors, show accurate totals past 120 items, and mark already-linked assets.
+
 ## v2.26.3
 
 ### Español

@@ -340,3 +340,103 @@ func TestUnlinkListAssetLinksAndMigrateLegacyBookmarkAppLabels(t *testing.T) {
 		t.Fatalf("expected object unlinked, got %+v", afterUnlink)
 	}
 }
+
+func TestMigrateBookmarkAppLabelsPreservesExistingLinksAndHandlesSlugsN6N7(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SQL-N6", Engine: storage.EngineMSSQL, Host: "10.9.9.1", Port: 1433, AuthMode: storage.AuthSQL, Username: "ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-erp", ServerID: srv.ID, Name: "ERP", State: "ONLINE", Accessible: true},
+			{ID: "db-cs", ServerID: srv.ID, Name: "CSApp", State: "ONLINE", Accessible: true},
+			{ID: "db-cpp", ServerID: srv.ID, Name: "CppApp", State: "ONLINE", Accessible: true},
+			{ID: "db-jp", ServerID: srv.ID, Name: "JpApp", State: "ONLINE", Accessible: true},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	// N6: Existing link with custom role "auth", custom display_name, and notes MUST NOT be overwritten by migration.
+	portal, err := h.svc.SaveApplication(SaveApplicationRequest{Name: "Facturación", Kind: "application", Criticality: "high"})
+	if err != nil {
+		t.Fatalf("SaveApplication(Facturación): %v", err)
+	}
+	erpKey := storage.AnnotationKeyDatabase(srv.ID, "ERP")
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: portal.ID,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "database", AssetKey: erpKey, DisplayName: "ERP Principal", UsageRole: "auth", Notes: "Clave crítica"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets(initial): %v", err)
+	}
+
+	// Verify CreateOnly=true preserves existing link while default CreateOnly=false updates it.
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: portal.ID,
+		CreateOnly:    true,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "database", AssetKey: erpKey, DisplayName: "ERP", UsageRole: "uses", Notes: ""},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets(CreateOnly): %v", err)
+	}
+	detCheck, err := h.svc.GetApplicationDetail(portal.ID)
+	if err != nil || len(detCheck.Assets) != 1 || detCheck.Assets[0].UsageRole != "auth" || detCheck.Assets[0].Notes != "Clave crítica" {
+		t.Fatalf("N6: CreateOnly=true overwrote existing asset: %+v err=%v", detCheck.Assets, err)
+	}
+
+	// Bookmarks:
+	// 1. ERP has app:Facturacion (no accent -> matches Facturación) -> cleans tag, preserves existing link!
+	// 2. CSApp has app:C# and CppApp has app:C++ -> MUST create two distinct apps (c-sharp vs c-plus-plus).
+	// 3. JpApp has app:日本語 -> non-Latin slug="" -> skipped with details and tag preserved!
+	for _, bm := range []storage.CatalogBookmarkRecord{
+		{TargetKind: "database", TargetID: "db-erp", ServerID: srv.ID, DatabaseID: "db-erp", Label: "ERP", Tags: []string{"app:Facturacion"}},
+		{TargetKind: "database", TargetID: "db-cs", ServerID: srv.ID, DatabaseID: "db-cs", Label: "CSApp", Tags: []string{"app:C#"}},
+		{TargetKind: "database", TargetID: "db-cpp", ServerID: srv.ID, DatabaseID: "db-cpp", Label: "CppApp", Tags: []string{"app:C++"}},
+		{TargetKind: "database", TargetID: "db-jp", ServerID: srv.ID, DatabaseID: "db-jp", Label: "JpApp", Tags: []string{"app:日本語"}},
+	} {
+		if _, err := h.svc.UpsertCatalogBookmark(bm); err != nil {
+			t.Fatalf("UpsertCatalogBookmark(%s): %v", bm.Label, err)
+		}
+	}
+
+	res, err := h.svc.MigrateBookmarkAppLabelsToApplications()
+	if err != nil {
+		t.Fatalf("MigrateBookmarkAppLabelsToApplications: %v", err)
+	}
+	if res.CreatedApps != 2 || res.CleanedBookmarks != 3 || res.SkippedBookmarks != 1 || len(res.SkippedDetails) != 1 {
+		t.Fatalf("N6/N7: unexpected migration summary: %+v", res)
+	}
+	if !strings.Contains(res.SkippedDetails[0], "JpApp") || !strings.Contains(res.SkippedDetails[0], "日本語") {
+		t.Fatalf("N7: expected skipped details to mention JpApp (日本語), got %v", res.SkippedDetails)
+	}
+
+	// Verify N6: Facturación link kept role="auth", display_name="ERP Principal", notes="Clave crítica".
+	detAfter, err := h.svc.GetApplicationDetail(portal.ID)
+	if err != nil || len(detAfter.Assets) != 1 {
+		t.Fatalf("GetApplicationDetail after migrate: %+v err=%v", detAfter, err)
+	}
+	if detAfter.Assets[0].UsageRole != "auth" || detAfter.Assets[0].DisplayName != "ERP Principal" || detAfter.Assets[0].Notes != "Clave crítica" {
+		t.Fatalf("N6: migration overwrote existing asset metadata: %+v", detAfter.Assets[0])
+	}
+
+	// Verify N7(a): C# and C++ exist as two separate applications.
+	allApps, err := h.svc.ListApplications(storage.ApplicationFilter{})
+	if err != nil || len(allApps) != 3 {
+		t.Fatalf("N7: expected 3 distinct apps (Facturación, C#, C++), got %+v err=%v", allApps, err)
+	}
+	slugs := map[string]bool{}
+	for _, a := range allApps {
+		slugs[a.Slug] = true
+	}
+	if !slugs["c-sharp"] || !slugs["c-plus-plus"] || !slugs["facturacion"] {
+		t.Fatalf("N7: unexpected slugs: %+v", slugs)
+	}
+}

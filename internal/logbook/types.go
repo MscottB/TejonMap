@@ -121,6 +121,7 @@ type DatabaseSummary struct {
 	HasAIDraft         bool   `json:"has_ai_draft"`
 	Marker             string `json:"marker"`
 	DBStatus           string `json:"db_status,omitempty"`
+	DatabaseState      string `json:"database_state,omitempty"`
 	ObjectCount        int    `json:"object_count"`
 	RoutineCount       int    `json:"routine_count"`
 	DocumentedObjects  int    `json:"documented_objects"`
@@ -205,6 +206,7 @@ type DatabaseDetail struct {
 	AIDrafts                 []storage.AnnotationRecord `json:"ai_drafts"`
 	Marker                   string                     `json:"marker"`
 	DBStatus                 string                     `json:"db_status,omitempty"`
+	DatabaseState            string                     `json:"database_state,omitempty"`
 	TotalObjects             int                        `json:"total_objects"`
 	TotalRoutines            int                        `json:"total_routines"`
 	DocumentedObjectCount    int                        `json:"documented_object_count"`

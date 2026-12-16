@@ -63,13 +63,14 @@ func (s *Store) withTx(ctx context.Context, opName string, fn func(ex sqlExecuto
 
 // ApplyBundleTx executes fn inside a single atomic SQLite transaction using a
 // transaction-scoped *Store. Any error returned by fn rolls back all writes.
-func (s *Store) ApplyBundleTx(ctx context.Context, fn func(txStore *Store) error) error {
+// RunInTx executes fn inside a single SQLite transaction using a transaction-scoped Store.
+func (s *Store) RunInTx(ctx context.Context, opName string, fn func(txStore *Store) error) error {
 	if s.tx != nil {
 		return fn(s)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin ApplyBundleTx: %w", err)
+		return fmt.Errorf("begin %s: %w", opName, err)
 	}
 	defer tx.Rollback()
 	txStore := &Store{db: s.db, tx: tx, vault: s.vault}
@@ -77,9 +78,13 @@ func (s *Store) ApplyBundleTx(ctx context.Context, fn func(txStore *Store) error
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit ApplyBundleTx: %w", err)
+		return fmt.Errorf("commit %s: %w", opName, err)
 	}
 	return nil
+}
+
+func (s *Store) ApplyBundleTx(ctx context.Context, fn func(txStore *Store) error) error {
+	return s.RunInTx(ctx, "ApplyBundleTx", fn)
 }
 
 // Open opens (or creates) the SQLite database at dbPath, configures WAL mode and
@@ -205,10 +210,16 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 	// On existing on-disk databases, create a safety backup before applying non-sequential or incremental migrations.
 	if s.dbPath != "" {
 		var appliedCount int
-		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&appliedCount)
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&appliedCount); err != nil {
+			return fmt.Errorf("count applied migrations before backup: %w", err)
+		}
 		if appliedCount > 0 {
-			_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
-			_ = backupDatabaseBeforeMigration(s.dbPath)
+			if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+				return fmt.Errorf("checkpoint database before migration (migration aborted): %w", err)
+			}
+			if err := preMigrateBackupFn(s.dbPath); err != nil {
+				return fmt.Errorf("create pre-migration backup (migration aborted to protect data): %w", err)
+			}
 		}
 	}
 
@@ -240,15 +251,41 @@ func (s *Store) applyMigrations(ctx context.Context) error {
 
 const maxPreMigrateBackups = 3
 
+var preMigrateBackupFn = backupDatabaseBeforeMigration
+
 func backupDatabaseBeforeMigration(dbPath string) error {
 	raw, err := os.ReadFile(dbPath)
-	if err != nil || len(raw) == 0 {
-		return err
+	if err != nil {
+		return fmt.Errorf("read database for backup: %w", err)
 	}
-	backupName := fmt.Sprintf("%s.pre-migrate-%s.bak", dbPath, time.Now().UTC().Format("20060102-150405.000"))
-	if err := os.WriteFile(backupName, raw, 0o600); err != nil {
-		return err
+	if len(raw) == 0 {
+		return fmt.Errorf("database file %q is empty; refusing to create empty backup", dbPath)
 	}
+	backupName := fmt.Sprintf("%s.pre-migrate-%s.bak", dbPath, time.Now().UTC().Format("20060102-150405.000000000"))
+	tmpName := backupName + ".tmp"
+	f, err := os.OpenFile(tmpName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temporary backup file: %w", err)
+	}
+	writeErr := func() error {
+		if _, err := f.Write(raw); err != nil {
+			return fmt.Errorf("write temporary backup: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("sync temporary backup: %w", err)
+		}
+		return f.Close()
+	}()
+	if writeErr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
+		return writeErr
+	}
+	if err := os.Rename(tmpName, backupName); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("finalize pre-migration backup: %w", err)
+	}
+
 	matches, err := filepath.Glob(dbPath + ".pre-migrate-*.bak")
 	if err != nil || len(matches) <= maxPreMigrateBackups {
 		return nil
@@ -399,6 +436,41 @@ func (s *Store) ListServers(ctx context.Context) ([]ServerRecord, error) {
 		out = append(out, srv)
 	}
 	return out, rows.Err()
+}
+
+// DeleteDatabase explicitly removes one database from the local catalog along with its
+// cascaded objects, columns, routines, permissions, and usage stats.
+func (s *Store) DeleteDatabase(ctx context.Context, databaseID string) error {
+	id := strings.TrimSpace(databaseID)
+	if id == "" {
+		return errors.New("database id must not be empty")
+	}
+	return s.withTx(ctx, "DeleteDatabase", func(tx sqlExecutor) error {
+		var serverID, dbName string
+		err := tx.QueryRowContext(ctx, `SELECT server_id, name FROM databases WHERE id = ?`, id).Scan(&serverID, &dbName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lookup database %s: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM object_usage_stats
+			WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
+			serverID, dbName); err != nil {
+			return fmt.Errorf("delete database usage stats: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM activity_stats
+			WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
+			serverID, dbName); err != nil {
+			return fmt.Errorf("delete database activity stats: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM databases WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("delete database %s: %w", id, err)
+		}
+		return nil
+	})
 }
 
 // DeleteServer removes a server, its server-scoped annotations/dependencies, and cascading catalog data atomically.

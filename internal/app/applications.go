@@ -41,6 +41,7 @@ type ApplicationAssetInput struct {
 type SaveApplicationAssetsRequest struct {
 	ApplicationID string                  `json:"application_id"`
 	Items         []ApplicationAssetInput `json:"items"`
+	CreateOnly    bool                    `json:"create_only,omitempty"`
 }
 
 // ApplicationRef is a lightweight reference to another application sharing an asset.
@@ -65,11 +66,12 @@ type AssetApplicationLink struct {
 
 // MigrateAppLabelsResult reports the outcome of converting legacy bookmark app:<label> tags into formal applications.
 type MigrateAppLabelsResult struct {
-	FoundBookmarks   int `json:"found_bookmarks"`
-	CreatedApps      int `json:"created_apps"`
-	LinkedAssets     int `json:"linked_assets"`
-	CleanedBookmarks int `json:"cleaned_bookmarks"`
-	SkippedBookmarks int `json:"skipped_bookmarks"`
+	FoundBookmarks   int      `json:"found_bookmarks"`
+	CreatedApps      int      `json:"created_apps"`
+	LinkedAssets     int      `json:"linked_assets"`
+	CleanedBookmarks int      `json:"cleaned_bookmarks"`
+	SkippedBookmarks int      `json:"skipped_bookmarks"`
+	SkippedDetails   []string `json:"skipped_details,omitempty"`
 }
 
 // ResolvedApplicationAsset pairs a persisted asset link with live catalog resolution and shared-app visibility.
@@ -241,7 +243,15 @@ func (s *Service) SaveApplicationAssets(req SaveApplicationAssetsRequest) ([]sto
 			Notes:         it.Notes,
 		})
 	}
-	saved, err := s.activeStore().UpsertApplicationAssetsBatch(s.baseContext(), appID, items)
+	var (
+		saved []storage.ApplicationAssetRecord
+		err   error
+	)
+	if req.CreateOnly {
+		saved, err = s.activeStore().EnsureApplicationAssetsBatch(s.baseContext(), appID, items)
+	} else {
+		saved, err = s.activeStore().UpsertApplicationAssetsBatch(s.baseContext(), appID, items)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,147 +360,167 @@ func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResu
 	ctx := s.baseContext()
 	st := s.activeStore()
 
-	bookmarks, err := st.ListCatalogBookmarks(ctx)
-	if err != nil {
-		return MigrateAppLabelsResult{}, err
-	}
-	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
-	if err != nil {
-		return MigrateAppLabelsResult{}, err
-	}
-	srvs, err := st.ListServers(ctx)
-	if err != nil {
-		return MigrateAppLabelsResult{}, err
-	}
-	dbs, err := st.ListAllDatabases(ctx)
-	if err != nil {
-		return MigrateAppLabelsResult{}, err
-	}
-
-	appBySlug := make(map[string]storage.ApplicationRecord, len(apps))
-	for _, a := range apps {
-		appBySlug[strings.ToLower(a.Slug)] = a
-	}
-	srvByID := make(map[string]storage.ServerRecord, len(srvs))
-	for _, srv := range srvs {
-		srvByID[srv.ID] = srv
-	}
-	dbByID := make(map[string]storage.DatabaseRecord, len(dbs))
-	for _, db := range dbs {
-		dbByID[db.ID] = db
-	}
-
 	var res MigrateAppLabelsResult
-	for _, bm := range bookmarks {
-		var appLabels []string
-		var remainingTags []string
-		for _, rawTag := range bm.Tags {
-			trimmed := strings.TrimSpace(rawTag)
-			if strings.HasPrefix(strings.ToLower(trimmed), "app:") {
-				if lbl := strings.TrimSpace(trimmed[4:]); lbl != "" {
-					appLabels = append(appLabels, lbl)
+	if err := st.RunInTx(ctx, "MigrateBookmarkAppLabelsToApplications", func(txStore *storage.Store) error {
+		bookmarks, err := txStore.ListCatalogBookmarks(ctx)
+		if err != nil {
+			return err
+		}
+		apps, err := txStore.ListApplications(ctx, storage.ApplicationFilter{})
+		if err != nil {
+			return err
+		}
+		srvs, err := txStore.ListServers(ctx)
+		if err != nil {
+			return err
+		}
+		dbs, err := txStore.ListAllDatabases(ctx)
+		if err != nil {
+			return err
+		}
+
+		appBySlug := make(map[string]storage.ApplicationRecord, len(apps))
+		for _, a := range apps {
+			appBySlug[strings.ToLower(a.Slug)] = a
+		}
+		srvByID := make(map[string]storage.ServerRecord, len(srvs))
+		for _, srv := range srvs {
+			srvByID[srv.ID] = srv
+		}
+		dbByID := make(map[string]storage.DatabaseRecord, len(dbs))
+		for _, db := range dbs {
+			dbByID[db.ID] = db
+		}
+
+		for _, bm := range bookmarks {
+			type appTagEntry struct {
+				raw   string
+				label string
+			}
+			var appTags []appTagEntry
+			var remainingTags []string
+			for _, rawTag := range bm.Tags {
+				trimmed := strings.TrimSpace(rawTag)
+				if strings.HasPrefix(strings.ToLower(trimmed), "app:") {
+					if lbl := strings.TrimSpace(trimmed[4:]); lbl != "" {
+						appTags = append(appTags, appTagEntry{raw: rawTag, label: lbl})
+					}
+					continue
 				}
+				remainingTags = append(remainingTags, rawTag)
+			}
+			if len(appTags) == 0 {
 				continue
 			}
-			remainingTags = append(remainingTags, rawTag)
-		}
-		if len(appLabels) == 0 {
-			continue
-		}
-		res.FoundBookmarks++
+			res.FoundBookmarks++
 
-		kind := strings.ToLower(strings.TrimSpace(bm.TargetKind))
-		var assetKind, assetKey, displayName, usageRole string
-		resolved := false
+			kind := strings.ToLower(strings.TrimSpace(bm.TargetKind))
+			var assetKind, assetKey, displayName, usageRole string
+			resolved := false
 
-		switch kind {
-		case "server":
-			if srv, ok := srvByID[bm.TargetID]; ok {
-				assetKind, assetKey, displayName, usageRole, resolved = "server", srv.ID, srv.Name, "uses", true
-			}
-		case "database":
-			if db, ok := dbByID[bm.TargetID]; ok {
-				assetKind = "database"
-				assetKey = storage.AnnotationKeyDatabase(db.ServerID, db.Name)
-				displayName = db.Name
-				usageRole = "uses"
-				resolved = true
-			}
-		case "object":
-			if obj, err := st.GetDBObjectByID(ctx, bm.TargetID); err == nil {
-				if db, ok := dbByID[obj.DatabaseID]; ok {
-					assetKind = "object"
-					assetKey = storage.AnnotationKeyObject(db.ServerID, db.Name, obj.SchemaName, obj.Name)
-					displayName = storage.QualifiedObjectName(obj.SchemaName, obj.Name)
+			switch kind {
+			case "server":
+				if srv, ok := srvByID[bm.TargetID]; ok {
+					assetKind, assetKey, displayName, usageRole, resolved = "server", srv.ID, srv.Name, "uses", true
+				}
+			case "database":
+				if db, ok := dbByID[bm.TargetID]; ok {
+					assetKind = "database"
+					assetKey = storage.AnnotationKeyDatabase(db.ServerID, db.Name)
+					displayName = db.Name
 					usageRole = "uses"
 					resolved = true
 				}
-			}
-		case "routine":
-			if rt, err := st.GetRoutineByID(ctx, bm.TargetID); err == nil {
-				if db, ok := dbByID[rt.DatabaseID]; ok {
-					assetKind = "routine"
-					assetKey = storage.AnnotationKeyRoutine(db.ServerID, db.Name, rt.SchemaName, rt.Name)
-					displayName = storage.QualifiedObjectName(rt.SchemaName, rt.Name)
-					usageRole = "execute"
-					resolved = true
+			case "object":
+				if obj, err := txStore.GetDBObjectByID(ctx, bm.TargetID); err == nil {
+					if db, ok := dbByID[obj.DatabaseID]; ok {
+						assetKind = "object"
+						assetKey = storage.AnnotationKeyObject(db.ServerID, db.Name, obj.SchemaName, obj.Name)
+						displayName = storage.QualifiedObjectName(obj.SchemaName, obj.Name)
+						usageRole = "uses"
+						resolved = true
+					}
+				}
+			case "routine":
+				if rt, err := txStore.GetRoutineByID(ctx, bm.TargetID); err == nil {
+					if db, ok := dbByID[rt.DatabaseID]; ok {
+						assetKind = "routine"
+						assetKey = storage.AnnotationKeyRoutine(db.ServerID, db.Name, rt.SchemaName, rt.Name)
+						displayName = storage.QualifiedObjectName(rt.SchemaName, rt.Name)
+						usageRole = "execute"
+						resolved = true
+					}
 				}
 			}
-		}
 
-		if !resolved || strings.TrimSpace(assetKey) == "" {
-			res.SkippedBookmarks++
-			continue
-		}
-
-		linkedAny := false
-		for _, lbl := range appLabels {
-			slug := strings.ToLower(storage.NormalizeApplicationSlug(lbl))
-			if slug == "" {
+			bmDesc := strings.TrimSpace(bm.Label)
+			if bmDesc == "" {
+				bmDesc = bm.TargetID
+			}
+			if !resolved || strings.TrimSpace(assetKey) == "" {
+				res.SkippedBookmarks++
+				res.SkippedDetails = append(res.SkippedDetails, fmt.Sprintf("%s (%s)", bmDesc, appTags[0].label))
 				continue
 			}
-			appRec, exists := appBySlug[slug]
-			if !exists {
-				created, err := st.SaveApplication(ctx, storage.ApplicationRecord{
-					Name:        lbl,
-					Kind:        "application",
-					Criticality: "medium",
-					Lifecycle:   "active",
-				})
-				if err != nil {
-					return res, err
+
+			linkedAny := false
+			var unmigratedLabels []string
+			for _, entry := range appTags {
+				slug := strings.ToLower(storage.NormalizeApplicationSlug(entry.label))
+				if slug == "" {
+					remainingTags = append(remainingTags, entry.raw)
+					unmigratedLabels = append(unmigratedLabels, entry.label)
+					continue
 				}
-				appRec = created
-				appBySlug[slug] = appRec
-				res.CreatedApps++
+				appRec, exists := appBySlug[slug]
+				if !exists {
+					created, err := txStore.SaveApplication(ctx, storage.ApplicationRecord{
+						Name:        entry.label,
+						Kind:        "application",
+						Criticality: "medium",
+						Lifecycle:   "active",
+					})
+					if err != nil {
+						return err
+					}
+					appRec = created
+					appBySlug[slug] = appRec
+					res.CreatedApps++
+				}
+				if _, err := txStore.EnsureApplicationAsset(ctx, storage.ApplicationAssetRecord{
+					ApplicationID: appRec.ID,
+					AssetKind:     assetKind,
+					AssetKey:      assetKey,
+					DisplayName:   displayName,
+					UsageRole:     usageRole,
+				}); err != nil {
+					return err
+				}
+				res.LinkedAssets++
+				linkedAny = true
 			}
-			if _, err := st.UpsertApplicationAsset(ctx, storage.ApplicationAssetRecord{
-				ApplicationID: appRec.ID,
-				AssetKind:     assetKind,
-				AssetKey:      assetKey,
-				DisplayName:   displayName,
-				UsageRole:     usageRole,
-			}); err != nil {
-				return res, err
+
+			if len(unmigratedLabels) > 0 {
+				res.SkippedBookmarks++
+				res.SkippedDetails = append(res.SkippedDetails, fmt.Sprintf("%s (%s)", bmDesc, strings.Join(unmigratedLabels, ", ")))
 			}
-			res.LinkedAssets++
-			linkedAny = true
-		}
+			if !linkedAny {
+				continue
+			}
 
-		if !linkedAny {
-			res.SkippedBookmarks++
-			continue
+			updatedBM := bm
+			if remainingTags == nil {
+				remainingTags = []string{}
+			}
+			updatedBM.Tags = remainingTags
+			if _, err := txStore.UpsertCatalogBookmark(ctx, updatedBM); err != nil {
+				return err
+			}
+			res.CleanedBookmarks++
 		}
-
-		updatedBM := bm
-		if remainingTags == nil {
-			remainingTags = []string{}
-		}
-		updatedBM.Tags = remainingTags
-		if _, err := st.UpsertCatalogBookmark(ctx, updatedBM); err != nil {
-			return res, err
-		}
-		res.CleanedBookmarks++
+		return nil
+	}); err != nil {
+		return MigrateAppLabelsResult{}, err
 	}
 
 	if res.CreatedApps > 0 || res.LinkedAssets > 0 || res.CleanedBookmarks > 0 {

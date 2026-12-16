@@ -874,6 +874,23 @@ func (s *Service) DeleteServer(id string) error {
 	return nil
 }
 
+// DeleteDatabase explicitly removes one database (e.g. one marked NOT_VISIBLE_IN_LAST_SCAN) from the local catalog.
+func (s *Service) DeleteDatabase(databaseID string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	id := strings.TrimSpace(databaseID)
+	if id == "" {
+		return errors.New("database id must not be empty")
+	}
+	ctx := s.baseContext()
+	if err := s.activeStore().DeleteDatabase(ctx, id); err != nil {
+		return err
+	}
+	s.invalidateLogbookCache()
+	return nil
+}
+
 // TestAndAuditServer verifies read-only permissions and persists the resulting AuditReport.
 func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scanner.AuditReport, error) {
 	if err := s.requireUnlocked(); err != nil {

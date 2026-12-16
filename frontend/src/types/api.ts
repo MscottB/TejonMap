@@ -101,6 +101,7 @@ export interface TejonApi {
   listServers(): Promise<ServerView[]>
   saveServer(req: SaveServerRequest): Promise<ServerView>
   deleteServer(id: string): Promise<void>
+  deleteDatabase?(databaseId: string): Promise<void>
   testConnectionDraft?(req: SaveServerRequest): Promise<AuditReport>
   testAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   getReadOnlyScript(id: string): Promise<string>
@@ -250,6 +251,7 @@ interface WailsServiceProxy {
   ListServers(): Promise<ServerView[]>
   SaveServer(req: SaveServerRequest): Promise<ServerView>
   DeleteServer(id: string): Promise<void>
+  DeleteDatabase?(databaseId: string): Promise<void>
   TestConnectionDraft(req: SaveServerRequest): Promise<AuditReport>
   TestAndAuditServer(id: string, ephemeralPassword: string): Promise<AuditReport>
   GetReadOnlyScript(id: string): Promise<string>
@@ -423,6 +425,8 @@ function wailsApi(): TejonApi | null {
     listServers: () => svc.ListServers(),
     saveServer: (req) => svc.SaveServer(req),
     deleteServer: (id) => svc.DeleteServer(id),
+    deleteDatabase: (databaseId) =>
+      typeof svc.DeleteDatabase === 'function' ? svc.DeleteDatabase(databaseId) : Promise.resolve(),
     testConnectionDraft: (req) => svc.TestConnectionDraft(req),
     testAndAuditServer: (id, ephemeralPassword) => svc.TestAndAuditServer(id, ephemeralPassword),
     getReadOnlyScript: (id) => svc.GetReadOnlyScript(id),
@@ -595,6 +599,10 @@ export const api: Required<TejonApi> = {
   listServers: () => getApi().listServers(),
   saveServer: (req) => getApi().saveServer(req),
   deleteServer: (id) => getApi().deleteServer(id),
+  deleteDatabase: (databaseId) => {
+    const fn = getApi().deleteDatabase
+    return typeof fn === 'function' ? fn(databaseId) : Promise.resolve()
+  },
   testConnectionDraft: (req) => requireMethod('testConnectionDraft')(req),
   testAndAuditServer: (id, ephemeralPassword) => getApi().testAndAuditServer(id, ephemeralPassword),
   getReadOnlyScript: (id) => getApi().getReadOnlyScript(id),

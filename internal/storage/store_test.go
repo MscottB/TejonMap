@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 	"tejonmap/internal/secrets"
@@ -729,8 +730,20 @@ func TestStoreNonDestructiveMergeGetAnnotationLifecycleAndBundleTx(t *testing.T)
 		t.Fatalf("ReplaceServerMeta with failed flags: %v", err)
 	}
 	dbs, err := store.ListDatabases(ctx, "srv-1")
-	if err != nil || len(dbs) != 1 || dbs[0].ID != "db-1" {
-		t.Fatalf("expected db-old pruned leaving only db-1, got %+v err=%v", dbs, err)
+	if err != nil || len(dbs) != 2 {
+		t.Fatalf("D12: expected both db-1 and db-old preserved (db-old marked not visible), got %+v err=%v", dbs, err)
+	}
+	var dbOldFound bool
+	for _, d := range dbs {
+		if d.ID == "db-old" {
+			dbOldFound = true
+			if d.State != DatabaseStateNotVisibleInLastScan || d.Accessible {
+				t.Fatalf("D12: expected db-old marked NOT_VISIBLE_IN_LAST_SCAN & inaccessible, got %+v", d)
+			}
+		}
+	}
+	if !dbOldFound {
+		t.Fatalf("D12: expected db-old preserved, got %+v", dbs)
 	}
 	if principals, err := store.ListPrincipals(ctx, "srv-1"); err != nil || len(principals) != 2 {
 		t.Fatalf("expected principals preserved on PrincipalsFailed, got %+v err=%v", principals, err)
@@ -1415,13 +1428,20 @@ func TestMigration003BookmarksSetNullDeleteServerCleansAnnotationsAndPreservesCo
 		t.Fatalf("expected both new linked_server and preserved job_step link, got %+v err=%v", links, err)
 	}
 
-	// Prune missing database -> bookmark must remain with NULL database_id!
+	// Empty database list must NOT delete existing databases (marks them NOT_VISIBLE_IN_LAST_SCAN instead).
 	if err := store.ReplaceServerMeta(ctx, "srv-m3", ServerMetaSnapshot{
 		Databases:             nil,
 		PruneMissingDatabases: true,
 		PreserveSecurity:      true,
 	}); err != nil {
-		t.Fatalf("ReplaceServerMeta prune DBs: %v", err)
+		t.Fatalf("ReplaceServerMeta mark missing DBs: %v", err)
+	}
+	if m3DBs, err := store.ListDatabases(ctx, "srv-m3"); err != nil || len(m3DBs) != 1 || m3DBs[0].State != DatabaseStateNotVisibleInLastScan {
+		t.Fatalf("D12: expected db-m3 preserved as NOT_VISIBLE_IN_LAST_SCAN on empty list, got %+v err=%v", m3DBs, err)
+	}
+	// Explicit DeleteDatabase removes the database while preserving bookmark with NULL database_id!
+	if err := store.DeleteDatabase(ctx, "db-m3"); err != nil {
+		t.Fatalf("DeleteDatabase: %v", err)
 	}
 	bms, err := store.ListCatalogBookmarks(ctx)
 	if err != nil || len(bms) != 1 || bms[0].DatabaseID != "" {
@@ -1534,5 +1554,65 @@ func TestServerOverrideFieldsEncryptedRoundTrip(t *testing.T) {
 	}
 	if listed[0] != got {
 		t.Fatalf("ListServers[0] mismatch: got %+v, want %+v", listed[0], got)
+	}
+}
+
+func TestPreMigrationBackupAtomicAndAbortsOnErrorA7(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "vault.db")
+	if err := os.WriteFile(dbPath, []byte("sqlite-payload-v1"), 0o600); err != nil {
+		t.Fatalf("write dummy db: %v", err)
+	}
+
+	// 1. Create 4 backups -> atomic rename leaves no .tmp and rotates to keep maxPreMigrateBackups (3).
+	for i := 0; i < 4; i++ {
+		if err := backupDatabaseBeforeMigration(dbPath); err != nil {
+			t.Fatalf("backupDatabaseBeforeMigration #%d: %v", i, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	baks, err := filepath.Glob(dbPath + ".pre-migrate-*.bak")
+	if err != nil || len(baks) != maxPreMigrateBackups {
+		t.Fatalf("A7: expected %d rotated backups, got %d (%v) err=%v", maxPreMigrateBackups, len(baks), baks, err)
+	}
+	tmps, _ := filepath.Glob(dbPath + ".pre-migrate-*.bak.tmp")
+	if len(tmps) != 0 {
+		t.Fatalf("A7: expected zero leftover .tmp files, got %v", tmps)
+	}
+
+	// 2. Empty DB file must fail explicitly without deleting existing good backups.
+	emptyDB := filepath.Join(dir, "empty.db")
+	if err := os.WriteFile(emptyDB, nil, 0o600); err != nil {
+		t.Fatalf("write empty db: %v", err)
+	}
+	if err := backupDatabaseBeforeMigration(emptyDB); err == nil {
+		t.Fatalf("A7: expected error when backing up empty database file")
+	}
+
+	// 3. When backup fails during applyMigrations(), migration must abort instead of applying pending SQL.
+	st, _, _ := openTestStore(t)
+
+	// Delete the last migration record so a pending migration exists on next migrate() call.
+	var lastVer string
+	if err := st.db.QueryRow(`SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&lastVer); err != nil {
+		t.Fatalf("read last migration: %v", err)
+	}
+	if _, err := st.db.Exec(`DELETE FROM schema_migrations WHERE version = ?`, lastVer); err != nil {
+		t.Fatalf("delete last migration row: %v", err)
+	}
+
+	prevHook := preMigrateBackupFn
+	preMigrateBackupFn = func(_ string) error {
+		return errors.New("disk full")
+	}
+	defer func() { preMigrateBackupFn = prevHook }()
+
+	if err := st.applyMigrations(context.Background()); err == nil || !strings.Contains(err.Error(), "migration aborted") {
+		t.Fatalf("A7: expected applyMigrations() to abort on backup error, got %v", err)
+	}
+	// Verify pending migration was NOT applied after backup failure.
+	var count int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, lastVer).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("A7: pending migration %q should not have been applied after backup failure (count=%d err=%v)", lastVer, count, err)
 	}
 }

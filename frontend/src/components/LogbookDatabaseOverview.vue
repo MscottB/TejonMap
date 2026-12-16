@@ -282,6 +282,13 @@ function routineBadge(routineType: string): string {
                   {{ appLink.application_name }}
                 </span>
                 <span
+                  v-if="db.database_state === 'NOT_VISIBLE_IN_LAST_SCAN'"
+                  :data-testid="`overview-db-not-visible-badge-${db.database_id}`"
+                  class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-900"
+                >
+                  {{ t('logbook.dbNotVisibleBadge') }}
+                </span>
+                <span
                   v-if="resolveDbStatus(db.database_id, db.db_status)"
                   :data-testid="`overview-db-status-badge-${db.database_id}`"
                   class="rounded border px-1.5 py-0.5 text-[9px] font-bold"

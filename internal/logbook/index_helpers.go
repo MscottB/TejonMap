@@ -147,6 +147,7 @@ func (b *indexBuilder) buildDatabaseDocs() {
 			AIDraftText:     aiDraftText,
 			Marker:          marker,
 			DBStatus:        dbStatus,
+			DatabaseState:   db.State,
 			MarkerTags:      markerTags,
 			BookmarkGroup:   bm.GroupName,
 			BookmarkNotes:   bm.Notes,

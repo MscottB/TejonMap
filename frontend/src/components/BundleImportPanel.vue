@@ -410,6 +410,21 @@ function handleImport(): void {
         </div>
 
         <div
+          v-if="preview.warnings?.length"
+          role="status"
+          data-testid="bundle-warnings-alert"
+          class="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900"
+        >
+          <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
+          <div class="space-y-1">
+            <p class="font-semibold">{{ t('bundle.warningsTitle', { count: preview.warnings.length }) }}</p>
+            <ul class="list-disc space-y-1 pl-4">
+              <li v-for="(w, i) in preview.warnings" :key="`warn-${i}`">{{ w }}</li>
+            </ul>
+          </div>
+        </div>
+
+        <div
           v-if="preview.server_matches?.length && localServers.length && preview.status !== 'no_changes'"
           class="space-y-2 rounded-lg border border-slate-200 bg-white p-3"
         >
