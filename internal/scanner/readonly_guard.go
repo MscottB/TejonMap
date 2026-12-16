@@ -43,7 +43,6 @@ var forbiddenStatements = map[string]struct{}{
 	"GRANT":       {},
 	"REVOKE":      {},
 	"DENY":        {},
-	"BACKUP":      {},
 	"RESTORE":     {},
 	"SHUTDOWN":    {},
 	"KILL":        {},
@@ -60,7 +59,6 @@ var forbiddenStatements = map[string]struct{}{
 	"CLUSTER":     {},
 	"REINDEX":     {},
 	"REFRESH":     {},
-	"LOCK":        {},
 	"INTO":        {},
 }
 
@@ -102,6 +100,7 @@ var mssqlForbiddenStatements = map[string]struct{}{
 	"PAGLOCK":        {},
 	"SERIALIZABLE":   {},
 	"REPEATABLEREAD": {},
+	"ADD":            {},
 }
 
 var mysqlForbiddenStatements = map[string]struct{}{
@@ -201,6 +200,27 @@ var forbiddenFunctionPrefixes = []string{
 	"PG_ADVISORY_", "PG_TRY_ADVISORY_", "DBLINK", "QUERY_TO_XML", "CROSSTAB", "BRIN_SUMMARIZE", "BRIN_DESUMMARIZE",
 }
 
+// MySQL/MariaDB-only side-effect function prefixes (checked only when followed by '(').
+var mysqlForbiddenFunctionPrefixes = []string{
+	"GROUP_REPLICATION_",
+	"ASYNCHRONOUS_CONNECTION_FAILOVER_",
+	"KEYRING_",
+	"AUDIT_LOG_",
+	"VERSION_TOKENS_",
+	"MASTER_",
+	"WAIT_",
+	"SPIDER_",
+}
+
+// MSSQL-only server filesystem / audit-file reading functions (checked only when followed by '(').
+var mssqlForbiddenFunctions = map[string]struct{}{
+	"FN_XE_FILE_TARGET_READ_FILE": {},
+	"FN_GET_AUDIT_FILE":           {},
+	"FN_TRACE_GETTABLE":           {},
+	"DM_OS_FILE_EXISTS":           {},
+	"DM_OS_ENUMERATE_FILESYSTEM":  {},
+}
+
 func isForbiddenFunction(upperTok string) bool {
 	if _, bad := forbiddenFunctions[upperTok]; bad {
 		return true
@@ -209,6 +229,33 @@ func isForbiddenFunction(upperTok string) bool {
 		if strings.HasPrefix(upperTok, p) {
 			return true
 		}
+	}
+	return false
+}
+
+func isMySQLForbiddenFunction(upperTok string) bool {
+	for _, p := range mysqlForbiddenFunctionPrefixes {
+		if strings.HasPrefix(upperTok, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMSSQLForbiddenFunction(upperTok string) bool {
+	_, bad := mssqlForbiddenFunctions[upperTok]
+	return bad
+}
+
+func shouldPreserveQuotedFunction(engine storage.EngineKind, upperIdent string) bool {
+	if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
+		return true
+	}
+	if (isMySQLFamily(engine) || engine == "") && isMySQLForbiddenFunction(upperIdent) {
+		return true
+	}
+	if (engine == storage.EngineMSSQL || engine == "") && isMSSQLForbiddenFunction(upperIdent) {
+		return true
 	}
 	return false
 }
@@ -478,11 +525,112 @@ func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) e
 	return nil
 }
 
+var backupStatementTargets = map[string]struct{}{
+	"DATABASE":    {},
+	"LOG":         {},
+	"CERTIFICATE": {},
+	"MASTER":      {},
+	"SERVICE":     {},
+	"SYMMETRIC":   {},
+	"STAGE":       {},
+	"LOCK":        {},
+}
+
+var backupAllowedPrevWords = map[string]struct{}{
+	"SELECT":   {},
+	"DISTINCT": {},
+	"ALL":      {},
+	"AS":       {},
+	"FROM":     {},
+	"JOIN":     {},
+	"WHERE":    {},
+	"AND":      {},
+	"OR":       {},
+	"NOT":      {},
+	"ON":       {},
+	"BY":       {},
+	"HAVING":   {},
+	"WHEN":     {},
+	"THEN":     {},
+	"ELSE":     {},
+	"CASE":     {},
+}
+
+func isBackupInColumnPosition(stmt string, tokens []sqlWordToken, idx int) bool {
+	// Check the non-whitespace character immediately preceding the BACKUP token.
+	p := tokens[idx].start - 1
+	for p >= 0 && isASCIIWhitespace(stmt[p]) {
+		p--
+	}
+	if p < 0 {
+		return false
+	}
+	switch stmt[p] {
+	case ',', '.', '(', '=', '<', '>', '+', '-', '*', '/':
+		return true
+	}
+	if idx > 0 && tokens[idx-1].end == p+1 {
+		_, ok := backupAllowedPrevWords[tokens[idx-1].word]
+		return ok
+	}
+	return false
+}
+
+// hasMSSQLFourPartName reports whether stmt contains a 4-part dotted identifier chain
+// (e.g. [SRV].master.sys.databases, SRV.master..sysobjects, SRV...t) which queries a linked server.
+// 3-part names (db.dbo.t) and 3-part wildcards (db.dbo.t.*) remain allowed.
+func hasMSSQLFourPartName(stmt string) bool {
+	n := len(stmt)
+	for i := 0; i < n; {
+		if !isTagStart(stmt[i]) {
+			i++
+			continue
+		}
+		// Read initial identifier.
+		i++
+		for i < n && (isIdentChar(stmt[i]) || stmt[i] == '$') {
+			i++
+		}
+		dots := 0
+		for {
+			j := i
+			for j < n && isASCIIWhitespace(stmt[j]) {
+				j++
+			}
+			if j >= n || stmt[j] != '.' {
+				break
+			}
+			dots++
+			j++
+			for j < n && isASCIIWhitespace(stmt[j]) {
+				j++
+			}
+			if j < n && isTagStart(stmt[j]) {
+				j++
+				for j < n && (isIdentChar(stmt[j]) || stmt[j] == '$') {
+					j++
+				}
+				if dots >= 3 {
+					return true
+				}
+				i = j
+				continue
+			}
+			// Empty segment (e.g. ".." in SRV.master..sysobjects) or non-ident (e.g. "*").
+			i = j
+		}
+	}
+	return false
+}
+
 func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
-	tokens := tokenizeSQLWords(stmt)
+	tokens := tokenizeSQLWordTokens(stmt)
 	enforceMSSQL := engine == storage.EngineMSSQL || engine == ""
 	enforcePG := engine == storage.EnginePostgres || engine == ""
 	enforceMySQL := isMySQLFamily(engine) || engine == ""
+	if enforceMSSQL && hasMSSQLFourPartName(stmt) {
+		return fmt.Errorf("%w: 4-part linked-server object references are not allowed", ErrWriteQueryBlocked)
+	}
 	if enforcePG {
 		for _, m := range pgSystemFunctionCall.FindAllStringSubmatch(strings.ToUpper(stmt), -1) {
 			if !isAllowedPGSystemFunction(m[1]) {
@@ -491,39 +639,70 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 		}
 	}
 	for i, tok := range tokens {
+		word := tok.word
 		// Row-locking clauses; FOR UPDATE variants are already caught by the UPDATE keyword.
-		if (enforcePG || enforceMySQL) && tok == "FOR" && i+1 < len(tokens) && (tokens[i+1] == "SHARE" || tokens[i+1] == "KEY") {
-			return fmt.Errorf("%w: row-locking clause FOR %s", ErrWriteQueryBlocked, tokens[i+1])
+		if (enforcePG || enforceMySQL) && word == "FOR" && i+1 < len(tokens) && (tokens[i+1].word == "SHARE" || tokens[i+1].word == "KEY") {
+			return fmt.Errorf("%w: row-locking clause FOR %s", ErrWriteQueryBlocked, tokens[i+1].word)
 		}
-		if _, bad := forbiddenStatements[tok]; bad {
-			return fmt.Errorf("%w: forbidden keyword %s", ErrWriteQueryBlocked, tok)
+		// LOCK: allow as column/identifier while blocking LOCK IN SHARE MODE and LOCK TABLE(S)/INSTANCE.
+		if word == "LOCK" {
+			if i+2 < len(tokens) && tokens[i+1].word == "IN" && tokens[i+2].word == "SHARE" {
+				return fmt.Errorf("%w: row-locking clause LOCK IN SHARE MODE", ErrWriteQueryBlocked)
+			}
+			if i+1 < len(tokens) && (tokens[i+1].word == "TABLE" || tokens[i+1].word == "TABLES" || tokens[i+1].word == "INSTANCE") {
+				return fmt.Errorf("%w: forbidden keyword LOCK", ErrWriteQueryBlocked)
+			}
 		}
-		if isForbiddenFunction(tok) {
-			return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, tok)
+		// BACKUP: allow as column/identifier when unambiguously in identifier position; block BACKUP statements.
+		if word == "BACKUP" {
+			if i+1 < len(tokens) {
+				if _, isTarget := backupStatementTargets[tokens[i+1].word]; isTarget {
+					return fmt.Errorf("%w: forbidden keyword BACKUP", ErrWriteQueryBlocked)
+				}
+			}
+			if enforceMSSQL && !isBackupInColumnPosition(stmt, tokens, i) {
+				return fmt.Errorf("%w: forbidden keyword BACKUP", ErrWriteQueryBlocked)
+			}
+		}
+		if _, bad := forbiddenStatements[word]; bad {
+			return fmt.Errorf("%w: forbidden keyword %s", ErrWriteQueryBlocked, word)
+		}
+		if tok.isCall && isForbiddenFunction(word) {
+			return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
 		}
 		if enforceMySQL {
-			if _, bad := mysqlForbiddenStatements[tok]; bad {
-				return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, tok)
+			if tok.isCall && isMySQLForbiddenFunction(word) {
+				return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
+			}
+			if _, bad := mysqlForbiddenStatements[word]; bad {
+				return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, word)
 			}
 		}
 		if enforceMSSQL {
-			if _, bad := mssqlForbiddenStatements[tok]; bad {
-				return fmt.Errorf("%w: forbidden MSSQL keyword %s", ErrWriteQueryBlocked, tok)
+			if tok.isCall && isMSSQLForbiddenFunction(word) {
+				return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
 			}
-			if tok == "NEXT" && i+1 < len(tokens) && tokens[i+1] == "VALUE" {
-				return fmt.Errorf("%w: NEXT VALUE sequence increment is blocked", ErrWriteQueryBlocked)
+			if _, bad := mssqlForbiddenStatements[word]; bad {
+				return fmt.Errorf("%w: forbidden MSSQL keyword %s", ErrWriteQueryBlocked, word)
 			}
-			if tok == "FETCH" {
-				if i+1 >= len(tokens) || (tokens[i+1] != "NEXT" && tokens[i+1] != "FIRST") {
+			if word == "FETCH" {
+				if i+1 >= len(tokens) || (tokens[i+1].word != "NEXT" && tokens[i+1].word != "FIRST") {
 					return fmt.Errorf("%w: FETCH is allowed only in OFFSET ... FETCH NEXT/FIRST pagination", ErrWriteQueryBlocked)
 				}
 			}
+		}
+		if (enforceMSSQL || enforceMySQL) && word == "NEXT" && i+1 < len(tokens) && tokens[i+1].word == "VALUE" {
+			return fmt.Errorf("%w: NEXT VALUE sequence increment is blocked", ErrWriteQueryBlocked)
 		}
 	}
 	return nil
 }
 
 func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (string, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", errors.New("NUL byte is not allowed in SQL queries")
+	}
+
 	var b strings.Builder
 	b.Grow(len(s))
 
@@ -540,6 +719,21 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 
 		// Line comment -- ...
 		if ch == '-' && i+1 < n && s[i+1] == '-' {
+			if isMySQL {
+				// MySQL/MariaDB requires whitespace, control char, or EOF after "--" to start a comment,
+				// and terminates the comment only at '\n'.
+				if i+2 < n && s[i+2] > 0x20 && s[i+2] != 0x7f {
+					b.WriteByte(ch)
+					i++
+					continue
+				}
+				i += 2
+				for i < n && s[i] != '\n' {
+					i++
+				}
+				b.WriteByte(' ')
+				continue
+			}
 			i += 2
 			for i < n && s[i] != '\n' && s[i] != '\r' && !isUnicodeLineBreak(s[i:]) {
 				i++
@@ -551,19 +745,42 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 		// MySQL/MariaDB line comment # ...
 		if ch == '#' && allowMySQLSyntax {
 			i++
-			for i < n && s[i] != '\n' && s[i] != '\r' && !isUnicodeLineBreak(s[i:]) {
-				i++
+			if isMySQL {
+				for i < n && s[i] != '\n' {
+					i++
+				}
+			} else {
+				for i < n && s[i] != '\n' && s[i] != '\r' && !isUnicodeLineBreak(s[i:]) {
+					i++
+				}
 			}
 			b.WriteByte(' ')
 			continue
 		}
 
-		// Block comment /* ... */ (supports nesting as in T-SQL and PostgreSQL)
+		// Block comment /* ... */ (non-nested in MySQL/MariaDB; nested in T-SQL/PostgreSQL)
 		if ch == '/' && i+1 < n && s[i+1] == '*' {
 			if allowMySQLSyntax && i+2 < n {
 				if s[i+2] == '!' || ((s[i+2] == 'M' || s[i+2] == 'm') && i+3 < n && s[i+3] == '!') {
 					return "", errors.New("executable MySQL/MariaDB conditional comments (/*!...*/ / /*M!...*/) are not allowed")
 				}
+			}
+			if isMySQL {
+				i += 2
+				closed := false
+				for i < n {
+					if s[i] == '*' && i+1 < n && s[i+1] == '/' {
+						i += 2
+						closed = true
+						break
+					}
+					i++
+				}
+				if !closed {
+					return "", errors.New("unterminated block comment")
+				}
+				b.WriteByte(' ')
+				continue
 			}
 			depth := 1
 			i += 2
@@ -676,7 +893,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("semicolon inside bracketed identifier is not allowed in strict mode")
 			}
 			upperIdent := strings.ToUpper(ident)
-			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
+			if shouldPreserveQuotedFunction(engine, upperIdent) {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -713,7 +930,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("semicolon inside backtick identifier is not allowed in strict mode")
 			}
 			upperIdent := strings.ToUpper(ident)
-			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
+			if shouldPreserveQuotedFunction(engine, upperIdent) {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -758,7 +975,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 				return "", errors.New("unterminated quoted identifier")
 			}
 			upperIdent := strings.ToUpper(identBuf.String())
-			if isForbiddenFunction(upperIdent) || strings.HasPrefix(upperIdent, "PG_") {
+			if shouldPreserveQuotedFunction(engine, upperIdent) {
 				b.WriteByte(' ')
 				b.WriteString(upperIdent)
 				b.WriteByte(' ')
@@ -824,8 +1041,19 @@ func startsWithWord(s string) bool {
 	return false
 }
 
-func tokenizeSQLWords(s string) []string {
-	var tokens []string
+type sqlWordToken struct {
+	word   string
+	start  int
+	end    int
+	isCall bool
+}
+
+func isASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func tokenizeSQLWordTokens(s string) []sqlWordToken {
+	var tokens []sqlWordToken
 	n := len(s)
 	for i := 0; i < n; {
 		if isTagStart(s[i]) {
@@ -834,10 +1062,29 @@ func tokenizeSQLWords(s string) []string {
 			for i < n && (isIdentChar(s[i]) || s[i] == '$') {
 				i++
 			}
-			tokens = append(tokens, strings.ToUpper(s[start:i]))
+			end := i
+			j := end
+			for j < n && isASCIIWhitespace(s[j]) {
+				j++
+			}
+			tokens = append(tokens, sqlWordToken{
+				word:   strings.ToUpper(s[start:end]),
+				start:  start,
+				end:    end,
+				isCall: j < n && s[j] == '(',
+			})
 			continue
 		}
 		i++
 	}
 	return tokens
+}
+
+func tokenizeSQLWords(s string) []string {
+	toks := tokenizeSQLWordTokens(s)
+	out := make([]string, len(toks))
+	for i, t := range toks {
+		out[i] = t.word
+	}
+	return out
 }

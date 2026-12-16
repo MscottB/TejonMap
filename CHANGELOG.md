@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.26.2
+
+### Español
+- **Protección de solo lectura más estricta en MySQL, MariaDB y SQL Server:** se reforzó el filtro de consultas para bloquear trucos con comentarios y caracteres nulos, funciones administrativas o de lectura de archivos del servidor, incrementos de secuencias y referencias de 4 partes a servidores vinculados, a la vez que se permiten consultas normales con columnas llamadas `lock`, `backup` o `dblink_conn` y se muestra un aviso más claro cuando una palabra reservada requiere comillas.
+- **Límite de tiempo en el servidor y sesión en modo solo lectura para MySQL y MariaDB:** las consultas pesadas ahora se detienen también del lado del servidor al cumplirse el tiempo límite, evitando que queden consumiendo recursos en segundo plano.
+- **Auditoría de cuentas y script recomendado corregidos en MySQL y MariaDB:** las cuentas con privilegios administrativos o con roles de escritura ya no aparecen como seguras en verde, el script recomendado genera sentencias válidas por tabla escapando `_` y `%` en nombres de bases, y ya no exige permisos inexistentes en MySQL 8.0.0–8.0.19 ni marca error cuando la cuenta ya tiene `SELECT` global.
+- **Escaneo más seguro y liviano en SQL Server, MySQL y MariaDB:** en SQL Server ahora se omiten por defecto las bases en modo `SINGLE_USER` o con `AUTO_CLOSE` activo (con aviso claro) para no ocupar su única conexión ni despertarlas; en MySQL y MariaDB la lista de bases ya no abre todas las tablas al listar y calcula los tamaños aparte con límite de tiempo.
+
+### English
+- **Stricter read-only protection across MySQL, MariaDB, and SQL Server:** strengthened the query guard to block comment-smuggling tricks, null bytes, server-side administrative or file-reading functions, sequence increments, and 4-part linked-server references, while allowing normal queries with columns named `lock`, `backup`, or `dblink_conn` and giving clearer guidance when a reserved word needs quoting.
+- **Server-side timeout and read-only session mode for MySQL and MariaDB:** heavy queries are now also aborted on the server when the timeout is reached, preventing runaway queries from continuing in the background.
+- **More accurate account audit and recommended script for MySQL and MariaDB:** accounts holding administrative privileges or write-capable roles are no longer reported as safe green, the recommended script now emits valid per-table statements escaping `_` and `%` in database names, and it no longer asks for nonexistent tables on MySQL 8.0.0–8.0.19 or flags missing routine permissions when global `SELECT` is already granted.
+- **Safer, lighter scanning on SQL Server, MySQL, and MariaDB:** SQL Server scans now skip `SINGLE_USER` and `AUTO_CLOSE` databases by default (with a clear warning) to avoid taking their only connection or waking them; MySQL and MariaDB database listing no longer opens every table and loads database sizes separately with a bounded timeout.
+
 ## v2.26.1
 
 ### Español

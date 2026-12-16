@@ -527,9 +527,10 @@ func (s *Service) runScan(
 
 	for _, w := range meta.Warnings {
 		lw := strings.ToLower(w)
-		// Execution statistics and Agent job data are extras: missing them does not make the catalog partial.
+		// Execution statistics, Agent job data, and optional DB sizes are extras: missing them does not make the catalog partial.
 		countsPartial := !(meta.JobStepsFailed && strings.Contains(lw, "msdb sql agent job steps skipped")) &&
-			!strings.Contains(lw, "routine execution stats skipped") && !strings.Contains(lw, "msdb sql agent job history skipped")
+			!strings.Contains(lw, "routine execution stats skipped") && !strings.Contains(lw, "msdb sql agent job history skipped") &&
+			!strings.Contains(lw, "mysql database sizes skipped:")
 		recordWarning("", localizeScannerWarning(loc, w), countsPartial)
 	}
 

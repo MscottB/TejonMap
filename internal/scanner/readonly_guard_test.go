@@ -201,7 +201,7 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 		{"mssql_dollar_quote_smuggling", storage.EngineMSSQL, "SELECT $$ ; DELETE FROM t -- $$"},
 		{"mssql_named_dollar_tag_smuggling", storage.EngineMSSQL, "SELECT $tag$ ; DROP TABLE t -- $tag$"},
 		{"mssql_e_string_backslash_smuggling", storage.EngineMSSQL, `SELECT E'\'; DELETE FROM t --'`},
-		{"mssql_bracket_forbidden_sp_executesql", storage.EngineMSSQL, "SELECT [SP_EXECUTESQL]"},
+		{"mssql_bracket_forbidden_sp_executesql", storage.EngineMSSQL, "SELECT [SP_EXECUTESQL]()"},
 		{"mssql_waitfor", storage.EngineMSSQL, "SELECT 1 WAITFOR DELAY '0:0:19'"},
 		{"mssql_declare_while_set", storage.EngineMSSQL, "SELECT 1 DECLARE @i BIGINT=0 WHILE 1=1 SET @i+=1"},
 		{"mssql_begin_tran_updlock_waitfor", storage.EngineMSSQL, "SELECT 1 BEGIN TRAN SELECT * FROM dbo.t WITH (UPDLOCK,HOLDLOCK) WAITFOR DELAY '0:0:19'"},
@@ -239,7 +239,7 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 		{"untyped_dollar_semicolon_smuggling", "", "SELECT $$ ; DELETE FROM t -- $$"},
 		{"untyped_e_string_backslash_smuggling", "", `SELECT E'\'; DELETE FROM t --'`},
 		{"untyped_bracket_semicolon_smuggling", "", "SELECT a[1]; DELETE FROM t; SELECT a[2]"},
-		{"untyped_bracket_forbidden_sp_executesql", "", "SELECT [SP_EXECUTESQL]"},
+		{"untyped_bracket_forbidden_sp_executesql", "", "SELECT [SP_EXECUTESQL]()"},
 	}
 	for _, tc := range blockedByEngine {
 		t.Run("blocked_"+tc.name, func(t *testing.T) {
@@ -299,7 +299,7 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 				t.Fatalf("function %s bypassed double-quoted check on engine %q: %v", fn, engine, err)
 			}
 		}
-		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT ["+fn+"] FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, "SELECT ["+fn+"]() FROM t"); !errors.Is(err, ErrWriteQueryBlocked) {
 			t.Fatalf("function %s bypassed bracketed check on MSSQL: %v", fn, err)
 		}
 	}
@@ -315,7 +315,7 @@ func TestValidateReadOnlyQueryForEngineCrossDialectAndKeywords(t *testing.T) {
 	if _, err := roMSSQL.QueryContext(context.Background(), "SELECT $$ ; DELETE FROM t -- $$"); !errors.Is(err, ErrWriteQueryBlocked) {
 		t.Fatalf("WrapReadOnlyDBForEngine(MSSQL) expected ErrWriteQueryBlocked, got %v", err)
 	}
-	if err := roMSSQL.QueryRowContext(context.Background(), "SELECT [SP_EXECUTESQL]").Err(); !errors.Is(err, ErrWriteQueryBlocked) {
+	if err := roMSSQL.QueryRowContext(context.Background(), "SELECT [SP_EXECUTESQL]()").Err(); !errors.Is(err, ErrWriteQueryBlocked) {
 		t.Fatalf("WrapReadOnlyDBForEngine(MSSQL) expected ErrWriteQueryBlocked on [SP_EXECUTESQL], got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -569,5 +569,154 @@ func TestReadOnlyDBQueryInRollbackTxCancelBeforeCleanup(t *testing.T) {
 
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations after cancel+cleanup: %v", err)
+	}
+}
+
+func TestValidateReadOnlyQueryPR1A1A2D1D2(t *testing.T) {
+	// A1: MySQL/MariaDB comment smuggling and NUL-byte rejection in all engines.
+	a1MySQLBlocked := []struct{ name, sql string }{
+		{"dash_no_space_for_share", "SELECT * FROM t WHERE id=1 --1 FOR SHARE"},
+		{"dash_no_space_sleep", "SELECT 1 --1 + SLEEP(50)"},
+		{"dash_no_space_into_outfile", "SELECT 1 --1 INTO OUTFILE '/tmp/x'"},
+		{"non_nested_block_comment_for_update", "SELECT * FROM t /* /* */ FOR UPDATE # */ */"},
+		{"hash_cr_quote_smuggling", "SELECT 1 # \r ' \n INTO OUTFILE \"/tmp/x\" # '"},
+		{"dash_cr_quote_smuggling", "SELECT 1 -- \r ' \n INTO OUTFILE \"/tmp/x\" -- '"},
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, tc := range a1MySQLBlocked {
+			t.Run("a1_"+string(eng)+"_blocked_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(eng, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+					t.Fatalf("expected ErrWriteQueryBlocked for (%s, %q), got %v", eng, tc.sql, err)
+				}
+			})
+		}
+		a1MySQLAllowed := []struct{ name, sql string }{
+			{"dash_space_comment", "SELECT 1 -- valid comment\nFROM t"},
+			{"dash_newline_comment", "SELECT 1 --\nFROM t"},
+			{"dash_eof_comment", "SELECT 1 --"},
+			{"double_negation_safe", "SELECT 1 --1 AS two"},
+		}
+		for _, tc := range a1MySQLAllowed {
+			t.Run("a1_"+string(eng)+"_allowed_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(eng, tc.sql); err != nil {
+					t.Fatalf("expected nil for (%s, %q), got %v", eng, tc.sql, err)
+				}
+			})
+		}
+	}
+	for _, eng := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres, storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, sqlText := range []string{"SELECT 1\x00", "SELECT 'a\x00b'"} {
+			if err := ValidateReadOnlyQueryForEngine(eng, sqlText); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("expected NUL byte blocked for (%q, %q), got %v", eng, sqlText, err)
+			}
+		}
+	}
+
+	// A2: MySQL/MariaDB side-effect function prefixes (only when followed by '(') and NEXT VALUE FOR.
+	a2Blocked := []struct{ name, sql string }{
+		{"group_replication", "SELECT group_replication_set_as_primary('uuid')"},
+		{"group_replication_backtick", "SELECT `group_replication_set_as_primary`('uuid')"},
+		{"async_failover", "SELECT asynchronous_connection_failover_delete_source('ch','h',3306,'')"},
+		{"keyring", "SELECT keyring_key_remove('k')"},
+		{"audit_log", "SELECT audit_log_rotate()"},
+		{"version_tokens", "SELECT version_tokens_set('a=1')"},
+		{"master_gtid_wait", "SELECT MASTER_GTID_WAIT('0-1-1')"},
+		{"wait_until_gtids", "SELECT WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS('0-1-1')"},
+		{"spider_direct_sql", "SELECT spider_bg_direct_sql('DELETE FROM t', '', 'srv \"s\"')"},
+		{"next_value_for", "SELECT NEXT VALUE FOR s"},
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, tc := range a2Blocked {
+			t.Run("a2_"+string(eng)+"_blocked_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(eng, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+					t.Fatalf("expected ErrWriteQueryBlocked for (%s, %q), got %v", eng, tc.sql, err)
+				}
+			})
+		}
+		for _, sqlText := range []string{
+			"SELECT master_id, wait_time, keyring_name, spider_code FROM t",
+			"SELECT `master_id`, `wait_time` FROM t",
+		} {
+			if err := ValidateReadOnlyQueryForEngine(eng, sqlText); err != nil {
+				t.Fatalf("expected normal columns allowed for (%s, %q), got %v", eng, sqlText, err)
+			}
+		}
+	}
+	// Prefix restrictions are MySQL-family only; custom PG/MSSQL functions like wait_hours() stay allowed.
+	for _, eng := range []storage.EngineKind{storage.EngineMSSQL, storage.EnginePostgres} {
+		if err := ValidateReadOnlyQueryForEngine(eng, "SELECT wait_hours(a, b) FROM t"); err != nil {
+			t.Fatalf("expected non-MySQL wait_hours() allowed on %s, got %v", eng, err)
+		}
+	}
+
+	// D1: MSSQL ADD, 4-part linked-server references, and server filesystem functions.
+	d1Blocked := []struct{ name, sql string }{
+		{"add_signature", "SELECT 1 ADD SIGNATURE TO dbo.p BY CERTIFICATE c"},
+		{"add_counter_signature", "SELECT 1 ADD COUNTER SIGNATURE TO dbo.p BY CERTIFICATE c"},
+		{"four_part_bracket_linked", "SELECT * FROM [OTRO].master.sys.databases"},
+		{"four_part_bare_linked", "SELECT * FROM OTRO.master.sys.databases"},
+		{"four_part_ip_linked", "SELECT * FROM [10.0.0.1].master.sys.databases"},
+		{"four_part_omitted_schema", "SELECT * FROM [OTRO].master..sysobjects"},
+		{"four_part_omitted_both", "SELECT * FROM OTRO...t"},
+		{"four_part_spaces", "SELECT * FROM [OTRO] . master . sys . databases"},
+		{"four_part_wildcard_star", "SELECT [OTRO].master.sys.databases.*"},
+		{"fn_xe_file_target_read_file", "SELECT * FROM sys.fn_xe_file_target_read_file('*.xel', NULL, NULL, NULL)"},
+		{"fn_get_audit_file", "SELECT * FROM sys.fn_get_audit_file('C:\\audit\\*.sqlaudit', DEFAULT, DEFAULT)"},
+		{"fn_get_audit_file_bracket", "SELECT * FROM sys.[fn_get_audit_file]('C:\\audit\\*.sqlaudit', DEFAULT, DEFAULT)"},
+		{"fn_trace_gettable", "SELECT * FROM sys.fn_trace_gettable('C:\\trace.trc', DEFAULT)"},
+		{"dm_os_file_exists", "SELECT * FROM sys.dm_os_file_exists('C:\\Windows\\win.ini')"},
+		{"dm_os_enumerate_filesystem", "SELECT * FROM sys.dm_os_enumerate_filesystem('C:\\', '*')"},
+	}
+	for _, tc := range d1Blocked {
+		t.Run("d1_mssql_blocked_"+tc.name, func(t *testing.T) {
+			if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("expected ErrWriteQueryBlocked for %q, got %v", tc.sql, err)
+			}
+		})
+	}
+	for _, sqlText := range []string{
+		"SELECT * FROM master.sys.databases",
+		"SELECT db.dbo.Orders.* FROM db.dbo.Orders",
+		"SELECT [dbo].[Orders].[id] FROM [dbo].[Orders]",
+	} {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, sqlText); err != nil {
+			t.Fatalf("expected 3-part MSSQL query allowed for %q, got %v", sqlText, err)
+		}
+	}
+
+	// D2: Normal columns named lock, backup, dblink_conn allowed across all engines without opening holes.
+	d2Allowed := []string{
+		"SELECT lock FROM t",
+		"SELECT backup FROM t",
+		"SELECT dblink_conn FROM t",
+		"SELECT t.lock, t.backup, t.dblink_conn FROM t WHERE lock = 1 AND backup IS NOT NULL ORDER BY backup",
+		"SELECT * FROM t WHERE lock IN (1, 2)",
+		"SELECT 1 AS backup FROM t",
+	}
+	for _, eng := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres, storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, sqlText := range d2Allowed {
+			if err := ValidateReadOnlyQueryForEngine(eng, sqlText); err != nil {
+				t.Fatalf("D2 expected allowed for (%q, %q), got %v", eng, sqlText, err)
+			}
+		}
+	}
+	// Ensure LOCK / BACKUP / dblink_conn attacks remain strictly blocked.
+	d2StillBlocked := []struct {
+		engine storage.EngineKind
+		sql    string
+	}{
+		{storage.EngineMySQL, "SELECT * FROM t LOCK IN SHARE MODE"},
+		{storage.EngineMariaDB, "SELECT * FROM t LOCK /*c*/ IN SHARE MODE"},
+		{storage.EnginePostgres, "LOCK TABLE t IN ACCESS EXCLUSIVE MODE"},
+		{storage.EngineMSSQL, "BACKUP DATABASE erp TO DISK = 'C:\\b.bak'"},
+		{storage.EngineMSSQL, "SELECT 1 FROM t AS x BACKUP DATABASE erp TO DISK = 'C:\\b.bak'"},
+		{storage.EngineMSSQL, "SELECT 1 WHERE 1=1 BACKUP LOG erp TO DISK = 'C:\\b.bak'"},
+		{storage.EngineMSSQL, "SELECT 1 FROM t BACKUP UNKNOWN_FUTURE"},
+		{storage.EnginePostgres, "SELECT dblink_conn('dbname=erp', 'DELETE FROM t')"},
+	}
+	for _, tc := range d2StillBlocked {
+		if err := ValidateReadOnlyQueryForEngine(tc.engine, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("D2 attack must remain blocked for (%q, %q), got %v", tc.engine, tc.sql, err)
+		}
 	}
 }

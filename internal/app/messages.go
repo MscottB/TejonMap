@@ -327,6 +327,31 @@ func localizeScannerWarning(locale, raw string) string {
 		}
 		return "Opcional: se omitió el historial de jobs de SQL Server Agent (la cuenta no tiene SELECT en msdb.dbo.sysjobhistory), por lo que no se muestran sus ejecuciones ni fallos."
 	}
+	if strings.HasPrefix(lower, "mssql single_user databases skipped (") {
+		rest := trimmed[len("mssql single_user databases skipped ("):]
+		if countPart, names, ok := strings.Cut(rest, "):"); ok {
+			if isEN {
+				return fmt.Sprintf("Skipped %s database(s) in SINGLE_USER mode (%s) to avoid taking their only connection.", strings.TrimSpace(countPart), strings.TrimSpace(names))
+			}
+			return fmt.Sprintf("Bases omitidas por estar en modo SINGLE_USER (%s): %s (evita ocupar su única conexión).", strings.TrimSpace(countPart), strings.TrimSpace(names))
+		}
+	}
+	if strings.HasPrefix(lower, "mssql auto_close databases skipped (") {
+		rest := trimmed[len("mssql auto_close databases skipped ("):]
+		if countPart, names, ok := strings.Cut(rest, "):"); ok {
+			if isEN {
+				return fmt.Sprintf("Skipped %s database(s) with AUTO_CLOSE enabled (%s) to avoid waking them during scan.", strings.TrimSpace(countPart), strings.TrimSpace(names))
+			}
+			return fmt.Sprintf("Bases omitidas por tener AUTO_CLOSE activado (%s): %s (evita despertarlas durante el escaneo).", strings.TrimSpace(countPart), strings.TrimSpace(names))
+		}
+	}
+	if strings.HasPrefix(lower, "mysql database sizes skipped:") {
+		detail := strings.TrimSpace(trimmed[len("mysql database sizes skipped:"):])
+		if isEN {
+			return "Optional: MySQL/MariaDB database sizes were skipped (" + detail + ")."
+		}
+		return "Opcional: se omitieron los tamaños de bases de datos en MySQL/MariaDB (" + detail + ")."
+	}
 	if isEN {
 		return trimmed
 	}
@@ -391,8 +416,9 @@ func blockedQueryError(locale string, err error) error {
 }
 
 var guardReasonsES = []struct{ prefix, suffix, format string }{
-	{"forbidden MSSQL keyword ", "", "la palabra %s no está permitida"},
-	{"forbidden keyword ", "", "la palabra %s no está permitida"},
+	{"forbidden MSSQL keyword ", "", "la palabra %s no está permitida en SQL Server (si es una columna o tabla, escríbela entre corchetes o comillas)"},
+	{"forbidden MySQL/MariaDB keyword ", "", "la palabra %s no está permitida en MySQL/MariaDB (si es una columna o tabla, escríbela entre comillas invertidas)"},
+	{"forbidden keyword ", "", "la palabra %s no está permitida (si es una columna o tabla, escríbela entre comillas o corchetes)"},
 	{"forbidden function ", "", "la función %s no está permitida"},
 	{"system function ", " is not on the read-only allow list", "la función de sistema %s no está en la lista permitida"},
 	{"statement must start with SELECT, WITH, or SHOW (got ", ")", "la consulta debe empezar con SELECT, WITH o SHOW y empieza con %s"},
@@ -401,6 +427,11 @@ var guardReasonsES = []struct{ prefix, suffix, format string }{
 
 func guardReason(locale, detail string) string {
 	if NormalizeLocale(locale) == "en" {
+		if strings.HasPrefix(detail, "forbidden MSSQL keyword ") ||
+			strings.HasPrefix(detail, "forbidden MySQL/MariaDB keyword ") ||
+			strings.HasPrefix(detail, "forbidden keyword ") {
+			return detail + " (if this is a column or table name, quote it)"
+		}
 		return detail
 	}
 	switch detail {
@@ -410,6 +441,12 @@ func guardReason(locale, detail string) string {
 		return "después de declarar variables debe venir un SELECT"
 	case "non-ASCII characters are only allowed inside string literals, quoted identifiers and comments":
 		return "hay letras con acento o caracteres especiales fuera de comillas"
+	case "NUL byte is not allowed in SQL queries":
+		return "no se permiten caracteres nulos (NUL) en la consulta SQL"
+	case "4-part linked-server object references are not allowed":
+		return "las referencias de 4 partes a servidores vinculados no están permitidas"
+	case "NEXT VALUE sequence increment is blocked":
+		return "el incremento de secuencia NEXT VALUE no está permitido"
 	}
 	for _, r := range guardReasonsES {
 		if strings.HasPrefix(detail, r.prefix) && strings.HasSuffix(detail, r.suffix) {

@@ -7,18 +7,6 @@ const (
 
 	queryDBExists = `SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?`
 
-	queryDatabases = `
-SELECT
-	s.SCHEMA_NAME,
-	COALESCE(s.DEFAULT_COLLATION_NAME, ''),
-	COALESCE(s.DEFAULT_CHARACTER_SET_NAME, ''),
-	COALESCE(ROUND(SUM(t.DATA_LENGTH + t.INDEX_LENGTH) / 1048576.0, 2), 0)
-FROM information_schema.SCHEMATA s
-LEFT JOIN information_schema.TABLES t
-	ON t.TABLE_SCHEMA = s.SCHEMA_NAME
-GROUP BY s.SCHEMA_NAME, s.DEFAULT_COLLATION_NAME, s.DEFAULT_CHARACTER_SET_NAME
-ORDER BY s.SCHEMA_NAME`
-
 	queryDatabasesLowImpact = `
 SELECT
 	SCHEMA_NAME,
@@ -27,6 +15,15 @@ SELECT
 	0
 FROM information_schema.SCHEMATA
 ORDER BY SCHEMA_NAME`
+
+	queryDatabaseSizes = `
+SELECT
+	TABLE_SCHEMA,
+	COALESCE(ROUND(SUM(DATA_LENGTH + INDEX_LENGTH) / 1048576.0, 2), 0)
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+GROUP BY TABLE_SCHEMA
+LIMIT 500`
 
 	querySessions = `
 SELECT
