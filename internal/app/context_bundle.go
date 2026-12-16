@@ -375,6 +375,7 @@ func (s *Service) buildBundleDataset(ctx context.Context, includeBaselines bool)
 	return bundle.BundleDataset{
 		Servers:        expDS.Servers,
 		Databases:      expDS.Databases,
+		Principals:     expDS.Principals,
 		Objects:        expDS.Objects,
 		Columns:        expDS.Columns,
 		ForeignKeys:    expDS.ForeignKeys,

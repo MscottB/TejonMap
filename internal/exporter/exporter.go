@@ -51,6 +51,7 @@ type ExportDataset struct {
 	Links          []storage.ExternalLinkRecord    `json:"links"`
 	AllLinks       []storage.ExternalLinkRecord    `json:"-"`
 	CodeReferences []storage.CodeReferenceRecord   `json:"-"`
+	Principals     []storage.PrincipalRecord       `json:"-"`
 	Permissions    []storage.PermissionRecord      `json:"permissions"`
 	Snapshots      []storage.SessionSnapshotRecord   `json:"snapshots"`
 	Annotations    []storage.AnnotationRecord        `json:"annotations"`
@@ -434,6 +435,9 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		preRegLinks = append(append([]storage.ExternalLinkRecord(nil), preRegLinks...), links...)
 	}
 
+	redactor := NewRedactorWithTargets(data.Servers, data.Snapshots, preRegLinks, data.CodeReferences)
+	redactor.RegisterPrincipals(data.Principals)
+
 	return &resolvedExport{
 		servers:      servers,
 		databases:    databases,
@@ -450,7 +454,7 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		allFKs:       allFKs,
 		anns:         newAnnotationLookup(data.Annotations),
 		deps:         newDependencyLookup(data.Dependencies, data.Servers),
-		redactor:     NewRedactorWithTargets(data.Servers, data.Snapshots, preRegLinks, data.CodeReferences),
+		redactor:     redactor,
 		redactHosts:  req.RedactHosts,
 	}
 }

@@ -19,6 +19,7 @@ import {
 import AccessByObjectPanel from '../components/AccessByObjectPanel.vue'
 import AccessDatabaseBreakdown from '../components/AccessDatabaseBreakdown.vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import { formatPrincipalType } from '../utils/principals'
 import { buildAccessGovernanceCSV, buildAccessGovernanceMarkdown } from '../utils/accessExport'
@@ -48,6 +49,7 @@ const ROLE_SUGGESTIONS = 50
 const FILTER_DEBOUNCE_MS = 200
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const serversStore = useServersStore()
 
 const selectedServerId = ref('')
@@ -638,12 +640,15 @@ async function copySql(key: string, sql: string): Promise<void> {
 
 async function handleExport(format: 'csv' | 'md'): Promise<void> {
   if (!report.value) return
-  const safeName = (report.value.server_name || 'tejonmap').replace(/[^a-zA-Z0-9_-]+/g, '_')
+  const redactHosts = appStore.enterprisePolicy.enforce_host_redaction
+  const safeName = redactHosts
+    ? 'HOST_01'
+    : (report.value.server_name || 'tejonmap').replace(/[^a-zA-Z0-9_-]+/g, '_')
   const exportSummaries = filteredRows.value.map((r) => r.summary)
   const content =
     format === 'csv'
-      ? buildAccessGovernanceCSV(report.value, exportSummaries)
-      : buildAccessGovernanceMarkdown(report.value, exportSummaries, selectedDbName.value)
+      ? buildAccessGovernanceCSV(report.value, exportSummaries, { redactHosts })
+      : buildAccessGovernanceMarkdown(report.value, exportSummaries, selectedDbName.value, { redactHosts })
   const ext = format === 'csv' ? 'csv' : 'md'
   const filterName = format === 'csv' ? 'CSV (*.csv)' : 'Markdown (*.md)'
   try {

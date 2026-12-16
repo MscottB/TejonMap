@@ -13,9 +13,9 @@ const redactedValue = "***REDACTED***"
 // as space-separated SQL PASSWORD '...' / "..." / N'...' and IDENTIFIED BY ... clauses.
 var secretKeyPattern = regexp.MustCompile(
 	`(?i)(^|[^A-Za-z0-9_])(?:` +
-		`(?:[A-Za-z0-9_]*_)?(?:@?rmtpassword|password|passwd|pass|pwd|secret|token|api_?key|access_key)\s*=\s*` +
-		`|IDENTIFIED\s+BY\s+` +
-		`|PASSWORD\s+([NnEe]?['"])` +
+		`(?:[A-Za-z0-9_]*_)?(?:@?rmtpassword|password|passwd|passphrase|pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|signing_?key|shared_?access_?key|sig)\s*=\s*` +
+		`|IDENTIFIED\s+(?:WITH\s+[A-Za-z0-9_'"` + "`" + `-]+\s+)?BY\s+` +
+		`|PASSWORD\s+([NnEe]?['"]|\$[A-Za-z0-9_]*\$)` +
 		`)`,
 )
 
@@ -30,20 +30,43 @@ var openRowsetPositionalPattern = regexp.MustCompile(
 	`(?is)(\bOPENROWSET\s*\(\s*[Nn]?'(?:''|[^'])*'\s*,\s*[Nn]?'(?:''|[^'])*'\s*;\s*[Nn]?'(?:''|[^'])*'\s*;\s*)([Nn]?)'(?:''|[^'])*'`,
 )
 
-// positional OPENROWSET credentials with "***REDACTED***".
+// spAddLinkedSrvLoginPosPattern masks the 5th positional password argument in EXEC sp_addlinkedsrvlogin.
+var spAddLinkedSrvLoginPosPattern = regexp.MustCompile(
+	`(?is)(\bsp_addlinkedsrvlogin\s+(?:(?:[Nn]?'(?:''|[^'])*'|NULL|[^\s,]+)\s*,\s*){4})([Nn]?)'(?:''|[^'])*'`,
+)
+
+// CLI password flags inside xp_cmdshell or embedded shell commands.
 var (
-	kvAPIKeyColonPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?api_?key)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s;'"]+)`)
-	jsonSecretPattern    = regexp.MustCompile(`(?i)("([^"]*(?:password|pwd|secret|token|api_?key|access_key)[^"]*)"\s*:\s*)"([^"]*)"`)
-	yamlSecretPattern    = regexp.MustCompile(`(?im)^([ \t-]*(?:[A-Za-z0-9_]*_)?(?:password|passwd|pass|pwd|secret|token|api_?key|access_key)[ \t]*:[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s#\r\n]+)`)
+	cliSQLCmdPasswordPattern = regexp.MustCompile(`(?i)(\b(?:sqlcmd|bcp|osql|isql)\b[^\r\n;]*?\s-P\s+)(?:"[^"]*"|''[^']*''|[^\s'";,)]+)`)
+	cliMySQLPasswordPattern  = regexp.MustCompile(`(?i)(\b(?:mysql|mysqldump|mariadb)\b[^\r\n;]*?\s(?:-p|--password=|--password\s+))(?:"[^"]*"|[^\s'";,)]+)`)
+)
+
+// Authorization headers, SQL key-value secret inserts, PEM private keys, and colon/JSON/YAML secrets.
+var (
+	authHeaderPattern     = regexp.MustCompile(`(?i)(\bAuthorization\s*:\s*(?:Bearer|Basic|Token|ApiKey)\s+)([^\s'";,\r\n}]+)`)
+	jsonAuthHeaderPattern = regexp.MustCompile(`(?i)("Authorization"\s*:\s*"(?:Bearer|Basic|Token|ApiKey)\s+)([^"]+)(")`)
+	pemPrivateKeyPattern  = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	sqlSecretPairPattern  = regexp.MustCompile(`(?i)([Nn]?'[A-Za-z0-9_.:/-]*(?:^|[^A-Za-z0-9]|_)(?:password|passwd|passphrase|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key)'\s*,\s*)([NnEe]?)'(?:''|[^'])*'`)
+	kvAPIKeyColonPattern  = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:api_?key|secret_?key|private_?key|account_?key|passphrase))\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s;'"]+)`)
+	jsonSecretPattern     = regexp.MustCompile(`(?i)("([^"]*(?:password|passwd|passphrase|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key)[^"]*)"\s*:\s*)"([^"]*)"`)
+	yamlSecretPattern     = regexp.MustCompile(`(?im)^([ \t-]*(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key)[ \t]*:[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s#\r\n]+)`)
 )
 
 // SanitizeSecrets masks password=..., pwd=..., secret=..., token=..., SQL PASSWORD/IDENTIFIED BY
-// clauses, URI userinfo credentials, JSON/YAML secrets, and positional OPENROWSET credentials with "***REDACTED***".
+// clauses, URI userinfo credentials, JSON/YAML secrets, Authorization headers, CLI password flags,
+// key-value SQL secret inserts, PEM private keys, and positional OPENROWSET/sp_addlinkedsrvlogin credentials.
 func SanitizeSecrets(input string) string {
 	if input == "" {
 		return ""
 	}
+	input = pemPrivateKeyPattern.ReplaceAllString(input, redactedValue)
 	input = openRowsetPositionalPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
+	input = spAddLinkedSrvLoginPosPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
+	input = cliSQLCmdPasswordPattern.ReplaceAllString(input, "${1}"+redactedValue)
+	input = cliMySQLPasswordPattern.ReplaceAllString(input, "${1}"+redactedValue)
+	input = authHeaderPattern.ReplaceAllString(input, "${1}"+redactedValue)
+	input = jsonAuthHeaderPattern.ReplaceAllString(input, "${1}"+redactedValue+"${3}")
+	input = sqlSecretPairPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
 	input = uriUserinfoPattern.ReplaceAllString(input, "${1}"+redactedValue+"${2}")
 	input = jsonSecretPattern.ReplaceAllString(input, `${1}"`+redactedValue+`"`)
 	input = yamlSecretPattern.ReplaceAllString(input, "${1}"+redactedValue)
@@ -107,6 +130,19 @@ func consumeSecretValue(s string, start int) (int, string) {
 			i++
 		}
 		return len(s), `"` + redactedValue + `"`
+	case '$':
+		if tag, ok := parseDollarTag(s[start:]); ok {
+			bodyStart := start + len(tag)
+			if endIdx := strings.Index(s[bodyStart:], tag); endIdx >= 0 {
+				return bodyStart + endIdx + len(tag), tag + redactedValue + tag
+			}
+			return len(s), tag + redactedValue + tag
+		}
+		i := start
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' && s[i] != ';' {
+			i++
+		}
+		return i, redactedValue
 	case '{':
 		i := start + 1
 		for i < len(s) {
@@ -214,7 +250,7 @@ func isSensitiveOptionKey(key string) bool {
 	if lower == "pass" || strings.HasSuffix(lower, "_pass") {
 		return true
 	}
-	for _, needle := range []string{"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "access_key"} {
+	for _, needle := range []string{"password", "passwd", "passphrase", "pwd", "secret", "secret_key", "secretkey", "token", "apikey", "api_key", "access_key", "accesskey", "account_key", "accountkey", "private_key", "privatekey", "sig"} {
 		if lower == needle || strings.HasSuffix(lower, "_"+needle) || strings.HasSuffix(lower, needle) {
 			return true
 		}

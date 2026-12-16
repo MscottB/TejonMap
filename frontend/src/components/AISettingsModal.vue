@@ -240,10 +240,17 @@ async function handleSave(): Promise<void> {
   try {
     await api.saveAIConfig(buildDraftPayload(), form.api_key)
     if (form.api_key.trim()) {
-      if (!savedKeyProviders.value.includes(form.provider_id)) {
-        savedKeyProviders.value = [...savedKeyProviders.value, form.provider_id]
-      }
       form.api_key = ''
+    }
+    try {
+      const updated = await api.getAIConfig()
+      if (Array.isArray(updated.saved_key_providers)) {
+        savedKeyProviders.value = [...updated.saved_key_providers]
+      } else {
+        savedKeyProviders.value = updated.has_api_key ? [form.provider_id] : []
+      }
+    } catch {
+      // Keep local state if refresh fails after a successful save.
     }
     notice.value = t('ai.savedSuccess')
   } catch (err) {

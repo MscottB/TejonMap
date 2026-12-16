@@ -151,6 +151,18 @@ func TestLoadFromSourcesInvalidJSONActivatesFailSafe(t *testing.T) {
 			if !p.DisableAdHocQueries {
 				t.Fatalf("expected DisableAdHocQueries=true in fail-safe mode")
 			}
+			if !p.DisableUpdateChecks {
+				t.Fatalf("expected DisableUpdateChecks=true in fail-safe mode")
+			}
+			if !p.DisableRemoteAI {
+				t.Fatalf("expected DisableRemoteAI=true in fail-safe mode (D9)")
+			}
+			if !p.EnforceHostRedaction {
+				t.Fatalf("expected EnforceHostRedaction=true in fail-safe mode (D9)")
+			}
+			if !p.RequireTLSStrict {
+				t.Fatalf("expected RequireTLSStrict=true in fail-safe mode (D9)")
+			}
 			if p.Warning == "" {
 				t.Fatalf("expected non-empty Warning in fail-safe mode")
 			}
@@ -184,8 +196,9 @@ func TestLoadFromSourcesInvalidJSONActivatesFailSafe(t *testing.T) {
 		p := LoadFromSources(missingPath, mockRegistryReader{
 			err: errors.New("unexpected registry value type"),
 		})
-		if !p.Active || !p.BlockAmberOverride || !p.DisableAdHocQueries || p.Warning == "" {
-			t.Fatalf("expected fail-safe protections on registry read error, got %+v", p)
+		if !p.Active || !p.BlockAmberOverride || !p.DisableAdHocQueries || !p.DisableUpdateChecks ||
+			!p.DisableRemoteAI || !p.EnforceHostRedaction || !p.RequireTLSStrict || p.Warning == "" {
+			t.Fatalf("expected all fail-safe protections on registry read error (D9), got %+v", p)
 		}
 	})
 }

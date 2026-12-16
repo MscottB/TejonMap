@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -181,8 +182,30 @@ func ValidateReleasePageURL(rawURL, owner, repo string) error {
 	}
 	normOwner := strings.ToLower(strings.TrimSpace(owner))
 	normRepo := strings.ToLower(strings.TrimSpace(repo))
+	if normOwner == "" || normRepo == "" {
+		return fmt.Errorf("%w: missing owner or repo", ErrUntrustedURL)
+	}
+	rawPathPart := trimmed
+	if schemeIdx := strings.Index(rawPathPart, "://"); schemeIdx >= 0 {
+		rawPathPart = rawPathPart[schemeIdx+3:]
+		if slashIdx := strings.IndexByte(rawPathPart, '/'); slashIdx >= 0 {
+			rawPathPart = rawPathPart[slashIdx:]
+		} else {
+			rawPathPart = ""
+		}
+	}
+	if cut := strings.IndexAny(rawPathPart, "?#"); cut >= 0 {
+		rawPathPart = rawPathPart[:cut]
+	}
+	for _, candidate := range []string{rawPathPart, u.RawPath, u.EscapedPath(), u.Path} {
+		lower := strings.ToLower(candidate)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(candidate, `\`) {
+			return fmt.Errorf("%w: encoded or backslash path traversal not allowed", ErrUntrustedURL)
+		}
+	}
+
 	host := strings.ToLower(u.Hostname())
-	cleanPath := strings.ToLower(u.Path)
+	cleanPath := strings.ToLower(path.Clean(u.Path))
 
 	if host == "github.com" {
 		expectedPrefix := "/" + normOwner + "/" + normRepo

@@ -134,6 +134,38 @@ func TestValidateAllowedURLAndReleasePageURL(t *testing.T) {
 	}
 }
 
+func TestValidateReleasePageURLRejectsTraversalD30(t *testing.T) {
+	badURLs := []string{
+		"https://github.com/MscottB/TejonMap/../OtherRepo/releases",
+		"https://github.com/MscottB/TejonMap/releases/../../other/repo",
+		"https://github.com/MscottB/TejonMap/%2e%2e/OtherRepo",
+		"https://github.com/MscottB/TejonMap/%2E%2E/OtherRepo",
+		"https://github.com/MscottB/TejonMap/releases%2f..%2f..%2fother",
+		"https://github.com/MscottB/TejonMap/releases%5c..%5cother",
+		`https://github.com/MscottB/TejonMap/releases\..\other`,
+		"https://mscottb.github.io/TejonMap/../other/",
+		"https://mscottb.github.io/TejonMap/%2e%2e/other/",
+	}
+	for _, u := range badURLs {
+		if err := ValidateReleasePageURL(u, "MscottB", "TejonMap"); err == nil {
+			t.Errorf("D30: ValidateReleasePageURL(%q) accepted traversal/encoded path, want error", u)
+		}
+	}
+
+	goodURLs := []string{
+		"https://github.com/MscottB/TejonMap",
+		"https://github.com/MscottB/TejonMap/",
+		"https://github.com/MscottB/TejonMap/releases/tag/v2.26.3",
+		"https://mscottb.github.io/TejonMap/",
+		"https://mscottb.github.io/TejonMap/ayuda.html",
+	}
+	for _, u := range goodURLs {
+		if err := ValidateReleasePageURL(u, "MscottB", "TejonMap"); err != nil {
+			t.Errorf("D30: ValidateReleasePageURL(%q) rejected valid URL: %v", u, err)
+		}
+	}
+}
+
 func TestCheckLatestAndDownloadAndVerifySuccess(t *testing.T) {
 	installerBytes := []byte("MZ-fake-tejonmap-nsis-setup-binary-payload-for-test")
 	sum := sha256.Sum256(installerBytes)

@@ -29,6 +29,7 @@ const (
 	CurrentEULAVersion        = "2026-12-inkun-v1"
 	settingDisclaimerAccepted = "disclaimer_accepted"
 	settingAIConfig           = "ai_provider_config"
+	settingAIKeyBoundURLs     = "ai_key_bound_urls"
 	settingUILocale           = "ui_locale"
 	settingAutoCheckUpdates   = "auto_check_updates"
 	defaultScanThrottleDelay  = 50 * time.Millisecond

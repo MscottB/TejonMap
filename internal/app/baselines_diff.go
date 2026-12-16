@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"tejonmap/internal/diff"
+	"tejonmap/internal/exporter"
 	"tejonmap/internal/storage"
 )
 
@@ -163,9 +164,13 @@ func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) 
 		return "", err
 	}
 
+	redactHosts := req.RedactHosts || s.currentPolicy().EnforceHostRedaction
 	renderOpts := diff.RenderOptions{
 		Locale:      s.currentLocale(),
-		RedactHosts: req.RedactHosts || s.currentPolicy().EnforceHostRedaction,
+		RedactHosts: redactHosts,
+	}
+	if redactHosts {
+		renderOpts.Redactor = s.buildCatalogRedactor(s.baseContext())
 	}
 
 	switch strings.ToLower(strings.TrimSpace(req.Format)) {
@@ -180,4 +185,36 @@ func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) 
 	default:
 		return "", fmt.Errorf("unsupported diff export format %q", req.Format)
 	}
+}
+
+func (s *Service) buildCatalogRedactor(ctx context.Context) *exporter.Redactor {
+	st := s.activeStore()
+	servers, _ := st.ListServers(ctx)
+	dbs, _ := st.ListAllDatabases(ctx)
+
+	var (
+		snaps      []storage.SessionSnapshotRecord
+		links      []storage.ExternalLinkRecord
+		refs       []storage.CodeReferenceRecord
+		principals []storage.PrincipalRecord
+	)
+	for _, srv := range servers {
+		if l, err := st.ListExternalLinks(ctx, srv.ID); err == nil {
+			links = append(links, l...)
+		}
+		if sn, err := st.ListSessionSnapshots(ctx, srv.ID); err == nil {
+			snaps = append(snaps, sn...)
+		}
+		if pr, err := st.ListPrincipals(ctx, srv.ID); err == nil {
+			principals = append(principals, pr...)
+		}
+	}
+	for _, db := range dbs {
+		if r, err := st.ListCodeReferences(ctx, db.ID); err == nil {
+			refs = append(refs, r...)
+		}
+	}
+	redactor := exporter.NewRedactorWithTargets(servers, snaps, links, refs)
+	redactor.RegisterPrincipals(principals)
+	return redactor
 }

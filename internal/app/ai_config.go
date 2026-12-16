@@ -43,13 +43,21 @@ func (s *Service) GetAIConfig() (AIConfigView, error) {
 		return AIConfigView{}, err
 	}
 
-	savedProviders := s.collectSavedKeyProviders(cfg.ProviderID)
+	bindings, err := s.loadAIKeyBoundURLs()
+	if err != nil {
+		return AIConfigView{}, err
+	}
+	rawSavedProviders := s.collectSavedKeyProviders(cfg.ProviderID)
+	savedProviders := make([]string, 0, len(rawSavedProviders))
 	hasKey := false
-	for _, pid := range savedProviders {
+	for _, pid := range rawSavedProviders {
 		if pid == cfg.ProviderID {
+			if !isAIKeyBoundToURL(bindings, pid, cfg.BaseURL) {
+				continue
+			}
 			hasKey = true
-			break
 		}
+		savedProviders = append(savedProviders, pid)
 	}
 
 	return AIConfigView{
@@ -83,6 +91,12 @@ func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
 		cfg.BaseURL = cleanURL
 	}
 
+	prevCfg, prevErr := s.loadAIProviderConfig()
+	bindings, err := s.loadAIKeyBoundURLs()
+	if err != nil {
+		return err
+	}
+
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -93,6 +107,21 @@ func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
 	if trimmedKey := strings.TrimSpace(apiKey); trimmedKey != "" {
 		if err := s.vault.SaveAIAPIKey(cfg.ProviderID, trimmedKey); err != nil {
 			return fmt.Errorf("save AI API key: %w", err)
+		}
+		bindings[cfg.ProviderID] = normalizeURLForKeyMatch(cfg.BaseURL)
+		if err := s.saveAIKeyBoundURLs(bindings); err != nil {
+			return err
+		}
+	} else if existingKey, keyErr := s.vault.GetAIAPIKey(cfg.ProviderID); keyErr == nil && strings.TrimSpace(existingKey) != "" {
+		if _, hasBinding := bindings[cfg.ProviderID]; !hasBinding {
+			if prevErr == nil && strings.EqualFold(strings.TrimSpace(prevCfg.ProviderID), cfg.ProviderID) {
+				bindings[cfg.ProviderID] = normalizeURLForKeyMatch(prevCfg.BaseURL)
+			} else {
+				bindings[cfg.ProviderID] = ""
+			}
+			if err := s.saveAIKeyBoundURLs(bindings); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -107,7 +136,16 @@ func (s *Service) DeleteAIAPIKey(providerID string) error {
 	if pid == "" {
 		pid = "default"
 	}
-	return s.vault.DeleteAIAPIKey(pid)
+	if err := s.vault.DeleteAIAPIKey(pid); err != nil {
+		return err
+	}
+	if bindings, err := s.loadAIKeyBoundURLs(); err == nil {
+		if _, exists := bindings[pid]; exists {
+			delete(bindings, pid)
+			_ = s.saveAIKeyBoundURLs(bindings)
+		}
+	}
+	return nil
 }
 
 // TestAIConnection runs a live diagnostic probe against a draft or saved AI provider configuration.
@@ -422,6 +460,13 @@ func (s *Service) resolveAIKey(cfg ai.ProviderConfig, draftKey string) (string, 
 		normalizeURLForKeyMatch(saved.BaseURL) != normalizeURLForKeyMatch(cfg.BaseURL) {
 		return "", nil
 	}
+	bindings, err := s.loadAIKeyBoundURLs()
+	if err != nil {
+		return "", err
+	}
+	if !isAIKeyBoundToURL(bindings, pid, cfg.BaseURL) {
+		return "", nil
+	}
 	key, err := s.vault.GetAIAPIKey(pid)
 	if err != nil {
 		if errors.Is(err, keyring.ErrNotFound) {
@@ -430,6 +475,40 @@ func (s *Service) resolveAIKey(cfg ai.ProviderConfig, draftKey string) (string, 
 		return "", fmt.Errorf("read AI API key: %w", err)
 	}
 	return strings.TrimSpace(key), nil
+}
+
+func (s *Service) loadAIKeyBoundURLs() (map[string]string, error) {
+	raw, ok, err := s.rootStore.GetAppSetting(s.baseContext(), settingAIKeyBoundURLs)
+	if err != nil {
+		return nil, err
+	}
+	bindings := make(map[string]string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return bindings, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &bindings); err != nil {
+		return nil, fmt.Errorf("parse ai key bound urls: %w", err)
+	}
+	return bindings, nil
+}
+
+func (s *Service) saveAIKeyBoundURLs(bindings map[string]string) error {
+	raw, err := json.Marshal(bindings)
+	if err != nil {
+		return err
+	}
+	return s.rootStore.SetAppSetting(s.baseContext(), settingAIKeyBoundURLs, string(raw))
+}
+
+func isAIKeyBoundToURL(bindings map[string]string, providerID, rawURL string) bool {
+	boundURL, ok := bindings[providerID]
+	if !ok {
+		return true
+	}
+	if strings.TrimSpace(boundURL) == "" {
+		return false
+	}
+	return normalizeURLForKeyMatch(boundURL) == normalizeURLForKeyMatch(rawURL)
 }
 
 func (s *Service) collectSavedKeyProviders(activeID string) []string {

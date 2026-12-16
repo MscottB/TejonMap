@@ -80,7 +80,7 @@ func TestTeamBundleOptionalBaselinesAndSHA256Deduplication(t *testing.T) {
 	if err != nil || len(dstList) != 1 {
 		t.Fatalf("expected 1 imported baseline, got len=%d err=%v", len(dstList), err)
 	}
-	if dstList[0].Label != "Release Q4" || dstList[0].SchemaHash != bl.SchemaHash {
+	if dstList[0].Label != "Release Q4" || len(dstList[0].SchemaHash) != 64 || dstList[0].SchemaHash == bl.SchemaHash {
 		t.Fatalf("imported baseline mismatch: %+v", dstList[0])
 	}
 	if strings.Contains(dstList[0].ServerName, "PROD-ERP") {

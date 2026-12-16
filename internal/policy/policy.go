@@ -204,6 +204,9 @@ func activateFailSafe(p *EnterprisePolicy, source string, warning string) {
 	p.BlockAmberOverride = true
 	p.DisableAdHocQueries = true
 	p.DisableUpdateChecks = true
+	p.DisableRemoteAI = true
+	p.EnforceHostRedaction = true
+	p.RequireTLSStrict = true
 	p.Warning = warning
 }
 

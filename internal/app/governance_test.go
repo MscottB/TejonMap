@@ -781,3 +781,289 @@ func TestEnterprisePolicyEnforcement(t *testing.T) {
 		}
 	})
 }
+
+func TestAskAIAboutCatalogSanitizesAndRedactsQuestionD6(t *testing.T) {
+	h := newTestHarness(t)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "PROD-FIN-01", Engine: storage.EngineMSSQL, Host: "10.44.55.66", Port: 1433, AuthMode: storage.AuthSQL, Username: "svc_fin",
+	})
+	if err != nil {
+		t.Fatalf("AddServer: %v", err)
+	}
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled: true, ProviderID: "openai", BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini",
+	}, "sk-test-d6"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+
+	var captured string
+	h.svc.mu.Lock()
+	h.svc.aiAsk = func(_ context.Context, _ ai.ProviderConfig, _ string, _ string, userContent string) (string, error) {
+		captured = userContent
+		return "ok", nil
+	}
+	h.svc.mu.Unlock()
+
+	// 1. Even with RedactHosts=false, secrets in Question must be sanitized.
+	if _, err := h.svc.AskAIAboutCatalog(AskAIRequest{
+		Question:    "Why does password=QuestionSecret99 fail on PROD-FIN-01?",
+		ServerID:    srv.ID,
+		RedactHosts: false,
+	}); err != nil {
+		t.Fatalf("AskAIAboutCatalog(RedactHosts=false): %v", err)
+	}
+	if strings.Contains(captured, "QuestionSecret99") || !strings.Contains(captured, "***REDACTED***") {
+		t.Fatalf("D6 secret in Question leaked:\n%s", captured)
+	}
+
+	// 2. With RedactHosts=true, hosts, IPs, accounts, and emails in Question must also be anonymized.
+	if _, err := h.svc.AskAIAboutCatalog(AskAIRequest{
+		Question:    "Check PROD-FIN-01 (10.44.55.66) for CORP\\jperez and jperez@empresa.cl with Authorization: Bearer tok_secret_1",
+		ServerID:    srv.ID,
+		RedactHosts: true,
+	}); err != nil {
+		t.Fatalf("AskAIAboutCatalog(RedactHosts=true): %v", err)
+	}
+	for _, leaked := range []string{"PROD-FIN-01", "10.44.55.66", "CORP\\jperez", "jperez@empresa.cl", "tok_secret_1"} {
+		if strings.Contains(captured, leaked) {
+			t.Fatalf("D6 AskAIAboutCatalog leaked %q in Question:\n%s", leaked, captured)
+		}
+	}
+}
+
+func TestApplicationAndSavedQueryExportsRespectEnforceHostRedactionD8(t *testing.T) {
+	h := newTestHarness(t)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SQL-ERP-REAL", Engine: storage.EngineMSSQL, Host: "10.80.81.82", Port: 1433, AuthMode: storage.AuthSQL, Username: "svc_erp_scan",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(context.Background(), srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-erp", ServerID: srv.ID, Name: "ERP_10.80.81.82", State: "ONLINE", Accessible: true}},
+		Principals: []storage.PrincipalRecord{{ID: "pr-1", ServerID: srv.ID, Name: "CORP\\jperez", PrincipalType: "WINDOWS_LOGIN"}},
+		ScannedAt: "2026-12-16T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	appMain, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "App SQL-ERP-REAL", Kind: "app", Criticality: "high", Lifecycle: "active",
+		Owner: "jperez@empresa.cl", Tags: []string{"10.80.81.82", "SQL-ERP-REAL"}, Notes: "Uses CORP\\jperez",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication main: %v", err)
+	}
+	appShared, err := h.svc.SaveApplication(SaveApplicationRequest{
+		Name: "Shared SQL-ERP-REAL", Kind: "service", Criticality: "medium", Lifecycle: "active",
+	})
+	if err != nil {
+		t.Fatalf("SaveApplication shared: %v", err)
+	}
+	prinKey := storage.AnnotationKeyPrincipal(srv.ID, "", "CORP\\jperez")
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appMain.ID,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "principal", AssetKey: prinKey, DisplayName: "CORP\\jperez", UsageRole: "auth"},
+			{AssetKind: "database", AssetKey: storage.AnnotationKeyDatabase(srv.ID, "ERP_10.80.81.82"), DisplayName: "ERP_10.80.81.82", UsageRole: "read"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets main: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appShared.ID,
+		Items: []ApplicationAssetInput{
+			{AssetKind: "database", AssetKey: storage.AnnotationKeyDatabase(srv.ID, "ERP_10.80.81.82"), DisplayName: "ERP_10.80.81.82", UsageRole: "read"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets shared: %v", err)
+	}
+
+	sq, err := h.svc.SaveSavedQuery(storage.SavedQueryRecord{
+		ServerID: srv.ID, DatabaseID: "db-erp", DatabaseName: "ERP_10.80.81.82",
+		Title: "Query SQL-ERP-REAL", Description: "password=SavedQSecret99 for jperez@empresa.cl",
+		SQLText: "SELECT 'password=InlineSecret88' AS x -- 10.80.81.82", GroupName: "SQL-ERP-REAL",
+		Tags: []string{"10.80.81.82"}, RecommendedAccount: "CORP\\jperez",
+	})
+	if err != nil {
+		t.Fatalf("SaveSavedQuery: %v", err)
+	}
+
+	// 1. Even WITHOUT EnforceHostRedaction, ExportSavedQueriesJSON must pass SanitizeSecrets.
+	rawNoPolicy, err := h.svc.ExportSavedQueriesJSON([]string{sq.ID})
+	if err != nil {
+		t.Fatalf("ExportSavedQueriesJSON(no policy): %v", err)
+	}
+	for _, secret := range []string{"SavedQSecret99", "InlineSecret88"} {
+		if strings.Contains(rawNoPolicy, secret) {
+			t.Fatalf("D8 ExportSavedQueriesJSON leaked secret %q:\n%s", secret, rawNoPolicy)
+		}
+	}
+
+	// 2. WITH EnforceHostRedaction=true, both FormatApplicationReport (JSON & MD) and ExportSavedQueriesJSON must redact all hosts/IPs/accounts/emails.
+	h.svc.setPolicyProvider(policy.NewStaticProvider(policy.EnterprisePolicy{
+		Active: true, Source: policy.SourceFile, EnforceHostRedaction: true,
+	}))
+	for _, fmtKind := range []string{"json", "markdown"} {
+		repOut, err := h.svc.FormatApplicationReport(appMain.ID, fmtKind)
+		if err != nil {
+			t.Fatalf("FormatApplicationReport(%s): %v", fmtKind, err)
+		}
+		for _, bad := range []string{"SQL-ERP-REAL", "10.80.81.82", "CORP\\jperez", "jperez@empresa.cl"} {
+			if strings.Contains(strings.ToLower(repOut), strings.ToLower(bad)) {
+				t.Fatalf("D8 FormatApplicationReport(%s) leaked %q:\n%s", fmtKind, bad, repOut)
+			}
+		}
+	}
+
+	rawWithPolicy, err := h.svc.ExportSavedQueriesJSON([]string{sq.ID})
+	if err != nil {
+		t.Fatalf("ExportSavedQueriesJSON(policy): %v", err)
+	}
+	for _, bad := range []string{"SQL-ERP-REAL", "10.80.81.82", "CORP\\jperez", "jperez@empresa.cl", "SavedQSecret99", "InlineSecret88"} {
+		if strings.Contains(strings.ToLower(rawWithPolicy), strings.ToLower(bad)) {
+			t.Fatalf("D8 ExportSavedQueriesJSON(policy) leaked %q:\n%s", bad, rawWithPolicy)
+		}
+	}
+}
+
+func TestSaveAIConfigBindsKeyToNormalizedBaseURLD10(t *testing.T) {
+	h := newTestHarness(t)
+
+	var seenKey string
+	h.svc.aiTest = func(_ context.Context, _ ai.ProviderConfig, apiKey string) ai.ConnectionTestResult {
+		seenKey = apiKey
+		return ai.ConnectionTestResult{OK: true}
+	}
+	h.svc.aiListModels = func(_ context.Context, _ ai.ProviderConfig, apiKey string) ([]string, error) {
+		seenKey = apiKey
+		return []string{"m1"}, nil
+	}
+
+	// 1. Save AI config + key for legit URL.
+	cfg1 := ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "custom",
+		BaseURL:    "https://api.legit.example/v1",
+		Model:      "m1",
+	}
+	if err := h.svc.SaveAIConfig(cfg1, "sk-legit-secret-999"); err != nil {
+		t.Fatalf("SaveAIConfig(cfg1): %v", err)
+	}
+	view1, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig(1): %v", err)
+	}
+	if !view1.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=true after saving key")
+	}
+	if _, err := h.svc.TestAIConnection(cfg1, ""); err != nil {
+		t.Fatalf("TestAIConnection(1): %v", err)
+	}
+	if seenKey != "sk-legit-secret-999" {
+		t.Fatalf("expected saved key on original URL, got %q", seenKey)
+	}
+
+	// 2. Equivalent normalized URL (uppercase host + trailing slash) keeps the bound key.
+	cfg2 := cfg1
+	cfg2.BaseURL = "HTTPS://API.LEGIT.EXAMPLE/v1/"
+	if err := h.svc.SaveAIConfig(cfg2, ""); err != nil {
+		t.Fatalf("SaveAIConfig(cfg2): %v", err)
+	}
+	view2, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig(2): %v", err)
+	}
+	if !view2.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=true for equivalent normalized URL")
+	}
+	seenKey = ""
+	if _, err := h.svc.TestAIConnection(cfg2, ""); err != nil {
+		t.Fatalf("TestAIConnection(2): %v", err)
+	}
+	if seenKey != "sk-legit-secret-999" {
+		t.Fatalf("expected saved key on equivalent normalized URL, got %q", seenKey)
+	}
+
+	// 3. Changing BaseURL without a new key MUST NOT send the old key to the new host.
+	cfg3 := cfg1
+	cfg3.BaseURL = "https://evil.example/v1"
+	if err := h.svc.SaveAIConfig(cfg3, ""); err != nil {
+		t.Fatalf("SaveAIConfig(cfg3): %v", err)
+	}
+	view3, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig(3): %v", err)
+	}
+	if view3.HasAPIKey {
+		t.Fatalf("D10: expected HasAPIKey=false after changing BaseURL without supplying a new key")
+	}
+	for _, pid := range view3.SavedKeyProviders {
+		if pid == "custom" {
+			t.Fatalf("D10: SavedKeyProviders should not advertise custom when bound URL no longer matches")
+		}
+	}
+	seenKey = "sentinel"
+	if _, err := h.svc.TestAIConnection(cfg3, ""); err != nil {
+		t.Fatalf("TestAIConnection(3): %v", err)
+	}
+	if seenKey != "" {
+		t.Fatalf("D10: TestAIConnection leaked old key %q to changed BaseURL", seenKey)
+	}
+	seenKey = "sentinel"
+	if _, err := h.svc.ListAIModels(cfg3, ""); err != nil {
+		t.Fatalf("ListAIModels(3): %v", err)
+	}
+	if seenKey != "" {
+		t.Fatalf("D10: ListAIModels leaked old key %q to changed BaseURL", seenKey)
+	}
+
+	// 4. Supplying a new key rebinds it to the new URL.
+	if err := h.svc.SaveAIConfig(cfg3, "sk-new-secret-111"); err != nil {
+		t.Fatalf("SaveAIConfig(cfg3 new key): %v", err)
+	}
+	view4, err := h.svc.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig(4): %v", err)
+	}
+	if !view4.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=true after rebinding with new key")
+	}
+	seenKey = ""
+	if _, err := h.svc.TestAIConnection(cfg3, ""); err != nil {
+		t.Fatalf("TestAIConnection(4): %v", err)
+	}
+	if seenKey != "sk-new-secret-111" {
+		t.Fatalf("expected rebound key on new URL, got %q", seenKey)
+	}
+
+	// 5. Legacy vault without settingAIKeyBoundURLs: changing URL must still block sending the old key.
+	if err := h.vault.SaveAIAPIKey("openai", "sk-legacy-openai"); err != nil {
+		t.Fatalf("vault.SaveAIAPIKey: %v", err)
+	}
+	legacyCfg := `{"enabled":true,"provider_id":"openai","base_url":"https://api.openai.com/v1","model":"gpt-4o-mini"}`
+	if err := h.svc.rootStore.SetAppSetting(context.Background(), settingAIConfig, legacyCfg); err != nil {
+		t.Fatalf("SetAppSetting(legacy): %v", err)
+	}
+	changedLegacy := ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "openai",
+		BaseURL:    "https://attacker.example/v1",
+		Model:      "gpt-4o-mini",
+	}
+	if err := h.svc.SaveAIConfig(changedLegacy, ""); err != nil {
+		t.Fatalf("SaveAIConfig(changedLegacy): %v", err)
+	}
+	seenKey = "sentinel"
+	if _, err := h.svc.TestAIConnection(changedLegacy, ""); err != nil {
+		t.Fatalf("TestAIConnection(changedLegacy): %v", err)
+	}
+	if seenKey != "" {
+		t.Fatalf("D10 legacy upgrade: leaked key %q after BaseURL change", seenKey)
+	}
+
+	// 6. DeleteAIAPIKey removes key and binding cleanly.
+	if err := h.svc.DeleteAIAPIKey("custom"); err != nil {
+		t.Fatalf("DeleteAIAPIKey: %v", err)
+	}
+}

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"sort"
 	"strings"
 
+	"tejonmap/internal/exporter"
 	"tejonmap/internal/scanner"
 )
 
@@ -13,35 +15,139 @@ import (
 type RenderOptions struct {
 	Locale      string
 	RedactHosts bool
+	Redactor    *exporter.Redactor
 }
 
 func isEnglish(loc string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(loc)), "en")
 }
 
-func sanitizeReportForExport(rep DiffReport, redactHosts bool) DiffReport {
+func sanitizeReportForExport(rep DiffReport, opts RenderOptions) DiffReport {
 	out := rep
-	if redactHosts {
-		sameServer := strings.EqualFold(strings.TrimSpace(rep.Left.ServerName), strings.TrimSpace(rep.Right.ServerName))
-		out.Left.ServerName = "<SERVER_01>"
-		if sameServer {
-			out.Right.ServerName = "<SERVER_01>"
-		} else {
-			out.Right.ServerName = "<SERVER_02>"
+	var red *exporter.Redactor
+	if opts.RedactHosts {
+		red = opts.Redactor
+		if red == nil {
+			red = exporter.NewRedactor(nil, nil)
+		}
+		// Pre-register the report's own servers and accounts (including deleted ones).
+		if strings.TrimSpace(rep.Left.ServerName) != "" {
+			red.RegisterHost(rep.Left.ServerName)
+		}
+		if strings.TrimSpace(rep.Right.ServerName) != "" {
+			red.RegisterHost(rep.Right.ServerName)
+		}
+		loginSet := make(map[string]struct{})
+		for _, p := range rep.Permissions {
+			if n := strings.TrimSpace(p.PrincipalName); n != "" {
+				loginSet[n] = struct{}{}
+			}
+		}
+		for _, m := range rep.RoleMemberships {
+			if n := strings.TrimSpace(m.MemberName); n != "" {
+				loginSet[n] = struct{}{}
+			}
+			if n := strings.TrimSpace(m.RoleName); n != "" && !exporter.IsBuiltInSQLRole(n) {
+				loginSet[n] = struct{}{}
+			}
+		}
+		if len(loginSet) > 0 {
+			logins := make([]string, 0, len(loginSet))
+			for l := range loginSet {
+				logins = append(logins, l)
+			}
+			sort.Slice(logins, func(i, j int) bool {
+				li, lj := strings.ToLower(logins[i]), strings.ToLower(logins[j])
+				if li != lj {
+					return li < lj
+				}
+				return logins[i] < logins[j]
+			})
+			for _, l := range logins {
+				red.RegisterLogin(l)
+			}
 		}
 	}
-	out.Left.Label = scanner.SanitizeSecrets(out.Left.Label)
-	out.Right.Label = scanner.SanitizeSecrets(out.Right.Label)
+
+	scrubText := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if red != nil {
+			return red.RedactText(s)
+		}
+		return scanner.SanitizeSecrets(s)
+	}
+	scrubLogin := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if red != nil {
+			return red.AnonymizeLogin(scanner.SanitizeSecrets(s))
+		}
+		return scanner.SanitizeSecrets(s)
+	}
+
+	if red != nil {
+		if strings.TrimSpace(rep.Left.ServerName) != "" {
+			out.Left.ServerName = red.AnonymizeHost(rep.Left.ServerName)
+		} else {
+			out.Left.ServerName = "HOST_01"
+		}
+		if strings.TrimSpace(rep.Right.ServerName) != "" {
+			out.Right.ServerName = red.AnonymizeHost(rep.Right.ServerName)
+		} else {
+			out.Right.ServerName = "HOST_02"
+		}
+	}
+	out.Left.Label = scrubText(out.Left.Label)
+	out.Right.Label = scrubText(out.Right.Label)
+
+	if len(rep.Objects) > 0 {
+		objs := make([]ObjectDiff, len(rep.Objects))
+		for i, o := range rep.Objects {
+			oCopy := o
+			if len(o.ColumnDiffs) > 0 {
+				cols := make([]ColumnDiff, len(o.ColumnDiffs))
+				for j, c := range o.ColumnDiffs {
+					cCopy := c
+					if c.Before != nil {
+						bc := *c.Before
+						bc.DefaultExpr = scrubText(bc.DefaultExpr)
+						bc.CheckOrEnumValues = scrubText(bc.CheckOrEnumValues)
+						cCopy.Before = &bc
+					}
+					if c.After != nil {
+						ac := *c.After
+						ac.DefaultExpr = scrubText(ac.DefaultExpr)
+						ac.CheckOrEnumValues = scrubText(ac.CheckOrEnumValues)
+						cCopy.After = &ac
+					}
+					if len(c.Reasons) > 0 {
+						rs := make([]string, len(c.Reasons))
+						for k, r := range c.Reasons {
+							rs[k] = scrubText(r)
+						}
+						cCopy.Reasons = rs
+					}
+					cols[j] = cCopy
+				}
+				oCopy.ColumnDiffs = cols
+			}
+			objs[i] = oCopy
+		}
+		out.Objects = objs
+	}
 
 	routines := make([]RoutineDiff, len(rep.Routines))
 	for i, rt := range rep.Routines {
 		rtCopy := rt
-		rtCopy.SignatureBefore = scanner.SanitizeSecrets(rt.SignatureBefore)
-		rtCopy.SignatureAfter = scanner.SanitizeSecrets(rt.SignatureAfter)
+		rtCopy.SignatureBefore = scrubText(rt.SignatureBefore)
+		rtCopy.SignatureAfter = scrubText(rt.SignatureAfter)
 		if len(rt.Hunks) > 0 {
 			hunks := make([]DiffLine, len(rt.Hunks))
 			for j, dl := range rt.Hunks {
-				dl.Text = scanner.SanitizeSecrets(dl.Text)
+				dl.Text = scrubText(dl.Text)
 				hunks[j] = dl
 			}
 			rtCopy.Hunks = hunks
@@ -50,27 +156,42 @@ func sanitizeReportForExport(rep DiffReport, redactHosts bool) DiffReport {
 	}
 	out.Routines = routines
 
+	if len(rep.Permissions) > 0 {
+		perms := make([]PermissionDiff, len(rep.Permissions))
+		for i, p := range rep.Permissions {
+			pCopy := p
+			pCopy.PrincipalName = scrubLogin(p.PrincipalName)
+			pCopy.ObjectName = scrubText(p.ObjectName)
+			perms[i] = pCopy
+		}
+		out.Permissions = perms
+	}
+
+	if len(rep.RoleMemberships) > 0 {
+		rms := make([]RoleMembershipDiff, len(rep.RoleMemberships))
+		for i, m := range rep.RoleMemberships {
+			mCopy := m
+			mCopy.MemberName = scrubLogin(m.MemberName)
+			if red != nil && !exporter.IsBuiltInSQLRole(m.RoleName) {
+				mCopy.RoleName = scrubLogin(m.RoleName)
+			} else {
+				mCopy.RoleName = scrubText(m.RoleName)
+			}
+			rms[i] = mCopy
+		}
+		out.RoleMemberships = rms
+	}
+
 	if len(rep.ImpactedApps) > 0 {
-		origLeftSrv := strings.TrimSpace(rep.Left.ServerName)
-		origRightSrv := strings.TrimSpace(rep.Right.ServerName)
 		apps := make([]ImpactedApplication, len(rep.ImpactedApps))
 		for i, a := range rep.ImpactedApps {
 			aCopy := a
-			aCopy.Name = scanner.SanitizeSecrets(a.Name)
-			aCopy.Owner = scanner.SanitizeSecrets(a.Owner)
+			aCopy.Name = scrubText(a.Name)
+			aCopy.Owner = scrubText(a.Owner)
 			if len(a.MatchedAssets) > 0 {
 				assets := make([]string, len(a.MatchedAssets))
 				for j, asset := range a.MatchedAssets {
-					cleanAsset := scanner.SanitizeSecrets(asset)
-					if redactHosts {
-						if origLeftSrv != "" {
-							cleanAsset = replaceServerNameCI(cleanAsset, origLeftSrv, out.Left.ServerName)
-						}
-						if origRightSrv != "" && !strings.EqualFold(origRightSrv, origLeftSrv) {
-							cleanAsset = replaceServerNameCI(cleanAsset, origRightSrv, out.Right.ServerName)
-						}
-					}
-					assets[j] = cleanAsset
+					assets[j] = scrubText(asset)
 				}
 				aCopy.MatchedAssets = assets
 			}
@@ -79,22 +200,6 @@ func sanitizeReportForExport(rep DiffReport, redactHosts bool) DiffReport {
 		out.ImpactedApps = apps
 	}
 	return out
-}
-
-func replaceServerNameCI(text, needle, replacement string) string {
-	if needle == "" || text == "" {
-		return text
-	}
-	if strings.EqualFold(strings.TrimSpace(text), needle) {
-		return replacement
-	}
-	lowerText := strings.ToLower(text)
-	lowerNeedle := strings.ToLower(needle)
-	idx := strings.Index(lowerText, lowerNeedle)
-	if idx < 0 {
-		return text
-	}
-	return text[:idx] + replacement + text[idx+len(needle):]
 }
 
 func impactScopeLabel(scope string, en bool) string {
@@ -170,7 +275,7 @@ func changeLabel(ch string, en bool) string {
 
 // RenderJSON serializes the sanitized DiffReport as formatted JSON.
 func RenderJSON(rep DiffReport, opts RenderOptions) (string, error) {
-	clean := sanitizeReportForExport(rep, opts.RedactHosts)
+	clean := sanitizeReportForExport(rep, opts)
 	b, err := json.MarshalIndent(clean, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal diff report json: %w", err)
@@ -181,7 +286,7 @@ func RenderJSON(rep DiffReport, opts RenderOptions) (string, error) {
 // RenderMarkdown builds a complete, human-readable Markdown change report (0 data rows).
 func RenderMarkdown(rep DiffReport, opts RenderOptions) string {
 	en := isEnglish(opts.Locale)
-	clean := sanitizeReportForExport(rep, opts.RedactHosts)
+	clean := sanitizeReportForExport(rep, opts)
 	var b strings.Builder
 
 	if en {
@@ -357,7 +462,7 @@ func BuildAIContextSnippet(rep DiffReport, opts RenderOptions) string {
 // RenderHTML builds a standalone, self-contained HTML5 report with strict HTML escaping (zero external links or JS).
 func RenderHTML(rep DiffReport, opts RenderOptions) string {
 	en := isEnglish(opts.Locale)
-	clean := sanitizeReportForExport(rep, opts.RedactHosts)
+	clean := sanitizeReportForExport(rep, opts)
 	esc := html.EscapeString
 
 	title := "TejonMap — Reporte de Cambios de BD"
