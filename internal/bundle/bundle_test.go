@@ -964,3 +964,123 @@ func TestBundleStripsAMBEROverrideOnExportAndImport(t *testing.T) {
 		t.Fatalf("expected persisted server from forged bundle to strip all trust/override fields, got %+v", persisted)
 	}
 }
+
+func TestAnonymizedBundleHasZeroLeaksAndConsistentKeysA5(t *testing.T) {
+	ds := BundleDataset{
+		BundleID:   "bnd-a5",
+		ExportedAt: "2026-12-16T10:00:00Z",
+		Servers: []storage.ServerRecord{{
+			ID: "srv-1", Name: "SQL-CORP-PROD", Engine: storage.EngineMSSQL, Host: "sqlcorp.empresa.local", Port: 1433, Username: "tejon_ro_acct",
+		}},
+		Databases: []storage.DatabaseRecord{{
+			ID: "db-1", ServerID: "srv-1", Name: "Ventas", Owner: "CORP\\dba_owner",
+		}},
+		Links: []storage.ExternalLinkRecord{{
+			ID: "lnk-1", SourceServerID: "srv-1", Name: "HRSRV", LinkType: "linked_server", TargetHost: "10.77.88.99",
+		}},
+		Routines: []storage.RoutineRecord{{
+			ID: "rt-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Sync",
+			Signature:  "(@srv NVARCHAR(50) = 'SQL-CORP-PROD')",
+			Definition: "EXECUTE AS USER = 'CORP\\jperez'; SELECT * FROM OPENQUERY(HRSRV, 'SELECT 1');",
+		}},
+		Presets: []storage.ContextPresetRecord{{
+			ID: "pr-1", Name: "Preset SQL-CORP-PROD 10.77.88.99", Description: "For jperez@empresa.cl",
+		}},
+		Bookmarks: []storage.CatalogBookmarkRecord{{
+			ID: "bm-1", ServerID: "srv-1", DatabaseID: "db-1", TargetKind: "routine", TargetID: "rt-1",
+			Label: "SP en SQL-CORP-PROD", GroupName: "Grupo HRSRV", Tags: []string{"SQL-CORP-PROD", "10.77.88.99"},
+			RecommendedAccount: "svc_ventas", Notes: "Contactar jperez@empresa.cl",
+		}},
+		SavedQueries: []storage.SavedQueryRecord{{
+			ID: "sq-1", ServerID: "srv-1", DatabaseID: "db-1", DatabaseName: "Ventas",
+			Title: "Consulta SQL-CORP-PROD", GroupName: "Grupo 10.77.88.99", Tags: []string{"HRSRV", "svc_ventas"},
+			SQLText: "SELECT 1 -- sqlcorp.empresa.local", RecommendedAccount: "svc_ventas",
+		}},
+		Annotations: []storage.AnnotationRecord{{
+			ID: "ann-1", TargetKind: "principal", TargetKey: storage.AnnotationKeyPrincipal("srv-1", "", "CORP\\jperez"),
+			Notes: "Cuenta de jperez@empresa.cl en SQL-CORP-PROD",
+		}},
+		Baselines: []storage.BaselineDetail{{
+			Baseline: storage.BaselineRecord{
+				ID: "bl-1", ServerID: "srv-1", ServerName: "SQL-CORP-PROD", DatabaseID: "db-1", DatabaseName: "Ventas",
+				Label: "Release SQL-CORP-PROD 10.77.88.99", Notes: "Owner CORP\\jperez", CreatedAt: "2026-12-16T09:00:00Z",
+			},
+			Payload: storage.BaselinePayload{
+				SchemaVersion: 1, ServerName: "SQL-CORP-PROD", DatabaseName: "Ventas", Owner: "CORP\\dba_owner",
+				Routines: []storage.BaselineRoutine{{
+					SchemaName: "dbo", Name: "sp_Sync", RoutineType: "procedure",
+					Signature: "(@host NVARCHAR(50) = 'sqlcorp.empresa.local')", Definition: "SELECT 1 -- HRSRV",
+				}},
+				Permissions: []storage.BaselinePermission{{
+					PrincipalName: "CORP\\jperez", PrincipalType: "WINDOWS_USER", ScopeType: "DATABASE", PermissionName: "SELECT", State: "GRANT",
+				}},
+				RoleMemberships: []storage.BaselineRoleMembership{{
+					MemberName: "svc_ventas", RoleName: "rol_corp_ventas", Scope: "database",
+				}},
+			},
+		}},
+		Applications: []storage.ApplicationBundleEntry{{
+			Application: storage.ApplicationRecord{
+				ID: "app-1", Name: "Portal SQL-CORP-PROD", Slug: "portal-sql-corp-prod",
+				Owner: "jperez@empresa.cl", Tags: []string{"10.77.88.99", "HRSRV"}, Notes: "Usa svc_ventas",
+			},
+			Assets: []storage.ApplicationAssetRecord{
+				{
+					ID: "as-1", ApplicationID: "app-1", AssetKind: "server",
+					AssetKey: "srv-1", DisplayName: "SQL-CORP-PROD", UsageRole: "uses",
+				},
+				{
+					ID: "as-2", ApplicationID: "app-1", AssetKind: "principal",
+					AssetKey: storage.AnnotationKeyPrincipal("srv-1", "", "CORP\\jperez"), DisplayName: "CORP\\jperez", UsageRole: "auth",
+				},
+			},
+		}},
+	}
+
+	rawPkg, err := ExportBundle(ds, ExportOptions{
+		ExportedBy:     "tester",
+		Passphrase:     testBundlePassphrase,
+		AnonymizeHosts: true,
+	})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	decrypted, err := secrets.OpenTejonMapPackage(rawPkg, testBundlePassphrase)
+	if err != nil {
+		t.Fatalf("OpenTejonMapPackage: %v", err)
+	}
+	rawJSON := string(decrypted)
+
+	for _, leaked := range []string{
+		"SQL-CORP-PROD",
+		"sql-corp-prod",
+		"sqlcorp.empresa.local",
+		"10.77.88.99",
+		"HRSRV",
+		"tejon_ro_acct",
+		"dba_owner",
+		"CORP\\jperez",
+		"jperez@empresa.cl",
+		"svc_ventas",
+		"rol_corp_ventas",
+	} {
+		if strings.Contains(strings.ToLower(rawJSON), strings.ToLower(leaked)) {
+			t.Fatalf("A5 anonymized bundle JSON leaked %q:\n%s", leaked, rawJSON)
+		}
+	}
+
+	var parsed Bundle
+	if err := json.Unmarshal(decrypted, &parsed); err != nil {
+		t.Fatalf("unmarshal decrypted bundle: %v", err)
+	}
+	annKey := parsed.Payload.Annotations[0].TargetKey
+	var principalAssetKey string
+	for _, a := range parsed.Payload.Applications[0].Assets {
+		if a.AssetKind == "principal" {
+			principalAssetKey = a.AssetKey
+		}
+	}
+	if annKey == "" || annKey != principalAssetKey {
+		t.Fatalf("A5 annotation TargetKey (%q) and principal AssetKey (%q) must match after anonymization", annKey, principalAssetKey)
+	}
+}

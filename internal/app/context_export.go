@@ -351,6 +351,11 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 			return exporter.ExportDataset{}, err
 		}
 		ds.AllLinks = append(ds.AllLinks, links...)
+		if req.RedactHosts {
+			if prins, pErr := st.ListPrincipals(ctx, srv.ID); pErr == nil {
+				ds.Principals = append(ds.Principals, prins...)
+			}
+		}
 	}
 
 	if req.IncludePermissions {
@@ -413,6 +418,9 @@ func (s *Service) buildExportDataset(ctx context.Context) (exporter.ExportDatase
 			return exporter.ExportDataset{}, err
 		}
 		ds.Snapshots = append(ds.Snapshots, snaps...)
+		if prins, pErr := st.ListPrincipals(ctx, srv.ID); pErr == nil {
+			ds.Principals = append(ds.Principals, prins...)
+		}
 	}
 
 	allObjIDs := make([]string, 0)

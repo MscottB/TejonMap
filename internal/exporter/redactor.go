@@ -19,16 +19,21 @@ var (
 	ipv6BareRe   = regexp.MustCompile(`(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}`)
 	uncHostRe    = regexp.MustCompile(`\\\\([A-Za-z0-9._-]{2,})\\`)
 	connHostRe   = regexp.MustCompile(`(?i)\b(?:server|data\s+source|host)\s*=\s*([^;'"\s\r\n]+)`)
+	emailRe      = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	executeAsRe  = regexp.MustCompile(`(?i)\bEXECUTE\s+AS\s+(?:(?:USER|LOGIN)\s*=\s*)?(?:[Nn]?'([^']+)'|"([^"]+)")`)
+	domainUserRe = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9._-]{1,63})\\([A-Za-z][A-Za-z0-9._$-]{1,63})\b`)
 )
 
-// Redactor deterministically anonymizes server names, hostnames, IP addresses, and logins
+// Redactor deterministically anonymizes server names, hostnames, IP addresses, emails, and logins
 // across both structured export headers and SQL routine bodies.
 type Redactor struct {
 	hosts      map[string]string
 	logins     map[string]string
+	emails     map[string]string
 	ipSeq      int
 	hostSeq    int
 	loginSeq   int
+	emailSeq   int
 	patterns   []redactEntry
 	dirtyOrder bool
 }
@@ -44,6 +49,7 @@ func NewRedactor(servers []storage.ServerRecord, snapshots []storage.SessionSnap
 	r := &Redactor{
 		hosts:  make(map[string]string),
 		logins: make(map[string]string),
+		emails: make(map[string]string),
 	}
 
 	hostSet := make(map[string]struct{})
@@ -96,6 +102,11 @@ func NewRedactorWithTargets(
 	r := NewRedactor(servers, snapshots)
 	targets := make([]string, 0, len(links)*2+len(codeRefs))
 	for _, lnk := range links {
+		if n := strings.TrimSpace(lnk.Name); n != "" &&
+			!strings.EqualFold(lnk.LinkType, "job_step") &&
+			!strings.EqualFold(lnk.LinkType, "synonym") {
+			targets = append(targets, n)
+		}
 		if h := strings.TrimSpace(lnk.TargetHost); h != "" {
 			targets = append(targets, h)
 		}
@@ -156,6 +167,76 @@ func (r *Redactor) RegisterHost(raw string) {
 		r.registerHost(bare)
 	}
 	r.registerHost(trimmed)
+}
+
+var builtInNonRedactedPrincipals = map[string]bool{
+	"dbo": true, "guest": true, "public": true, "sys": true, "information_schema": true, "pg_catalog": true,
+	"db_owner": true, "db_datareader": true, "db_datawriter": true, "db_ddladmin": true,
+	"db_securityadmin": true, "db_accessadmin": true, "db_backupoperator": true,
+	"db_denydatareader": true, "db_denydatawriter": true,
+	"sysadmin": true, "serveradmin": true, "securityadmin": true, "processadmin": true,
+	"setupadmin": true, "bulkadmin": true, "diskadmin": true, "dbcreator": true,
+}
+
+// IsBuiltInSQLRole reports whether name is a standard engine-defined schema/role name
+// that should not be rewritten inside SQL bodies.
+func IsBuiltInSQLRole(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	if builtInNonRedactedPrincipals[lower] {
+		return true
+	}
+	return strings.HasPrefix(lower, "pg_")
+}
+
+// RegisterLogin registers an account/login name deterministically (skipping built-in SQL schemas/roles).
+func (r *Redactor) RegisterLogin(raw string) {
+	if r == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || IsBuiltInSQLRole(trimmed) {
+		return
+	}
+	r.registerLogin(trimmed)
+	// MySQL user@host: also register bare user and non-wildcard host.
+	if at := strings.LastIndexByte(trimmed, '@'); at > 0 && at < len(trimmed)-1 {
+		userPart := strings.TrimSpace(trimmed[:at])
+		hostPart := strings.TrimSpace(trimmed[at+1:])
+		if len(userPart) >= 2 && !IsBuiltInSQLRole(userPart) {
+			r.registerLogin(userPart)
+		}
+		if hostPart != "" && hostPart != "%" && !strings.EqualFold(hostPart, "localhost") && !strings.Contains(hostPart, "%") {
+			r.RegisterHost(hostPart)
+		}
+	}
+	// Windows DOMAIN\user: also register bare username when >= 3 chars.
+	if slash := strings.IndexByte(trimmed, '\\'); slash > 0 && slash < len(trimmed)-1 {
+		userPart := strings.TrimSpace(trimmed[slash+1:])
+		if len(userPart) >= 3 && !IsBuiltInSQLRole(userPart) {
+			r.registerLogin(userPart)
+		}
+	}
+}
+
+// RegisterPrincipals deterministically registers all non-built-in server/database accounts.
+func (r *Redactor) RegisterPrincipals(principals []storage.PrincipalRecord) {
+	if r == nil || len(principals) == 0 {
+		return
+	}
+	set := make(map[string]struct{}, len(principals))
+	for _, p := range principals {
+		name := strings.TrimSpace(p.Name)
+		if name == "" || IsBuiltInSQLRole(name) {
+			continue
+		}
+		addCandidate(set, name)
+	}
+	for _, name := range sortedKeys(set) {
+		r.RegisterLogin(name)
+	}
 }
 
 // AnonymizeHost returns a deterministic alias (IP_XX or HOST_XX) for host.
@@ -221,6 +302,30 @@ func (r *Redactor) RedactText(text string) string {
 		if len(m) > 1 {
 			r.RegisterHost(m[1])
 		}
+	}
+	for _, match := range emailRe.FindAllString(cleaned, -1) {
+		r.registerEmail(match)
+	}
+	for _, m := range executeAsRe.FindAllStringSubmatch(cleaned, -1) {
+		principal := strings.TrimSpace(m[1])
+		if principal == "" && len(m) > 2 {
+			principal = strings.TrimSpace(m[2])
+		}
+		upper := strings.ToUpper(principal)
+		if principal == "" || upper == "CALLER" || upper == "SELF" || upper == "OWNER" {
+			continue
+		}
+		r.RegisterLogin(principal)
+	}
+	for _, idx := range domainUserRe.FindAllStringIndex(cleaned, -1) {
+		start, end := idx[0], idx[1]
+		if start > 0 && (cleaned[start-1] == '\\' || cleaned[start-1] == ':') {
+			continue
+		}
+		if end < len(cleaned) && cleaned[end] == '\\' {
+			continue
+		}
+		r.RegisterLogin(cleaned[start:end])
 	}
 
 	// Left-side FQDN label expansion: if a registered FQDN (containing '.') appears preceded by
@@ -322,6 +427,26 @@ func (r *Redactor) registerLogin(raw string) string {
 	return alias
 }
 
+func (r *Redactor) registerEmail(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if r.emails == nil {
+		r.emails = make(map[string]string)
+	}
+	if alias, ok := r.emails[lower]; ok {
+		return alias
+	}
+	r.emailSeq++
+	alias := fmt.Sprintf("EMAIL_%02d", r.emailSeq)
+	r.emails[lower] = alias
+	r.patterns = append(r.patterns, redactEntry{asciiLowerRaw: asciiLowerString(trimmed), alias: alias, isIP: false})
+	r.dirtyOrder = true
+	return alias
+}
+
 func (r *Redactor) ensureSortedPatterns() {
 	if !r.dirtyOrder {
 		return
@@ -348,19 +473,21 @@ func asciiLowerString(s string) string {
 func hasRedactBoundary(s string, start, end int, isIP bool) bool {
 	if start > 0 {
 		prev := s[start-1]
-		if isWordOrHyphenChar(prev) {
-			return false
-		}
-		if isIP && prev == '.' && start > 1 && isDigitByte(s[start-2]) {
+		if isIP {
+			if isDigitByte(prev) || (prev == '.' && start > 1 && isDigitByte(s[start-2])) {
+				return false
+			}
+		} else if isWordOrHyphenChar(prev) {
 			return false
 		}
 	}
 	if end < len(s) {
 		next := s[end]
-		if isWordOrHyphenChar(next) {
-			return false
-		}
-		if isIP && next == '.' && end+1 < len(s) && isDigitByte(s[end+1]) {
+		if isIP {
+			if isDigitByte(next) || (next == '.' && end+1 < len(s) && isDigitByte(s[end+1])) {
+				return false
+			}
+		} else if isWordOrHyphenChar(next) {
 			return false
 		}
 	}

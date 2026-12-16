@@ -17,6 +17,8 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 	var redactor *exporter.Redactor
 	if anonymizeHosts {
 		redactor = exporter.NewRedactorWithTargets(ds.Servers, nil, ds.Links, ds.Refs)
+		redactor.RegisterPrincipals(ds.Principals)
+		preRegisterBundleEntities(redactor, ds)
 	}
 
 	scrubText := func(s string) string {
@@ -48,6 +50,31 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 			return redactor.AnonymizeLogin(cleaned)
 		}
 		return cleaned
+	}
+	scrubTags := func(tags []string) []string {
+		if len(tags) == 0 {
+			return tags
+		}
+		out := make([]string, len(tags))
+		for i, tag := range tags {
+			out[i] = scrubText(tag)
+		}
+		return out
+	}
+	scrubEntityKey := func(kind, key string) string {
+		if key == "" {
+			return ""
+		}
+		if strings.EqualFold(strings.TrimSpace(kind), "principal") {
+			if parsed, ok := storage.ParseAnnotationKey("principal", key); ok {
+				return storage.AnnotationKeyPrincipal(
+					scrubText(parsed.ServerID),
+					scrubText(parsed.DatabaseName),
+					scrubLogin(parsed.ObjectOrRoutine),
+				)
+			}
+		}
+		return scrubText(key)
 	}
 
 	scanTS := make(map[string]string, len(ds.ScanTimestamps)+len(ds.Servers))
@@ -104,7 +131,11 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 
 	links := append([]storage.ExternalLinkRecord(nil), ds.Links...)
 	for i := range links {
-		links[i].Name = scrubText(links[i].Name)
+		if !strings.EqualFold(links[i].LinkType, "job_step") && !strings.EqualFold(links[i].LinkType, "synonym") {
+			links[i].Name = scrubHost(links[i].Name)
+		} else {
+			links[i].Name = scrubText(links[i].Name)
+		}
 		links[i].TargetRaw = scrubText(links[i].TargetRaw)
 		links[i].TargetHost = scrubHost(links[i].TargetHost)
 		links[i].TargetDB = scrubText(links[i].TargetDB)
@@ -127,13 +158,14 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 
 	presets := append([]storage.ContextPresetRecord(nil), ds.Presets...)
 	for i := range presets {
+		presets[i].Name = scrubText(presets[i].Name)
 		presets[i].Description = scrubText(presets[i].Description)
 		presets[i].SelectionJSON = scrubText(presets[i].SelectionJSON)
 	}
 
 	annotations := append([]storage.AnnotationRecord(nil), ds.Annotations...)
 	for i := range annotations {
-		annotations[i].TargetKey = scrubText(annotations[i].TargetKey)
+		annotations[i].TargetKey = scrubEntityKey(annotations[i].TargetKind, annotations[i].TargetKey)
 		annotations[i].Notes = scrubText(annotations[i].Notes)
 	}
 
@@ -142,9 +174,8 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		dependencies = append([]storage.CatalogDependencyRecord(nil), ds.Dependencies...)
 		for i := range dependencies {
 			dependencies[i].Notes = scrubText(dependencies[i].Notes)
-			if strings.EqualFold(dependencies[i].TargetKind, "external") {
-				dependencies[i].TargetKey = scrubText(dependencies[i].TargetKey)
-			}
+			dependencies[i].SourceKey = scrubEntityKey(dependencies[i].SourceKind, dependencies[i].SourceKey)
+			dependencies[i].TargetKey = scrubEntityKey(dependencies[i].TargetKind, dependencies[i].TargetKey)
 		}
 	}
 
@@ -152,6 +183,9 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 	if len(ds.Bookmarks) > 0 {
 		bookmarks = append([]storage.CatalogBookmarkRecord(nil), ds.Bookmarks...)
 		for i := range bookmarks {
+			bookmarks[i].Label = scrubText(bookmarks[i].Label)
+			bookmarks[i].GroupName = scrubText(bookmarks[i].GroupName)
+			bookmarks[i].Tags = scrubTags(bookmarks[i].Tags)
 			bookmarks[i].RecommendedAccount = scrubLogin(bookmarks[i].RecommendedAccount)
 			bookmarks[i].Notes = scrubText(bookmarks[i].Notes)
 		}
@@ -161,6 +195,9 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 	if len(ds.SavedQueries) > 0 {
 		savedQueries = append([]storage.SavedQueryRecord(nil), ds.SavedQueries...)
 		for i := range savedQueries {
+			savedQueries[i].Title = scrubText(savedQueries[i].Title)
+			savedQueries[i].GroupName = scrubText(savedQueries[i].GroupName)
+			savedQueries[i].Tags = scrubTags(savedQueries[i].Tags)
 			savedQueries[i].Description = scrubText(savedQueries[i].Description)
 			savedQueries[i].SQLText = scrubText(savedQueries[i].SQLText)
 			savedQueries[i].RecommendedAccount = scrubLogin(savedQueries[i].RecommendedAccount)
@@ -173,6 +210,7 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		for i, bl := range ds.Baselines {
 			bCopy := bl.Baseline
 			pCopy := bl.Payload
+			bCopy.Label = scrubText(bCopy.Label)
 			bCopy.Notes = scrubText(bCopy.Notes)
 			if redactor != nil {
 				bCopy.ServerName = redactor.AnonymizeHost(bCopy.ServerName)
@@ -204,15 +242,39 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 			if len(pCopy.Routines) > 0 {
 				rts := make([]storage.BaselineRoutine, len(pCopy.Routines))
 				for j, r := range pCopy.Routines {
+					r.Signature = scrubText(r.Signature)
 					r.Description = scrubText(r.Description)
 					r.Definition = scrubText(r.Definition)
 					rts[j] = r
 				}
 				pCopy.Routines = rts
 			}
+			if len(pCopy.Permissions) > 0 {
+				perms := make([]storage.BaselinePermission, len(pCopy.Permissions))
+				for j, perm := range pCopy.Permissions {
+					perm.PrincipalName = scrubLogin(perm.PrincipalName)
+					perm.ObjectName = scrubText(perm.ObjectName)
+					perms[j] = perm
+				}
+				pCopy.Permissions = perms
+			}
+			if len(pCopy.RoleMemberships) > 0 {
+				rms := make([]storage.BaselineRoleMembership, len(pCopy.RoleMemberships))
+				for j, rm := range pCopy.RoleMemberships {
+					rm.MemberName = scrubLogin(rm.MemberName)
+					if !exporter.IsBuiltInSQLRole(rm.RoleName) {
+						rm.RoleName = scrubLogin(rm.RoleName)
+					} else {
+						rm.RoleName = scrubText(rm.RoleName)
+					}
+					rms[j] = rm
+				}
+				pCopy.RoleMemberships = rms
+			}
 			if len(pCopy.Annotations) > 0 {
 				anns := make([]storage.BaselineAnnotation, len(pCopy.Annotations))
 				for j, a := range pCopy.Annotations {
+					a.TargetKey = scrubEntityKey(a.TargetKind, a.TargetKey)
 					a.Notes = scrubText(a.Notes)
 					anns[j] = a
 				}
@@ -235,14 +297,28 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		applications = make([]storage.ApplicationBundleEntry, len(ds.Applications))
 		for i, entry := range ds.Applications {
 			appCopy := entry.Application
+			appCopy.Name = scrubText(appCopy.Name)
+			if redactor != nil {
+				if slug := storage.NormalizeApplicationSlug(appCopy.Name); slug != "" {
+					appCopy.Slug = slug
+				} else {
+					appCopy.Slug = scrubText(appCopy.Slug)
+				}
+			}
+			appCopy.Tags = scrubTags(appCopy.Tags)
 			appCopy.Owner = scrubText(appCopy.Owner)
 			appCopy.RepoURL = scrubText(appCopy.RepoURL)
 			appCopy.Notes = scrubText(appCopy.Notes)
 			assetsCopy := make([]storage.ApplicationAssetRecord, len(entry.Assets))
 			for j, a := range entry.Assets {
 				a.Notes = scrubText(a.Notes)
-				if strings.EqualFold(a.AssetKind, "external") {
-					a.AssetKey = scrubText(a.AssetKey)
+				a.AssetKey = scrubEntityKey(a.AssetKind, a.AssetKey)
+				switch strings.ToLower(strings.TrimSpace(a.AssetKind)) {
+				case "server":
+					a.DisplayName = scrubHost(a.DisplayName)
+				case "principal":
+					a.DisplayName = scrubLogin(a.DisplayName)
+				default:
 					a.DisplayName = scrubText(a.DisplayName)
 				}
 				assetsCopy[j] = a
@@ -413,4 +489,96 @@ func clearServerOverrideFields(s *storage.ServerRecord) {
 
 func sanitizeBundleText(s string) string {
 	return scanner.SanitizeSecrets(s)
+}
+
+func preRegisterBundleEntities(redactor *exporter.Redactor, ds BundleDataset) {
+	if redactor == nil {
+		return
+	}
+	hostSet := make(map[string]struct{})
+	loginSet := make(map[string]struct{})
+	addHost := func(v string) {
+		if t := strings.TrimSpace(v); t != "" {
+			hostSet[t] = struct{}{}
+		}
+	}
+	addLogin := func(v string) {
+		if t := strings.TrimSpace(v); t != "" {
+			loginSet[t] = struct{}{}
+		}
+	}
+
+	for _, db := range ds.Databases {
+		addLogin(db.Owner)
+	}
+	for _, bm := range ds.Bookmarks {
+		addLogin(bm.RecommendedAccount)
+	}
+	for _, sq := range ds.SavedQueries {
+		addLogin(sq.RecommendedAccount)
+	}
+	for _, ann := range ds.Annotations {
+		if strings.EqualFold(strings.TrimSpace(ann.TargetKind), "principal") {
+			if parsed, ok := storage.ParseAnnotationKey("principal", ann.TargetKey); ok {
+				addLogin(parsed.ObjectOrRoutine)
+			}
+		}
+	}
+	for _, bl := range ds.Baselines {
+		addHost(bl.Baseline.ServerName)
+		addHost(bl.Payload.ServerName)
+		addLogin(bl.Payload.Owner)
+		for _, perm := range bl.Payload.Permissions {
+			addLogin(perm.PrincipalName)
+		}
+		for _, rm := range bl.Payload.RoleMemberships {
+			addLogin(rm.MemberName)
+			if !exporter.IsBuiltInSQLRole(rm.RoleName) {
+				addLogin(rm.RoleName)
+			}
+		}
+	}
+	for _, appEntry := range ds.Applications {
+		for _, a := range appEntry.Assets {
+			switch strings.ToLower(strings.TrimSpace(a.AssetKind)) {
+			case "server":
+				addHost(a.DisplayName)
+			case "principal":
+				addLogin(a.DisplayName)
+				if parsed, ok := storage.ParseAnnotationKey("principal", a.AssetKey); ok {
+					addLogin(parsed.ObjectOrRoutine)
+				}
+			}
+		}
+	}
+
+	hosts := make([]string, 0, len(hostSet))
+	for h := range hostSet {
+		hosts = append(hosts, h)
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		li, lj := strings.ToLower(hosts[i]), strings.ToLower(hosts[j])
+		if li != lj {
+			return li < lj
+		}
+		return hosts[i] < hosts[j]
+	})
+	for _, h := range hosts {
+		redactor.RegisterHost(h)
+	}
+
+	logins := make([]string, 0, len(loginSet))
+	for l := range loginSet {
+		logins = append(logins, l)
+	}
+	sort.Slice(logins, func(i, j int) bool {
+		li, lj := strings.ToLower(logins[i]), strings.ToLower(logins[j])
+		if li != lj {
+			return li < lj
+		}
+		return logins[i] < logins[j]
+	})
+	for _, l := range logins {
+		redactor.RegisterLogin(l)
+	}
 }

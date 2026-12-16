@@ -723,3 +723,42 @@ func TestD3ServerDBAnnotationsAndDeclaredDependenciesWithAnonymization(t *testin
 		}
 	}
 }
+
+func TestRedactorLinkedServerPrincipalsDomainExecuteAsEmailsD7(t *testing.T) {
+	r := NewRedactorWithTargets(
+		[]storage.ServerRecord{{ID: "s1", Name: "SQL-PROD", Host: "10.1.2.3", Username: "tejon_ro"}},
+		nil,
+		[]storage.ExternalLinkRecord{{
+			ID: "l1", SourceServerID: "s1", Name: "HRSRV", LinkType: "linked_server", TargetHost: "10.9.9.9",
+		}},
+		nil,
+	)
+	r.RegisterPrincipals([]storage.PrincipalRecord{
+		{ID: "p1", Name: "dbo", PrincipalType: "SQL_USER"},
+		{ID: "p2", Name: "public", PrincipalType: "DATABASE_ROLE"},
+		{ID: "p3", Name: "svc_payroll", PrincipalType: "SQL_LOGIN"},
+		{ID: "p4", Name: "app_bi@10.5.5.5", PrincipalType: "MYSQL_USER"},
+	})
+
+	sqlText := strings.Join([]string{
+		"SELECT * FROM OPENQUERY(HRSRV, 'SELECT * FROM dbo.Employees');",
+		"EXECUTE AS USER = 'CORP\\jperez';",
+		"EXECUTE AS LOGIN = 'svc_etl_hidden';",
+		"-- Owner: jperez@empresa.cl, backup path C:\\Users\\admin\\erp.bak",
+		"GRANT SELECT ON dbo.Orders TO svc_payroll; -- user app_bi",
+	}, "\n")
+
+	got := r.RedactText(sqlText)
+	for _, leaked := range []string{"HRSRV", "CORP\\jperez", "jperez", "svc_etl_hidden", "jperez@empresa.cl", "svc_payroll", "app_bi"} {
+		if strings.Contains(strings.ToLower(got), strings.ToLower(leaked)) {
+			t.Fatalf("D7 RedactText leaked %q in:\n%s", leaked, got)
+		}
+	}
+	// Built-in schema dbo and Windows file path must remain intact.
+	if !strings.Contains(got, "dbo.Employees") || !strings.Contains(got, "dbo.Orders") {
+		t.Fatalf("built-in schema dbo must not be redacted:\n%s", got)
+	}
+	if !strings.Contains(got, `C:\Users\admin\erp.bak`) {
+		t.Fatalf("Windows file path must not be misidentified as DOMAIN\\user:\n%s", got)
+	}
+}

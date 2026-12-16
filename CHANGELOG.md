@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.26.3
+
+### Español
+- **Limpieza más completa de secretos y contraseñas:** al consultar a la IA, exportar paquetes, generar reportes o guardar auditorías, ahora también se ocultan contraseñas en `IDENTIFIED WITH ... BY`, bloques `$$...$$` de PostgreSQL, `sp_addlinkedsrvlogin`, banderas `-P` de comandos, encabezados `Authorization: Bearer`, claves `AccountKey` / `sig` / `secret_key` / `private_key` / `passphrase` y valores de credenciales dentro de `INSERT`.
+- **Anonimización sin fugas en paquetes, reportes de cambios, preguntas a la IA y exportaciones:** al anonimizar hosts o con la política corporativa activa, los paquetes `.tejonmap`, los reportes de cambios (Markdown, HTML, JSON y fragmento IA), las preguntas a la IA, los reportes de Aplicaciones & Servicios, las consultas guardadas exportadas y las exportaciones de Accesos & Cuentas ahora ocultan también nombres de servidores vinculados, cuentas de dominio (`DOMINIO\usuario`), `EXECUTE AS`, correos, etiquetas, marcadores, presets y cuentas de líneas base, manteniendo intacta la correspondencia al importar.
+- **Protección más segura de políticas corporativas, claves de IA y enlaces de actualización:** si el archivo o registro de política corporativa es inválido, el modo seguro ahora activa también el bloqueo de IA remota, la anonimización obligatoria de hosts y TLS estricto; la clave de IA queda ligada a su dirección normalizada para no enviarse nunca a otro servidor si se cambia la URL; y la validación de enlaces de publicación rechaza rutas manipuladas con `/../` o codificaciones equivalentes.
+
+### English
+- **More thorough secret and password redaction:** when asking AI, exporting packages, generating reports, or recording audits, TejonMap now also scrubs passwords in `IDENTIFIED WITH ... BY`, PostgreSQL `$$...$$` literals, `sp_addlinkedsrvlogin`, CLI `-P` flags, `Authorization: Bearer` headers, `AccountKey` / `sig` / `secret_key` / `private_key` / `passphrase` values, and credential literals inside `INSERT` statements.
+- **Leak-free anonymization across packages, diff reports, AI questions, and exports:** when host anonymization or enterprise redaction policy is active, `.tejonmap` packages, diff reports (Markdown, HTML, JSON, and AI brief), AI catalog questions, Applications & Services reports, exported saved queries, and Access & Accounts exports now also redact linked server names, domain accounts (`DOMAIN\user`), `EXECUTE AS` principals, emails, tags, bookmarks, presets, and baseline accounts while keeping keys aligned on import.
+- **Stronger enterprise policy fail-safe, AI key binding, and release URL checks:** an invalid enterprise policy file or registry entry now also enables remote AI blocking, mandatory host redaction, and strict TLS; saved AI API keys stay bound to their normalized base URL so changing the endpoint never sends the previous key to a different server; and release page URL validation rejects `/../` and encoded path-traversal sequences.
+
 ## v2.26.2
 
 ### Español

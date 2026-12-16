@@ -43,6 +43,7 @@ type BundleDataset struct {
 	ExportedAt     string
 	Servers        []storage.ServerRecord
 	Databases      []storage.DatabaseRecord
+	Principals     []storage.PrincipalRecord
 	Objects        []storage.DBObjectRecord
 	Columns        []storage.ColumnRecord
 	ForeignKeys    []storage.ForeignKeyRecord

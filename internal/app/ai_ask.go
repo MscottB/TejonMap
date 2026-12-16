@@ -9,6 +9,7 @@ import (
 	"tejonmap/internal/ai"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/rag"
+	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
 
@@ -151,8 +152,18 @@ func (s *Service) AskAIAboutCatalog(req AskAIRequest) (AskAIResult, error) {
 		truncated = true
 	}
 
+	var redactor *exporter.Redactor
+	if exportReq.RedactHosts {
+		redactor = exporter.NewRedactorWithTargets(ds.Servers, ds.Snapshots, ds.AllLinks, ds.CodeReferences)
+		redactor.RegisterPrincipals(ds.Principals)
+	}
+	cleanQuestion := scanner.SanitizeSecrets(question)
+	if redactor != nil {
+		cleanQuestion = redactor.RedactText(cleanQuestion)
+	}
+
 	systemPrompt := buildAskSystemPrompt(ds.Servers, req.ServerID, cfg.ResponseLanguage)
-	userContent := "Question:\n" + question + "\n\nCatalog Context:\n" + content
+	userContent := "Question:\n" + cleanQuestion + "\n\nCatalog Context:\n" + content
 
 	s.mu.Lock()
 	askFn := s.aiAsk
@@ -166,7 +177,7 @@ func (s *Service) AskAIAboutCatalog(req AskAIRequest) (AskAIResult, error) {
 		return AskAIResult{}, err
 	}
 
-	used := collectAskUsedEntities(exportReq, ds, smartHits)
+	used := collectAskUsedEntities(exportReq, ds, smartHits, redactor)
 	return AskAIResult{
 		Answer:         answer,
 		Used:           used,
@@ -209,10 +220,10 @@ func buildAskSystemPrompt(servers []storage.ServerRecord, scopeServerID, respons
 	return b.String()
 }
 
-func collectAskUsedEntities(req exporter.ExportRequest, ds exporter.ExportDataset, smartHits []rag.SmartContextHit) []AskAIUsedEntity {
-	var redactor *exporter.Redactor
-	if req.RedactHosts {
+func collectAskUsedEntities(req exporter.ExportRequest, ds exporter.ExportDataset, smartHits []rag.SmartContextHit, redactor *exporter.Redactor) []AskAIUsedEntity {
+	if redactor == nil && req.RedactHosts {
 		redactor = exporter.NewRedactorWithTargets(ds.Servers, ds.Snapshots, ds.AllLinks, ds.CodeReferences)
+		redactor.RegisterPrincipals(ds.Principals)
 	}
 	scrubLabel := func(s string) string {
 		if redactor != nil {

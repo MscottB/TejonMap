@@ -167,3 +167,82 @@ func TestSanitizeFDWOptions(t *testing.T) {
 		t.Fatalf("expected embedded secret in conninfo to be redacted, got %q", got["conninfo"])
 	}
 }
+
+func TestSanitizeSecretsD5ExtendedPatterns(t *testing.T) {
+	redactedCases := []struct {
+		name     string
+		input    string
+		absent   []string
+		contains string
+	}{
+		{
+			name:     "mysql_identified_with_plugin_by",
+			input:    "CREATE USER a IDENTIFIED WITH mysql_native_password BY 'MySQLPlugSecret!'",
+			absent:   []string{"MySQLPlugSecret!"},
+			contains: "IDENTIFIED WITH mysql_native_password BY '***REDACTED***'",
+		},
+		{
+			name:     "pg_dollar_quoted_password",
+			input:    "ALTER ROLE r PASSWORD $$PgDollarSecret$$; ALTER ROLE r2 PASSWORD $pw$TaggedSecret$pw$",
+			absent:   []string{"PgDollarSecret", "TaggedSecret"},
+			contains: "PASSWORD $$***REDACTED***$$; ALTER ROLE r2 PASSWORD $pw$***REDACTED***$pw$",
+		},
+		{
+			name:     "positional_sp_addlinkedsrvlogin",
+			input:    "EXEC sp_addlinkedsrvlogin 'SRV','false',NULL,'sa','LinkedPosSecret!'",
+			absent:   []string{"LinkedPosSecret!"},
+			contains: "sp_addlinkedsrvlogin 'SRV','false',NULL,'sa','***REDACTED***'",
+		},
+		{
+			name:     "xp_cmdshell_sqlcmd_p_flag",
+			input:    "EXEC xp_cmdshell 'sqlcmd -S h -U sa -P CmdShellSecret!'",
+			absent:   []string{"CmdShellSecret!"},
+			contains: "sqlcmd -S h -U sa -P ***REDACTED***'",
+		},
+		{
+			name:     "authorization_bearer_header",
+			input:    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.SuperToken\nAuthorization: Basic dXNlcjpwYXNz",
+			absent:   []string{"eyJhbGciOiJIUzI1NiJ9.SuperToken", "dXNlcjpwYXNz"},
+			contains: "Authorization: Bearer ***REDACTED***",
+		},
+		{
+			name:     "azure_account_key_sig_secret_private_passphrase",
+			input:    "AccountKey=AzKey999; sig=SasSig888 secret_key='SecKey777' private_key='PrivKey666' passphrase='Phrase555'",
+			absent:   []string{"AzKey999", "SasSig888", "SecKey777", "PrivKey666", "Phrase555"},
+			contains: "AccountKey=***REDACTED***;",
+		},
+		{
+			name:     "insert_cfg_kv_password",
+			input:    "INSERT INTO cfg VALUES ('smtp_password','SmtpPass444')",
+			absent:   []string{"SmtpPass444"},
+			contains: "VALUES ('smtp_password','***REDACTED***')",
+		},
+	}
+
+	for _, tc := range redactedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeSecrets(tc.input)
+			for _, bad := range tc.absent {
+				if strings.Contains(got, bad) {
+					t.Fatalf("SanitizeSecrets leaked %q in %q", bad, got)
+				}
+			}
+			if !strings.Contains(got, tc.contains) {
+				t.Fatalf("expected %q to contain %q", got, tc.contains)
+			}
+		})
+	}
+
+	// Normal texts that MUST NOT be altered by SanitizeSecrets.
+	unchangedCases := []string{
+		"SELECT signal, signature, passport, password_policy FROM dbo.cfg WHERE password_policy = 'strict'",
+		"INSERT INTO cfg VALUES ('password_policy', 'strict')",
+		"SELECT 'bearer of news' AS msg, -P AS neg_p FROM dbo.metrics",
+		"SELECT id, design FROM dbo.items WHERE design = 'clean' AND token_type = 'jwt'",
+	}
+	for _, raw := range unchangedCases {
+		if got := SanitizeSecrets(raw); got != raw {
+			t.Fatalf("normal text was altered:\n in: %s\nout: %s", raw, got)
+		}
+	}
+}

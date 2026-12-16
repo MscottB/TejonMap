@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"tejonmap/internal/exporter"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
@@ -262,10 +263,39 @@ func (s *Service) ExportSavedQueriesJSON(ids []string) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
-	all, err := s.activeStore().ListSavedQueries(s.baseContext())
+	ctx := s.baseContext()
+	all, err := s.activeStore().ListSavedQueries(ctx)
 	if err != nil {
 		return "", err
 	}
+	var redactor *exporter.Redactor
+	if s.currentPolicy().EnforceHostRedaction {
+		redactor = s.buildCatalogRedactor(ctx)
+		for _, q := range all {
+			if q.RecommendedAccount != "" {
+				redactor.RegisterLogin(scanner.SanitizeSecrets(q.RecommendedAccount))
+			}
+		}
+	}
+	cleanText := func(v string) string {
+		if v == "" {
+			return v
+		}
+		if redactor != nil {
+			return redactor.RedactText(v)
+		}
+		return scanner.SanitizeSecrets(v)
+	}
+	cleanLogin := func(v string) string {
+		if v == "" {
+			return v
+		}
+		if redactor != nil {
+			return redactor.AnonymizeLogin(scanner.SanitizeSecrets(v))
+		}
+		return scanner.SanitizeSecrets(v)
+	}
+
 	wanted := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -278,6 +308,19 @@ func (s *Service) ExportSavedQueriesJSON(ids []string) (string, error) {
 			if _, ok := wanted[q.ID]; !ok {
 				continue
 			}
+		}
+		q.Title = cleanText(q.Title)
+		q.Description = cleanText(q.Description)
+		q.SQLText = cleanText(q.SQLText)
+		q.GroupName = cleanText(q.GroupName)
+		q.DatabaseName = cleanText(q.DatabaseName)
+		q.RecommendedAccount = cleanLogin(q.RecommendedAccount)
+		if len(q.Tags) > 0 {
+			tags := make([]string, len(q.Tags))
+			for i, tag := range q.Tags {
+				tags[i] = cleanText(tag)
+			}
+			q.Tags = tags
 		}
 		selected = append(selected, q)
 	}

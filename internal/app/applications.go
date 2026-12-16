@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"tejonmap/internal/exporter"
+	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
 
@@ -1196,27 +1197,107 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 
 	var redactor *exporter.Redactor
 	if s.currentPolicy().EnforceHostRedaction {
-		if srvs, err := s.activeStore().ListServers(s.baseContext()); err == nil {
-			redactor = exporter.NewRedactor(srvs, nil)
+		redactor = s.buildCatalogRedactor(s.baseContext())
+		for _, item := range detail.Assets {
+			if item.ServerName != "" {
+				_ = redactor.AnonymizeHost(scanner.SanitizeSecrets(item.ServerName))
+			}
+			switch strings.ToLower(strings.TrimSpace(item.AssetKind)) {
+			case "server":
+				if item.DisplayName != "" {
+					_ = redactor.AnonymizeHost(scanner.SanitizeSecrets(item.DisplayName))
+				}
+			case "principal":
+				if item.DisplayName != "" {
+					redactor.RegisterLogin(scanner.SanitizeSecrets(item.DisplayName))
+				}
+				if parsed, ok := storage.ParseAnnotationKey("principal", item.AssetKey); ok && parsed.ObjectOrRoutine != "" {
+					redactor.RegisterLogin(scanner.SanitizeSecrets(parsed.ObjectOrRoutine))
+				}
+			}
 		}
 	}
 	clean := func(v string) string {
-		if redactor == nil || v == "" {
+		if v == "" {
 			return v
 		}
-		return redactor.RedactText(v)
+		if redactor != nil {
+			return redactor.RedactText(v)
+		}
+		return scanner.SanitizeSecrets(v)
+	}
+	cleanHost := func(v string) string {
+		if v == "" {
+			return v
+		}
+		if redactor != nil {
+			return redactor.AnonymizeHost(scanner.SanitizeSecrets(v))
+		}
+		return scanner.SanitizeSecrets(v)
+	}
+	cleanLogin := func(v string) string {
+		if v == "" {
+			return v
+		}
+		if redactor != nil {
+			return redactor.AnonymizeLogin(scanner.SanitizeSecrets(v))
+		}
+		return scanner.SanitizeSecrets(v)
+	}
+	cleanKey := func(kind, key string) string {
+		if key == "" {
+			return key
+		}
+		if strings.EqualFold(strings.TrimSpace(kind), "principal") {
+			if parsed, ok := storage.ParseAnnotationKey("principal", key); ok {
+				return storage.AnnotationKeyPrincipal(clean(parsed.ServerID), clean(parsed.DatabaseName), cleanLogin(parsed.ObjectOrRoutine))
+			}
+		}
+		return clean(key)
+	}
+
+	detail.Application.Name = clean(detail.Application.Name)
+	if redactor != nil {
+		if slug := storage.NormalizeApplicationSlug(detail.Application.Name); slug != "" {
+			detail.Application.Slug = slug
+		} else {
+			detail.Application.Slug = clean(detail.Application.Slug)
+		}
+	}
+	detail.Application.Owner = clean(detail.Application.Owner)
+	detail.Application.RepoURL = clean(detail.Application.RepoURL)
+	detail.Application.Notes = clean(detail.Application.Notes)
+	if len(detail.Application.Tags) > 0 {
+		tags := make([]string, len(detail.Application.Tags))
+		for i, tag := range detail.Application.Tags {
+			tags[i] = clean(tag)
+		}
+		detail.Application.Tags = tags
+	}
+	for i := range detail.Assets {
+		detail.Assets[i].ServerName = cleanHost(detail.Assets[i].ServerName)
+		detail.Assets[i].DatabaseName = clean(detail.Assets[i].DatabaseName)
+		detail.Assets[i].AssetKey = cleanKey(detail.Assets[i].AssetKind, detail.Assets[i].AssetKey)
+		switch strings.ToLower(strings.TrimSpace(detail.Assets[i].AssetKind)) {
+		case "server":
+			detail.Assets[i].DisplayName = cleanHost(detail.Assets[i].DisplayName)
+		case "principal":
+			detail.Assets[i].DisplayName = cleanLogin(detail.Assets[i].DisplayName)
+		default:
+			detail.Assets[i].DisplayName = clean(detail.Assets[i].DisplayName)
+		}
+		detail.Assets[i].Notes = clean(detail.Assets[i].Notes)
+		if len(detail.Assets[i].SharedWithApps) > 0 {
+			shared := make([]ApplicationRef, len(detail.Assets[i].SharedWithApps))
+			for j, ref := range detail.Assets[i].SharedWithApps {
+				ref.Name = clean(ref.Name)
+				shared[j] = ref
+			}
+			detail.Assets[i].SharedWithApps = shared
+		}
 	}
 
 	if strings.EqualFold(strings.TrimSpace(format), "json") {
-		if redactor != nil {
-			detail.Application.Owner = clean(detail.Application.Owner)
-			detail.Application.RepoURL = clean(detail.Application.RepoURL)
-			detail.Application.Notes = clean(detail.Application.Notes)
-			for i := range detail.Assets {
-				detail.Assets[i].ServerName = clean(detail.Assets[i].ServerName)
-				detail.Assets[i].Notes = clean(detail.Assets[i].Notes)
-			}
-		}
 		raw, err := json.MarshalIndent(detail, "", "  ")
 		if err != nil {
 			return "", fmt.Errorf("marshal application report json: %w", err)
@@ -1226,7 +1307,7 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 
 	var b strings.Builder
 	a := detail.Application
-	fmt.Fprintf(&b, "# %s\n\n", clean(a.Name))
+	fmt.Fprintf(&b, "# %s\n\n", a.Name)
 	fmt.Fprintf(&b, "- **Kind:** %s\n", a.Kind)
 	if a.Environment != "" {
 		fmt.Fprintf(&b, "- **Environment:** %s\n", a.Environment)
@@ -1234,16 +1315,16 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 	fmt.Fprintf(&b, "- **Criticality:** %s\n", a.Criticality)
 	fmt.Fprintf(&b, "- **Lifecycle:** %s\n", a.Lifecycle)
 	if a.Owner != "" {
-		fmt.Fprintf(&b, "- **Owner:** %s\n", clean(a.Owner))
+		fmt.Fprintf(&b, "- **Owner:** %s\n", a.Owner)
 	}
 	if a.RepoURL != "" {
-		fmt.Fprintf(&b, "- **Repository / URL:** %s\n", clean(a.RepoURL))
+		fmt.Fprintf(&b, "- **Repository / URL:** %s\n", a.RepoURL)
 	}
 	if len(a.Tags) > 0 {
 		fmt.Fprintf(&b, "- **Tags:** %s\n", strings.Join(a.Tags, ", "))
 	}
 	if a.Notes != "" {
-		fmt.Fprintf(&b, "\n## Notes\n\n%s\n", clean(a.Notes))
+		fmt.Fprintf(&b, "\n## Notes\n\n%s\n", a.Notes)
 	}
 
 	fmt.Fprintf(&b, "\n## Mapped Assets (%d)\n\n", len(detail.Assets))
@@ -1260,12 +1341,12 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
 			item.AssetKind,
-			mdCell(clean(item.DisplayName)),
-			mdCell(clean(item.ServerName)),
+			mdCell(item.DisplayName),
+			mdCell(item.ServerName),
 			mdCell(item.DatabaseName),
 			item.UsageRole,
 			mdCell(strings.Join(sharedNames, ", ")),
-			mdCell(clean(item.Notes)),
+			mdCell(item.Notes),
 		)
 	}
 	return b.String(), nil
