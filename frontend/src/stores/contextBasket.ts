@@ -1,6 +1,12 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { ContextPresetRecord, ExportFormat, ExportRequest, SmartContextResult } from '../types/api'
+import type {
+  ContextPresetRecord,
+  ExportFormat,
+  ExportRequest,
+  RoutineExportMode,
+  SmartContextResult,
+} from '../types/api'
 import { useAppStore } from './app'
 
 interface SelectionSnapshot {
@@ -12,6 +18,7 @@ interface SelectionSnapshot {
   saved_query_ids?: string[]
   include_permissions?: boolean
   include_inferred_relations?: boolean
+  routine_mode?: RoutineExportMode
 }
 
 function addUnique(list: string[], id: string): string[] {
@@ -43,6 +50,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const labels = ref<Record<string, string>>({})
   const includePermissions = ref(false)
   const includeInferredRelations = ref(true)
+  const routineMode = ref<RoutineExportMode>('full')
   const format = ref<ExportFormat>('markdown')
   const redactHosts = ref(true)
   const autoClearClipboard = ref(true)
@@ -272,6 +280,8 @@ async function readClipboardText(): Promise<string | null> {
       saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
       include_inferred_relations: includeInferredRelations.value,
+      routine_mode: routineMode.value,
+      omit_target_keys: true,
       format: format.value,
       redact_hosts: enforceRedaction ? true : redactHosts.value,
     }
@@ -287,6 +297,7 @@ async function readClipboardText(): Promise<string | null> {
       saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
       include_inferred_relations: includeInferredRelations.value,
+      routine_mode: routineMode.value,
     }
     return JSON.stringify(payload)
   }
@@ -310,7 +321,13 @@ async function readClipboardText(): Promise<string | null> {
     includePermissions.value = Boolean(parsed.include_permissions)
     includeInferredRelations.value =
       typeof parsed.include_inferred_relations === 'boolean' ? parsed.include_inferred_relations : true
-    if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
+    routineMode.value = parsed.routine_mode === 'summary' ? 'summary' : 'full'
+    if (
+      preset.format === 'mermaid' ||
+      preset.format === 'json' ||
+      preset.format === 'markdown' ||
+      preset.format === 'mschema'
+    ) {
       format.value = preset.format
       if (preset.format !== 'markdown') {
         attachedDiffContext.value = null
@@ -332,6 +349,7 @@ async function readClipboardText(): Promise<string | null> {
     labels,
     includePermissions,
     includeInferredRelations,
+    routineMode,
     format,
     redactHosts,
     autoClearClipboard,

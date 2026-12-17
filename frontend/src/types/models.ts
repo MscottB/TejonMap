@@ -12,7 +12,8 @@ export type EnterprisePolicySource =
 export type ConflictPolicy = 'reject_downgrade' | 'keep_newer' | 'force_overwrite'
 export type AnnotationStrategy = 'combine' | 'keep_newer' | 'overwrite'
 export type BundleImportMode = 'merge' | 'separate_workspace'
-export type ExportFormat = 'markdown' | 'mermaid' | 'json'
+export type ExportFormat = 'markdown' | 'mschema' | 'mermaid' | 'json'
+export type RoutineExportMode = 'full' | 'summary'
 
 export interface EnterprisePolicy {
   active: boolean
@@ -688,9 +689,19 @@ export interface ExportRequest {
   saved_query_ids?: string[]
   include_permissions: boolean
   include_inferred_relations?: boolean
+  routine_mode?: RoutineExportMode
+  omit_target_keys?: boolean
   format: ExportFormat
   redact_hosts: boolean
   prompt_prefix?: string
+}
+
+export interface ResolveLabelsRequest {
+  server_ids?: string[]
+  database_ids?: string[]
+  object_ids?: string[]
+  routine_ids?: string[]
+  saved_query_ids?: string[]
 }
 
 export interface SavedQueryRecord {
@@ -902,11 +913,31 @@ export interface PrivacySummary {
   hosts_anonymized: boolean
 }
 
+export interface ExportItemWeight {
+  kind: 'object' | 'routine' | 'saved_query' | 'link' | string
+  id: string
+  label: string
+  estimated_tokens: number
+  percent: number
+}
+
+export interface ExportHealth {
+  total_tables: number
+  total_routines: number
+  tables_with_notes: number
+  declared_fk_count: number
+  inferred_rel_count: number
+  routine_token_pct: number
+  routine_mode: RoutineExportMode | string
+}
+
 export interface ExportResult {
   content: string
   char_count: number
   estimated_tokens: number
   privacy_summary: PrivacySummary
+  item_weights?: ExportItemWeight[]
+  health?: ExportHealth
 }
 
 export interface ContextPresetRecord {

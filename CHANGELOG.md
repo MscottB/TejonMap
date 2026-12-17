@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.32.0
+
+### Español
+- **Nuevo formato compacto M-Schema en el Constructor de Contexto IA:** agrega una representación de esquema optimizada para ahorrar tokens sin perder columnas, claves primarias, tipos, notas, claves foráneas ni relaciones inferidas/virtuales.
+- **Reglas del dialecto SQL, versión del motor e intercalación incluidas automáticamente:** los contextos exportados en Markdown, M-Schema y JSON incluyen ahora la versión del motor, la intercalación de cada base y las reglas básicas del dialecto (`TOP` vs `LIMIT`, delimitadores de identificadores y funciones nulas) para evitar consultas incompatibles generadas por la IA.
+- **Compresión de SPs y rutinas («Resumen compacto» vs «Código SQL completo»):** permite exportar los procedimientos almacenados como un resumen estructurado (tablas leídas y escritas, rutinas llamadas, aviso de SQL dinámico y patrones de `JOIN`) en lugar del cuerpo SQL completo, reduciendo drásticamente el consumo de tokens; además, las copias normales omiten identificadores internos innecesarios manteniendo intacta la inferencia automática de descripciones.
+- **Barra de salud del contexto y pesos de tokens por elemento:** muestra cuántas tablas tienen notas, el balance de FKs declaradas frente a inferidas, el porcentaje de tokens que consumen los SPs, botones de un clic para comprimir SPs o cambiar a M-Schema, un desglose de los elementos más pesados (con eliminación directa) y el peso aproximado de tokens en cada chip de la cesta.
+- **Constructor de Contexto IA más ágil en catálogos grandes:** las búsquedas de Sugerir IA filtradas por base o servidor, la expansión de rutinas referenciantes, la resolución de etiquetas en lote y la vista previa con espera inteligente responden mucho más rápido al trabajar con decenas de bases de datos.
+
+### English
+- **New compact M-Schema format in the AI Context Builder:** adds a token-efficient schema format that preserves columns, primary keys, types, notes, foreign keys, and inferred/virtual relationships while cutting prompt size.
+- **SQL dialect rules, engine version, and collation included automatically:** Markdown, M-Schema, and JSON exports now include each server's engine version, database collation, and concise SQL dialect rules (`TOP` vs `LIMIT`, identifier quoting, and null-handling functions) so AI assistants generate dialect-accurate SQL.
+- **SP & routine compression ("Compact summary" vs "Full SQL body"):** lets you export stored procedures as a compact structured summary (tables read/written, called routines, dynamic SQL flag, and key `JOIN` patterns) instead of full SQL definitions to save tokens, while normal copies omit internal target keys without affecting automatic AI description inference.
+- **Context Health Strip & per-item token weights:** displays table documentation coverage, declared vs inferred relationship counts, SP token share, one-click actions to compress SPs or switch to M-Schema, a collapsible top-heaviest items breakdown with quick removal, and approximate token badges on basket chips.
+- **Faster AI Context Builder on large catalogs:** database/server-scoped AI Suggest searches, referencing-routine expansion, batch label resolution, and debounced live previews make working with large multi-database servers significantly snappier.
+
 ## v2.31.0
 
 ### Español

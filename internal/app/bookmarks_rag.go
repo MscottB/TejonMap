@@ -92,11 +92,24 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 		return rag.SmartContextResult{}, err
 	}
 	ctx := s.baseContext()
-	expDS, err := s.buildExportDataset(ctx)
+	st := s.activeStore()
+
+	servers, err := st.ListServers(ctx)
 	if err != nil {
 		return rag.SmartContextResult{}, err
 	}
-	st := s.activeStore()
+	allDBs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return rag.SmartContextResult{}, err
+	}
+	anns, err := st.ListAnnotations(ctx, "", "")
+	if err != nil {
+		return rag.SmartContextResult{}, err
+	}
+	deps, err := st.ListCatalogDependencies(ctx, "")
+	if err != nil {
+		return rag.SmartContextResult{}, err
+	}
 	savedQueries, err := st.ListSavedQueries(ctx)
 	if err != nil {
 		return rag.SmartContextResult{}, err
@@ -106,15 +119,122 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 		return rag.SmartContextResult{}, err
 	}
 
+	filterDBID := strings.TrimSpace(req.DatabaseID)
+	filterSrvID := strings.TrimSpace(req.ServerID)
+
+	var (
+		objects     []storage.DBObjectRecord
+		columns     []storage.ColumnRecord
+		foreignKeys []storage.ForeignKeyRecord
+		routines    []storage.RoutineRecord
+	)
+
+	if filterDBID != "" {
+		objs, err := st.ListDBObjects(ctx, filterDBID)
+		if err != nil {
+			return rag.SmartContextResult{}, err
+		}
+		objects = objs
+		objIDs := make([]string, 0, len(objs))
+		for _, o := range objs {
+			objIDs = append(objIDs, o.ID)
+		}
+		if len(objIDs) > 0 {
+			cols, err := st.ListColumnsByObjectIDs(ctx, objIDs)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			columns = cols
+		}
+		fks, err := st.ListForeignKeys(ctx, filterDBID)
+		if err != nil {
+			return rag.SmartContextResult{}, err
+		}
+		foreignKeys = fks
+		rts, err := st.ListRoutines(ctx, filterDBID)
+		if err != nil {
+			return rag.SmartContextResult{}, err
+		}
+		routines = rts
+	} else if filterSrvID != "" {
+		objs, err := st.ListDBObjectsByServer(ctx, filterSrvID)
+		if err != nil {
+			return rag.SmartContextResult{}, err
+		}
+		objects = objs
+		objIDs := make([]string, 0, len(objs))
+		for _, o := range objs {
+			objIDs = append(objIDs, o.ID)
+		}
+		if len(objIDs) > 0 {
+			cols, err := st.ListColumnsByObjectIDs(ctx, objIDs)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			columns = cols
+		}
+		srvDBIDs := make([]string, 0)
+		for _, db := range allDBs {
+			if db.ServerID == filterSrvID {
+				srvDBIDs = append(srvDBIDs, db.ID)
+			}
+		}
+		if len(srvDBIDs) > 0 {
+			fks, err := st.ListForeignKeysByDatabaseIDs(ctx, srvDBIDs)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			foreignKeys = fks
+		}
+		rts, err := st.ListRoutinesByServer(ctx, filterSrvID)
+		if err != nil {
+			return rag.SmartContextResult{}, err
+		}
+		routines = rts
+	} else {
+		allDBIDs := make([]string, 0, len(allDBs))
+		for _, db := range allDBs {
+			allDBIDs = append(allDBIDs, db.ID)
+			objs, err := st.ListDBObjects(ctx, db.ID)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			objects = append(objects, objs...)
+			rts, err := st.ListRoutines(ctx, db.ID)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			routines = append(routines, rts...)
+		}
+		if len(allDBIDs) > 0 {
+			fks, err := st.ListForeignKeysByDatabaseIDs(ctx, allDBIDs)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			foreignKeys = fks
+		}
+		objIDs := make([]string, 0, len(objects))
+		for _, o := range objects {
+			objIDs = append(objIDs, o.ID)
+		}
+		if len(objIDs) > 0 {
+			cols, err := st.ListColumnsByObjectIDs(ctx, objIDs)
+			if err != nil {
+				return rag.SmartContextResult{}, err
+			}
+			columns = cols
+		}
+	}
+
 	ds := rag.Dataset{
-		Servers:               expDS.Servers,
-		Databases:             expDS.Databases,
-		Objects:               expDS.Objects,
-		Columns:               expDS.Columns,
-		ForeignKeys:           expDS.ForeignKeys,
-		Routines:              expDS.Routines,
-		Annotations:           expDS.Annotations,
-		Dependencies:          expDS.Dependencies,
+		Servers:               servers,
+		Databases:             allDBs,
+		Objects:               objects,
+		Columns:               columns,
+		ForeignKeys:           foreignKeys,
+		Routines:              routines,
+		Annotations:           anns,
+		Dependencies:          deps,
 		SavedQueries:          savedQueries,
 		Bookmarks:             bookmarks,
 		DismissedRelationKeys: s.loadDismissedRelationKeys(ctx),

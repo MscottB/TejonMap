@@ -214,6 +214,7 @@ func (s *Service) InferDescriptionsWithAI(req exporter.ExportRequest) ([]storage
 	if s.currentPolicy().EnforceHostRedaction {
 		req.RedactHosts = true
 	}
+	req.OmitTargetKeys = false
 	cfg.ResponseLanguage = s.resolveResponseLanguage(cfg.ResponseLanguage)
 
 	apiKey, err := s.resolveAIKey(cfg, "")

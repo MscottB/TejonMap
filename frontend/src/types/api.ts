@@ -34,6 +34,7 @@ import type {
   ContextRelationDiscoveryRequest,
   ContextRelationDiscoveryResult,
   CreateBaselineRequest,
+  ResolveLabelsRequest,
   VirtualRelationRequest,
   DatabaseCatalogView,
   DatabaseRecord,
@@ -209,6 +210,7 @@ export interface TejonApi {
   confirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
   dismissInferredRelation?(relationKey: string): Promise<void>
   resetDismissedRelations?(): Promise<void>
+  resolveCatalogLabels?(req: ResolveLabelsRequest): Promise<Record<string, string>>
   searchLogbook?(req: LogbookSearchRequest): Promise<LogbookSearchResult>
   getLogbookOverview?(serverID: string, databaseID: string): Promise<LogbookOverview>
   getUpdateSettings?(): Promise<UpdateSettings>
@@ -399,6 +401,7 @@ interface WailsServiceProxy {
   ConfirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
   DismissInferredRelation?(relationKey: string): Promise<void>
   ResetDismissedRelations?(): Promise<void>
+  ResolveCatalogLabels?(req: ResolveLabelsRequest): Promise<Record<string, string>>
 }
 
 interface WailsWindow extends Window {
@@ -607,6 +610,10 @@ function wailsApi(): TejonApi | null {
       typeof svc.ResetDismissedRelations === 'function'
         ? svc.ResetDismissedRelations()
         : Promise.resolve(),
+    resolveCatalogLabels: (req) =>
+      typeof svc.ResolveCatalogLabels === 'function'
+        ? svc.ResolveCatalogLabels(req)
+        : Promise.resolve({}),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -759,6 +766,10 @@ export const api: Required<TejonApi> = {
   resetDismissedRelations: () => {
     const fn = getApi().resetDismissedRelations
     return typeof fn === 'function' ? fn() : Promise.resolve()
+  },
+  resolveCatalogLabels: (req) => {
+    const fn = getApi().resolveCatalogLabels
+    return typeof fn === 'function' ? fn(req) : Promise.resolve({})
   },
   searchLogbook: (req) => requireMethod('searchLogbook')(req),
   getLogbookOverview: (serverID, databaseID) => requireMethod('getLogbookOverview')(serverID, databaseID),

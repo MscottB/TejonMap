@@ -50,33 +50,124 @@ func (s *Service) ExpandReferencingRoutines(objectIDs []string) ([]string, error
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
+	if len(objectIDs) == 0 {
+		return []string{}, nil
+	}
 	ctx := s.baseContext()
 	st := s.activeStore()
-	dbs, err := st.ListAllDatabases(ctx)
+	objs, err := st.ListDBObjectsByIDs(ctx, objectIDs)
 	if err != nil {
 		return nil, err
 	}
-	var (
-		allObjects  []storage.DBObjectRecord
-		allRoutines []storage.RoutineRecord
-	)
-	for _, db := range dbs {
-		objs, err := st.ListDBObjects(ctx, db.ID)
-		if err != nil {
-			return nil, err
-		}
-		allObjects = append(allObjects, objs...)
-		rts, err := st.ListRoutines(ctx, db.ID)
-		if err != nil {
-			return nil, err
-		}
-		allRoutines = append(allRoutines, rts...)
+	if len(objs) == 0 {
+		return []string{}, nil
 	}
-	return exporter.ExpandReferencingRoutines(objectIDs, allObjects, allRoutines), nil
+	seenDB := make(map[string]struct{}, len(objs))
+	var routines []storage.RoutineRecord
+	for _, obj := range objs {
+		if obj.DatabaseID == "" {
+			continue
+		}
+		if _, done := seenDB[obj.DatabaseID]; done {
+			continue
+		}
+		seenDB[obj.DatabaseID] = struct{}{}
+		rts, err := st.ListRoutines(ctx, obj.DatabaseID)
+		if err != nil {
+			return nil, err
+		}
+		routines = append(routines, rts...)
+	}
+	return exporter.ExpandReferencingRoutines(objectIDs, objs, routines), nil
+}
+
+// ResolveLabelsRequest specifies catalog entity IDs to resolve to display labels in a single batch call.
+type ResolveLabelsRequest struct {
+	ServerIDs     []string `json:"server_ids,omitempty"`
+	DatabaseIDs   []string `json:"database_ids,omitempty"`
+	ObjectIDs     []string `json:"object_ids,omitempty"`
+	RoutineIDs    []string `json:"routine_ids,omitempty"`
+	SavedQueryIDs []string `json:"saved_query_ids,omitempty"`
+}
+
+// ResolveCatalogLabels resolves display labels for servers, databases, objects, routines, and saved queries in batch.
+func (s *Service) ResolveCatalogLabels(req ResolveLabelsRequest) (map[string]string, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	ctx := s.baseContext()
+	st := s.activeStore()
+	out := make(map[string]string, len(req.ServerIDs)+len(req.DatabaseIDs)+len(req.ObjectIDs)+len(req.RoutineIDs)+len(req.SavedQueryIDs))
+
+	if len(req.ObjectIDs) > 0 {
+		objs, err := st.ListDBObjectsByIDs(ctx, req.ObjectIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			out[o.ID] = storage.QualifiedObjectName(o.SchemaName, o.Name)
+		}
+	}
+	if len(req.RoutineIDs) > 0 {
+		rts, err := st.ListRoutinesByIDs(ctx, req.RoutineIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rts {
+			out[r.ID] = storage.QualifiedObjectName(r.SchemaName, r.Name)
+		}
+	}
+	if len(req.ServerIDs) > 0 {
+		wanted := make(map[string]struct{}, len(req.ServerIDs))
+		for _, id := range req.ServerIDs {
+			wanted[id] = struct{}{}
+		}
+		srvs, err := st.ListServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, srv := range srvs {
+			if _, ok := wanted[srv.ID]; ok {
+				out[srv.ID] = srv.Name
+			}
+		}
+	}
+	if len(req.DatabaseIDs) > 0 {
+		wanted := make(map[string]struct{}, len(req.DatabaseIDs))
+		for _, id := range req.DatabaseIDs {
+			wanted[id] = struct{}{}
+		}
+		dbs, err := st.ListAllDatabases(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, db := range dbs {
+			if _, ok := wanted[db.ID]; ok {
+				out[db.ID] = db.Name
+			}
+		}
+	}
+	if len(req.SavedQueryIDs) > 0 {
+		wanted := make(map[string]struct{}, len(req.SavedQueryIDs))
+		for _, id := range req.SavedQueryIDs {
+			wanted[id] = struct{}{}
+		}
+		sqs, err := st.ListSavedQueries(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, sq := range sqs {
+			if _, ok := wanted[sq.ID]; ok {
+				out[sq.ID] = sq.Title
+			}
+		}
+	}
+	return out, nil
 }
 
 // BuildManualInferencePrompt renders the selected AI context wrapped in a copy/paste inference prompt.
 func (s *Service) BuildManualInferencePrompt(req exporter.ExportRequest) (string, error) {
+	req.OmitTargetKeys = false
 	res, err := s.PreviewAIContext(req)
 	if err != nil {
 		return "", err
@@ -114,6 +205,8 @@ func (s *Service) saveAIContextFileToPath(req exporter.ExportRequest, targetPath
 	if s.hasDesktopContext() || path == "" {
 		defaultName := "tejonmap-context.md"
 		switch req.Format {
+		case exporter.FormatMSchema:
+			defaultName = "tejonmap-context-mschema.txt"
 		case exporter.FormatMermaid:
 			defaultName = "tejonmap-context.mmd"
 		case exporter.FormatJSON:
@@ -123,7 +216,7 @@ func (s *Service) saveAIContextFileToPath(req exporter.ExportRequest, targetPath
 			Title:           msg(s.currentLocale(), "dialog.export_ai_title"),
 			DefaultFilename: defaultName,
 			Filters: []runtime.FileFilter{
-				{DisplayName: "Context Files (*.md, *.mmd, *.json)", Pattern: "*.md;*.mmd;*.json"},
+				{DisplayName: "Context Files (*.md, *.txt, *.mmd, *.json)", Pattern: "*.md;*.txt;*.mmd;*.json"},
 			},
 			CanCreateDirectories: true,
 		})

@@ -6,6 +6,7 @@ import { useContextBasketStore } from '../stores/contextBasket'
 import type {
   ContextRelationDiscoveryResult,
   ContextRelationEdge,
+  ExportItemWeight,
   SearchResults,
 } from '../types/api'
 import ContextRelationsDrawer from './ContextRelationsDrawer.vue'
@@ -14,6 +15,7 @@ const props = defineProps<{
   quickQuery: string
   quickResults: SearchResults | null
   busy?: boolean
+  itemWeights?: ExportItemWeight[]
   relationsDiscovery?: ContextRelationDiscoveryResult | null
   relationsLoading?: boolean
   relationsError?: string | null
@@ -44,6 +46,14 @@ const CHIP_CAP = 60
 const CHIP_STEP = 300
 const chipFilter = ref('')
 const chipLimits = ref<Record<string, number>>({})
+
+const tokensById = computed(() => {
+  const map = new Map<string, number>()
+  for (const w of props.itemWeights ?? []) {
+    map.set(w.id, w.estimated_tokens)
+  }
+  return map
+})
 
 const groups = computed(() => {
   const needle = chipFilter.value.trim().toLowerCase()
@@ -263,6 +273,13 @@ const quickHits = computed(() => {
             :class="g.chip"
           >
             {{ basket.labelFor(id) }}
+            <span
+              v-if="tokensById.has(id)"
+              :data-testid="`chip-tokens-${id}`"
+              class="text-[10px] font-normal opacity-75"
+            >
+              ~{{ tokensById.get(id) }} tok
+            </span>
             <button
               v-if="g.key === 'databases'"
               type="button"
