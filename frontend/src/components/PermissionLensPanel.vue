@@ -57,6 +57,16 @@ let databasesSeq = 0
 let principalQuerySeq = 0
 let targetQuerySeq = 0
 
+const serverEngineById = computed(() => {
+  const map = new Map<string, string>()
+  for (const s of servers.value) map.set(s.id, s.engine)
+  return map
+})
+
+function roleMeaningFor(p: PrincipalRecord): string | null {
+  return describeRoleMeaning(p.name, t, serverEngineById.value.get(p.server_id), p.database_id ? 'database' : 'server')
+}
+
 const serverNameById = computed(() => {
   const m = new Map<string, string>()
   for (const s of servers.value) m.set(s.id, s.name)
@@ -452,11 +462,11 @@ async function runTargetQuery(): Promise<void> {
               </span>
             </div>
             <p
-              v-if="section.kind === 'roles' && describeRoleMeaning(p.name, t)"
+              v-if="section.kind === 'roles' && roleMeaningFor(p)"
               class="mt-1 text-[10px] leading-snug"
               :class="selectedPrincipalId === p.id ? 'text-white/85' : 'text-slate-500'"
             >
-              {{ describeRoleMeaning(p.name, t) }}
+              {{ roleMeaningFor(p) }}
             </p>
           </button>
         </div>

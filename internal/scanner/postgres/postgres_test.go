@@ -576,8 +576,8 @@ func TestScanDatabasePartitionsAndFDWScrub(t *testing.T) {
 				{
 					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
 					rows: [][]any{
-						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
-						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false},
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true, true},
+						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false, true},
 					},
 				},
 				{
@@ -779,8 +779,8 @@ func TestScanServerMetaAndSessionIDs(t *testing.T) {
 				{
 					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
 					rows: [][]any{
-						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
-						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false},
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true, true},
+						{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false, true},
 					},
 				},
 				{
@@ -968,13 +968,17 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 		name string
 		sql  string
 	}{
-		{"queryRoleMemberships", queryRoleMemberships},
 		{"queryDatabaseACL", queryDatabaseACL},
 		{"queryDBTablePermissions", queryDBTablePermissions},
+		{"queryDBSchemaPermissions", queryDBSchemaPermissions},
+		{"queryDBColumnPermissions", queryDBColumnPermissions},
 	} {
 		if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q.sql)), "SELECT DISTINCT") {
 			t.Fatalf("%s must use SELECT DISTINCT", q.name)
 		}
+	}
+	if !strings.Contains(strings.ToUpper(queryRoleMemberships), "GROUP BY") {
+		t.Fatalf("queryRoleMemberships must aggregate with GROUP BY")
 	}
 
 	sc := newWithRunner(func(context.Context, scanner.ServerConfig, string) (queryRunner, error) {
@@ -991,15 +995,15 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 				{
 					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
 					rows: [][]any{
-						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true},
-						{uint32(16384), "ro", "LOGIN_ROLE", false, false, false, false, false, false},
+						{uint32(10), "postgres", "LOGIN_ROLE", true, false, true, true, true, true, true},
+						{uint32(16384), "ro", "LOGIN_ROLE", false, false, false, false, false, false, false},
 					},
 				},
 				{
 					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_auth_members") },
 					rows: [][]any{
-						{uint32(16384), uint32(10)},
-						{uint32(16384), uint32(10)}, // duplicate from second grantor in PG 16+
+						{uint32(16384), uint32(10), false, true, true},
+						{uint32(16384), uint32(10), false, true, true}, // duplicate from second grantor in PG 16+
 					},
 				},
 				{
@@ -1629,12 +1633,18 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_trigger") }, rows: [][]any{}},
 			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_foreign_server") }, rows: [][]any{}},
 			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") }, rows: [][]any{
-				{uint32(16384), "svc_billing", "LOGIN_ROLE", false, false, false, false, false, false},
+				{uint32(16384), "svc_billing", "LOGIN_ROLE", false, false, false, false, false, false, true},
 			}},
 			{match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") }, rows: [][]any{
 				{"public", "invoices", "r", uint32(16384), "SELECT", false},
 			}},
 			proaclExp,
+			{match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(n.nspacl") }, rows: [][]any{
+				{"public", uint32(16384), "USAGE", false},
+			}},
+			{match: func(s string) bool { return strings.Contains(s, "aclexplode(att.attacl)") }, rows: [][]any{
+				{"public", "invoices", "total", uint32(16384), "SELECT", false},
+			}},
 		}
 	}
 
@@ -1677,8 +1687,8 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanDatabase should degrade gracefully on proacl denial: %v", err)
 	}
-	if len(snapWarn.Permissions) != 1 || snapWarn.Permissions[0].ObjectName != "public.invoices" {
-		t.Fatalf("expected table permission preserved, got %+v", snapWarn.Permissions)
+	if len(snapWarn.Permissions) < 1 || snapWarn.Permissions[0].ObjectName != "public.invoices" || !snapWarn.SecurityFailed {
+		t.Fatalf("expected table permission preserved and SecurityFailed=true, got failed=%v perms=%+v", snapWarn.SecurityFailed, snapWarn.Permissions)
 	}
 	foundWarn := false
 	for _, w := range snapWarn.Warnings {
@@ -1745,14 +1755,34 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 				},
 				{
 					match: func(s string) bool { return strings.Contains(s, "max_obj_xmin") },
-					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3)}},
+					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3), int64(10), int64(9003), int64(2), int64(9004), int64(1), int64(20), int64(9005), int64(4), int64(30)}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows:  [][]any{{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false, true}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(n.nspacl") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(att.attacl)") },
+					rows:  [][]any{},
 				},
 			},
 		}, nil
 	})
 	rep, snap, err := scSingle.AuditAndScanDatabase(ctx, scanner.ServerConfig{ID: "pg-1", Host: "10.0.0.2", Username: "tejonmap_ro"}, "erp", scanner.ScanDatabaseOptions{
 		SkipIfUnchanged:     true,
-		PreviousFingerprint: "pgv1:12:16500:80:9001:5:9002:3",
+		PreviousFingerprint: "pgv2:12:16500:80:9001:5:9002:3:10:9003:2:9004:1:20:9005:4:30",
 	})
 	if err != nil {
 		t.Fatalf("AuditAndScanDatabase unchanged: %v", err)
@@ -1760,7 +1790,7 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 	if openCount != 1 {
 		t.Fatalf("expected exactly 1 runner open, got %d", openCount)
 	}
-	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "pgv1:12:16500:80:9001:5:9002:3" {
+	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "pgv2:12:16500:80:9001:5:9002:3:10:9003:2:9004:1:20:9005:4:30" {
 		t.Fatalf("unexpected unchanged PG result: status=%q snap=%+v", rep.Status, snap)
 	}
 }
@@ -1813,7 +1843,27 @@ func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
 				},
 				{
 					match: func(s string) bool { return strings.Contains(s, "max_obj_xmin") },
-					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3)}},
+					rows:  [][]any{{int64(12), int64(16500), int64(80), int64(9001), int64(5), int64(9002), int64(3), int64(10), int64(9003), int64(2), int64(9004), int64(1), int64(20), int64(9005), int64(4), int64(30)}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(p.proacl") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(COALESCE(n.nspacl") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(att.attacl)") },
+					rows:  [][]any{},
 				},
 			},
 		},
@@ -1824,7 +1874,7 @@ func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
 	var callsAtPause int
 	_, snap, err := sc.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "pg-1", Host: "10.0.0.2", Username: "tejonmap_ro"}, "erp", scanner.ScanDatabaseOptions{
 		SkipIfUnchanged:     true,
-		PreviousFingerprint: "pgv1:12:16500:80:9001:5:9002:3",
+		PreviousFingerprint: "pgv2:12:16500:80:9001:5:9002:3:10:9003:2:9004:1:20:9005:4:30",
 		WaitIfPausedWithHook: func(ctx context.Context, onPaused func()) error {
 			if onPaused != nil {
 				onPaused()

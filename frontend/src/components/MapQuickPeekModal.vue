@@ -59,6 +59,7 @@ const sqlSearch = ref('')
 const copied = ref(false)
 
 const accessLoading = ref(false)
+const accessError = ref<string | null>(null)
 const accessLoadedKey = ref('')
 const accessEntries = ref<TargetAccessEntry[]>([])
 
@@ -75,7 +76,10 @@ async function loadTarget(): Promise<void> {
   columnFilter.value = ''
   sqlSearch.value = ''
   copied.value = false
+  accessSeq++
   accessEntries.value = []
+  accessLoading.value = false
+  accessError.value = null
   accessLoadedKey.value = ''
   activeTab.value = props.target.kind === 'routine' ? 'sql' : 'columns'
 
@@ -98,7 +102,7 @@ async function loadTarget(): Promise<void> {
   }
 }
 
-async function ensureAccessLoaded(): Promise<void> {
+async function ensureAccessLoaded(force = false): Promise<void> {
   if (!props.target) return
   const client = getApi()
   if (typeof client.queryTargetAccess !== 'function') return
@@ -117,18 +121,23 @@ async function ensureAccessLoaded(): Promise<void> {
         : props.target.label
 
   const key = `${serverId}|${dbName}|${qualified}`
-  if (!serverId || !dbName || !qualified || accessLoadedKey.value === key) return
+  if (!serverId || !dbName || !qualified || (!force && accessLoadedKey.value === key)) return
 
   const seq = ++accessSeq
   accessLoading.value = true
+  accessError.value = null
   try {
     const res = await client.queryTargetAccess(serverId, dbName, qualified)
     if (seq === accessSeq) {
       accessEntries.value = res.entries ?? []
       accessLoadedKey.value = key
     }
-  } catch {
-    if (seq === accessSeq) accessEntries.value = []
+  } catch (err) {
+    if (seq === accessSeq) {
+      accessEntries.value = []
+      accessLoadedKey.value = ''
+      accessError.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
     if (seq === accessSeq) accessLoading.value = false
   }
@@ -493,6 +502,22 @@ async function copyPayload(): Promise<void> {
             <p v-if="accessLoading" class="text-[11px] text-slate-500">
               {{ t('bookmarks.directAccessLoading') }}
             </p>
+            <div
+              v-else-if="accessError"
+              role="alert"
+              data-testid="quick-peek-access-error"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
+            >
+              <span>{{ t('bookmarks.directAccessError', { error: accessError }) }}</span>
+              <button
+                type="button"
+                data-testid="quick-peek-access-retry"
+                class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100"
+                @click="ensureAccessLoaded(true)"
+              >
+                {{ t('common.retry') }}
+              </button>
+            </div>
             <p v-else-if="groupedAccess.length === 0" class="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
               {{ t('bookmarks.directAccessEmpty') }}
             </p>

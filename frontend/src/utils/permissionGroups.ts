@@ -7,7 +7,7 @@ import type {
 } from '../types/api'
 import { describeRoleMeaning } from './roleDescriptions'
 
-export type PermissionCategory = 'deny' | 'admin' | 'write' | 'execute' | 'read' | 'other'
+export type PermissionCategory = 'deny' | 'admin' | 'write' | 'execute' | 'read' | 'basic' | 'other'
 
 export const PERMISSION_CATEGORY_ORDER: readonly PermissionCategory[] = [
   'deny',
@@ -15,11 +15,13 @@ export const PERMISSION_CATEGORY_ORDER: readonly PermissionCategory[] = [
   'write',
   'execute',
   'read',
+  'basic',
   'other',
 ]
 
 const ADMIN_EXACT = new Set([
   'CONTROL',
+  'CONTROL SERVER',
   'TAKE OWNERSHIP',
   'IMPERSONATE',
   'ALTER',
@@ -32,6 +34,21 @@ const ADMIN_EXACT = new Set([
   'ADMIN',
   'SHUTDOWN',
   'AUTHENTICATE',
+  'FILE',
+  'RELOAD',
+  'PROXY',
+  'SET_USER_ID',
+  'SYSTEM_USER',
+  'REPLICATION SLAVE',
+  'ADMINISTER BULK OPERATIONS',
+  'ADMINISTER DATABASE BULK OPERATIONS',
+  'BACKUP DATABASE',
+  'BACKUP LOG',
+  'CONNECT ANY DATABASE',
+  'EXECUTE ANY EXTERNAL SCRIPT',
+  'EXTERNAL ACCESS ASSEMBLY',
+  'UNSAFE ASSEMBLY',
+  'CREATE USER',
 ])
 
 const WRITE_EXACT = new Set([
@@ -45,10 +62,15 @@ const WRITE_EXACT = new Set([
   'LOCK TABLES',
   'EVENT',
   'WRITE',
+  'MAINTAIN',
 ])
 
 const READ_EXACT = new Set([
   'SELECT',
+  'SELECT ALL USER SECURABLES',
+  'UNMASK',
+  'REPLICATION CLIENT',
+  'REPLICA MONITOR',
   'VIEW DEFINITION',
   'VIEW ANY DEFINITION',
   'VIEW SERVER STATE',
@@ -56,8 +78,18 @@ const READ_EXACT = new Set([
   'SHOWPLAN',
   'SHOW DATABASES',
   'SHOW VIEW',
+  'SHOW ROUTINE',
+  'SHOW_ROUTINE',
   'PROCESS',
   'READ',
+])
+
+const BASIC_EXACT = new Set([
+  'CONNECT',
+  'CONNECT SQL',
+  'USAGE',
+  'TEMPORARY',
+  'TEMP',
 ])
 
 /** True when principal_type represents a Role (never PostgreSQL LOGIN_ROLE which signs in). */
@@ -77,13 +109,18 @@ export function classifyPermissionCategory(state: string, permissionName: string
     perm.startsWith('ALTER ') ||
     perm.startsWith('CREATE ') ||
     perm.startsWith('CONTROL ') ||
-    perm.startsWith('DROP ')
+    perm.startsWith('DROP ') ||
+    perm.startsWith('IMPERSONATE ') ||
+    perm.startsWith('AUTHENTICATE ') ||
+    perm.startsWith('GRANT ANY ') ||
+    perm.endsWith('_ADMIN')
   ) {
     return 'admin'
   }
   if (WRITE_EXACT.has(perm)) return 'write'
   if (perm === 'EXECUTE' || perm === 'EXEC') return 'execute'
   if (READ_EXACT.has(perm) || perm.startsWith('VIEW ')) return 'read'
+  if (BASIC_EXACT.has(perm)) return 'basic'
   return 'other'
 }
 
@@ -137,11 +174,19 @@ export function permissionCategoryStyle(cat: PermissionCategory): PermissionCate
         titleKey: 'permissions.cat.read.title',
         meaningKey: 'permissions.cat.read.meaning',
       }
-    default:
+    case 'basic':
       return {
         borderClass: 'border-slate-200',
         headerClass: 'bg-slate-50 text-slate-900',
         badgeClass: 'bg-slate-200 text-slate-800',
+        titleKey: 'permissions.cat.basic.title',
+        meaningKey: 'permissions.cat.basic.meaning',
+      }
+    default:
+      return {
+        borderClass: 'border-amber-200',
+        headerClass: 'bg-amber-50/70 text-amber-950',
+        badgeClass: 'bg-amber-100 text-amber-900',
         titleKey: 'permissions.cat.other.title',
         meaningKey: 'permissions.cat.other.meaning',
       }
@@ -194,7 +239,8 @@ const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric
 
 export function groupTargetAccessByCategory(
   entries: TargetAccessEntry[],
-  t: (key: MessageKey) => string
+  t: (key: MessageKey) => string,
+  engine?: string
 ): TargetAccessCategoryGroup[] {
   const byCat = new Map<
     PermissionCategory,
@@ -257,7 +303,14 @@ export function groupTargetAccessByCategory(
         permissions: item.permissions,
         viaRoles: [...item.viaRoles].sort(nameCollator.compare),
         targets: [...item.targets].sort(nameCollator.compare),
-        roleMeaning: item.isRole ? describeRoleMeaning(item.principal.name, t) : null,
+        roleMeaning: item.isRole
+          ? describeRoleMeaning(
+              item.principal.name,
+              t,
+              engine,
+              item.principal.database_id ? 'database' : 'server'
+            )
+          : null,
       }
       if (item.isRole) roles.push(row)
       else accounts.push(row)

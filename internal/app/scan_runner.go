@@ -185,6 +185,7 @@ func (s *Service) StartScanWithOptions(req StartScanRequest) (string, error) {
 	}
 	s.activeScans[id] = active
 	s.mu.Unlock()
+	s.clearAccessCache()
 
 	if err := targetStore.CreateScanRun(context.Background(), storage.ScanRun{
 		ID:        scanRunID,
@@ -448,9 +449,6 @@ func (s *Service) runScan(
 				log.Printf("scan[%s] server=%s: update last_scanned_at failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
 			}
 		}
-		if status == "completed" || status == "partial" || catalogMutated {
-			s.invalidateLogbookCache()
-		}
 		statsBytes, _ := json.Marshal(stats)
 		warnBytes, _ := json.Marshal(warnings)
 		cleanErr := scanner.SanitizeSecrets(errMsg)
@@ -471,6 +469,9 @@ func (s *Service) runScan(
 		s.recordScanOutcomeAuditEvent(scanRunID, srv, status, stats, len(warnings), cleanErr)
 		s.consumeSingleScanAmberOverride(targetStore, scanRunID, srv, status)
 		s.clearActiveScan(srv.ID)
+		if status == "completed" || status == "partial" || catalogMutated {
+			s.invalidateLogbookCache()
+		}
 		s.emitEvent("scan:done", ScanDoneEvent{
 			ScanRunID:      scanRunID,
 			ServerID:       srv.ID,
@@ -625,13 +626,15 @@ func (s *Service) runScan(
 		ActivityPerDB:         meta.ActivityPerDB,
 		ActivityNotes:         meta.ActivityNotes,
 		UsageStats:            meta.UsageStats,
-		ScannedAt:             scannedAt,
-		PrincipalsFailed:      meta.PrincipalsFailed,
-		PermissionsFailed:     meta.PermissionsFailed,
-		LinksFailed:           meta.LinksFailed,
-		JobStepsFailed:        meta.JobStepsFailed,
-		SessionsFailed:        meta.SessionsFailed,
-		PruneMissingDatabases: !isSelective,
+		ScannedAt:              scannedAt,
+		PrincipalsFailed:       meta.PrincipalsFailed,
+		PrincipalsFallbackOnly: meta.PrincipalsFallbackOnly,
+		MembershipsFailed:      meta.MembershipsFailed,
+		PermissionsFailed:      meta.PermissionsFailed,
+		LinksFailed:            meta.LinksFailed,
+		JobStepsFailed:         meta.JobStepsFailed,
+		SessionsFailed:         meta.SessionsFailed,
+		PruneMissingDatabases:  !isSelective,
 	}); err != nil {
 		if errors.Is(scanCtx.Err(), context.Canceled) {
 			finishRun("cancelled", msg(loc, "scan.cancelled"))
@@ -807,6 +810,27 @@ func (s *Service) runScan(
 		}
 
 		if hasSingleSession && snap.Unchanged {
+			for _, w := range snap.Warnings {
+				addWarning(db.Name, localizeScannerWarning(loc, w))
+			}
+			// D16: always refresh DB users, roles, and permissions even when schema structure is unchanged.
+			if err := targetStore.ReplaceDatabaseSecurity(
+				scanCtx,
+				srv.ID,
+				db.ID,
+				snap.Principals,
+				snap.Memberships,
+				snap.Permissions,
+				snap.SecurityFailed,
+				snap.SecurityFallbackOnly,
+			); err != nil {
+				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
+			} else {
+				catalogMutated = true
+			}
+			if snap.SecurityFailed || snap.SecurityFallbackOnly {
+				anyDBPartialFailed = true
+			}
 			stats.DatabasesUnchanged++
 			continue
 		}
@@ -854,6 +878,7 @@ func (s *Service) runScan(
 			ConstraintsFailed:    snap.ConstraintsFailed,
 			RoutinesFailed:       snap.RoutinesFailed,
 			SecurityFailed:       snap.SecurityFailed,
+			SecurityFallbackOnly: snap.SecurityFallbackOnly,
 			LinksFailed:          snap.LinksFailed,
 			DatabaseMetadataJSON: nextDBMeta,
 		}); err != nil {
@@ -867,7 +892,7 @@ func (s *Service) runScan(
 		}
 		catalogMutated = true
 
-		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed || snap.ConstraintsFailed {
+		if snap.RoutinesFailed || snap.SecurityFailed || snap.SecurityFallbackOnly || snap.LinksFailed || snap.ConstraintsFailed {
 			anyDBPartialFailed = true
 		}
 		stats.DatabasesScanned++
@@ -916,6 +941,8 @@ func (s *Service) runScan(
 	if stats.DatabasesSkipped > 0 ||
 		hasPartialWarning ||
 		meta.PrincipalsFailed ||
+		meta.PrincipalsFallbackOnly ||
+		meta.MembershipsFailed ||
 		meta.PermissionsFailed ||
 		meta.LinksFailed ||
 		meta.SessionsFailed ||

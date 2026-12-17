@@ -41,6 +41,8 @@ const effectiveAdHocDisabled = computed(
 )
 const modalRef = ref<HTMLElement | null>(null)
 const databases = ref<DatabaseRecord[]>([])
+const dbLoading = ref(false)
+const dbError = ref<string | null>(null)
 let dbSeq = 0
 
 function dbBookmark(db: DatabaseRecord) {
@@ -72,10 +74,13 @@ const form = reactive({
 
 async function loadDatabases(serverId: string): Promise<void> {
   const seq = ++dbSeq
+  dbError.value = null
   if (!serverId) {
     databases.value = []
+    dbLoading.value = false
     return
   }
+  dbLoading.value = true
   try {
     const list = (await api.listServerDatabases(serverId)) ?? []
     if (seq !== dbSeq) return
@@ -84,8 +89,13 @@ async function loadDatabases(serverId: string): Promise<void> {
       const byName = list.find((d) => d.name.toLowerCase() === form.database_name.toLowerCase())
       if (byName) form.database_id = byName.id
     }
-  } catch {
-    if (seq === dbSeq) databases.value = []
+  } catch (err) {
+    if (seq === dbSeq) {
+      databases.value = []
+      dbError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    if (seq === dbSeq) dbLoading.value = false
   }
 }
 
@@ -236,6 +246,23 @@ function handleSubmit(runAfter: boolean): void {
             >
               <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }} ({{ srv.engine }})</option>
             </select>
+            <div
+              v-if="dbError"
+              role="alert"
+              data-testid="query-db-load-error"
+              class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+            >
+              <span>{{ t('queries.loadDatabasesError', { error: dbError }) }}</span>
+              <button
+                type="button"
+                data-testid="query-db-load-retry"
+                :disabled="dbLoading"
+                class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                @click="loadDatabases(form.server_id)"
+              >
+                {{ t('common.retry') }}
+              </button>
+            </div>
           </div>
           <div>
             <label for="query-db-select" class="block font-semibold text-slate-700">{{ t('queries.databaseLabel') }}</label>
@@ -268,6 +295,23 @@ function handleSubmit(runAfter: boolean): void {
                 </option>
               </template>
             </select>
+            <div
+              v-if="dbError"
+              role="alert"
+              data-testid="query-db-load-error"
+              class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+            >
+              <span>{{ t('queries.loadDatabasesError', { error: dbError }) }}</span>
+              <button
+                type="button"
+                data-testid="query-db-load-retry"
+                :disabled="dbLoading"
+                class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                @click="loadDatabases(form.server_id)"
+              >
+                {{ t('common.retry') }}
+              </button>
+            </div>
           </div>
           <div>
             <label for="query-group-input" class="block font-semibold text-slate-700">{{ t('queries.groupLabel') }}</label>

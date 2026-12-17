@@ -520,8 +520,8 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 	// PostgreSQL roles are cluster-wide but stored once per scanned database plus once at server
 	// level, and memberships only link the server-level copies: every copy folds into that one.
 	pgServerRole := make(map[string]string)
-	// SQL Server logins by name, to list the login behind each database user.
-	loginByName := make(map[string]storage.PrincipalRecord)
+	// SQL Server logins by SID, to list the login behind each database user accurately (N1).
+	loginBySID := make(map[string]storage.PrincipalRecord)
 	for _, p := range principals {
 		prinByID[p.ID] = p
 		if p.DatabaseID != "" {
@@ -530,7 +530,9 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		if isPG {
 			pgServerRole[strings.ToLower(p.Name)] = p.ID
 		} else if !isRolePrincipal(p) {
-			loginByName[strings.ToLower(p.Name)] = p
+			if sid, ok := principalSID(p); ok && sid != "" {
+				loginBySID[strings.ToLower(sid)] = p
+			}
 		}
 	}
 	canon := func(id string) string {
@@ -540,9 +542,9 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		return id
 	}
 
-	membersByRole := make(map[string][]string)
+	membershipsByRole := make(map[string][]storage.MembershipRecord)
 	for _, m := range memberships {
-		membersByRole[m.RolePrincipalID] = append(membersByRole[m.RolePrincipalID], m.MemberPrincipalID)
+		membershipsByRole[m.RolePrincipalID] = append(membershipsByRole[m.RolePrincipalID], m)
 	}
 
 	tgt := accessTarget{db: dbName, object: strings.TrimSpace(objectName)}
@@ -591,8 +593,12 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 			})
 		}
 		add(p, false)
-		if login, ok := loginByName[strings.ToLower(p.Name)]; ok && loginOwnsDBUser(login, p) {
-			add(login, true)
+		if !isPG && p.DatabaseID != "" {
+			if sid, ok := principalSID(p); ok && sid != "" {
+				if login, found := loginBySID[strings.ToLower(sid)]; found && loginOwnsDBUser(login, p) {
+					add(login, true)
+				}
+			}
 		}
 	}
 	// grant lists the holder of perm and every transitive member of it.
@@ -607,16 +613,22 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		for len(queue) > 0 {
 			roleID := queue[0]
 			queue = queue[1:]
-			for _, memberID := range membersByRole[roleID] {
-				memberID = canon(memberID)
+			for _, m := range membershipsByRole[roleID] {
+				memberID := canon(m.MemberPrincipalID)
 				if visited[memberID] {
+					continue
+				}
+				member, exists := prinByID[memberID]
+				if !exists {
+					continue
+				}
+				// D19: honor PostgreSQL NOINHERIT and PG 16+ per-membership inherit_option=false.
+				if !membershipInherits(m, member, srv.Engine) {
 					continue
 				}
 				visited[memberID] = true
 				queue = append(queue, memberID)
-				if member, exists := prinByID[memberID]; exists {
-					list(member, perm, holder.Name, scope)
-				}
+				list(member, perm, holder.Name, scope)
 			}
 		}
 	}
@@ -854,6 +866,19 @@ func permissionScopeForTarget(perm storage.PermissionRecord, permDBName string, 
 	// Other classes (TYPE, DATABASE_PRINCIPAL, ENDPOINT...) name things that are not catalog objects.
 	switch scope {
 	case "OBJECT_OR_COLUMN":
+	case "COLUMN":
+		if tgt.kind != "object" {
+			return ""
+		}
+		// Column permissions store "schema.table.column" (MSSQL/PG) or "table.column" (MySQL).
+		colObj := strings.TrimSpace(perm.ObjectName)
+		if dot := strings.LastIndex(colObj, "."); dot > 0 {
+			colObj = colObj[:dot]
+		}
+		if !objectNameMatches(colObj, tgt.object) {
+			return ""
+		}
+		return "object"
 	case "ROUTINE":
 		if tgt.kind != "routine" {
 			return ""

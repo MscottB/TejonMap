@@ -43,7 +43,23 @@ SELECT
 	(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?) AS rt_count,
 	(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?) AS trig_count,
 	COALESCE((SELECT CAST(MAX(COALESCE(UPDATE_TIME, CREATE_TIME)) AS CHAR) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?), '') AS max_tbl_ts,
-	COALESCE((SELECT CAST(MAX(LAST_ALTERED) AS CHAR) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?), '') AS max_rt_ts`
+	COALESCE((SELECT CAST(MAX(LAST_ALTERED) AS CHAR) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?), '') AS max_rt_ts,
+	(SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?) AS view_count,
+	COALESCE((SELECT BIT_XOR(CRC32(CONCAT(TABLE_NAME, ':', COALESCE(VIEW_DEFINITION, '')))) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?), 0) AS view_crc,
+	COALESCE((SELECT CAST(MAX(CREATED) AS CHAR) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?), '') AS max_trig_ts,
+	COALESCE((SELECT BIT_XOR(CRC32(CONCAT(TRIGGER_NAME, ':', COALESCE(ACTION_STATEMENT, '')))) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?), 0) AS trig_crc`
+
+	queryDBPermFingerprintMySQL = `
+SELECT
+	(SELECT COUNT(*) FROM mysql.tables_priv WHERE Db = ?) AS tp_cnt,
+	COALESCE((SELECT BIT_XOR(CRC32(CONCAT(Host, '|', User, '|', Table_name, '|', COALESCE(CAST(Table_priv AS CHAR), '')))) FROM mysql.tables_priv WHERE Db = ?), 0) AS tp_crc,
+	(SELECT COUNT(*) FROM mysql.procs_priv WHERE Db = ?) AS pp_cnt,
+	(SELECT COUNT(*) FROM mysql.columns_priv WHERE Db = ?) AS cp_cnt`
+
+	queryDBPermFingerprintInfoSchema = `
+SELECT
+	(SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = ?) AS tp_cnt,
+	(SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = ?) AS cp_cnt`
 
 	queryDBObjects = `
 SELECT
@@ -134,7 +150,11 @@ SELECT
 	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
 	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
 	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
-	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N'),
+	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
+	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
+	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -145,7 +165,11 @@ SELECT
 	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
 	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
 	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
-	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N'),
+	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
+	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
+	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -156,7 +180,11 @@ SELECT
 	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
 	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
 	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
-	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N'),
+	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
+	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
+	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -164,13 +192,18 @@ ORDER BY User, Host`
 
 	queryMariaDBRolesMapping = `SELECT Role, '', User, Host FROM mysql.roles_mapping`
 
+	queryMySQLGlobalGrants = `SELECT USER, HOST, PRIV, COALESCE(WITH_GRANT_OPTION, 'N') FROM mysql.global_grants`
+
+	queryMySQLProxiesPriv = `SELECT Host, User, Proxied_host, Proxied_user, With_grant FROM mysql.proxies_priv`
+
 	queryMySQLDBGrants = `
 SELECT
 	Host, Db, User,
 	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
 	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
 	COALESCE(Grant_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'), COALESCE(Create_view_priv, 'N'),
-	COALESCE(Show_view_priv, 'N'), COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N')
+	COALESCE(Show_view_priv, 'N'), COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N'),
+	COALESCE(References_priv, 'N'), COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N')
 FROM mysql.db`
 
 	queryMySQLTablesPriv = `
@@ -185,11 +218,19 @@ FROM mysql.procs_priv pp
 INNER JOIN mysql.user u ON u.User = pp.User AND u.Host = pp.Host
 WHERE pp.Db = ?`
 
+	queryMySQLColumnsPriv = `
+SELECT cp.Host, cp.User, cp.Table_name, cp.Column_name, COALESCE(CAST(cp.Column_priv AS CHAR), '')
+FROM mysql.columns_priv cp
+INNER JOIN mysql.user u ON u.User = cp.User AND u.Host = cp.Host
+WHERE cp.Db = ?`
+
 	queryInfoSchemaUserPrivs = `SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES`
 
 	queryInfoSchemaSchemaPrivs = `SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES`
 
 	queryInfoSchemaTablePrivs = `SELECT GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = ?`
+
+	queryInfoSchemaColumnPrivs = `SELECT GRANTEE, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = ?`
 
 	queryPerfSchemaSetting = `SELECT CAST(@@performance_schema AS CHAR)`
 

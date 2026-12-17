@@ -38,6 +38,7 @@ export const historyEs = {
   'history.databaseLabel': 'Base de datos',
   'history.databasePlaceholder': 'Selecciona una base de datos...',
   'history.noDatabases': 'Este servidor aún no tiene bases de datos escaneadas.',
+  'history.loadDatabasesError': 'No se pudieron cargar las bases de datos del servidor: {error}',
   'history.labelField': 'Etiqueta',
   'history.labelPlaceholder': 'Ej. Pre-despliegue v4.2 o Cierre Q4',
   'history.categoryField': 'Categoría',

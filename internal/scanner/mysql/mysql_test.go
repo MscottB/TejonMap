@@ -282,7 +282,7 @@ func TestScanServerMetaAndLowImpact(t *testing.T) {
 			AddRow("sales", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0).
 			AddRow("information_schema", "utf8mb3_general_ci", "utf8mb3", 0.0))
 	mock.ExpectQuery(`FROM mysql\.user`).
-		WillReturnError(errors.New("SELECT command denied to user 'tejonmap_ro' for table 'user'"))
+		WillReturnError(errors.New("Error 1142 (42000): SELECT command denied to user 'tejonmap_ro' for table 'user'"))
 	mock.ExpectQuery(`FROM information_schema\.USER_PRIVILEGES`).
 		WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "PRIVILEGE_TYPE"}).AddRow("'tejonmap_ro'@'%'", "SELECT"))
 	mock.ExpectQuery(`FROM information_schema\.SCHEMA_PRIVILEGES`).
@@ -334,8 +334,11 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 		mock.ExpectQuery(`SHOW GRANTS`).
 			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).AddRow("GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE ON *.* TO `tejonmap_ro`@`%`"))
 		mock.ExpectQuery(`AS obj_count`).
-			WithArgs("sales", "sales", "sales", "sales", "sales", "sales").
-			WillReturnRows(sqlmock.NewRows([]string{"o", "c", "r", "t", "mt", "mr"}).AddRow(3, 3, 1, 1, "2026-01-01 00:00:00", "2026-01-02 00:00:00"))
+			WithArgs("sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales").
+			WillReturnRows(sqlmock.NewRows([]string{"o", "c", "r", "t", "mt", "mr", "vc", "vcrc", "mtrg", "tcrc"}).AddRow(3, 3, 1, 1, "2026-01-01 00:00:00", "2026-01-02 00:00:00", uint64(1), uint64(10), "2026-01-03 00:00:00", uint64(20)))
+		mock.ExpectQuery(`FROM mysql\.tables_priv WHERE Db = \?`).
+			WithArgs("sales", "sales", "sales", "sales").
+			WillReturnRows(sqlmock.NewRows([]string{"tp", "tpcrc", "pp", "cp"}).AddRow(1, uint64(30), 1, 1))
 
 		mock.ExpectQuery(`FROM information_schema\.TABLES`).
 			WithArgs("sales").
@@ -380,6 +383,10 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 			WithArgs("sales").
 			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "r", "p"}).
 				AddRow("%", "app_ro", "sp_sync", "Execute"))
+		mock.ExpectQuery(`FROM mysql\.columns_priv`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "t", "c", "p"}).
+				AddRow("%", "app_ro", "customers", "email", "Select"))
 
 		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
 		sc.now = func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }
@@ -441,8 +448,21 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 		mock.ExpectQuery(`SHOW GRANTS`).
 			WillReturnRows(sqlmock.NewRows([]string{"Grants"}).AddRow("GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE ON *.* TO `tejonmap_ro`@`%`"))
 		mock.ExpectQuery(`AS obj_count`).
-			WithArgs("sales", "sales", "sales", "sales", "sales", "sales").
-			WillReturnRows(sqlmock.NewRows([]string{"o", "c", "r", "t", "mt", "mr"}).AddRow(3, 3, 1, 1, "2026-01-01", "2026-01-02"))
+			WithArgs("sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales", "sales").
+			WillReturnRows(sqlmock.NewRows([]string{"o", "c", "r", "t", "mt", "mr", "vc", "vcrc", "mtrg", "tcrc"}).AddRow(3, 3, 1, 1, "2026-01-01", "2026-01-02", uint64(1), uint64(99), "2026-01-03", uint64(88)))
+		mock.ExpectQuery(`FROM mysql\.tables_priv WHERE Db = \?`).
+			WithArgs("sales", "sales", "sales", "sales").
+			WillReturnRows(sqlmock.NewRows([]string{"tp", "tpcrc", "pp", "cp"}).AddRow(1, uint64(77), 1, 0))
+		// D16: unchanged DB still refreshes DB permissions.
+		mock.ExpectQuery(`FROM mysql\.tables_priv tp`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "t", "p"}).AddRow("%", "app_ro", "orders", "Select"))
+		mock.ExpectQuery(`FROM mysql\.procs_priv`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "r", "p"}))
+		mock.ExpectQuery(`FROM mysql\.columns_priv`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "t", "c", "p"}))
 
 		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
 		_, snap, err := sc.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{
@@ -451,7 +471,7 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 			Username: "tejonmap_ro",
 		}, "sales", scanner.ScanDatabaseOptions{
 			SkipIfUnchanged:     true,
-			PreviousFingerprint: "myv1:3:3:1:1:2026-01-01:2026-01-02",
+			PreviousFingerprint: "myv2:3:3:1:1:2026-01-01:2026-01-02:1:99:2026-01-03:88:m:1:77:1:0",
 		})
 		if err != nil {
 			t.Fatalf("AuditAndScanDatabase unchanged: %v", err)
@@ -923,7 +943,7 @@ func TestListDatabasesLowImpactAndBoundedSizesD4(t *testing.T) {
 		mock.ExpectQuery(`FROM information_schema\.TABLES`).
 			WillReturnError(context.DeadlineExceeded)
 		mock.ExpectQuery(`FROM mysql\.user`).
-			WillReturnError(errors.New("denied"))
+			WillReturnError(errors.New("Error 1142 (42000): denied"))
 		mock.ExpectQuery(`FROM information_schema\.USER_PRIVILEGES`).
 			WillReturnRows(sqlmock.NewRows([]string{"GRANTEE", "PRIVILEGE_TYPE"}))
 		mock.ExpectQuery(`FROM information_schema\.SCHEMA_PRIVILEGES`).
@@ -948,6 +968,44 @@ func TestListDatabasesLowImpactAndBoundedSizesD4(t *testing.T) {
 		if !strings.Contains(strings.Join(meta.Warnings, "\n"), "mysql database sizes skipped:") {
 			t.Fatalf("expected size skip warning, got %v", meta.Warnings)
 		}
+		if !meta.PrincipalsFallbackOnly {
+			t.Fatalf("expected PrincipalsFallbackOnly=true on Error 1142 fallback")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("sqlmock: %v", err)
+		}
+	})
+
+	t.Run("B17_non_access_denied_error_skips_fallback_and_marks_failed", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		mock.ExpectQuery(`FROM information_schema\.SCHEMATA\s+ORDER BY`).
+			WillReturnRows(sqlmock.NewRows([]string{"name", "collation", "charset", "size"}).
+				AddRow("sales", "utf8mb4_0900_ai_ci", "utf8mb4", 0.0))
+		mock.ExpectQuery(`FROM mysql\.user`).
+			WillReturnError(context.DeadlineExceeded)
+		// Must NOT query information_schema.USER_PRIVILEGES on timeout!
+		mock.ExpectQuery(`FROM information_schema\.PROCESSLIST`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user", "host", "db", "cmd", "state"}))
+		mock.ExpectQuery(`SELECT CAST\(@@performance_schema AS CHAR\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"ps"}).AddRow("0"))
+		mock.ExpectQuery(`SELECT CAST\(@@event_scheduler AS CHAR\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"es"}).AddRow("OFF"))
+		mock.ExpectQuery(`FROM information_schema\.EVENTS`).
+			WillReturnRows(sqlmock.NewRows([]string{"s", "n", "st", "et", "iv", "if", "le", "def"}))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		meta, err := sc.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "db.local", Username: "ro", LowImpact: true})
+		if err != nil {
+			t.Fatalf("ScanServerMeta: %v", err)
+		}
+		if !meta.PrincipalsFailed || !meta.PermissionsFailed || meta.PrincipalsFallbackOnly {
+			t.Fatalf("expected PrincipalsFailed=true PermissionsFailed=true PrincipalsFallbackOnly=false, got %+v", meta)
+		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("sqlmock: %v", err)
 		}
@@ -962,24 +1020,30 @@ func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 		"databases_low_impact":    queryDatabasesLowImpact,
 		"database_sizes":          queryDatabaseSizes,
 		"sessions":                querySessions,
-		"db_schema_fingerprint":   queryDBSchemaFingerprint,
-		"db_objects":              queryDBObjects,
-		"db_partitions":           queryDBPartitions,
-		"db_columns":              queryDBColumns,
-		"db_foreign_keys":         queryDBForeignKeys,
-		"db_routines":             queryDBRoutines,
-		"db_triggers":             queryDBTriggers,
-		"mysql_users_8":           queryMySQLUsers8,
-		"mysql_users_mariadb":     queryMySQLUsersMariaDB,
-		"mysql_users_legacy":      queryMySQLUsersLegacy,
-		"mysql_role_edges":        queryMySQLRoleEdges,
-		"mariadb_roles_mapping":   queryMariaDBRolesMapping,
-		"mysql_db_grants":         queryMySQLDBGrants,
-		"mysql_tables_priv":       queryMySQLTablesPriv,
-		"mysql_procs_priv":        queryMySQLProcsPriv,
-		"info_schema_user_privs":  queryInfoSchemaUserPrivs,
-		"info_schema_schema_priv": queryInfoSchemaSchemaPrivs,
-		"info_schema_table_privs": queryInfoSchemaTablePrivs,
+		"db_schema_fingerprint":         queryDBSchemaFingerprint,
+		"db_perm_fingerprint_mysql":     queryDBPermFingerprintMySQL,
+		"db_perm_fingerprint_infoschem": queryDBPermFingerprintInfoSchema,
+		"db_objects":                    queryDBObjects,
+		"db_partitions":                 queryDBPartitions,
+		"db_columns":                    queryDBColumns,
+		"db_foreign_keys":               queryDBForeignKeys,
+		"db_routines":                   queryDBRoutines,
+		"db_triggers":                   queryDBTriggers,
+		"mysql_users_8":                 queryMySQLUsers8,
+		"mysql_users_mariadb":           queryMySQLUsersMariaDB,
+		"mysql_users_legacy":            queryMySQLUsersLegacy,
+		"mysql_role_edges":              queryMySQLRoleEdges,
+		"mariadb_roles_mapping":         queryMariaDBRolesMapping,
+		"mysql_global_grants":           queryMySQLGlobalGrants,
+		"mysql_proxies_priv":            queryMySQLProxiesPriv,
+		"mysql_db_grants":               queryMySQLDBGrants,
+		"mysql_tables_priv":             queryMySQLTablesPriv,
+		"mysql_procs_priv":              queryMySQLProcsPriv,
+		"mysql_columns_priv":            queryMySQLColumnsPriv,
+		"info_schema_user_privs":        queryInfoSchemaUserPrivs,
+		"info_schema_schema_priv":       queryInfoSchemaSchemaPrivs,
+		"info_schema_table_privs":       queryInfoSchemaTablePrivs,
+		"info_schema_column_privs":      queryInfoSchemaColumnPrivs,
 		"perf_schema_setting":     queryPerfSchemaSetting,
 		"server_uptime":           queryServerUptime,
 		"perf_schema_programs":    queryPerfSchemaProgramStats,

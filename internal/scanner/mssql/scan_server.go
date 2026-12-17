@@ -410,10 +410,10 @@ func (s *Scanner) scanServerPrincipals(ctx context.Context, ro *scanner.ReadOnly
 	for rows.Next() {
 		var (
 			pid                    int
-			name, typeDesc         string
+			name, typeDesc, sidHex string
 			isDisabled, isSysadmin bool
 		)
-		if err := rows.Scan(&pid, &name, &typeDesc, &isDisabled, &isSysadmin); err != nil {
+		if err := rows.Scan(&pid, &name, &typeDesc, &isDisabled, &isSysadmin, &sidHex); err != nil {
 			return err
 		}
 		id := makeStableID("sprin", serverKey, strconv.Itoa(pid), name)
@@ -425,6 +425,7 @@ func (s *Scanner) scanServerPrincipals(ctx context.Context, ro *scanner.ReadOnly
 			PrincipalType:         typeDesc,
 			IsSuperuserOrSysadmin: isSysadmin,
 			IsDisabled:            isDisabled,
+			MetadataJSON:          marshalSIDMetadata(sidHex),
 		})
 	}
 	return rows.Err()

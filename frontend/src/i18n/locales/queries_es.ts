@@ -144,6 +144,8 @@ export const queriesEs = {
   'bookmarks.directAccessTitle': 'Cuentas y roles con permiso de acceso',
   'bookmarks.directAccessEmpty': 'No hay permisos registrados aún para este objeto (revisa si la auditoría de seguridad escaneó roles/permisos).',
   'bookmarks.directAccessLoading': 'Consultando cuentas con acceso...',
+  'bookmarks.directAccessError': 'No se pudieron consultar los permisos de acceso: {error}',
+  'queries.loadDatabasesError': 'No se pudieron cargar las bases de datos: {error}',
 
   // Graph-RAG FTS5 Smart Context
   'smartContext.title': 'Contexto Inteligente (Graph-RAG SQLite)',

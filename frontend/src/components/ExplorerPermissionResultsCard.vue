@@ -7,6 +7,7 @@ import { formatPrincipalType } from '../utils/principals'
 import {
   groupPermissionsByCategory,
   groupTargetAccessByCategory,
+  isRolePrincipalType,
   permissionCategoryStyle,
 } from '../utils/permissionGroups'
 import { describeRoleMeaning } from '../utils/roleDescriptions'
@@ -16,6 +17,7 @@ const props = defineProps<{
   principalAccess: PrincipalAccessView | null
   targetAccess: TargetAccessView | null
   serverName?: string
+  engine?: string
 }>()
 
 const emit = defineEmits<{
@@ -27,10 +29,23 @@ const PAGE_SIZE = 200
 const { t } = useI18n()
 const filterText = ref('')
 const limit = ref(PAGE_SIZE)
+const groupLimits = ref<Record<string, number>>({})
 const viewStyle = ref<'grouped' | 'table'>('grouped')
+
+function groupLimitFor(category: string): number {
+  return groupLimits.value[category] ?? PAGE_SIZE
+}
+
+function showMoreInGroup(category: string): void {
+  groupLimits.value = {
+    ...groupLimits.value,
+    [category]: groupLimitFor(category) + PAGE_SIZE,
+  }
+}
 
 watch(filterText, () => {
   limit.value = PAGE_SIZE
+  groupLimits.value = {}
 })
 
 watch(
@@ -38,6 +53,7 @@ watch(
   () => {
     filterText.value = ''
     limit.value = PAGE_SIZE
+    groupLimits.value = {}
   }
 )
 
@@ -50,13 +66,27 @@ const filteredPrincipalPerms = computed(() => {
   )
 })
 
+// N3: classify ALL filtered rows BEFORE paginating so DENY rows are never cut off and counts use totals.
 const groupedPrincipalPerms = computed(() =>
-  groupPermissionsByCategory(filteredPrincipalPerms.value.slice(0, limit.value))
+  groupPermissionsByCategory(filteredPrincipalPerms.value)
 )
 
-const principalOwnRoleMeaning = computed(() =>
-  props.principalAccess ? describeRoleMeaning(props.principalAccess.principal.name, t) : null
-)
+const tablePrincipalPerms = computed(() => {
+  const denyRows = filteredPrincipalPerms.value.filter((p) => (p.state || '').trim().toUpperCase().includes('DENY'))
+  const otherRows = filteredPrincipalPerms.value.filter((p) => !(p.state || '').trim().toUpperCase().includes('DENY'))
+  return {
+    rows: [...denyRows, ...otherRows.slice(0, limit.value)],
+    denyCount: denyRows.length,
+    nonDenyTotal: otherRows.length,
+    shownTotal: denyRows.length + Math.min(limit.value, otherRows.length),
+  }
+})
+
+const principalOwnRoleMeaning = computed(() => {
+  const prin = props.principalAccess?.principal
+  if (!prin || !isRolePrincipalType(prin.principal_type)) return null
+  return describeRoleMeaning(prin.name, t, props.engine, prin.database_id ? 'database' : 'server')
+})
 
 const inheritedRoleNotes = computed(() => {
   const roles = props.principalAccess?.inherited_roles ?? []
@@ -65,7 +95,7 @@ const inheritedRoleNotes = computed(() => {
   for (const r of roles) {
     const low = r.name.toLowerCase()
     if (seen.has(low)) continue
-    const meaning = describeRoleMeaning(r.name, t)
+    const meaning = describeRoleMeaning(r.name, t, props.engine, r.database_id ? 'database' : 'server')
     if (meaning) {
       seen.add(low)
       out.push({ name: r.name, meaning })
@@ -85,9 +115,21 @@ const filteredTargetEntries = computed(() => {
   )
 })
 
+// N3: group ALL filtered target entries BEFORE paginating.
 const groupedTargetEntries = computed(() =>
-  groupTargetAccessByCategory(filteredTargetEntries.value.slice(0, limit.value), t)
+  groupTargetAccessByCategory(filteredTargetEntries.value, t, props.engine)
 )
+
+const tableTargetEntries = computed(() => {
+  const denyRows = filteredTargetEntries.value.filter((e) => (e.permission.state || '').trim().toUpperCase().includes('DENY'))
+  const otherRows = filteredTargetEntries.value.filter((e) => !(e.permission.state || '').trim().toUpperCase().includes('DENY'))
+  return {
+    rows: [...denyRows, ...otherRows.slice(0, limit.value)],
+    denyCount: denyRows.length,
+    nonDenyTotal: otherRows.length,
+    shownTotal: denyRows.length + Math.min(limit.value, otherRows.length),
+  }
+})
 
 const totalRows = computed(() => {
   if (props.principalAccess) return props.principalAccess.permissions.length
@@ -97,8 +139,8 @@ const totalRows = computed(() => {
 
 function stateBadgeClass(state: string): string {
   const s = (state || '').trim().toUpperCase()
-  if (s === 'DENY') return 'bg-rose-100 text-rose-900'
-  if (s === 'GRANT' || s === 'GRANT_WITH_GRANT_OPTION') return 'bg-emerald-100 text-emerald-900'
+  if (s.includes('DENY')) return 'bg-rose-100 text-rose-900'
+  if (s.startsWith('GRANT')) return 'bg-emerald-100 text-emerald-900'
   return 'bg-slate-100 text-slate-700'
 }
 </script>
@@ -132,7 +174,11 @@ function stateBadgeClass(state: string): string {
               {{ t('permissions.disabledBadge') }}
             </span>
             <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
-              {{ t('permissions.resultsCountBadge', { count: principalAccess.permissions.length }) }}
+              {{
+                filterText.trim()
+                  ? t('permissions.filteredSummary', { filtered: filteredPrincipalPerms.length, total: principalAccess.permissions.length })
+                  : t('permissions.resultsCountBadge', { count: principalAccess.permissions.length })
+              }}
             </span>
           </div>
 
@@ -153,7 +199,7 @@ function stateBadgeClass(state: string): string {
               <span
                 v-for="role in principalAccess.inherited_roles"
                 :key="role.id"
-                :title="describeRoleMeaning(role.name, t) ?? undefined"
+                :title="describeRoleMeaning(role.name, t, props.engine, role.database_id ? 'database' : 'server') ?? undefined"
                 class="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-800"
               >
                 {{ role.name }}
@@ -252,7 +298,7 @@ function stateBadgeClass(state: string): string {
           </div>
           <div class="divide-y divide-slate-100 text-xs">
             <div
-              v-for="perm in group.permissions"
+              v-for="perm in (group.category === 'deny' ? group.permissions : group.permissions.slice(0, groupLimitFor(group.category)))"
               :key="perm.id"
               class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-50/70"
             >
@@ -267,48 +313,61 @@ function stateBadgeClass(state: string): string {
               <span class="font-mono text-[11px] text-slate-700">{{ perm.object_name || '—' }}</span>
             </div>
           </div>
+          <div
+            v-if="group.category !== 'deny' && group.permissions.length > groupLimitFor(group.category)"
+            class="border-t border-slate-100 px-3 py-2"
+          >
+            <ExplorerShowMoreButton
+              :shown="groupLimitFor(group.category)"
+              :total="group.permissions.length"
+              :test-id="`permission-group-more-${group.category}`"
+              @more="showMoreInGroup(group.category)"
+            />
+          </div>
         </div>
       </div>
 
       <!-- Detailed Flat Table View -->
-      <div v-else class="max-h-[420px] overflow-auto rounded-lg border border-slate-200">
-        <table class="w-full border-collapse text-left text-xs">
-          <thead class="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500">
-            <tr class="border-b border-slate-200">
-              <th class="px-3 py-2">{{ t('permissions.colPermission') }}</th>
-              <th class="px-3 py-2">{{ t('permissions.colScope') }}</th>
-              <th class="px-3 py-2">{{ t('permissions.colTarget') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="perm in filteredPrincipalPerms.slice(0, limit)"
-              :key="perm.id"
-              class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
-            >
-              <td class="whitespace-nowrap px-3 py-2">
-                <span class="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold" :class="stateBadgeClass(perm.state)">
-                  {{ perm.state }}
-                </span>{{ ' ' }}<span class="font-mono font-semibold text-tejon-navy">{{ perm.permission_name }}</span>
-              </td>
-              <td class="whitespace-nowrap px-3 py-2">
-                <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
-                  {{ perm.scope_type }}
-                </span>
-              </td>
-              <td class="px-3 py-2 font-mono text-slate-700">
-                {{ perm.object_name || '—' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-else class="space-y-2">
+        <div class="max-h-[420px] overflow-auto rounded-lg border border-slate-200">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead class="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500">
+              <tr class="border-b border-slate-200">
+                <th class="px-3 py-2">{{ t('permissions.colPermission') }}</th>
+                <th class="px-3 py-2">{{ t('permissions.colScope') }}</th>
+                <th class="px-3 py-2">{{ t('permissions.colTarget') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="perm in tablePrincipalPerms.rows"
+                :key="perm.id"
+                class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
+              >
+                <td class="whitespace-nowrap px-3 py-2">
+                  <span class="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold" :class="stateBadgeClass(perm.state)">
+                    {{ perm.state }}
+                  </span>{{ ' ' }}<span class="font-mono font-semibold text-tejon-navy">{{ perm.permission_name }}</span>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2">
+                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                    {{ perm.scope_type }}
+                  </span>
+                </td>
+                <td class="px-3 py-2 font-mono text-slate-700">
+                  {{ perm.object_name || '—' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ExplorerShowMoreButton
+          :shown="tablePrincipalPerms.shownTotal"
+          :total="filteredPrincipalPerms.length"
+          test-id="permission-results-more"
+          @more="limit += PAGE_SIZE"
+        />
       </div>
-      <ExplorerShowMoreButton
-        :shown="limit"
-        :total="filteredPrincipalPerms.length"
-        test-id="permission-results-more"
-        @more="limit += PAGE_SIZE"
-      />
     </div>
 
     <div v-else-if="targetAccess" class="space-y-4">
@@ -421,7 +480,7 @@ function stateBadgeClass(state: string): string {
               </p>
               <div class="space-y-1">
                 <div
-                  v-for="acc in group.accounts"
+                  v-for="acc in (group.category === 'deny' ? group.accounts : group.accounts.slice(0, groupLimitFor(`target-acc-${group.category}`)))"
                   :key="acc.principal.id || acc.principal.name"
                   class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5"
                 >
@@ -456,6 +515,13 @@ function stateBadgeClass(state: string): string {
                   </div>
                 </div>
               </div>
+              <ExplorerShowMoreButton
+                v-if="group.category !== 'deny' && group.accounts.length > groupLimitFor(`target-acc-${group.category}`)"
+                :shown="groupLimitFor(`target-acc-${group.category}`)"
+                :total="group.accounts.length"
+                :test-id="`target-group-acc-more-${group.category}`"
+                @more="showMoreInGroup(`target-acc-${group.category}`)"
+              />
             </div>
 
             <div v-if="group.roles.length > 0" class="space-y-1.5">
@@ -464,7 +530,7 @@ function stateBadgeClass(state: string): string {
               </p>
               <div class="space-y-1">
                 <div
-                  v-for="role in group.roles"
+                  v-for="role in (group.category === 'deny' ? group.roles : group.roles.slice(0, groupLimitFor(`target-role-${group.category}`)))"
                   :key="role.principal.id || role.principal.name"
                   class="rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-1.5"
                 >
@@ -491,74 +557,83 @@ function stateBadgeClass(state: string): string {
                   </p>
                 </div>
               </div>
+              <ExplorerShowMoreButton
+                v-if="group.category !== 'deny' && group.roles.length > groupLimitFor(`target-role-${group.category}`)"
+                :shown="groupLimitFor(`target-role-${group.category}`)"
+                :total="group.roles.length"
+                :test-id="`target-group-role-more-${group.category}`"
+                @more="showMoreInGroup(`target-role-${group.category}`)"
+              />
             </div>
           </div>
         </div>
       </div>
 
       <!-- Detailed Flat Table View -->
-      <div v-else class="max-h-[420px] overflow-auto rounded-lg border border-slate-200">
-        <table class="w-full border-collapse text-left text-xs">
-          <thead class="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500">
-            <tr class="border-b border-slate-200">
-              <th class="px-3 py-2">{{ t('permissions.colAccount') }}</th>
-              <th class="px-3 py-2">{{ t('permissions.colPermission') }}</th>
-              <th class="px-3 py-2">{{ t('permissions.colOrigin') }}</th>
-              <th class="px-3 py-2">{{ t('permissions.colTarget') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="(entry, idx) in filteredTargetEntries.slice(0, limit)"
-              :key="idx"
-              class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
-            >
-              <td class="px-3 py-2">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-semibold text-tejon-navy">{{ entry.principal.name }}</span>
-                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
-                    {{ formatPrincipalType(entry.principal.principal_type, t) }}
-                  </span>
+      <div v-else class="space-y-2">
+        <div class="max-h-[420px] overflow-auto rounded-lg border border-slate-200">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead class="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500">
+              <tr class="border-b border-slate-200">
+                <th class="px-3 py-2">{{ t('permissions.colAccount') }}</th>
+                <th class="px-3 py-2">{{ t('permissions.colPermission') }}</th>
+                <th class="px-3 py-2">{{ t('permissions.colOrigin') }}</th>
+                <th class="px-3 py-2">{{ t('permissions.colTarget') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="entry in tableTargetEntries.rows"
+                :key="`${entry.principal.id}|${entry.permission.id}|${entry.via_role ?? ''}`"
+                class="border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
+              >
+                <td class="px-3 py-2">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-semibold text-tejon-navy">{{ entry.principal.name }}</span>
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                      {{ formatPrincipalType(entry.principal.principal_type, t) }}
+                    </span>
+                    <span
+                      v-if="entry.principal.is_superuser_or_sysadmin"
+                      class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                    >
+                      {{ t('explorer.adminBadge') }}
+                    </span>
+                  </div>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2">
                   <span
-                    v-if="entry.principal.is_superuser_or_sysadmin"
-                    class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                    class="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                    :class="stateBadgeClass(entry.permission.state)"
                   >
-                    {{ t('explorer.adminBadge') }}
+                    {{ entry.permission.state }}
+                  </span>{{ ' ' }}<span class="font-mono font-semibold text-tejon-navy">{{ entry.permission.permission_name }}</span>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2">
+                  <span
+                    v-if="entry.via_role"
+                    class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+                  >
+                    {{ t('permissions.viaRole', { role: entry.via_role }) }}
                   </span>
-                </div>
-              </td>
-              <td class="whitespace-nowrap px-3 py-2">
-                <span
-                  class="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold"
-                  :class="stateBadgeClass(entry.permission.state)"
-                >
-                  {{ entry.permission.state }}
-                </span>{{ ' ' }}<span class="font-mono font-semibold text-tejon-navy">{{ entry.permission.permission_name }}</span>
-              </td>
-              <td class="whitespace-nowrap px-3 py-2">
-                <span
-                  v-if="entry.via_role"
-                  class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
-                >
-                  {{ t('permissions.viaRole', { role: entry.via_role }) }}
-                </span>
-                <span v-else class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
-                  {{ t('permissions.directAccess') }}
-                </span>
-              </td>
-              <td class="px-3 py-2 font-mono text-slate-700">
-                {{ entry.permission.object_name || entry.permission.scope_type }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                  <span v-else class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                    {{ t('permissions.directAccess') }}
+                  </span>
+                </td>
+                <td class="px-3 py-2 font-mono text-slate-700">
+                  {{ entry.permission.object_name || entry.permission.scope_type }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ExplorerShowMoreButton
+          :shown="tableTargetEntries.shownTotal"
+          :total="filteredTargetEntries.length"
+          test-id="permission-results-more"
+          @more="limit += PAGE_SIZE"
+        />
       </div>
-      <ExplorerShowMoreButton
-        :shown="limit"
-        :total="filteredTargetEntries.length"
-        test-id="permission-results-more"
-        @more="limit += PAGE_SIZE"
-      />
     </div>
   </div>
 </template>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"tejonmap/internal/scanner"
@@ -87,7 +88,8 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	meta.Databases = dbs
 
 	principalMap := make(map[uint32]string)
-	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+	roleInheritMap := make(map[uint32]bool)
+	if err := s.scanServerPrincipals(ctx, ro, cfg.ID, serverKey, &meta, principalMap, roleInheritMap); err != nil {
 		if ctx.Err() != nil {
 			return scanner.ServerMeta{}, ctx.Err()
 		}
@@ -95,11 +97,11 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 		meta.PermissionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres roles skipped: %v", err))
 	} else {
-		if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
+		if err := s.scanServerMemberships(ctx, ro, cfg.ID, serverKey, &meta, principalMap, roleInheritMap); err != nil {
 			if ctx.Err() != nil {
 				return scanner.ServerMeta{}, ctx.Err()
 			}
-			meta.PrincipalsFailed = true
+			meta.MembershipsFailed = true
 			meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres role memberships skipped: %v", err))
 		}
 		if err := s.scanDatabaseACLs(ctx, ro, cfg.ID, serverKey, &meta, principalMap); err != nil {
@@ -134,6 +136,7 @@ type pgRoleRow struct {
 	createRole bool
 	bypassRLS  bool
 	repl       bool
+	inherit    bool
 }
 
 func (s *Scanner) fetchRoles(ctx context.Context, ro queryRunner) ([]pgRoleRow, error) {
@@ -149,7 +152,7 @@ func (s *Scanner) fetchRoles(ctx context.Context, ro queryRunner) ([]pgRoleRow, 
 	var out []pgRoleRow
 	for rows.Next() {
 		var r pgRoleRow
-		if err := rows.Scan(&r.oid, &r.name, &r.pType, &r.isSuper, &r.isDisabled, &r.createDB, &r.createRole, &r.bypassRLS, &r.repl); err != nil {
+		if err := rows.Scan(&r.oid, &r.name, &r.pType, &r.isSuper, &r.isDisabled, &r.createDB, &r.createRole, &r.bypassRLS, &r.repl, &r.inherit); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -160,7 +163,18 @@ func (s *Scanner) fetchRoles(ctx context.Context, ro queryRunner) ([]pgRoleRow, 
 	return out, nil
 }
 
-func (s *Scanner) scanServerPrincipals(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string) error {
+func marshalPGRoleMetadata(r pgRoleRow) string {
+	metaBytes, _ := json.Marshal(map[string]bool{
+		"createdb":    r.createDB,
+		"createrole":  r.createRole,
+		"bypassrls":   r.bypassRLS,
+		"replication": r.repl,
+		"inherit":     r.inherit,
+	})
+	return string(metaBytes)
+}
+
+func (s *Scanner) scanServerPrincipals(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string, roleInheritMap map[uint32]bool) error {
 	roles, err := s.fetchRoles(ctx, ro)
 	if err != nil {
 		return err
@@ -168,12 +182,9 @@ func (s *Scanner) scanServerPrincipals(ctx context.Context, ro queryRunner, serv
 	for _, r := range roles {
 		id := makeStableID("sprin", serverKey, strconv.FormatUint(uint64(r.oid), 10), r.name)
 		principalMap[r.oid] = id
-		metaBytes, _ := json.Marshal(map[string]bool{
-			"createdb":    r.createDB,
-			"createrole":  r.createRole,
-			"bypassrls":   r.bypassRLS,
-			"replication": r.repl,
-		})
+		if roleInheritMap != nil {
+			roleInheritMap[r.oid] = r.inherit
+		}
 		meta.Principals = append(meta.Principals, storage.PrincipalRecord{
 			ID:                    id,
 			ServerID:              serverID,
@@ -181,27 +192,57 @@ func (s *Scanner) scanServerPrincipals(ctx context.Context, ro queryRunner, serv
 			PrincipalType:         r.pType,
 			IsSuperuserOrSysadmin: r.isSuper,
 			IsDisabled:            r.isDisabled,
-			MetadataJSON:          string(metaBytes),
+			MetadataJSON:          marshalPGRoleMetadata(r),
 		})
 	}
 	return nil
 }
 
-func (s *Scanner) scanServerMemberships(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string) error {
+func isPGUndefinedColumnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "42703") || strings.Contains(lower, "does not exist") || strings.Contains(lower, "undefined column")
+}
+
+func (s *Scanner) scanServerMemberships(ctx context.Context, ro queryRunner, serverID, serverKey string, meta *scanner.ServerMeta, principalMap map[uint32]string, roleInheritMap map[uint32]bool) error {
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.Query(qCtx, queryRoleMemberships)
+	legacy := false
 	if err != nil {
-		return err
+		if !isPGUndefinedColumnErr(err) {
+			return err
+		}
+		legacy = true
+		rows, err = ro.Query(qCtx, queryRoleMembershipsLegacy)
+		if err != nil {
+			return err
+		}
 	}
 	defer rows.Close()
 
 	seen := make(map[string]struct{})
 	for rows.Next() {
-		var memberOID, roleOID uint32
-		if err := rows.Scan(&memberOID, &roleOID); err != nil {
-			return err
+		var (
+			memberOID, roleOID                 uint32
+			inheritOpt, setOpt, adminOpt       bool
+		)
+		if legacy {
+			if err := rows.Scan(&memberOID, &roleOID, &adminOpt); err != nil {
+				return err
+			}
+			inheritOpt = true
+			if v, ok := roleInheritMap[memberOID]; ok {
+				inheritOpt = v
+			}
+			setOpt = true
+		} else {
+			if err := rows.Scan(&memberOID, &roleOID, &inheritOpt, &setOpt, &adminOpt); err != nil {
+				return err
+			}
 		}
 		memberID := principalMap[memberOID]
 		roleID := principalMap[roleOID]
@@ -213,11 +254,17 @@ func (s *Scanner) scanServerMemberships(ctx context.Context, ro queryRunner, ser
 			continue
 		}
 		seen[id] = struct{}{}
+		metaBytes, _ := json.Marshal(map[string]bool{
+			"inherit": inheritOpt,
+			"set":     setOpt,
+			"admin":   adminOpt,
+		})
 		meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
 			ID:                id,
 			ServerID:          serverID,
 			MemberPrincipalID: memberID,
 			RolePrincipalID:   roleID,
+			MetadataJSON:      string(metaBytes),
 		})
 	}
 	return rows.Err()

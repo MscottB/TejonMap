@@ -40,6 +40,7 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
   'history.databaseLabel': 'Database',
   'history.databasePlaceholder': 'Select a database...',
   'history.noDatabases': 'This server has no scanned databases yet.',
+  'history.loadDatabasesError': 'Could not load server databases: {error}',
   'history.labelField': 'Label',
   'history.labelPlaceholder': 'e.g., Pre-deploy v4.2 or Q4 sign-off',
   'history.categoryField': 'Category',

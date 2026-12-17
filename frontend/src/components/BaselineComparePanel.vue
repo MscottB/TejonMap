@@ -68,28 +68,39 @@ const effectiveRightId = computed(() =>
 
 const canRun = computed(() => Boolean(effectiveLeftId.value && effectiveRightId.value && !props.loading))
 
-async function ensureDbs(serverId: string): Promise<DatabaseRecord[]> {
+const dbErrorsByServer = reactive<Record<string, string>>({})
+let leftLoadSeq = 0
+let rightLoadSeq = 0
+
+async function ensureDbs(serverId: string, force = false): Promise<DatabaseRecord[]> {
   if (!serverId) return []
-  if (dbsByServer[serverId]) return dbsByServer[serverId]
+  if (!force && dbsByServer[serverId]) return dbsByServer[serverId]
+  delete dbErrorsByServer[serverId]
   try {
     const list = (await api.listServerDatabases(serverId)) ?? []
     dbsByServer[serverId] = [...list].sort((a, b) => a.name.localeCompare(b.name))
     return dbsByServer[serverId]
-  } catch {
-    dbsByServer[serverId] = []
+  } catch (err) {
+    // N5: never cache [] on error (would poison the server list permanently inside KeepAlive).
+    delete dbsByServer[serverId]
+    dbErrorsByServer[serverId] = err instanceof Error ? err.message : String(err)
     return []
   }
 }
 
-async function selectLeftServer(srvId: string, preferDbId?: string): Promise<void> {
+async function selectLeftServer(srvId: string, preferDbId?: string, force = false): Promise<void> {
+  const seq = ++leftLoadSeq
   leftServerId.value = srvId
-  const list = await ensureDbs(srvId)
+  const list = await ensureDbs(srvId, force)
+  if (seq !== leftLoadSeq) return
   leftDbId.value = (preferDbId && list.some((d) => d.id === preferDbId) ? preferDbId : list[0]?.id) || ''
 }
 
-async function selectRightServer(srvId: string, preferDbId?: string): Promise<void> {
+async function selectRightServer(srvId: string, preferDbId?: string, force = false): Promise<void> {
+  const seq = ++rightLoadSeq
   rightServerId.value = srvId
-  const list = await ensureDbs(srvId)
+  const list = await ensureDbs(srvId, force)
+  if (seq !== rightLoadSeq) return
   rightDbId.value = (preferDbId && list.some((d) => d.id === preferDbId) ? preferDbId : list[0]?.id) || ''
 }
 
@@ -282,6 +293,22 @@ watch(
             <option value="" disabled>{{ t('history.databasePlaceholder') }}</option>
             <option v-for="d in leftDbs" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
+          <div
+            v-if="leftServerId && dbErrorsByServer[leftServerId]"
+            role="alert"
+            data-testid="compare-left-db-error"
+            class="col-span-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+          >
+            <span>{{ t('history.loadDatabasesError', { error: dbErrorsByServer[leftServerId] ?? '' }) }}</span>
+            <button
+              type="button"
+              data-testid="compare-left-db-retry"
+              class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100"
+              @click="selectLeftServer(leftServerId, undefined, true)"
+            >
+              {{ t('common.retry') }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -341,6 +368,22 @@ watch(
             <option value="" disabled>{{ t('history.databasePlaceholder') }}</option>
             <option v-for="d in rightDbs" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
+          <div
+            v-if="rightServerId && dbErrorsByServer[rightServerId]"
+            role="alert"
+            data-testid="compare-right-db-error"
+            class="col-span-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+          >
+            <span>{{ t('history.loadDatabasesError', { error: dbErrorsByServer[rightServerId] ?? '' }) }}</span>
+            <button
+              type="button"
+              data-testid="compare-right-db-retry"
+              class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100"
+              @click="selectRightServer(rightServerId, undefined, true)"
+            >
+              {{ t('common.retry') }}
+            </button>
+          </div>
         </div>
       </div>
     </div>

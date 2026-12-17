@@ -17,6 +17,7 @@ export const es = {
   'common.copied': 'Copiado',
   'common.addToContext': '+ Contexto IA',
   'common.none': 'N/D',
+  'common.retry': 'Reintentar',
   'common.unknownDate': 'fecha desconocida',
 
   // App shell & navigation
@@ -666,10 +667,14 @@ export const es = {
   'permissions.cat.execute.meaning': 'Puede ejecutar procedimientos almacenados o funciones.',
   'permissions.cat.read.title': 'Solo lectura',
   'permissions.cat.read.meaning': 'Puede consultar datos o definiciones de catálogo sin modificar.',
-  'permissions.cat.other.title': 'Conexión y otros permisos',
-  'permissions.cat.other.meaning': 'Acceso operativo básico como conexión a base de datos o uso de esquema.',
+  'permissions.cat.basic.title': 'Acceso operativo básico',
+  'permissions.cat.basic.meaning': 'Permisos operativos básicos como conexión a base de datos o uso de esquema.',
+  'permissions.cat.other.title': 'Otros permisos (sin clasificar)',
+  'permissions.cat.other.meaning': 'Permiso no clasificado, revísalo manualmente.',
   'permissions.groupItemsCount': '{count} permiso(s)',
   'permissions.groupPrincipalsCount': '{count} cuenta(s)/rol(es)',
+  'permissions.filteredSummary': '{filtered} de {total}',
+  'servers.scanOptsDbLoadError': 'No se pudieron cargar las bases de datos catalogadas: {error}',
 
   'routine.sqlViewerTitle': 'Visor SQL: {name}',
   'routine.encryptedBadge': 'Definición encriptada en origen',

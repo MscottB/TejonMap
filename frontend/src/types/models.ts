@@ -1074,6 +1074,7 @@ export interface SavePrincipalCustodyRequest {
   granted_at: string
   purpose: string
   notes: string
+  clear_source_key?: string
 }
 
 export interface AccessLimitation {
@@ -1115,6 +1116,8 @@ export interface AccessAccountSummary {
   is_role?: boolean
   linked_login_id?: string
   linked_db_user_count?: number
+  possible_login_id?: string
+  possible_login_name?: string
   member_count?: number
   access_level: 'admin' | 'write' | 'execute' | 'read' | 'deny_only' | 'none' | string
   inherited_roles: string[]
@@ -1126,6 +1129,10 @@ export interface AccessAccountSummary {
   observed_apps: string[]
   custody_key: string
   custody?: PrincipalCustody | null
+  custody_inherited?: boolean
+  custody_source_key?: string
+  custody_source_database?: string
+  custody_source_principal?: string
 }
 
 export interface AccessGovernanceReport {

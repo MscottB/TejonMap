@@ -178,6 +178,7 @@ type MembershipRecord struct {
 	DatabaseID        string `json:"database_id"`
 	MemberPrincipalID string `json:"member_principal_id"`
 	RolePrincipalID   string `json:"role_principal_id"`
+	MetadataJSON      string `json:"metadata_json,omitempty"`
 }
 
 // PermissionRecord captures an effective or explicit permission grant/deny.
@@ -345,14 +346,16 @@ type ServerMetaSnapshot struct {
 	ActivityPerDB         []string // kinds captured per database (see ReplaceDatabaseActivity)
 	ActivityNotes         map[string][]string
 	UsageStats            []ObjectUsageStatRecord
-	ScannedAt             string
-	PrincipalsFailed      bool
-	PermissionsFailed     bool
-	LinksFailed           bool
-	JobStepsFailed        bool
-	SessionsFailed        bool
-	PreserveSecurity      bool
-	PruneMissingDatabases bool
+	ScannedAt              string
+	PrincipalsFailed       bool
+	PrincipalsFallbackOnly bool
+	MembershipsFailed      bool
+	PermissionsFailed      bool
+	LinksFailed            bool
+	JobStepsFailed         bool
+	SessionsFailed         bool
+	PreserveSecurity       bool
+	PruneMissingDatabases  bool
 }
 
 // DatabaseSnapshot holds database-level metadata replaced atomically after a scan.
@@ -367,9 +370,10 @@ type DatabaseSnapshot struct {
 	Permissions       []PermissionRecord
 	ExternalLinks     []ExternalLinkRecord
 	CodeReferences    []CodeReferenceRecord
-	ConstraintsFailed bool
-	RoutinesFailed    bool
-	SecurityFailed    bool
+	ConstraintsFailed    bool
+	RoutinesFailed       bool
+	SecurityFailed       bool
+	SecurityFallbackOnly bool
 	LinksFailed          bool
 	PreserveSecurity     bool
 	DatabaseMetadataJSON string

@@ -18,6 +18,7 @@ export const en: Record<MessageKey, string> = {
   'common.copied': 'Copied',
   'common.addToContext': '+ AI Context',
   'common.none': 'N/A',
+  'common.retry': 'Retry',
   'common.unknownDate': 'unknown date',
 
   // App shell & navigation
@@ -666,10 +667,14 @@ export const en: Record<MessageKey, string> = {
   'permissions.cat.execute.meaning': 'Can execute stored procedures or functions.',
   'permissions.cat.read.title': 'Read-only',
   'permissions.cat.read.meaning': 'Can read data or catalog definitions without modifying.',
-  'permissions.cat.other.title': 'Connection & other',
-  'permissions.cat.other.meaning': 'Basic operational access such as database connection or schema usage.',
+  'permissions.cat.basic.title': 'Basic operational access',
+  'permissions.cat.basic.meaning': 'Basic operational permissions such as database connection or schema usage.',
+  'permissions.cat.other.title': 'Other permissions (unclassified)',
+  'permissions.cat.other.meaning': 'Unclassified permission — review it manually.',
   'permissions.groupItemsCount': '{count} permission(s)',
   'permissions.groupPrincipalsCount': '{count} account(s)/role(s)',
+  'permissions.filteredSummary': '{filtered} of {total}',
+  'servers.scanOptsDbLoadError': 'Could not load cataloged databases: {error}',
 
   'routine.sqlViewerTitle': 'SQL Viewer: {name}',
   'routine.encryptedBadge': 'Definition encrypted at source',

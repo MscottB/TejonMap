@@ -29,7 +29,9 @@ const incremental = ref(true)
 const includeSystemDBs = ref(false)
 const dbSearch = ref('')
 const loadingDBs = ref(false)
+const dbLoadError = ref<string | null>(null)
 const catalogDBs = ref<DatabaseRecord[]>([])
+let dbLoadSeq = 0
 const selectedDBNames = ref<string[]>([])
 
 const isMSSQL = computed(() => props.server?.engine === 'mssql')
@@ -60,10 +62,38 @@ const canStart = computed(() => {
   return true
 })
 
+async function loadCatalogDatabases(srvId: string): Promise<void> {
+  const seq = ++dbLoadSeq
+  dbLoadError.value = null
+  const client = getApi()
+  if (!srvId || typeof client.listServerDatabases !== 'function') {
+    loadingDBs.value = false
+    return
+  }
+  loadingDBs.value = true
+  try {
+    const list = (await client.listServerDatabases(srvId)) ?? []
+    if (seq !== dbLoadSeq) return
+    catalogDBs.value = list.filter((d) => d.accessible)
+  } catch (err) {
+    if (seq === dbLoadSeq) {
+      catalogDBs.value = []
+      dbLoadError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    if (seq === dbLoadSeq) loadingDBs.value = false
+  }
+}
+
 watch(
   () => [props.open, props.server?.id] as const,
-  async ([isOpen, srvId]) => {
-    if (!isOpen || !srvId) return
+  ([isOpen, srvId]) => {
+    if (!isOpen || !srvId) {
+      dbLoadSeq++
+      loadingDBs.value = false
+      dbLoadError.value = null
+      return
+    }
     loadProfile.value = 'ultra_low'
     scopeMode.value = 'all'
     incremental.value = true
@@ -71,18 +101,7 @@ watch(
     dbSearch.value = ''
     selectedDBNames.value = []
     catalogDBs.value = []
-
-    const client = getApi()
-    if (typeof client.listServerDatabases !== 'function') return
-    loadingDBs.value = true
-    try {
-      const list = (await client.listServerDatabases(srvId)) ?? []
-      catalogDBs.value = list.filter((d) => d.accessible)
-    } catch {
-      catalogDBs.value = []
-    } finally {
-      loadingDBs.value = false
-    }
+    void loadCatalogDatabases(srvId)
   }
 )
 
@@ -206,6 +225,24 @@ function handleSubmit(): void {
               />
               <span>{{ t('servers.scanOptsScopeSelected', { count: catalogDBs.length }) }}</span>
             </label>
+          </div>
+
+          <div
+            v-if="dbLoadError"
+            role="alert"
+            data-testid="scan-opts-db-error"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800"
+          >
+            <span>{{ t('servers.scanOptsDbLoadError', { error: dbLoadError }) }}</span>
+            <button
+              type="button"
+              data-testid="scan-opts-db-retry"
+              :disabled="loadingDBs"
+              class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              @click="server && loadCatalogDatabases(server.id)"
+            >
+              {{ t('common.retry') }}
+            </button>
           </div>
 
           <div

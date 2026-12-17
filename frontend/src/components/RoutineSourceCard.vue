@@ -38,6 +38,7 @@ const { t } = useI18n()
 
 const accessEntries = ref<TargetAccessEntry[]>([])
 const accessLoading = ref(false)
+const accessError = ref<string | null>(null)
 let accessSeq = 0
 
 const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t))
@@ -103,23 +104,34 @@ const recommendedAccount = computed(() => {
   return grant?.principal.name ?? ''
 })
 
+async function loadAccess(): Promise<void> {
+  const seq = ++accessSeq
+  accessEntries.value = []
+  accessError.value = null
+  const client = getApi()
+  if (!props.serverId || !props.databaseName || typeof client.queryTargetAccess !== 'function') {
+    accessLoading.value = false
+    return
+  }
+  accessLoading.value = true
+  try {
+    const res = await client.queryTargetAccess(props.serverId, props.databaseName, qualifiedName.value)
+    if (seq !== accessSeq) return
+    accessEntries.value = res.entries ?? []
+  } catch (err) {
+    if (seq === accessSeq) {
+      accessEntries.value = []
+      accessError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    if (seq === accessSeq) accessLoading.value = false
+  }
+}
+
 watch(
   () => [props.serverId, props.databaseName, props.routine.id],
-  async ([serverId, dbName]) => {
-    accessEntries.value = []
-    const client = getApi()
-    if (!serverId || !dbName || typeof client.queryTargetAccess !== 'function') return
-    const seq = ++accessSeq
-    accessLoading.value = true
-    try {
-      const res = await client.queryTargetAccess(serverId, dbName, qualifiedName.value)
-      if (seq !== accessSeq) return
-      accessEntries.value = res.entries ?? []
-    } catch {
-      if (seq === accessSeq) accessEntries.value = []
-    } finally {
-      if (seq === accessSeq) accessLoading.value = false
-    }
+  () => {
+    void loadAccess()
   },
   { immediate: true }
 )
@@ -205,6 +217,22 @@ watch(
       <p v-if="accessLoading" class="mt-1.5 text-[11px] text-slate-500">
         {{ t('bookmarks.directAccessLoading') }}
       </p>
+      <div
+        v-else-if="accessError"
+        role="alert"
+        data-testid="routine-access-error"
+        class="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800"
+      >
+        <span>{{ t('bookmarks.directAccessError', { error: accessError }) }}</span>
+        <button
+          type="button"
+          data-testid="routine-access-retry"
+          class="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-100"
+          @click="loadAccess"
+        >
+          {{ t('common.retry') }}
+        </button>
+      </div>
       <p v-else-if="accessEntries.length === 0" class="mt-1.5 text-[11px] text-slate-500">
         {{ t('bookmarks.directAccessEmpty') }}
       </p>

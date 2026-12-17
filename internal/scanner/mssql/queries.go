@@ -76,9 +76,10 @@ OPTION (MAXDOP 1)`
 	ISNULL(sp.name, '') AS name,
 	ISNULL(sp.type_desc, '') AS type_desc,
 	CAST(ISNULL(sp.is_disabled, 0) AS BIT) AS is_disabled,
-	CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin
+	CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin,
+	ISNULL(CONVERT(VARCHAR(200), sp.sid, 1), '') AS sid_hex
 FROM sys.server_principals sp
-WHERE sp.type IN ('S', 'U', 'G', 'R')
+WHERE sp.type IN ('S', 'U', 'G', 'R', 'E', 'X')
 ORDER BY sp.principal_id
 OPTION (MAXDOP 1)`
 
@@ -341,7 +342,8 @@ OPTION (MAXDOP 1)`
 	queryDBPrincipals = sessionGuardrailsPrefix + `SELECT
 	dp.principal_id,
 	ISNULL(dp.name, '') AS name,
-	ISNULL(dp.type_desc, '') AS type_desc
+	ISNULL(dp.type_desc, '') AS type_desc,
+	ISNULL(CONVERT(VARCHAR(200), dp.sid, 1), '') AS sid_hex
 FROM sys.database_principals dp
 WHERE dp.type IN ('S', 'U', 'G', 'R', 'A', 'E', 'X')
 ORDER BY dp.principal_id
@@ -355,17 +357,27 @@ OPTION (MAXDOP 1)`
 
 	queryDBPermissions = sessionGuardrailsPrefix + `SELECT
 	dp.grantee_principal_id,
-	ISNULL(dp.class_desc, '') AS class_desc,
+	CASE
+		WHEN dp.class_desc = 'OBJECT_OR_COLUMN' AND dp.minor_id > 0 THEN N'COLUMN'
+		ELSE ISNULL(dp.class_desc, '')
+	END AS class_desc,
 	CASE dp.class_desc
+		WHEN 'DATABASE' THEN N''
 		WHEN 'SCHEMA' THEN COALESCE(SCHEMA_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
 		WHEN 'DATABASE_PRINCIPAL' THEN COALESCE(USER_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'TYPE' THEN COALESCE(TYPE_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
 		WHEN 'OBJECT_OR_COLUMN' THEN COALESCE(
 			CASE
 				WHEN OBJECT_SCHEMA_NAME(dp.major_id) IS NOT NULL AND OBJECT_NAME(dp.major_id) IS NOT NULL
 				THEN OBJECT_SCHEMA_NAME(dp.major_id) + N'.' + OBJECT_NAME(dp.major_id)
 				ELSE OBJECT_NAME(dp.major_id)
-			END, '')
-		ELSE ISNULL(OBJECT_NAME(dp.major_id), '')
+			END, '') +
+			CASE
+				WHEN dp.minor_id > 0
+				THEN N'.' + COALESCE(COL_NAME(dp.major_id, dp.minor_id), N'#' + CAST(dp.minor_id AS NVARCHAR(32)))
+				ELSE N''
+			END
+		ELSE CASE WHEN dp.major_id > 0 THEN CAST(dp.major_id AS NVARCHAR(32)) ELSE N'' END
 	END AS object_name,
 	ISNULL(dp.permission_name, '') AS permission_name,
 	ISNULL(dp.state_desc, '') AS state_desc

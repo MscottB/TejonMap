@@ -370,9 +370,9 @@ func TestScanServerMetaGracefulMsdbDenied(t *testing.T) {
 			AddRow("Archive_Offline", "OFFLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 100, "SIMPLE", "MULTI_USER", false),
 	)
 	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
-			AddRow(1, "sa", "SQL_LOGIN", false, true).
-			AddRow(2, "tejonmap_ro", "SQL_LOGIN", false, false),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}).
+			AddRow(1, "sa", "SQL_LOGIN", false, true, "0x01").
+			AddRow(2, "tejonmap_ro", "SQL_LOGIN", false, false, "0x0102"),
 	)
 	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}).
@@ -468,9 +468,9 @@ func TestScanDatabaseEncryptedModulesAndLimits(t *testing.T) {
 			AddRow("dbo", "syn_Clientes", "[SRV_CRM].[CRM].[dbo].[Clientes]"),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}).
-			AddRow(1, "dbo", "SQL_USER").
-			AddRow(16384, "db_datareader", "DATABASE_ROLE"),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}).
+			AddRow(1, "dbo", "SQL_USER", "0x01").
+			AddRow(16384, "db_datareader", "DATABASE_ROLE", ""),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}).
@@ -820,7 +820,7 @@ func TestScanServerMetaDistinctSessionIDsAcrossScans(t *testing.T) {
 				AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 		)
 		mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
-			sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}),
+			sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}),
 		)
 		mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
 			sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -922,7 +922,7 @@ func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
 			sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
 		)
 		mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
-			sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}),
+			sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}),
 		)
 		mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
 			sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -1020,8 +1020,8 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 			AddRow("NullMetaDB", "", false, "", "", 0.0, 0, "", "", false),
 	)
 	metaMock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
-			AddRow(10, "svc", "", false, false),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}).
+			AddRow(10, "svc", "", false, false, ""),
 	)
 	metaMock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -1088,7 +1088,7 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 		sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -1134,8 +1134,8 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 			AddRow("master", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 4.0, 160, "SIMPLE", "MULTI_USER", false),
 	)
 	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}).
-			AddRow(2, "public", "SERVER_ROLE", false, false),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}).
+			AddRow(2, "public", "SERVER_ROLE", false, false, ""),
 	)
 	srvMock.ExpectQuery(prefix + `.*FROM sys\.server_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -1202,8 +1202,8 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 		sqlmock.NewRows([]string{"schema_name", "name", "base_object_name"}),
 	)
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.database_principals`).WillReturnRows(
-		sqlmock.NewRows([]string{"principal_id", "name", "type_desc"}).
-			AddRow(5, "app_reader", "SQL_USER"),
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}).
+			AddRow(5, "app_reader", "SQL_USER", "0x05"),
 	)
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.database_role_members`).WillReturnRows(
 		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
@@ -1428,7 +1428,7 @@ func TestMSSQLROScriptCommentSanitizationWindowsLoginAndAuditedAt(t *testing.T) 
 		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
 			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 	)
-	mockMeta.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
+	mockMeta.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}))
 	mockMeta.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
 	mockMeta.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}))
 	mockMeta.ExpectQuery(`FROM sys\.servers`).WillReturnRows(sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}))
@@ -1511,6 +1511,18 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 		sqlmock.NewRows([]string{"object_count", "max_modify_date"}).
 			AddRow(42, "2026-12-09T10:00:00"),
 	)
+	// D16: unchanged DB still refreshes principals, memberships, and permissions.
+	mock.ExpectQuery(`FROM sys\.database_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}).
+			AddRow(5, "app_user", "SQL_USER", "0x05"),
+	)
+	mock.ExpectQuery(`FROM sys\.database_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	mock.ExpectQuery(`FROM sys\.database_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(5, "COLUMN", "dbo.Personas.rut", "SELECT", "DENY"),
+	)
 
 	openCount := 0
 	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
@@ -1519,7 +1531,7 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 	})
 	rep, snap, err := s.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.1"}, "CoreERP", scanner.ScanDatabaseOptions{
 		SkipIfUnchanged:     true,
-		PreviousFingerprint: "v1:42:2026-12-09T10:00:00",
+		PreviousFingerprint: "v2:42:2026-12-09T10:00:00",
 	})
 	if err != nil {
 		t.Fatalf("AuditAndScanDatabase unchanged: %v", err)
@@ -1527,8 +1539,11 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 	if openCount != 1 {
 		t.Fatalf("expected exactly 1 connection open, got %d", openCount)
 	}
-	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "v1:42:2026-12-09T10:00:00" {
+	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "v2:42:2026-12-09T10:00:00" {
 		t.Fatalf("unexpected unchanged result: status=%q snap=%+v", rep.Status, snap)
+	}
+	if len(snap.Principals) != 1 || snap.Principals[0].MetadataJSON != `{"sid":"0x05"}` || len(snap.Permissions) != 1 || snap.Permissions[0].ScopeType != "COLUMN" || snap.Permissions[0].ObjectName != "dbo.Personas.rut" {
+		t.Fatalf("expected unchanged DB to still refresh security with SID and column perm, got principals=%+v perms=%+v", snap.Principals, snap.Permissions)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
@@ -1683,7 +1698,7 @@ func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
 		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
 			AddRow("DWH", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 10.0, 130, "FULL", "MULTI_USER", false),
 	)
-	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
+	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}))
 	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
 	mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}))
 	mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}))
@@ -1744,7 +1759,7 @@ func TestScanServerMetaSkipsSingleUserAndAutoCloseD3(t *testing.T) {
 			AddRow("Maint_Single", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 20.0, 150, "SIMPLE", "SINGLE_USER", false).
 			AddRow("Legacy_AutoClose", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 15.0, 110, "SIMPLE", "MULTI_USER", true),
 	)
-	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin"}))
+	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}))
 	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
 	mock.ExpectQuery(`FROM sys\.server_permissions`).WillReturnRows(sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}))
 	mock.ExpectQuery(`FROM sys\.servers`).WillReturnRows(sqlmock.NewRows([]string{"name", "product", "provider", "data_source", "catalog", "is_data_access_enabled", "is_rpc_out_enabled"}))

@@ -88,14 +88,23 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 
 	fp, fpErr := s.readDBSchemaFingerprint(ctx, ro)
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
-		return report, scanner.DatabaseSnapshot{
+		snap := scanner.DatabaseSnapshot{
 			Unchanged:         true,
 			SchemaFingerprint: fp,
 			Activity:          activity,
 			ActivityCaptured:  activityOK,
 			UsageStats:        usageStats,
 			UsageCaptured:     usageOK,
-		}, nil
+		}
+		// D16: always refresh DB principals and permissions even when schema structure is unchanged.
+		if secErr := s.scanDBSecurity(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB, &snap); secErr != nil {
+			if ctx.Err() != nil {
+				return report, scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+			snap.SecurityFailed = true
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database security in %q skipped: %v", targetDB, secErr))
+		}
+		return report, snap, nil
 	}
 
 	snap, err := s.scanDatabaseWithRunner(ctx, ro, cfg, targetDB, verInfo.versionNum, opts)
@@ -121,6 +130,15 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro queryRunner) (
 		procCount   int64
 		maxProcXmin int64
 		conCount    int64
+		maxConOID   int64
+		maxConXmin  int64
+		rwCount     int64
+		maxRwXmin   int64
+		trgCount    int64
+		maxTrgOID   int64
+		maxTrgXmin  int64
+		enmCount    int64
+		maxEnmOID   int64
 	)
 	if err := ro.QueryRow(qCtx, queryDBSchemaFingerprint).Scan(
 		&objCount,
@@ -130,10 +148,26 @@ func (s *Scanner) readDBSchemaFingerprint(ctx context.Context, ro queryRunner) (
 		&procCount,
 		&maxProcXmin,
 		&conCount,
+		&maxConOID,
+		&maxConXmin,
+		&rwCount,
+		&maxRwXmin,
+		&trgCount,
+		&maxTrgOID,
+		&maxTrgXmin,
+		&enmCount,
+		&maxEnmOID,
 	); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("pgv1:%d:%d:%d:%d:%d:%d:%d", objCount, maxObjOID, totalAttrs, maxObjXmin, procCount, maxProcXmin, conCount), nil
+	return fmt.Sprintf("pgv2:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d",
+		objCount, maxObjOID, totalAttrs, maxObjXmin,
+		procCount, maxProcXmin,
+		conCount, maxConOID, maxConXmin,
+		rwCount, maxRwXmin,
+		trgCount, maxTrgOID, maxTrgXmin,
+		enmCount, maxEnmOID,
+	), nil
 }
 
 func closeIdleRunner(ro queryRunner) {
