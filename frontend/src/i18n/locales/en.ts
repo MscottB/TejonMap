@@ -78,11 +78,11 @@ export const en: Record<MessageKey, string> = {
   // Unlock modal
   'unlock.setupTitle': 'Set Master Passphrase',
   'unlock.unlockTitle': 'Unlock Local Vault',
-  'unlock.setupSubtitle': 'Protect the SQLite encryption key with Argon2id.',
-  'unlock.unlockSubtitle': 'Enter your master passphrase to access the encrypted catalog.',
+  'unlock.setupSubtitle': 'Protect the SQLite catalog, saved server passwords, and AI API keys with Argon2id.',
+  'unlock.unlockSubtitle': 'Enter your master passphrase to access the encrypted catalog and credentials.',
   'unlock.warningTitle': 'Warning: irreversible loss without automatic backup',
   'unlock.warningBody':
-    'Enabling a master passphrase deletes automatic Windows DPAPI and Credential Manager recovery copies. If you forget it, the local encrypted catalog and existing annotations cannot be recovered.',
+    'Enabling a master passphrase encrypts your saved server passwords and AI API keys inside the local vault and deletes automatic Windows DPAPI and Credential Manager copies. If you forget it, the local encrypted catalog, annotations, and saved credentials cannot be recovered.',
   'unlock.passphraseLabel': 'Master passphrase',
   'unlock.confirmLabel': 'Confirm passphrase',
   'unlock.processing': 'Processing...',

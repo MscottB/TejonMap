@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.28.0
+
+### Español
+- **Contraseñas de servidores y claves de IA protegidas con la frase maestra:** cuando activas la frase maestra, tus contraseñas de servidores guardadas y claves de IA pasan a guardarse cifradas dentro de la bóveda local y se eliminan automáticamente del Administrador de Credenciales de Windows. Al bloquear TejonMap ningún otro programa del mismo usuario puede leerlas; si ya tenías frase maestra activa, la migración ocurre automáticamente al desbloquear. Si más adelante desactivas la frase maestra, tus credenciales se restauran de forma segura antes de quitar la protección.
+
+### English
+- **Server passwords and AI API keys protected by the master passphrase:** when a master passphrase is enabled, saved database server passwords and AI API keys are now stored encrypted inside the local vault and automatically removed from Windows Credential Manager. While TejonMap is locked, no other program running under the same user account can read them; existing passphrase users are migrated automatically on unlock. If you later disable the master passphrase, your saved credentials are safely restored before protection is removed.
+
 ## v2.27.0
 
 ### Español

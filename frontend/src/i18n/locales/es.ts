@@ -77,11 +77,11 @@ export const es = {
   // Unlock modal
   'unlock.setupTitle': 'Configurar Contraseña Maestra',
   'unlock.unlockTitle': 'Desbloquear Bóveda Local',
-  'unlock.setupSubtitle': 'Protege la clave de cifrado SQLite con Argon2id.',
-  'unlock.unlockSubtitle': 'Ingresa tu contraseña maestra para acceder al catálogo cifrado.',
+  'unlock.setupSubtitle': 'Protege con Argon2id el catálogo SQLite, las contraseñas de servidores guardadas y la clave de IA.',
+  'unlock.unlockSubtitle': 'Ingresa tu contraseña maestra para acceder al catálogo y credenciales cifradas.',
   'unlock.warningTitle': 'Advertencia: pérdida irreversible sin respaldo automático',
   'unlock.warningBody':
-    'Configurar una contraseña maestra elimina las copias de recuperación automáticas de Windows DPAPI y del Administrador de Credenciales. Si la olvidas, el catálogo cifrado local y las anotaciones existentes serán irrecuperables.',
+    'Configurar una contraseña maestra cifra tus contraseñas de servidores y claves de IA dentro de la bóveda local y elimina las copias de recuperación automáticas de Windows DPAPI y del Administrador de Credenciales. Si la olvidas, el catálogo cifrado, las anotaciones y las credenciales guardadas serán irrecuperables.',
   'unlock.passphraseLabel': 'Contraseña maestra',
   'unlock.confirmLabel': 'Confirmar contraseña',
   'unlock.processing': 'Procesando...',
