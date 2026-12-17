@@ -228,3 +228,77 @@ func TestRetrieveMatchesRoutineDependencyNote(t *testing.T) {
 		t.Fatalf("expected routine dependency note to retrieve rt-1, got RoutineIDs=%v", res.RoutineIDs)
 	}
 }
+
+func TestRetrieveZeroFKInferredRoutineTablesAndSQLCodeMode(t *testing.T) {
+	ds := Dataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL_LEGACY", Engine: storage.EngineMSSQL}},
+		Databases: []storage.DatabaseRecord{{ID: "db-1", ServerID: "srv-1", Name: "VentasLegacy"}},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-ped", DatabaseID: "db-1", SchemaName: "dbo", Name: "Pedidos", ObjectType: "table"},
+			{ID: "obj-cli", DatabaseID: "db-1", SchemaName: "dbo", Name: "Clientes", ObjectType: "table"},
+			{ID: "obj-suc", DatabaseID: "db-1", SchemaName: "dbo", Name: "Sucursales", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "obj-ped", OrdinalPos: 1, Name: "IdPedido", DataType: "int", IsPK: true},
+			{ID: "c2", ObjectID: "obj-ped", OrdinalPos: 2, Name: "CodCliente", DataType: "int"},
+			{ID: "c3", ObjectID: "obj-ped", OrdinalPos: 3, Name: "IdSucursal", DataType: "int"},
+			{ID: "c4", ObjectID: "obj-cli", OrdinalPos: 1, Name: "CodCliente", DataType: "int", IsPK: true},
+			{ID: "c5", ObjectID: "obj-cli", OrdinalPos: 2, Name: "RazonSocial", DataType: "nvarchar"},
+			{ID: "c6", ObjectID: "obj-suc", OrdinalPos: 1, Name: "IdSucursal", DataType: "int", IsPK: true},
+			{ID: "c7", ObjectID: "obj-suc", OrdinalPos: 2, Name: "Nombre", DataType: "nvarchar"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID:          "rt-1",
+				DatabaseID:  "db-1",
+				SchemaName:  "dbo",
+				Name:        "usp_ProcesarCierreLegacy",
+				RoutineType: "procedure",
+				Definition:  "CREATE PROCEDURE dbo.usp_ProcesarCierreLegacy AS SELECT p.IdPedido FROM dbo.Pedidos p JOIN dbo.Clientes c ON p.CodCliente = c.CodCliente",
+			},
+		},
+	}
+
+	// 1. Query matching SP should pull its referenced tables (routine_table) and inferred neighbors (key_column_match)
+	res, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:                    "usp_ProcesarCierreLegacy",
+		IncludeRoutines:          true,
+		IncludeInferredRelations: true,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve routine query failed: %v", err)
+	}
+	reasonByID := make(map[string]string)
+	for _, item := range res.Items {
+		reasonByID[item.ID] = item.Reason
+	}
+	if _, ok := reasonByID["obj-ped"]; !ok {
+		t.Fatalf("expected obj-ped via routine_table, got items=%+v", res.Items)
+	}
+	if _, ok := reasonByID["obj-suc"]; !ok {
+		t.Fatalf("expected obj-suc via key_column_match from obj-ped, got items=%+v", res.Items)
+	}
+
+	// 2. SQL/code mode should extract identifiers and expand inferred JOIN neighbors
+	resCode, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:                    "Msg 207: Invalid column name 'IdPedido' in dbo.Pedidos",
+		Mode:                     "sql_code",
+		IncludeRoutines:          true,
+		IncludeInferredRelations: true,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve sql_code failed: %v", err)
+	}
+	hasPed, hasCli := false, false
+	for _, item := range resCode.Items {
+		if item.ID == "obj-ped" {
+			hasPed = true
+		}
+		if item.ID == "obj-cli" {
+			hasCli = true
+		}
+	}
+	if !hasPed || !hasCli {
+		t.Fatalf("expected sql_code mode to retrieve obj-ped and join neighbor obj-cli, got items=%+v", resCode.Items)
+	}
+}

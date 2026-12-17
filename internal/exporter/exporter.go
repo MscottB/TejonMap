@@ -33,11 +33,12 @@ type ExportRequest struct {
 	ObjectIDs          []string     `json:"object_ids"`
 	RoutineIDs         []string     `json:"routine_ids"`
 	LinkIDs            []string     `json:"link_ids"`
-	SavedQueryIDs      []string     `json:"saved_query_ids,omitempty"`
-	IncludePermissions bool         `json:"include_permissions"`
-	Format             ExportFormat `json:"format"`
-	RedactHosts        bool         `json:"redact_hosts"`
-	PromptPrefix       string       `json:"prompt_prefix,omitempty"`
+	SavedQueryIDs            []string     `json:"saved_query_ids,omitempty"`
+	IncludePermissions       bool         `json:"include_permissions"`
+	IncludeInferredRelations bool         `json:"include_inferred_relations,omitempty"`
+	Format                   ExportFormat `json:"format"`
+	RedactHosts              bool         `json:"redact_hosts"`
+	PromptPrefix             string       `json:"prompt_prefix,omitempty"`
 }
 
 // ExportDataset provides the catalog records needed to render an AI context export.
@@ -55,8 +56,9 @@ type ExportDataset struct {
 	Permissions    []storage.PermissionRecord      `json:"permissions"`
 	Snapshots      []storage.SessionSnapshotRecord   `json:"snapshots"`
 	Annotations    []storage.AnnotationRecord        `json:"annotations"`
-	Dependencies   []storage.CatalogDependencyRecord `json:"dependencies,omitempty"`
-	SavedQueries   []storage.SavedQueryRecord        `json:"saved_queries,omitempty"`
+	Dependencies      []storage.CatalogDependencyRecord `json:"dependencies,omitempty"`
+	SavedQueries      []storage.SavedQueryRecord        `json:"saved_queries,omitempty"`
+	InferredRelations []analyzer.InferredRelation       `json:"-"`
 }
 
 // ExportResult contains the rendered export content, size/token estimate, and privacy metadata.
@@ -174,13 +176,17 @@ type resolvedExport struct {
 	serverByID  map[string]storage.ServerRecord
 	dbByID      map[string]storage.DatabaseRecord
 	objByID     map[string]storage.DBObjectRecord
-	colsByObj   map[string][]storage.ColumnRecord
-	fksBySrc    map[string][]storage.ForeignKeyRecord
-	allFKs      []storage.ForeignKeyRecord
-	anns        *annotationLookup
-	deps        *dependencyLookup
-	redactor    *Redactor
-	redactHosts bool
+	colsByObj          map[string][]storage.ColumnRecord
+	fksBySrc           map[string][]storage.ForeignKeyRecord
+	fksByDst           map[string][]storage.ForeignKeyRecord
+	allFKs             []storage.ForeignKeyRecord
+	inferredRelations  []analyzer.InferredRelation
+	commonJoinPatterns []string
+	selObjIDs          map[string]struct{}
+	anns               *annotationLookup
+	deps               *dependencyLookup
+	redactor           *Redactor
+	redactHosts        bool
 }
 
 func (re *resolvedExport) scrubText(s string) string {
@@ -399,6 +405,7 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 	}
 
 	fksBySrc := make(map[string][]storage.ForeignKeyRecord)
+	fksByDst := make(map[string][]storage.ForeignKeyRecord)
 	allFKs := make([]storage.ForeignKeyRecord, 0)
 	sortedFKs := append([]storage.ForeignKeyRecord(nil), data.ForeignKeys...)
 	sort.Slice(sortedFKs, func(i, j int) bool {
@@ -408,10 +415,51 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		return sortedFKs[i].ID < sortedFKs[j].ID
 	})
 	for _, fk := range sortedFKs {
-		if _, ok := selObjIDs[fk.SrcObjectID]; ok {
+		_, srcOK := selObjIDs[fk.SrcObjectID]
+		_, dstOK := selObjIDs[fk.DstObjectID]
+		if srcOK {
 			fksBySrc[fk.SrcObjectID] = append(fksBySrc[fk.SrcObjectID], fk)
-			if _, dstOK := selObjIDs[fk.DstObjectID]; dstOK {
+			if dstOK {
 				allFKs = append(allFKs, fk)
+			}
+		}
+		if dstOK {
+			fksByDst[fk.DstObjectID] = append(fksByDst[fk.DstObjectID], fk)
+		}
+	}
+
+	var inferredRels []analyzer.InferredRelation
+	var joinPatterns []string
+	if req.IncludeInferredRelations && len(data.InferredRelations) > 0 {
+		bothSel := make([]analyzer.InferredRelation, 0)
+		oneSel := make([]analyzer.InferredRelation, 0)
+		for _, r := range data.InferredRelations {
+			if r.Source == "fk" {
+				continue
+			}
+			_, sOK := selObjIDs[r.SrcObjectID]
+			_, dOK := selObjIDs[r.DstObjectID]
+			if sOK && dOK {
+				bothSel = append(bothSel, r)
+			} else if sOK || dOK {
+				oneSel = append(oneSel, r)
+			}
+		}
+		inferredRels = append(bothSel, oneSel...)
+		seenSnip := make(map[string]struct{})
+		for _, r := range inferredRels {
+			snip := strings.TrimSpace(r.JoinSnippet)
+			if snip == "" {
+				continue
+			}
+			low := strings.ToLower(snip)
+			if _, dup := seenSnip[low]; dup {
+				continue
+			}
+			seenSnip[low] = struct{}{}
+			joinPatterns = append(joinPatterns, snip)
+			if len(joinPatterns) >= 10 {
+				break
 			}
 		}
 	}
@@ -449,10 +497,14 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		serverByID:   serverByID,
 		dbByID:       dbByID,
 		objByID:      objByID,
-		colsByObj:    colsByObj,
-		fksBySrc:     fksBySrc,
-		allFKs:       allFKs,
-		anns:         newAnnotationLookup(data.Annotations),
+		colsByObj:          colsByObj,
+		fksBySrc:           fksBySrc,
+		fksByDst:           fksByDst,
+		allFKs:             allFKs,
+		inferredRelations:  inferredRels,
+		commonJoinPatterns: joinPatterns,
+		selObjIDs:          selObjIDs,
+		anns:               newAnnotationLookup(data.Annotations),
 		deps:         newDependencyLookup(data.Dependencies, data.Servers),
 		redactor:     redactor,
 		redactHosts:  req.RedactHosts,
@@ -556,7 +608,50 @@ func renderMarkdown(re *resolvedExport) string {
 						fk.ConstraintName, fk.SrcColumn, dstName, fk.DstColumn))
 				}
 			}
+
+			inFKs := re.fksByDst[obj.ID]
+			if len(inFKs) > 0 {
+				b.WriteString("Referenced By (Incoming FKs):\n")
+				for _, fk := range inFKs {
+					srcName := fk.SrcObjectID
+					if srcObj, ok := re.objByID[fk.SrcObjectID]; ok {
+						srcName = qualifiedName(srcObj.SchemaName, srcObj.Name)
+					}
+					b.WriteString(fmt.Sprintf("- `%s`: `%s(%s)` -> `%s`\n",
+						fk.ConstraintName, srcName, fk.SrcColumn, fk.DstColumn))
+				}
+			}
 		}
+	}
+
+	if len(re.inferredRelations) > 0 {
+		b.WriteString("\n## Inferred & Virtual Relationships (No Declared FK)\n")
+		for _, r := range re.inferredRelations {
+			left := r.SrcObjectName
+			if r.SrcColumn != "" {
+				left += "." + r.SrcColumn
+			}
+			right := r.DstObjectName
+			if r.DstColumn != "" {
+				right += "." + r.DstColumn
+			}
+			ev := re.scrubText(r.Evidence)
+			if ev != "" {
+				b.WriteString(fmt.Sprintf("- `%s` -> `%s` [%s | %s] — %s\n",
+					re.scrubText(left), re.scrubText(right), r.Source, r.Confidence, ev))
+			} else {
+				b.WriteString(fmt.Sprintf("- `%s` -> `%s` [%s | %s]\n",
+					re.scrubText(left), re.scrubText(right), r.Source, r.Confidence))
+			}
+		}
+	}
+
+	if len(re.commonJoinPatterns) > 0 {
+		b.WriteString("\n## Common Join Patterns (from SPs & Saved Queries)\n```sql\n")
+		for _, snip := range re.commonJoinPatterns {
+			b.WriteString(re.scrubText(snip) + "\n")
+		}
+		b.WriteString("```\n")
 	}
 
 	if len(re.routines) > 0 {

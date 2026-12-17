@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"tejonmap/internal/analyzer"
 	"tejonmap/internal/storage"
@@ -18,18 +17,6 @@ const (
 )
 
 var (
-	keyAffixTokens = map[string]bool{
-		"id": true, "fk": true, "pk": true, "cod": true, "codigo": true, "code": true,
-		"num": true, "nro": true, "key": true, "ref": true, "cd": true, "co": true, "nu": true,
-	}
-	genericNonLookupStems = map[string]bool{
-		"id": true, "codigo": true, "code": true, "fecha": true, "date": true,
-		"estado": true, "status": true, "activo": true, "active": true,
-		"nombre": true, "name": true, "valor": true, "value": true, "tipo": true, "type": true,
-	}
-	commonTablePrefixes = []string{
-		"tbl_", "tb_", "t_", "cat_", "dim_", "mae_", "maestro_", "cfg_", "sys_", "adm_",
-	}
 	descriptiveColTokens = []string{
 		"nombre", "name", "desc", "titulo", "title", "label", "etiqueta",
 		"codigo", "code", "alias", "sigla", "razon", "glosa",
@@ -296,14 +283,14 @@ func (s *Service) TraceColumnUsage(objectID, columnName string) (ColumnUsageRepo
 	}
 
 	// Priority 3: Table name matching the stem of the ID/code column in the same database (must have a PK).
-	stems := extractLookupStems(targetCol.Name)
+	stems := analyzer.ExtractLookupStems(targetCol.Name)
 	nameMatchObjs := make([]storage.DBObjectRecord, 0)
 	if len(stems) > 0 && len(candidates) < columnTraceLookupCap {
 		for _, o := range dbObjects {
 			if seenCandObj[o.ID] || o.ParentObjectID != "" {
 				continue
 			}
-			if !tableMatchesLookupStems(o.Name, stems) {
+			if !analyzer.TableMatchesLookupStems(o.Name, stems) {
 				continue
 			}
 			nameMatchObjs = append(nameMatchObjs, o)
@@ -424,126 +411,6 @@ func findObjectByName(objects []storage.DBObjectRecord, schema, table, excludeID
 		return *fallback, true
 	}
 	return storage.DBObjectRecord{}, false
-}
-
-func splitIdentTokens(name string) []string {
-	var tokens []string
-	var cur []rune
-	runes := []rune(strings.TrimSpace(name))
-	flush := func() {
-		if len(cur) > 0 {
-			tokens = append(tokens, strings.ToLower(string(cur)))
-			cur = cur[:0]
-		}
-	}
-	for i, r := range runes {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			flush()
-			continue
-		}
-		if i > 0 && unicode.IsUpper(r) && len(cur) > 0 {
-			prev := runes[i-1]
-			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
-			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
-				flush()
-			}
-		}
-		cur = append(cur, r)
-	}
-	flush()
-	return tokens
-}
-
-// extractLookupStems derives candidate catalog table stems from an ID/code column name
-// (e.g. "IdAplicacion", "app_id", "cod_tipo_cliente" -> ["aplicacion", ...]).
-func extractLookupStems(colName string) []string {
-	tokens := splitIdentTokens(colName)
-	if len(tokens) < 2 {
-		return nil
-	}
-	hasKeyAffix := false
-	core := make([]string, 0, len(tokens))
-	for _, tok := range tokens {
-		if keyAffixTokens[tok] {
-			hasKeyAffix = true
-			continue
-		}
-		core = append(core, tok)
-	}
-	if !hasKeyAffix || len(core) == 0 {
-		return nil
-	}
-
-	seen := make(map[string]struct{})
-	var stems []string
-	addStem := func(s string) {
-		s = strings.TrimSpace(strings.ToLower(s))
-		if len([]rune(s)) < 3 || genericNonLookupStems[s] {
-			return
-		}
-		if _, ok := seen[s]; ok {
-			return
-		}
-		seen[s] = struct{}{}
-		stems = append(stems, s)
-	}
-
-	joined := strings.Join(core, "")
-	underscored := strings.Join(core, "_")
-	addStem(joined)
-	if underscored != joined {
-		addStem(underscored)
-	}
-	if len(core) > 1 {
-		addStem(core[0])
-		addStem(core[len(core)-1])
-	}
-	return stems
-}
-
-func stemVariants(stem string) []string {
-	variants := []string{stem}
-	if strings.HasSuffix(stem, "s") && len(stem) > 3 {
-		variants = append(variants, strings.TrimSuffix(stem, "s"))
-	} else {
-		variants = append(variants, stem+"s")
-	}
-	if strings.HasSuffix(stem, "es") && len(stem) > 4 {
-		variants = append(variants, strings.TrimSuffix(stem, "es"))
-	} else {
-		variants = append(variants, stem+"es")
-	}
-	if strings.HasSuffix(stem, "y") && len(stem) > 3 {
-		variants = append(variants, strings.TrimSuffix(stem, "y")+"ies")
-	}
-	if strings.HasSuffix(stem, "ies") && len(stem) > 4 {
-		variants = append(variants, strings.TrimSuffix(stem, "ies")+"y")
-	}
-	return variants
-}
-
-func normalizeTableNameForLookup(tableName string) string {
-	lower := strings.ToLower(strings.TrimSpace(tableName))
-	for _, p := range commonTablePrefixes {
-		if strings.HasPrefix(lower, p) && len(lower) > len(p)+2 {
-			lower = strings.TrimPrefix(lower, p)
-			break
-		}
-	}
-	return lower
-}
-
-func tableMatchesLookupStems(tableName string, stems []string) bool {
-	norm := normalizeTableNameForLookup(tableName)
-	compact := strings.ReplaceAll(norm, "_", "")
-	for _, stem := range stems {
-		for _, v := range stemVariants(stem) {
-			if norm == v || compact == v {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func extractDescriptiveColumns(cols []storage.ColumnRecord, excludeCol string) []string {

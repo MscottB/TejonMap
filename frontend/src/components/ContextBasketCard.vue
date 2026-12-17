@@ -3,12 +3,20 @@ import { computed, ref } from 'vue'
 import { Check, GitBranch, Plus, Search, Sparkles } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
-import type { SearchResults } from '../types/api'
+import type {
+  ContextRelationDiscoveryResult,
+  ContextRelationEdge,
+  SearchResults,
+} from '../types/api'
+import ContextRelationsDrawer from './ContextRelationsDrawer.vue'
 
 const props = defineProps<{
   quickQuery: string
   quickResults: SearchResults | null
   busy?: boolean
+  relationsDiscovery?: ContextRelationDiscoveryResult | null
+  relationsLoading?: boolean
+  relationsError?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +26,14 @@ const emit = defineEmits<{
   (e: 'expand-fk'): void
   (e: 'expand-routines'): void
   (e: 'clear'): void
+  (e: 'add-related-tables', items: Array<{ id: string; label: string }>): void
+  (e: 'add-related-routines', items: Array<{ id: string; label: string }>): void
+  (e: 'add-related-queries', items: Array<{ id: string; label: string }>): void
+  (e: 'confirm-relation', edge: ContextRelationEdge): void
+  (e: 'remove-virtual-relation', edge: ContextRelationEdge): void
+  (e: 'dismiss-relation', edge: ContextRelationEdge): void
+  (e: 'reset-dismissed'): void
+  (e: 'refresh-relations'): void
 }>()
 
 const basket = useContextBasketStore()
@@ -282,6 +298,22 @@ const quickHits = computed(() => {
         </div>
       </div>
     </div>
+
+    <ContextRelationsDrawer
+      :discovery="relationsDiscovery ?? null"
+      :loading="Boolean(relationsLoading)"
+      :busy="busy"
+      :error="relationsError ?? null"
+      :has-selection="basket.objectIds.length > 0 || basket.routineIds.length > 0"
+      @add-tables="emit('add-related-tables', $event)"
+      @add-routines="emit('add-related-routines', $event)"
+      @add-queries="emit('add-related-queries', $event)"
+      @confirm-relation="emit('confirm-relation', $event)"
+      @remove-virtual-relation="emit('remove-virtual-relation', $event)"
+      @dismiss-relation="emit('dismiss-relation', $event)"
+      @reset-dismissed="emit('reset-dismissed')"
+      @refresh="emit('refresh-relations')"
+    />
 
     <div class="flex flex-col gap-2 border-t border-slate-200 pt-3 text-xs">
       <button

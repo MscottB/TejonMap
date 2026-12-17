@@ -107,16 +107,17 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 	}
 
 	ds := rag.Dataset{
-		Servers:      expDS.Servers,
-		Databases:    expDS.Databases,
-		Objects:      expDS.Objects,
-		Columns:      expDS.Columns,
-		ForeignKeys:  expDS.ForeignKeys,
-		Routines:     expDS.Routines,
-		Annotations:  expDS.Annotations,
-		Dependencies: expDS.Dependencies,
-		SavedQueries: savedQueries,
-		Bookmarks:    bookmarks,
+		Servers:               expDS.Servers,
+		Databases:             expDS.Databases,
+		Objects:               expDS.Objects,
+		Columns:               expDS.Columns,
+		ForeignKeys:           expDS.ForeignKeys,
+		Routines:              expDS.Routines,
+		Annotations:           expDS.Annotations,
+		Dependencies:          expDS.Dependencies,
+		SavedQueries:          savedQueries,
+		Bookmarks:             bookmarks,
+		DismissedRelationKeys: s.loadDismissedRelationKeys(ctx),
 	}
 	return rag.Retrieve(ctx, ds, req)
 }

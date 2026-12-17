@@ -19,9 +19,11 @@ const { t } = useI18n()
 const serversStore = useServersStore()
 
 const queryText = ref('')
+const mode = ref<'query' | 'sql_code'>('query')
 const tokenBudget = ref(8000)
 const selectedDbId = ref('')
 const includeFkNeighbors = ref(true)
+const includeInferredRelations = ref(true)
 const includeRoutines = ref(true)
 const includeSavedQueries = ref(true)
 const searching = ref(false)
@@ -69,7 +71,7 @@ watch(
 )
 
 watch(
-  [queryText, selectedDbId, tokenBudget, includeFkNeighbors, includeRoutines, includeSavedQueries],
+  [queryText, mode, selectedDbId, tokenBudget, includeFkNeighbors, includeInferredRelations, includeRoutines, includeSavedQueries],
   () => {
     searchSeq++
     searching.value = false
@@ -95,10 +97,12 @@ async function runSmartSearch(): Promise<void> {
   try {
     const res = await client.suggestSmartContext({
       query: q,
+      mode: mode.value,
       server_id: selectedServerId.value,
       database_id: selectedDbId.value,
       token_budget: tokenBudget.value,
       include_fk_neighbors: includeFkNeighbors.value,
+      include_inferred_relations: includeInferredRelations.value,
       include_routines: includeRoutines.value,
       include_saved_queries: includeSavedQueries.value,
     })
@@ -121,14 +125,40 @@ function reasonLabel(reason: string): string {
   switch (reason) {
     case 'bm25_match':
       return t('smartContext.reason_bm25_match')
+    case 'code_match':
+      return t('smartContext.reason_code_match')
     case 'fk_neighbor':
       return t('smartContext.reason_fk_neighbor')
+    case 'routine_table':
+      return t('smartContext.reason_routine_table')
+    case 'virtual_relation':
+      return t('smartContext.reason_virtual_relation')
+    case 'join_neighbor':
+      return t('smartContext.reason_join_neighbor')
+    case 'key_column_match':
+      return t('smartContext.reason_key_column_match')
     case 'referencing_routine':
       return t('smartContext.reason_referencing_routine')
     case 'saved_query':
       return t('smartContext.reason_saved_query')
     default:
       return reason
+  }
+}
+
+function reasonBadgeClass(reason: string): string {
+  switch (reason) {
+    case 'virtual_relation':
+      return 'bg-emerald-100 text-emerald-800'
+    case 'join_neighbor':
+    case 'key_column_match':
+      return 'bg-amber-100 text-amber-900'
+    case 'routine_table':
+      return 'bg-sky-100 text-sky-900'
+    case 'code_match':
+      return 'bg-violet-100 text-violet-900'
+    default:
+      return 'bg-indigo-100 text-indigo-800'
   }
 }
 </script>
@@ -144,7 +174,32 @@ function reasonLabel(reason: string): string {
     </div>
 
     <div class="space-y-2">
-      <div class="flex gap-2">
+      <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          data-testid="smart-context-mode-query"
+          :aria-selected="mode === 'query'"
+          class="rounded-md px-2.5 py-1 font-semibold transition"
+          :class="mode === 'query' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:text-tejon-navy'"
+          @click="mode = 'query'"
+        >
+          {{ t('smartContext.modeQuery') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="smart-context-mode-sql"
+          :aria-selected="mode === 'sql_code'"
+          class="rounded-md px-2.5 py-1 font-semibold transition"
+          :class="mode === 'sql_code' ? 'bg-tejon-navy text-white shadow-sm' : 'text-slate-600 hover:text-tejon-navy'"
+          @click="mode = 'sql_code'"
+        >
+          {{ t('smartContext.modeSqlCode') }}
+        </button>
+      </div>
+
+      <div v-if="mode === 'query'" class="flex gap-2">
         <input
           v-model="queryText"
           type="text"
@@ -164,6 +219,32 @@ function reasonLabel(reason: string): string {
           <Search class="h-3.5 w-3.5" />
           {{ searching ? t('smartContext.searchingBtn') : t('smartContext.searchBtn') }}
         </button>
+      </div>
+
+      <div v-else class="space-y-1.5">
+        <textarea
+          v-model="queryText"
+          rows="4"
+          data-testid="smart-context-sql-input"
+          :aria-label="t('smartContext.sqlPlaceholder')"
+          :placeholder="t('smartContext.sqlPlaceholder')"
+          class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-[11px] focus:border-tejon-emerald focus:outline-none"
+          @keydown.ctrl.enter.prevent="runSmartSearch"
+          @keydown.meta.enter.prevent="runSmartSearch"
+        />
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[10px] text-slate-500">{{ t('smartContext.sqlHint') }}</span>
+          <button
+            type="button"
+            data-testid="smart-context-search-btn"
+            :disabled="searching || !queryText.trim()"
+            class="inline-flex items-center gap-1 rounded-lg bg-tejon-navy px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+            @click="runSmartSearch"
+          >
+            <Search class="h-3.5 w-3.5" />
+            {{ searching ? t('smartContext.searchingBtn') : t('smartContext.searchBtn') }}
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -207,6 +288,15 @@ function reasonLabel(reason: string): string {
           <span>{{ t('smartContext.includeFk') }}</span>
         </label>
         <label class="inline-flex cursor-pointer items-center gap-1">
+          <input
+            v-model="includeInferredRelations"
+            type="checkbox"
+            data-testid="smart-context-include-inferred"
+            class="rounded border-slate-300 text-tejon-emerald"
+          />
+          <span>{{ t('smartContext.includeInferred') }}</span>
+        </label>
+        <label class="inline-flex cursor-pointer items-center gap-1">
           <input v-model="includeRoutines" type="checkbox" class="rounded border-slate-300 text-tejon-emerald" />
           <span>{{ t('smartContext.includeRoutines') }}</span>
         </label>
@@ -245,7 +335,10 @@ function reasonLabel(reason: string): string {
             <p class="truncate font-semibold text-tejon-navy">{{ item.label }}</p>
             <p class="truncate text-[10px] text-slate-500">{{ item.database_name }} · ~{{ item.estimated_tokens }} tok</p>
           </div>
-          <span class="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+          <span
+            class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+            :class="reasonBadgeClass(item.reason)"
+          >
             {{ reasonLabel(item.reason) }}
           </span>
         </div>

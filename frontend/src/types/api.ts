@@ -31,7 +31,10 @@ import type {
   ColumnUsageReport,
   CompareBaselinesRequest,
   ContextPresetRecord,
+  ContextRelationDiscoveryRequest,
+  ContextRelationDiscoveryResult,
   CreateBaselineRequest,
+  VirtualRelationRequest,
   DatabaseCatalogView,
   DatabaseRecord,
   DiffReport,
@@ -202,6 +205,10 @@ export interface TejonApi {
   upsertCatalogBookmark?(rec: CatalogBookmarkRecord): Promise<CatalogBookmarkRecord>
   deleteCatalogBookmark?(targetKind: string, targetID: string): Promise<void>
   suggestSmartContext?(req: SmartContextRequest): Promise<SmartContextResult>
+  discoverContextRelations?(req: ContextRelationDiscoveryRequest): Promise<ContextRelationDiscoveryResult>
+  confirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
+  dismissInferredRelation?(relationKey: string): Promise<void>
+  resetDismissedRelations?(): Promise<void>
   searchLogbook?(req: LogbookSearchRequest): Promise<LogbookSearchResult>
   getLogbookOverview?(serverID: string, databaseID: string): Promise<LogbookOverview>
   getUpdateSettings?(): Promise<UpdateSettings>
@@ -388,6 +395,10 @@ interface WailsServiceProxy {
   SuggestApplicationAssets(appID: string): Promise<ApplicationAssetSuggestion[]>
   GetApplicationCoverageMatrix(): Promise<ApplicationCoverageReport>
   FormatApplicationReport(appID: string, format: string): Promise<string>
+  DiscoverContextRelations?(req: ContextRelationDiscoveryRequest): Promise<ContextRelationDiscoveryResult>
+  ConfirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
+  DismissInferredRelation?(relationKey: string): Promise<void>
+  ResetDismissedRelations?(): Promise<void>
 }
 
 interface WailsWindow extends Window {
@@ -573,6 +584,29 @@ function wailsApi(): TejonApi | null {
     suggestApplicationAssets: (appID) => svc.SuggestApplicationAssets(appID),
     getApplicationCoverageMatrix: () => svc.GetApplicationCoverageMatrix(),
     formatApplicationReport: (appID, format) => svc.FormatApplicationReport(appID, format),
+    discoverContextRelations: (req) =>
+      typeof svc.DiscoverContextRelations === 'function'
+        ? svc.DiscoverContextRelations(req)
+        : Promise.resolve({
+            related_tables: [],
+            missing_routine_tables: [],
+            related_routines: [],
+            related_queries: [],
+            relations: [],
+            dismissed_count: 0,
+          }),
+    confirmVirtualRelation: (req) =>
+      typeof svc.ConfirmVirtualRelation === 'function'
+        ? svc.ConfirmVirtualRelation(req)
+        : Promise.reject(new Error('ConfirmVirtualRelation unavailable')),
+    dismissInferredRelation: (relationKey) =>
+      typeof svc.DismissInferredRelation === 'function'
+        ? svc.DismissInferredRelation(relationKey)
+        : Promise.resolve(),
+    resetDismissedRelations: () =>
+      typeof svc.ResetDismissedRelations === 'function'
+        ? svc.ResetDismissedRelations()
+        : Promise.resolve(),
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       const rt = (window as WailsWindow).runtime
       if (rt?.EventsOn) {
@@ -704,6 +738,28 @@ export const api: Required<TejonApi> = {
   upsertCatalogBookmark: (rec) => requireMethod('upsertCatalogBookmark')(rec),
   deleteCatalogBookmark: (targetKind, targetID) => requireMethod('deleteCatalogBookmark')(targetKind, targetID),
   suggestSmartContext: (req) => requireMethod('suggestSmartContext')(req),
+  discoverContextRelations: (req) => {
+    const fn = getApi().discoverContextRelations
+    return typeof fn === 'function'
+      ? fn(req)
+      : Promise.resolve({
+          related_tables: [],
+          missing_routine_tables: [],
+          related_routines: [],
+          related_queries: [],
+          relations: [],
+          dismissed_count: 0,
+        })
+  },
+  confirmVirtualRelation: (req) => requireMethod('confirmVirtualRelation')(req),
+  dismissInferredRelation: (relationKey) => {
+    const fn = getApi().dismissInferredRelation
+    return typeof fn === 'function' ? fn(relationKey) : Promise.resolve()
+  },
+  resetDismissedRelations: () => {
+    const fn = getApi().resetDismissedRelations
+    return typeof fn === 'function' ? fn() : Promise.resolve()
+  },
   searchLogbook: (req) => requireMethod('searchLogbook')(req),
   getLogbookOverview: (serverID, databaseID) => requireMethod('getLogbookOverview')(serverID, databaseID),
   getUpdateSettings: () => requireMethod('getUpdateSettings')(),

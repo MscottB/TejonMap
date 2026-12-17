@@ -50,6 +50,7 @@ func renderMermaid(re *resolvedExport) string {
 		b.WriteString("    }\n")
 	}
 
+	seenEdges := make(map[string]struct{}, len(re.allFKs))
 	for _, fk := range re.allFKs {
 		srcObj, srcOK := re.objByID[fk.SrcObjectID]
 		dstObj, dstOK := re.objByID[fk.DstObjectID]
@@ -58,8 +59,43 @@ func renderMermaid(re *resolvedExport) string {
 		}
 		srcID := mermaidIdent(qualifiedName(srcObj.SchemaName, srcObj.Name))
 		dstID := mermaidIdent(qualifiedName(dstObj.SchemaName, dstObj.Name))
+		seenEdges[strings.ToLower(fk.SrcObjectID+"|"+fk.SrcColumn+"|"+fk.DstObjectID+"|"+fk.DstColumn)] = struct{}{}
 		b.WriteString(fmt.Sprintf("    %s }o--|| %s : \"%s -> %s\"\n",
 			srcID, dstID, sanitizeMermaidString(fk.SrcColumn), sanitizeMermaidString(fk.DstColumn)))
+	}
+
+	for _, r := range re.inferredRelations {
+		if _, sSel := re.selObjIDs[r.SrcObjectID]; !sSel {
+			continue
+		}
+		if _, dSel := re.selObjIDs[r.DstObjectID]; !dSel {
+			continue
+		}
+		srcObj, srcOK := re.objByID[r.SrcObjectID]
+		dstObj, dstOK := re.objByID[r.DstObjectID]
+		if !srcOK || !dstOK {
+			continue
+		}
+		edgeKey := strings.ToLower(r.SrcObjectID + "|" + r.SrcColumn + "|" + r.DstObjectID + "|" + r.DstColumn)
+		if _, dup := seenEdges[edgeKey]; dup {
+			continue
+		}
+		seenEdges[edgeKey] = struct{}{}
+		srcID := mermaidIdent(qualifiedName(srcObj.SchemaName, srcObj.Name))
+		dstID := mermaidIdent(qualifiedName(dstObj.SchemaName, dstObj.Name))
+		tag := r.Source
+		if r.Source == "virtual" {
+			tag = "virtual"
+		} else if r.Source == "routine_join" || r.Source == "query_join" {
+			tag = "JOIN"
+		}
+		colLabel := sanitizeMermaidString(re.scrubText(r.SrcColumn)) + " -> " + sanitizeMermaidString(re.scrubText(r.DstColumn))
+		if r.SrcColumn == "" && r.DstColumn == "" {
+			colLabel = tag
+		} else {
+			colLabel = fmt.Sprintf("%s (%s)", colLabel, tag)
+		}
+		b.WriteString(fmt.Sprintf("    %s }o..|| %s : \"%s\"\n", srcID, dstID, colLabel))
 	}
 
 	for _, rt := range re.routines {
