@@ -19,6 +19,9 @@ interface SelectionSnapshot {
   include_permissions?: boolean
   include_inferred_relations?: boolean
   routine_mode?: RoutineExportMode
+  domain_rules?: string
+  user_goal?: string
+  token_budget_limit?: number
 }
 
 function addUnique(list: string[], id: string): string[] {
@@ -51,6 +54,9 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const includePermissions = ref(false)
   const includeInferredRelations = ref(true)
   const routineMode = ref<RoutineExportMode>('full')
+  const domainRules = ref('')
+  const userGoal = ref('')
+  const tokenBudgetLimit = ref<number>(8000)
   const format = ref<ExportFormat>('markdown')
   const redactHosts = ref(true)
   const autoClearClipboard = ref(true)
@@ -238,6 +244,20 @@ async function readClipboardText(): Promise<string | null> {
     savedQueryIds.value = savedQueryIds.value.filter((item) => item !== id)
   }
 
+  function appendDomainRule(note: string): void {
+    const trimmed = note.trim()
+    if (!trimmed) return
+    const current = domainRules.value.trim()
+    if (!current) {
+      domainRules.value = trimmed
+      return
+    }
+    if (current.toLowerCase().includes(trimmed.toLowerCase())) {
+      return
+    }
+    domainRules.value = `${current}\n- ${trimmed}`
+  }
+
   function clearBasket(): void {
     serverIds.value = []
     databaseIds.value = []
@@ -246,6 +266,8 @@ async function readClipboardText(): Promise<string | null> {
     linkIds.value = []
     savedQueryIds.value = []
     attachedDiffContext.value = null
+    userGoal.value = ''
+    domainRules.value = ''
   }
 
   function setAttachedDiffContext(title: string, markdown: string): void {
@@ -282,6 +304,8 @@ async function readClipboardText(): Promise<string | null> {
       include_inferred_relations: includeInferredRelations.value,
       routine_mode: routineMode.value,
       omit_target_keys: true,
+      domain_rules: domainRules.value.trim() || undefined,
+      user_goal: userGoal.value.trim() || undefined,
       format: format.value,
       redact_hosts: enforceRedaction ? true : redactHosts.value,
     }
@@ -298,6 +322,9 @@ async function readClipboardText(): Promise<string | null> {
       include_permissions: includePermissions.value,
       include_inferred_relations: includeInferredRelations.value,
       routine_mode: routineMode.value,
+      domain_rules: domainRules.value.trim() || undefined,
+      user_goal: userGoal.value.trim() || undefined,
+      token_budget_limit: tokenBudgetLimit.value,
     }
     return JSON.stringify(payload)
   }
@@ -322,6 +349,11 @@ async function readClipboardText(): Promise<string | null> {
     includeInferredRelations.value =
       typeof parsed.include_inferred_relations === 'boolean' ? parsed.include_inferred_relations : true
     routineMode.value = parsed.routine_mode === 'summary' ? 'summary' : 'full'
+    domainRules.value = typeof parsed.domain_rules === 'string' ? parsed.domain_rules : ''
+    userGoal.value = typeof parsed.user_goal === 'string' ? parsed.user_goal : ''
+    if (typeof parsed.token_budget_limit === 'number' && parsed.token_budget_limit >= 1000) {
+      tokenBudgetLimit.value = parsed.token_budget_limit
+    }
     if (
       preset.format === 'mermaid' ||
       preset.format === 'json' ||
@@ -350,6 +382,9 @@ async function readClipboardText(): Promise<string | null> {
     includePermissions,
     includeInferredRelations,
     routineMode,
+    domainRules,
+    userGoal,
+    tokenBudgetLimit,
     format,
     redactHosts,
     autoClearClipboard,
@@ -376,6 +411,7 @@ async function readClipboardText(): Promise<string | null> {
     addSavedQueries,
     removeSavedQuery,
     clearBasket,
+    appendDomainRule,
     setAttachedDiffContext,
     clearAttachedDiffContext,
     applySmartSelection,

@@ -422,6 +422,9 @@ function sendFootprintToAIContext(): void {
       added++
     }
   }
+  if (detail.value.application.notes?.trim()) {
+    basketStore.appendDomainRule(`${detail.value.application.name}: ${detail.value.application.notes.trim()}`)
+  }
   if (added > 0) {
     appStore.setActiveTab('context')
   }

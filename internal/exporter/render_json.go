@@ -132,6 +132,8 @@ type jsonSavedQuery struct {
 type jsonExportPayload struct {
 	PrivacySummary        PrivacySummary         `json:"privacy_summary"`
 	DialectRules          []string               `json:"dialect_rules,omitempty"`
+	DomainRules           string                 `json:"domain_rules,omitempty"`
+	UserGoal              string                 `json:"user_goal,omitempty"`
 	Servers               []jsonServer           `json:"servers"`
 	Databases             []jsonDatabase         `json:"databases"`
 	Objects               []jsonObject           `json:"objects"`
@@ -151,6 +153,8 @@ func renderJSON(re *resolvedExport) (string, error) {
 			HostsAnonymized: re.redactHosts,
 		},
 		DialectRules: collectDialectRules(re.servers),
+		DomainRules:  re.scrubText(re.domainRules),
+		UserGoal:     re.scrubText(re.userGoal),
 		Servers:      make([]jsonServer, 0, len(re.servers)),
 		Databases:    make([]jsonDatabase, 0, len(re.databases)),
 		Objects:      make([]jsonObject, 0, len(re.objects)),

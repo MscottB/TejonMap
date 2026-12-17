@@ -9,6 +9,8 @@ import {
   estimateTokens,
   formatContextWithTemplate,
   getPromptTemplatePrefix,
+  splitContextIntoParts,
+  type ContextSplitPart,
   type PromptTemplateId,
 } from '../utils/contextPrompts'
 
@@ -23,7 +25,12 @@ export function useContextPreview(
   const previewLoading = ref(false)
   const previewFailed = ref(false)
   const selectedTemplate = ref<PromptTemplateId>('pure')
-  const tokenBudgetLimit = ref<number>(32000)
+  const tokenBudgetLimit = computed({
+    get: () => basket.tokenBudgetLimit,
+    set: (val: number) => {
+      basket.tokenBudgetLimit = val
+    },
+  })
   const lastPreviewSignature = ref('')
   const debounceMs =
     options?.debounceMs !== undefined
@@ -72,6 +79,10 @@ export function useContextPreview(
 
   const tokenBudget = computed(() =>
     computeTokenBudget(contextSize.value.tokens, tokenBudgetLimit.value)
+  )
+
+  const contextParts = computed<ContextSplitPart[]>(() =>
+    splitContextIntoParts(formattedPreviewContent.value, tokenBudgetLimit.value * 4, basket.format)
   )
 
   function currentPreviewSignature(): string {
@@ -150,6 +161,22 @@ export function useContextPreview(
     }
   }
 
+  async function handleCopyPart(part: ContextSplitPart): Promise<boolean> {
+    error.value = null
+    try {
+      if (basket.totalCount > 0) {
+        const fresh = await ensureFreshPreview()
+        if (!fresh) return false
+      }
+      const label = t('context.multipartPartLabel', { index: part.index, total: part.total })
+      await copyTextWithOptionalClear(part.content, label)
+      return true
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+      return false
+    }
+  }
+
   async function handleSaveFile(): Promise<void> {
     error.value = null
     try {
@@ -204,6 +231,7 @@ export function useContextPreview(
     tokenBudgetLimit,
     tokenBudget,
     contextSize,
+    contextParts,
     formattedPreviewContent,
     lastPreviewSignature,
     currentPreviewSignature,
@@ -213,6 +241,7 @@ export function useContextPreview(
     cancelScheduledPreview,
     ensureFreshPreview,
     handleCopyContext,
+    handleCopyPart,
     handleSaveFile,
     handleCopyInferencePrompt,
   }
