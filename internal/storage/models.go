@@ -396,6 +396,7 @@ type SearchColumnRow struct {
 	DatabaseName string `json:"database_name"`
 	SchemaName   string `json:"schema_name"`
 	ObjectName   string `json:"object_name"`
+	ObjectType   string `json:"object_type,omitempty"`
 }
 
 // SavedQueryRecord stores a reusable read-only SQL query scoped to a registered server/database.

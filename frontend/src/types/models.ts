@@ -527,12 +527,92 @@ export interface SearchRoutineHit {
   match_snippet?: string
 }
 
+export type SearchMatchMode = 'contains' | 'exact'
+
+export interface SearchCatalogRequest {
+  query: string
+  match_mode: SearchMatchMode
+}
+
 export interface SearchResults {
   query: string
+  match_mode?: SearchMatchMode
   objects: SearchObjectHit[]
   columns: SearchColumnHit[]
   routines: SearchRoutineHit[]
   annotations: AnnotationRecord[]
+}
+
+export interface ColumnFKRef {
+  constraint_name: string
+  direction: 'outgoing' | 'incoming' | string
+  object_id: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  column_name: string
+  row_estimate: number
+  descriptive_columns?: string[]
+}
+
+export interface ColumnLookupCandidate {
+  server_id: string
+  server_name: string
+  database_id: string
+  database_name: string
+  object_id: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  matched_column: string
+  matched_column_type: string
+  matched_column_is_pk: boolean
+  row_estimate: number
+  same_database: boolean
+  descriptive_columns?: string[]
+  reason: 'routine_join' | 'same_column_pk' | 'table_name_match' | string
+  confidence: 'high' | 'medium' | string
+  via_routine?: string
+}
+
+export interface ColumnSharedHit {
+  server_id: string
+  server_name: string
+  database_id: string
+  database_name: string
+  object_id: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  column_name: string
+  data_type: string
+  is_pk: boolean
+  description: string
+  same_database: boolean
+  same_server: boolean
+}
+
+export interface ColumnRoutineUsageHit extends RoutineHit {
+  direct_table_match: boolean
+}
+
+export interface ColumnUsageReport {
+  server_id: string
+  server_name: string
+  database_id: string
+  database_name: string
+  object_id: string
+  schema_name: string
+  object_name: string
+  column: ColumnRecord
+  annotations: AnnotationRecord[]
+  outgoing_fks: ColumnFKRef[]
+  incoming_fks: ColumnFKRef[]
+  lookup_candidates: ColumnLookupCandidate[]
+  shared_columns: ColumnSharedHit[]
+  total_shared_columns: number
+  routine_hits: ColumnRoutineUsageHit[]
+  total_routine_hits: number
 }
 
 export interface ObjectDetail {

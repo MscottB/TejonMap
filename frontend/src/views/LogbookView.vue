@@ -357,9 +357,9 @@ async function handleSelectNode(node: LogbookNodeSelection): Promise<void> {
     if (seq !== detailSeq) return
   }
   if (node.kind === 'server' && node.serverId) expandedServers[node.serverId] = true
-  else if (node.kind === 'database' && node.databaseId) {
-    expandedDbs[node.databaseId] = true
-    if (!catalogByDb[node.databaseId]) await ensureDatabaseCatalogLoaded(node.databaseId)
+  else if (node.kind === 'database') {
+    // Selecting a database shows its inspector sheet without auto-expanding its child catalog;
+    // expansion is controlled explicitly by the tree chevron toggle, double-click, or "Open in tree".
   } else if (node.kind === 'object' && node.objectId) {
     expandedObjs[node.objectId] = true
     await ensureObjectDetailLoaded(node.objectId)

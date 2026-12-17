@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.27.0
+
+### Español
+- **Búsqueda exacta o parcial en el Explorador:** ahora puedes alternar entre **Contiene** (búsqueda parcial) y **Palabra exacta** (coincidencia de identificador o palabra completa, evitando que `app_id` traiga `sub_app_id`) sobre tablas, columnas, rutinas SQL y notas.
+- **Rastreo de origen y uso de columnas:** desde cualquier columna en el detalle de una tabla o en los resultados de búsqueda del Explorador puedes abrir **Rastrear** para ver al instante sus claves foráneas, posibles tablas catálogo/origen inferidas sin FK (por `JOIN` en procedimientos, PK coincidente o nombre de tabla similar, destacando sus columnas descriptivas como `Nombre` o `Descripcion`), otras tablas que comparten la columna y las rutinas que la utilizan.
+- **Lista de bases de datos enriquecida en el Explorador:** la lista con buscador del Explorador ahora muestra en cada base de datos su estado operativo (Activa, Pruebas, Respaldo, Sin uso, Obsoleta, Dada de baja), las aplicaciones vinculadas y el indicador de descripción, y permite filtrar también por estado, aplicación o nota.
+- **Clic más cómodo en el árbol de la Bitácora:** hacer clic sobre una base de datos en el árbol del catálogo selecciona su ficha a la derecha sin desplegar automáticamente sus tablas y rutinas; para expandir o contraer el contenido basta usar la flecha o hacer doble clic.
+
+### English
+- **Exact-word and contains search in Explorer:** you can now switch between **Contains** (substring match) and **Exact word** (whole identifier or word match, so searching `app_id` does not return `sub_app_id`) across tables, columns, SQL routines, and notes.
+- **Column origin and usage tracing:** click **Trace** on any column in Explorer's table detail or search results to inspect declared foreign keys, likely lookup/origin tables even without FKs (detected via `JOIN` clauses in routines, matching primary keys, or similar table names, highlighting descriptive columns such as `Name` or `Description`), sibling tables sharing the column, and referencing routines.
+- **Richer database list in Explorer:** Explorer's searchable database list now displays each database's operational status (Active, Testing, Backup, Unused, Deprecated, Decommissioned), linked applications, and description indicator, and lets you filter by status, application name, or note text.
+- **Cleaner database clicks in the Logbook tree:** single-clicking a database in the Logbook catalog tree now selects its sheet on the right without auto-expanding its tables and routines; use the chevron or double-click whenever you want to expand its contents.
+
 ## v2.26.7
 
 ### Español

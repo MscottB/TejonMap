@@ -141,6 +141,71 @@ func (s *Store) SearchDBObjects(ctx context.Context, needle string, limit int) (
 	return out, rows.Err()
 }
 
+// SearchDBObjectsExact performs a case-insensitive exact-word search across object name,
+// schema, schema.name, and description without applying a premature SQL LIMIT before filtering.
+func (s *Store) SearchDBObjectsExact(ctx context.Context, needle string, limit int) ([]SearchDBObjectRow, error) {
+	trimmed := strings.TrimSpace(needle)
+	if trimmed == "" {
+		return []SearchDBObjectRow{}, nil
+	}
+	lowerNeedle := strings.ToLower(trimmed)
+	pattern := escapeLikePattern(trimmed)
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT o.id, o.database_id, o.schema_name, o.name, o.object_type, o.parent_object_id,
+		       o.row_estimate, o.description, o.is_encrypted, o.metadata_json, o.content_hash, o.last_seen_at,
+		       d.server_id, s.name, d.name
+		FROM db_objects o
+		JOIN databases d ON d.id = o.database_id
+		JOIN servers s ON s.id = d.server_id
+		WHERE (LOWER(o.name) LIKE ? ESCAPE '\'
+		    OR LOWER(o.schema_name) LIKE ? ESCAPE '\'
+		    OR LOWER(o.schema_name || '.' || o.name) LIKE ? ESCAPE '\'
+		    OR LOWER(o.description) LIKE ? ESCAPE '\')
+		ORDER BY
+		    CASE
+		      WHEN LOWER(o.name) = ? THEN 0
+		      WHEN LOWER(o.schema_name || '.' || o.name) = ? THEN 1
+		      ELSE 2
+		    END,
+		    s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, o.id ASC`,
+		pattern, pattern, pattern, pattern, lowerNeedle, lowerNeedle)
+	if err != nil {
+		return nil, fmt.Errorf("search db objects exact: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SearchDBObjectRow, 0)
+	for rows.Next() {
+		var r SearchDBObjectRow
+		var parent sql.NullString
+		var enc int
+		if err := rows.Scan(
+			&r.ID, &r.DatabaseID, &r.SchemaName, &r.Name, &r.ObjectType, &parent,
+			&r.RowEstimate, &r.Description, &enc, &r.MetadataJSON, &r.ContentHash, &r.LastSeenAt,
+			&r.ServerID, &r.ServerName, &r.DatabaseName,
+		); err != nil {
+			return nil, fmt.Errorf("scan search db object exact: %w", err)
+		}
+		r.ParentObjectID = parent.String
+		r.IsEncrypted = enc != 0
+		qualified := r.Name
+		if r.SchemaName != "" {
+			qualified = r.SchemaName + "." + r.Name
+		}
+		if !MatchesExactWordCI(r.Name, trimmed) &&
+			!MatchesExactWordCI(r.SchemaName, trimmed) &&
+			!MatchesExactWordCI(qualified, trimmed) &&
+			!MatchesExactWordCI(r.Description, trimmed) {
+			continue
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
 // ListColumns returns all columns belonging to objectID ordered by ordinal position.
 func (s *Store) ListColumns(ctx context.Context, objectID string) ([]ColumnRecord, error) {
 	rows, err := s.exec().QueryContext(ctx, `
@@ -208,6 +273,133 @@ func (s *Store) SearchColumns(ctx context.Context, needle string, limit int) ([]
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// SearchColumnsExact performs a case-insensitive exact-word search across column name,
+// data type, description, and check/enum values without premature SQL truncation.
+func (s *Store) SearchColumnsExact(ctx context.Context, needle string, limit int) ([]SearchColumnRow, error) {
+	trimmed := strings.TrimSpace(needle)
+	if trimmed == "" {
+		return []SearchColumnRow{}, nil
+	}
+	lowerNeedle := strings.ToLower(trimmed)
+	pattern := escapeLikePattern(trimmed)
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT c.id, c.object_id, c.ordinal_pos, c.name, c.data_type, c.is_nullable,
+		       c.is_pk, c.default_expr, c.description, c.check_or_enum_values,
+		       d.server_id, s.name, o.database_id, d.name, o.schema_name, o.name, o.object_type
+		FROM columns c
+		JOIN db_objects o ON o.id = c.object_id
+		JOIN databases d ON d.id = o.database_id
+		JOIN servers s ON s.id = d.server_id
+		WHERE (LOWER(c.name) LIKE ? ESCAPE '\'
+		    OR LOWER(c.data_type) LIKE ? ESCAPE '\'
+		    OR LOWER(c.description) LIKE ? ESCAPE '\'
+		    OR LOWER(c.check_or_enum_values) LIKE ? ESCAPE '\')
+		ORDER BY
+		    CASE WHEN LOWER(c.name) = ? THEN 0 ELSE 1 END,
+		    s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC`,
+		pattern, pattern, pattern, pattern, lowerNeedle)
+	if err != nil {
+		return nil, fmt.Errorf("search columns exact: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SearchColumnRow, 0)
+	for rows.Next() {
+		var r SearchColumnRow
+		var nullable, pk int
+		if err := rows.Scan(
+			&r.ID, &r.ObjectID, &r.OrdinalPos, &r.Name, &r.DataType,
+			&nullable, &pk, &r.DefaultExpr, &r.Description, &r.CheckOrEnumValues,
+			&r.ServerID, &r.ServerName, &r.DatabaseID, &r.DatabaseName, &r.SchemaName, &r.ObjectName, &r.ObjectType,
+		); err != nil {
+			return nil, fmt.Errorf("scan search column exact: %w", err)
+		}
+		r.IsNullable = nullable != 0
+		r.IsPK = pk != 0
+		if !MatchesExactWordCI(r.Name, trimmed) &&
+			!MatchesExactWordCI(r.DataType, trimmed) &&
+			!MatchesExactWordCI(r.Description, trimmed) &&
+			!MatchesExactWordCI(r.CheckOrEnumValues, trimmed) {
+			continue
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+// FindColumnsByExactName finds all columns with the exact same name (case-insensitive)
+// across the vault excluding excludeObjectID, prioritizing same database, then same server, then PKs.
+// Returns the capped slice alongside the total matching count.
+func (s *Store) FindColumnsByExactName(ctx context.Context, columnName, excludeObjectID, preferDatabaseID, preferServerID string, limit int) ([]SearchColumnRow, int, error) {
+	trimmed := strings.TrimSpace(columnName)
+	if trimmed == "" {
+		return []SearchColumnRow{}, 0, nil
+	}
+	lowerName := strings.ToLower(trimmed)
+
+	var total int
+	if err := s.exec().QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM columns c
+		JOIN db_objects o ON o.id = c.object_id
+		WHERE LOWER(c.name) = ? AND c.object_id != ?`, lowerName, excludeObjectID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count columns by exact name: %w", err)
+	}
+	if total == 0 {
+		return []SearchColumnRow{}, 0, nil
+	}
+	sqlLimit := limit
+	if sqlLimit <= 0 {
+		sqlLimit = -1
+	}
+
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT c.id, c.object_id, c.ordinal_pos, c.name, c.data_type, c.is_nullable,
+		       c.is_pk, c.default_expr, c.description, c.check_or_enum_values,
+		       d.server_id, s.name, o.database_id, d.name, o.schema_name, o.name, o.object_type
+		FROM columns c
+		JOIN db_objects o ON o.id = c.object_id
+		JOIN databases d ON d.id = o.database_id
+		JOIN servers s ON s.id = d.server_id
+		WHERE LOWER(c.name) = ? AND c.object_id != ?
+		ORDER BY
+		    CASE
+		      WHEN o.database_id = ? THEN 0
+		      WHEN d.server_id = ? THEN 1
+		      ELSE 2
+		    END,
+		    c.is_pk DESC,
+		    s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.id ASC
+		LIMIT ?`, lowerName, excludeObjectID, preferDatabaseID, preferServerID, sqlLimit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find columns by exact name: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]SearchColumnRow, 0)
+	for rows.Next() {
+		var r SearchColumnRow
+		var nullable, pk int
+		if err := rows.Scan(
+			&r.ID, &r.ObjectID, &r.OrdinalPos, &r.Name, &r.DataType,
+			&nullable, &pk, &r.DefaultExpr, &r.Description, &r.CheckOrEnumValues,
+			&r.ServerID, &r.ServerName, &r.DatabaseID, &r.DatabaseName, &r.SchemaName, &r.ObjectName, &r.ObjectType,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan column by exact name: %w", err)
+		}
+		r.IsNullable = nullable != 0
+		r.IsPK = pk != 0
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
 }
 
 // ListForeignKeys returns all foreign keys belonging to databaseID.

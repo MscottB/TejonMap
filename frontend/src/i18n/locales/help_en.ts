@@ -170,9 +170,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.explorer.summary':
     'Inspect tables, columns, data types, primary/foreign keys, stored procedures, and the effective permission matrix by principal or by target object.',
   'helpCenter.mod.explorer.b1':
-    'Instant offline search across object names, columns, and SQL routine definitions.',
+    'Instant offline search in "Contains" or "Exact word" mode across object names, columns, SQL routine definitions, and notes, plus a quick database list showing operational status, linked applications, and description indicators.',
   'helpCenter.mod.explorer.b2':
-    'Impact analysis: find every stored procedure or function that reads or writes a specific table or column.',
+    'Impact analysis and column tracing: find every routine that reads or writes a table, or click "Trace" on any column (such as a numeric ID) to locate its likely lookup/origin table (declared FK, matching PK, similar table name, or JOIN in SPs), sibling tables sharing the column, and referencing routines.',
   'helpCenter.mod.explorer.b3':
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
   'helpCenter.mod.explorer.b4': 'Lineage & Multi-Hop Cascade: trace chained triggers, stored procedures, and table writes/reads (domino effect), open the graph in the Map, or send it to the AI Context Builder.',

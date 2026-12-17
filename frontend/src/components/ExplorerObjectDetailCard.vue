@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookOpen, Database, FileCode2, Link2, Sparkles } from 'lucide-vue-next'
+import { BookOpen, Compass, Database, FileCode2, Link2, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
@@ -30,6 +30,7 @@ const emit = defineEmits<{
   (e: 'open-logbook'): void
   (e: 'add-to-basket'): void
   (e: 'create-query'): void
+  (e: 'trace-column', columnName: string): void
   (e: 'bookmark-saved', rec: CatalogBookmarkRecord): void
   (e: 'bookmark-deleted', targetKind: string, targetId: string): void
 }>()
@@ -224,7 +225,8 @@ watch(
             <th class="py-2 pr-3">{{ t('explorer.colHeader') }}</th>
             <th class="py-2 pr-3">{{ t('explorer.typeHeader') }}</th>
             <th class="py-2 pr-3">{{ t('explorer.rulesHeader') }}</th>
-            <th class="py-2">{{ t('explorer.nativeDescHeader') }}</th>
+            <th class="py-2 pr-3">{{ t('explorer.nativeDescHeader') }}</th>
+            <th class="py-2 text-right">{{ t('explorer.columnTrace.header') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -249,7 +251,20 @@ watch(
                 DEFAULT {{ col.default_expr }}
               </span>
             </td>
-            <td class="py-2 text-slate-700">{{ col.description || '—' }}</td>
+            <td class="py-2 pr-3 text-slate-700">{{ col.description || '—' }}</td>
+            <td class="py-2 text-right">
+              <button
+                type="button"
+                :data-testid="`explorer-trace-col-${col.name}`"
+                :title="t('explorer.columnTrace.btnTooltip', { column: col.name })"
+                :aria-label="t('explorer.columnTrace.btnTooltip', { column: col.name })"
+                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-tejon-navy hover:border-tejon-emerald hover:bg-emerald-50"
+                @click="emit('trace-column', col.name)"
+              >
+                <Compass class="h-3 w-3 text-tejon-emerald-dark" aria-hidden="true" />
+                {{ t('explorer.columnTrace.btn') }}
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>

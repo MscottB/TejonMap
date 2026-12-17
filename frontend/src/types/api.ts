@@ -28,6 +28,7 @@ import type {
   CascadeResult,
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
+  ColumnUsageReport,
   CompareBaselinesRequest,
   ContextPresetRecord,
   CreateBaselineRequest,
@@ -67,6 +68,7 @@ import type {
   SavePrincipalCustodyRequest,
   SaveServerRequest,
   SavedQueryRecord,
+  SearchCatalogRequest,
   SearchResults,
   SecurityAuditFilter,
   SecurityAuditPage,
@@ -135,6 +137,8 @@ export interface TejonApi {
   bindManualLink?(req: BindManualLinkRequest): Promise<ManualLinkRecord>
   deleteManualLink?(id: string): Promise<void>
   searchCatalog?(query: string): Promise<SearchResults>
+  searchCatalogWithOptions?(req: SearchCatalogRequest): Promise<SearchResults>
+  traceColumnUsage?(objectID: string, columnName: string): Promise<ColumnUsageReport>
   getObjectDetail?(objectID: string): Promise<ObjectDetail>
   getRoutineDetail?(routineID: string): Promise<RoutineRecord>
   findReferencingRoutines?(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
@@ -269,6 +273,8 @@ interface WailsServiceProxy {
   BindManualLink(req: BindManualLinkRequest): Promise<ManualLinkRecord>
   DeleteManualLink(id: string): Promise<void>
   SearchCatalog(query: string): Promise<SearchResults>
+  SearchCatalogWithOptions?(req: SearchCatalogRequest): Promise<SearchResults>
+  TraceColumnUsage?(objectID: string, columnName: string): Promise<ColumnUsageReport>
   GetObjectDetail(objectID: string): Promise<ObjectDetail>
   GetRoutineDetail(routineID: string): Promise<RoutineRecord>
   FindReferencingRoutines(databaseID: string, tableName: string, columnName: string): Promise<RoutineHit[]>
@@ -457,6 +463,14 @@ function wailsApi(): TejonApi | null {
     bindManualLink: (req) => svc.BindManualLink(req),
     deleteManualLink: (id) => svc.DeleteManualLink(id),
     searchCatalog: (query) => svc.SearchCatalog(query),
+    searchCatalogWithOptions: (req) =>
+      typeof svc.SearchCatalogWithOptions === 'function'
+        ? svc.SearchCatalogWithOptions(req)
+        : svc.SearchCatalog(req.query),
+    traceColumnUsage: (objectID, columnName) =>
+      typeof svc.TraceColumnUsage === 'function'
+        ? svc.TraceColumnUsage(objectID, columnName)
+        : Promise.reject(new Error('TraceColumnUsage is unavailable')),
     getObjectDetail: (objectID) => svc.GetObjectDetail(objectID),
     getRoutineDetail: (routineID) => svc.GetRoutineDetail(routineID),
     findReferencingRoutines: (databaseID, tableName, columnName) =>
@@ -634,6 +648,11 @@ export const api: Required<TejonApi> = {
   bindManualLink: (req) => requireMethod('bindManualLink')(req),
   deleteManualLink: (id) => requireMethod('deleteManualLink')(id),
   searchCatalog: (query) => requireMethod('searchCatalog')(query),
+  searchCatalogWithOptions: (req) => {
+    const fn = getApi().searchCatalogWithOptions
+    return typeof fn === 'function' ? fn(req) : requireMethod('searchCatalog')(req.query)
+  },
+  traceColumnUsage: (objectID, columnName) => requireMethod('traceColumnUsage')(objectID, columnName),
   getObjectDetail: (objectID) => requireMethod('getObjectDetail')(objectID),
   getRoutineDetail: (routineID) => requireMethod('getRoutineDetail')(routineID),
   findReferencingRoutines: (databaseID, tableName, columnName) =>

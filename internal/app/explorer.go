@@ -17,20 +17,35 @@ const (
 	routineSearchBatchSize = 50
 )
 
-// SearchCatalog performs an offline search across stored catalog metadata as well as
+// SearchCatalog performs an offline substring search across stored catalog metadata as well as
 // lazily decrypted routine definitions and annotation notes, capped at searchResultCap per category.
 func (s *Service) SearchCatalog(query string) (SearchResults, error) {
+	return s.SearchCatalogWithOptions(SearchCatalogRequest{
+		Query:     query,
+		MatchMode: "contains",
+	})
+}
+
+// SearchCatalogWithOptions performs an offline search supporting "contains" (default) or "exact" word mode.
+func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResults, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return SearchResults{}, err
 	}
+	exact := strings.EqualFold(strings.TrimSpace(req.MatchMode), "exact")
+	mode := "contains"
+	if exact {
+		mode = "exact"
+	}
 	res := SearchResults{
-		Query:       query,
+		Query:       req.Query,
+		MatchMode:   mode,
 		Objects:     make([]SearchObjectHit, 0),
 		Columns:     make([]SearchColumnHit, 0),
 		Routines:    make([]SearchRoutineHit, 0),
 		Annotations: make([]storage.AnnotationRecord, 0),
 	}
-	needle := strings.ToLower(strings.TrimSpace(query))
+	trimmedQuery := strings.TrimSpace(req.Query)
+	needle := strings.ToLower(trimmedQuery)
 	if needle == "" {
 		return res, nil
 	}
@@ -38,7 +53,16 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 	ctx := s.baseContext()
 	st := s.activeStore()
 
-	objRows, err := st.SearchDBObjects(ctx, query, searchResultCap)
+	var (
+		objRows []storage.SearchDBObjectRow
+		colRows []storage.SearchColumnRow
+		err     error
+	)
+	if exact {
+		objRows, err = st.SearchDBObjectsExact(ctx, trimmedQuery, searchResultCap)
+	} else {
+		objRows, err = st.SearchDBObjects(ctx, trimmedQuery, searchResultCap)
+	}
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -51,7 +75,11 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		})
 	}
 
-	colRows, err := st.SearchColumns(ctx, query, searchResultCap)
+	if exact {
+		colRows, err = st.SearchColumnsExact(ctx, trimmedQuery, searchResultCap)
+	} else {
+		colRows, err = st.SearchColumns(ctx, trimmedQuery, searchResultCap)
+	}
 	if err != nil {
 		return SearchResults{}, err
 	}
@@ -65,6 +93,13 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 			SchemaName:   row.SchemaName,
 			ObjectName:   row.ObjectName,
 		})
+	}
+
+	matchesField := func(haystack string) bool {
+		if exact {
+			return storage.MatchesExactWordCI(haystack, trimmedQuery)
+		}
+		return containsCI(haystack, needle)
 	}
 
 	servers, err := st.ListServers(ctx)
@@ -90,8 +125,12 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 			return SearchResults{}, err
 		}
 		for _, rt := range metaList {
-			nameMatch := containsCI(rt.Name, needle) || containsCI(rt.SchemaName, needle) ||
-				containsCI(rt.Signature, needle) || containsCI(rt.Description, needle)
+			qualified := rt.Name
+			if rt.SchemaName != "" {
+				qualified = rt.SchemaName + "." + rt.Name
+			}
+			nameMatch := matchesField(rt.Name) || matchesField(rt.SchemaName) ||
+				matchesField(qualified) || matchesField(rt.Signature) || matchesField(rt.Description)
 			if nameMatch {
 				if len(nameMatchIDs) < searchResultCap {
 					nameMatchIDs = append(nameMatchIDs, rt.ID)
@@ -134,8 +173,8 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 				continue
 			}
 			snippet := ""
-			if containsCI(rt.Definition, needle) {
-				snippet = extractMatchSnippet(rt.Definition, needle)
+			if matchesField(rt.Definition) {
+				snippet = storage.ExtractMatchSnippet(rt.Definition, trimmedQuery, exact)
 			}
 			appendRoutineHit(rt, snippet)
 		}
@@ -157,10 +196,10 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		}
 		for _, id := range batch {
 			rt, ok := rtByID[id]
-			if !ok || !containsCI(rt.Definition, needle) {
+			if !ok || !matchesField(rt.Definition) {
 				continue
 			}
-			appendRoutineHit(rt, extractMatchSnippet(rt.Definition, needle))
+			appendRoutineHit(rt, storage.ExtractMatchSnippet(rt.Definition, trimmedQuery, exact))
 			if len(res.Routines) >= searchResultCap {
 				break
 			}
@@ -172,7 +211,7 @@ func (s *Service) SearchCatalog(query string) (SearchResults, error) {
 		return SearchResults{}, err
 	}
 	for _, ann := range anns {
-		if containsCI(ann.TargetKind, needle) || containsCI(ann.TargetKey, needle) || containsCI(ann.Notes, needle) {
+		if matchesField(ann.TargetKind) || matchesField(ann.TargetKey) || matchesField(ann.Notes) {
 			res.Annotations = append(res.Annotations, ann)
 			if len(res.Annotations) >= searchResultCap {
 				break
@@ -932,28 +971,4 @@ func containsCI(haystack, needleLower string) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(haystack), needleLower)
-}
-
-func extractMatchSnippet(text, needleLower string) string {
-	lower := strings.ToLower(text)
-	idx := strings.Index(lower, needleLower)
-	if idx < 0 {
-		return ""
-	}
-	start := idx - 40
-	if start < 0 {
-		start = 0
-	}
-	end := idx + len(needleLower) + 80
-	if end > len(text) {
-		end = len(text)
-	}
-	snippet := strings.Join(strings.Fields(text[start:end]), " ")
-	if start > 0 {
-		snippet = "..." + snippet
-	}
-	if end < len(text) {
-		snippet = snippet + "..."
-	}
-	return snippet
 }

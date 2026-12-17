@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Code2, Table2, X } from 'lucide-vue-next'
+import { Code2, Compass, Table2, X } from 'lucide-vue-next'
 import { computed, reactive, watch } from 'vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
@@ -16,6 +16,7 @@ const BACKEND_CAP = 100
 
 const emit = defineEmits<{
   (e: 'select-object', id: string): void
+  (e: 'trace-column', objectId: string, columnName: string): void
   (e: 'open-routine', id: string, ctx: { serverId: string; databaseId: string; databaseName: string }): void
   (e: 'open-annotation', ann: AnnotationRecord): void
   (e: 'clear'): void
@@ -99,26 +100,40 @@ const truncated = computed(() => {
         <p class="font-semibold uppercase tracking-wide text-slate-500">
           {{ t('explorer.columns', { count: results.columns.length }) }}
         </p>
-        <button
+        <div
           v-for="col in results.columns.slice(0, limits.columns)"
           :key="col.id"
-          type="button"
-          class="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-left hover:border-tejon-emerald"
-          @click="emit('select-object', col.object_id)"
+          class="flex w-full items-center gap-1 rounded-lg border border-slate-200 hover:border-tejon-emerald"
         >
-          <span class="min-w-0 flex-1 truncate font-mono text-slate-800">
-            {{ col.schema_name ? `${col.schema_name}.` : '' }}{{ col.object_name }}.<strong>{{ col.name }}</strong>
-          </span>
-          <span class="flex shrink-0 items-center gap-1.5">
-            <span
-              v-if="col.database_name"
-              class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
-            >
-              {{ col.server_name ? `${col.server_name} / ${col.database_name}` : col.database_name }}
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-1.5 text-left"
+            @click="emit('select-object', col.object_id)"
+          >
+            <span class="min-w-0 flex-1 truncate font-mono text-slate-800">
+              {{ col.schema_name ? `${col.schema_name}.` : '' }}{{ col.object_name }}.<strong>{{ col.name }}</strong>
             </span>
-            <span class="font-mono text-[10px] text-slate-500">{{ col.data_type }}</span>
-          </span>
-        </button>
+            <span class="flex shrink-0 items-center gap-1.5">
+              <span
+                v-if="col.database_name"
+                class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+              >
+                {{ col.server_name ? `${col.server_name} / ${col.database_name}` : col.database_name }}
+              </span>
+              <span class="font-mono text-[10px] text-slate-500">{{ col.data_type }}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            :data-testid="`search-trace-col-${col.id}`"
+            :title="t('explorer.columnTrace.btnTooltip', { column: col.name })"
+            :aria-label="t('explorer.columnTrace.btnTooltip', { column: col.name })"
+            class="mr-1.5 shrink-0 rounded-md p-1 text-tejon-emerald-dark hover:bg-emerald-50"
+            @click="emit('trace-column', col.object_id, col.name)"
+          >
+            <Compass class="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
         <ExplorerShowMoreButton
           :shown="limits.columns"
           :total="results.columns.length"
