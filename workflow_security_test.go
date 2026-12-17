@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"tejonmap/internal/updater"
 )
 
 var (
@@ -85,7 +87,7 @@ func TestWorkflowSecurityHardening(t *testing.T) {
 	if buildJob == "" {
 		t.Fatalf("release.yml missing build-windows job")
 	}
-	for _, forbidden := range []string{"id-token: write", "attestations: write", "contents: write", "actions/attest-build-provenance"} {
+	for _, forbidden := range []string{"id-token: write", "attestations: write", "contents: write", "actions/attest-build-provenance", "RELEASE_SIGNING_KEY"} {
 		if strings.Contains(buildJob, forbidden) {
 			t.Errorf("release.yml build-windows job must NOT contain %q", forbidden)
 		}
@@ -98,7 +100,18 @@ func TestWorkflowSecurityHardening(t *testing.T) {
 	if publishJob == "" {
 		t.Fatalf("release.yml missing publish job")
 	}
-	for _, required := range []string{"contents: write", "id-token: write", "attestations: write", "sha256sum -c", "actions/attest-build-provenance@"} {
+	for _, required := range []string{
+		"contents: write",
+		"id-token: write",
+		"attestations: write",
+		"sha256sum -c",
+		"actions/attest-build-provenance@",
+		"secrets.RELEASE_SIGNING_KEY",
+		`EXPECTED_RELEASE_PUBKEY_B64: "` + updater.EmbeddedReleasePublicKeyBase64 + `"`,
+		"SHA256SUMS.txt.sig",
+		"openssl pkeyutl -sign",
+		"openssl pkeyutl -verify",
+	} {
 		if !strings.Contains(publishJob, required) {
 			t.Errorf("release.yml publish job must contain %q", required)
 		}

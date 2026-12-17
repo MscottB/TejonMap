@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.30.0
+
+### Español
+- **Actualizaciones protegidas con firma digital Ed25519:** cada publicación oficial incluye ahora una firma criptográfica Ed25519 que respalda las sumas de verificación SHA-256. Antes de descargar o ejecutar cualquier actualización, TejonMap verifica esta firma contra la clave pública oficial incrustada en la aplicación y bloquea automáticamente cualquier publicación sin firma o alterada.
+
+### English
+- **Updates protected with Ed25519 digital signatures:** every official release now includes an Ed25519 cryptographic signature backing its SHA-256 checksums. Before downloading or launching any update, TejonMap verifies the signature against the official public key embedded in the application and automatically blocks any unsigned or tampered release.
+
 ## v2.29.0
 
 ### Español

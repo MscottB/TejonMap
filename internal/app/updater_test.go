@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -128,13 +131,24 @@ func TestUpdaterDownloadVerifyLaunchAuditAndQuit(t *testing.T) {
 				"name": "SHA256SUMS.txt",
 				"size": 100,
 				"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/SHA256SUMS.txt"
+			},
+			{
+				"name": "SHA256SUMS.txt.sig",
+				"size": 89,
+				"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/SHA256SUMS.txt.sig"
 			}
 		]
 	}`)
 	checksumsData := []byte(sumHex + "  TejonMap-9.9.9-windows-amd64-setup.exe\n")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test ed25519 key: %v", err)
+	}
+	sigData := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, checksumsData)) + "\n")
 
 	uClient := updater.NewClient()
 	uClient.TempDir = t.TempDir()
+	uClient.VerifyPublicKey = pub
 	uClient.HTTPClient = &http.Client{
 		Transport: mockUpdateTransport(func(req *http.Request) (*http.Response, error) {
 			switch {
@@ -142,6 +156,8 @@ func TestUpdaterDownloadVerifyLaunchAuditAndQuit(t *testing.T) {
 				return makeUpdaterHTTPResp(http.StatusOK, releaseJSON), nil
 			case strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt"):
 				return makeUpdaterHTTPResp(http.StatusOK, checksumsData), nil
+			case strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig"):
+				return makeUpdaterHTTPResp(http.StatusOK, sigData), nil
 			default:
 				return makeUpdaterHTTPResp(http.StatusOK, installerData), nil
 			}
@@ -253,4 +269,84 @@ func TestOpenReleasePageValidation(t *testing.T) {
 	if err := svc.OpenReleasePage("https://evil.example.com/phish"); err == nil {
 		t.Fatalf("expected untrusted URL rejected")
 	}
+}
+
+func TestUpdaterBlocksMissingOrInvalidEd25519Signature(t *testing.T) {
+	svc := newUpdaterTestService(t)
+	svc.detectInstallModeFn = func() string { return updater.InstallModeInstalled }
+
+	launched := false
+	svc.launchUpdateFn = func(string, string, string, int, bool) error {
+		launched = true
+		return nil
+	}
+
+	t.Run("missing_sig_asset", func(t *testing.T) {
+		releaseJSON := []byte(`{
+			"tag_name": "v9.9.9",
+			"html_url": "https://github.com/MscottB/TejonMap/releases/tag/v9.9.9",
+			"assets": [
+				{"name": "TejonMap-9.9.9-windows-amd64-setup.exe", "size": 10, "browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/TejonMap-9.9.9-windows-amd64-setup.exe"},
+				{"name": "SHA256SUMS.txt", "size": 80, "browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/SHA256SUMS.txt"}
+			]
+		}`)
+		uClient := updater.NewClient()
+		uClient.TempDir = t.TempDir()
+		uClient.HTTPClient = &http.Client{
+			Transport: mockUpdateTransport(func(req *http.Request) (*http.Response, error) {
+				return makeUpdaterHTTPResp(http.StatusOK, releaseJSON), nil
+			}),
+		}
+		svc.updaterClient = uClient
+		svc.lastRelease = nil
+
+		_, err := svc.DownloadAndInstallUpdate()
+		if err == nil || !strings.Contains(err.Error(), "SHA256SUMS.txt.sig") {
+			t.Fatalf("expected localized missing signature error, got %v", err)
+		}
+		if launched {
+			t.Fatalf("installer must not launch when signature is missing")
+		}
+	})
+
+	t.Run("invalid_sig_blocked", func(t *testing.T) {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate pub: %v", err)
+		}
+		releaseJSON := []byte(`{
+			"tag_name": "v9.9.9",
+			"html_url": "https://github.com/MscottB/TejonMap/releases/tag/v9.9.9",
+			"assets": [
+				{"name": "TejonMap-9.9.9-windows-amd64-setup.exe", "size": 10, "browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/TejonMap-9.9.9-windows-amd64-setup.exe"},
+				{"name": "SHA256SUMS.txt", "size": 80, "browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/SHA256SUMS.txt"},
+				{"name": "SHA256SUMS.txt.sig", "size": 89, "browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v9.9.9/SHA256SUMS.txt.sig"}
+			]
+		}`)
+		uClient := updater.NewClient()
+		uClient.TempDir = t.TempDir()
+		uClient.VerifyPublicKey = pub
+		uClient.HTTPClient = &http.Client{
+			Transport: mockUpdateTransport(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case strings.HasSuffix(req.URL.Path, "/releases/latest"):
+					return makeUpdaterHTTPResp(http.StatusOK, releaseJSON), nil
+				case strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt"):
+					return makeUpdaterHTTPResp(http.StatusOK, []byte(strings.Repeat("a", 64)+"  TejonMap-9.9.9-windows-amd64-setup.exe\n")), nil
+				default:
+					return makeUpdaterHTTPResp(http.StatusOK, []byte(base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))+"\n")), nil
+				}
+			}),
+		}
+		svc.updaterClient = uClient
+		svc.lastRelease = nil
+
+		_, err = svc.DownloadAndInstallUpdate()
+		if err == nil || !strings.Contains(err.Error(), "Ed25519") {
+			t.Fatalf("expected localized invalid Ed25519 signature error, got %v", err)
+		}
+		if launched {
+			t.Fatalf("installer must not launch when signature is invalid")
+		}
+	})
 }

@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -67,6 +68,7 @@ type ReleaseInfo struct {
 	InstallerURL    string `json:"installer_url"`
 	InstallerSize   int64  `json:"installer_size"`
 	ChecksumsURL    string `json:"checksums_url"`
+	ChecksumsSigURL string `json:"checksums_sig_url"`
 }
 
 // DownloadProgress reports incremental progress during update download and verification.
@@ -87,12 +89,13 @@ type DownloadedInstaller struct {
 
 // Client queries GitHub Releases and downloads verified installers.
 type Client struct {
-	HTTPClient *http.Client
-	APIBaseURL string
-	WebBaseURL string
-	RepoOwner  string
-	RepoName   string
-	TempDir    string
+	HTTPClient      *http.Client
+	APIBaseURL      string
+	WebBaseURL      string
+	RepoOwner       string
+	RepoName        string
+	TempDir         string
+	VerifyPublicKey ed25519.PublicKey
 }
 
 // NewClient constructs a Client targeting the official TejonMap GitHub repository.
@@ -138,6 +141,16 @@ func (c *Client) tempBaseDir() string {
 		return strings.TrimSpace(c.TempDir)
 	}
 	return os.TempDir()
+}
+
+func (c *Client) verifyPublicKey() (ed25519.PublicKey, error) {
+	if c != nil && len(c.VerifyPublicKey) > 0 {
+		if len(c.VerifyPublicKey) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("%w: configured public key length %d", ErrSignatureInvalid, len(c.VerifyPublicKey))
+		}
+		return c.VerifyPublicKey, nil
+	}
+	return EmbeddedReleasePublicKey()
 }
 
 // RepoReleasesURL returns the public GitHub Releases URL for the configured repository.
@@ -347,6 +360,10 @@ func (c *Client) checkLatestViaAPI(ctx context.Context, currentVersion, locale s
 			info.ChecksumsURL = dlURL
 			continue
 		}
+		if name == ChecksumsSigAssetName && dlURL != "" {
+			info.ChecksumsSigURL = dlURL
+			continue
+		}
 		if strings.EqualFold(name, exactSetupName) && dlURL != "" {
 			info.InstallerName = name
 			info.InstallerURL = dlURL
@@ -436,6 +453,7 @@ func (c *Client) checkLatestViaWebRedirect(ctx context.Context, currentVersion s
 		InstallerName:   installerName,
 		InstallerURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, installerName),
 		ChecksumsURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, ChecksumsAssetName),
+		ChecksumsSigURL: fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, ChecksumsSigAssetName),
 	}, nil
 }
 
@@ -486,14 +504,20 @@ func (c *Client) DownloadAndVerify(
 	if strings.TrimSpace(rel.ChecksumsURL) == "" {
 		return DownloadedInstaller{}, ErrChecksumsMissing
 	}
+	if strings.TrimSpace(rel.ChecksumsSigURL) == "" {
+		return DownloadedInstaller{}, ErrSignatureMissing
+	}
 	if err := ValidateAllowedURL(rel.ChecksumsURL); err != nil {
+		return DownloadedInstaller{}, err
+	}
+	if err := ValidateAllowedURL(rel.ChecksumsSigURL); err != nil {
 		return DownloadedInstaller{}, err
 	}
 	if err := ValidateAllowedURL(rel.InstallerURL); err != nil {
 		return DownloadedInstaller{}, err
 	}
 
-	expectedSHA, err := c.fetchExpectedSHA256(ctx, rel.ChecksumsURL, rel.InstallerName, rel.CurrentVersion)
+	expectedSHA, err := c.fetchVerifiedExpectedSHA256(ctx, rel.ChecksumsURL, rel.ChecksumsSigURL, rel.InstallerName, rel.CurrentVersion)
 	if err != nil {
 		return DownloadedInstaller{}, err
 	}
@@ -626,32 +650,62 @@ func (c *Client) DownloadAndVerify(
 	}, nil
 }
 
-func (c *Client) fetchExpectedSHA256(ctx context.Context, checksumsURL, installerName, currentVersion string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+func (c *Client) fetchVerifiedExpectedSHA256(ctx context.Context, checksumsURL, checksumsSigURL, installerName, currentVersion string) (string, error) {
+	pubKey, err := c.verifyPublicKey()
 	if err != nil {
-		return "", fmt.Errorf("build checksums request: %w", err)
+		return "", err
+	}
+	checksumsRaw, status, err := c.fetchBoundedAsset(ctx, checksumsURL, ChecksumsAssetName, MaxChecksumsBytes, currentVersion)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("%s download returned HTTP %d", ChecksumsAssetName, status)
+	}
+
+	sigRaw, sigStatus, err := c.fetchBoundedAsset(ctx, checksumsSigURL, ChecksumsSigAssetName, MaxChecksumsSigBytes, currentVersion)
+	if err != nil {
+		return "", err
+	}
+	if sigStatus == http.StatusNotFound {
+		return "", fmt.Errorf("%w: HTTP 404", ErrSignatureMissing)
+	}
+	if sigStatus != http.StatusOK {
+		return "", fmt.Errorf("%s download returned HTTP %d", ChecksumsSigAssetName, sigStatus)
+	}
+
+	if err := VerifyChecksumsSignature(checksumsRaw, sigRaw, pubKey); err != nil {
+		return "", err
+	}
+	return ParseSHA256Sum(string(checksumsRaw), installerName)
+}
+
+func (c *Client) fetchBoundedAsset(ctx context.Context, assetURL, label string, maxBytes int64, currentVersion string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("build %s request: %w", label, err)
 	}
 	req.Header.Set("User-Agent", "TejonMap/"+NormalizeVersion(currentVersion))
 
 	resp, err := c.httpClient(defaultCheckTimeout).Do(req)
 	if err != nil {
-		return "", fmt.Errorf("download SHA256SUMS.txt: %w", err)
+		return nil, 0, fmt.Errorf("download %s: %w", label, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("SHA256SUMS.txt download returned HTTP %d", resp.StatusCode)
+		return nil, resp.StatusCode, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxChecksumsBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("read SHA256SUMS.txt: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("read %s: %w", label, err)
 	}
-	if int64(len(raw)) > MaxChecksumsBytes {
-		return "", ErrDownloadTooLarge
+	if int64(len(raw)) > maxBytes {
+		return nil, resp.StatusCode, ErrDownloadTooLarge
 	}
-	return ParseSHA256Sum(string(raw), installerName)
+	return raw, resp.StatusCode, nil
 }
 
 // CleanupStaleUpdateDirs removes leftover TejonMap-update-* directories inside baseTempDir.
