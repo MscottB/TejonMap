@@ -55,13 +55,13 @@ export const helpEs = {
     'El instalador oficial instala el binario por usuario en %LOCALAPPDATA%\\Programs\\TejonMap sin requerir permisos de administrador. Tu catálogo cifrado (SQLite) y bitácora viven en %APPDATA%\\TejonMap y se conservan intactos al actualizar.',
   'helpCenter.start.card2Title': '2. Aviso AS-IS y bóveda cifrada',
   'helpCenter.start.card2Body':
-    'Al iniciar por primera vez aceptas el aviso AS-IS y puedes configurar una Frase Maestra opcional (Argon2id + AES-256-GCM). Las contraseñas de servidores y claves API se protegen con Windows DPAPI.',
+    'Al iniciar por primera vez aceptas el aviso AS-IS y puedes configurar una Frase Maestra opcional (Argon2id + AES-256-GCM). Sin Frase Maestra las credenciales se protegen con Windows DPAPI; al activarla, las contraseñas de servidores y claves de IA pasan cifradas dentro de la bóveda local y se eliminan del Administrador de Credenciales de Windows.',
   'helpCenter.start.card3Title': '3. Cuenta dedicada tejonmap_ro',
   'helpCenter.start.card3Body':
     'Recomendamos crear un login dedicado de solo lectura (por ejemplo tejonmap_ro) con VIEW ANY DEFINITION en SQL Server, pg_read_all_stats en PostgreSQL o SELECT, SHOW VIEW y PROCESS en MySQL/MariaDB. Desde Servidores puedes generar el script SQL listo para ejecutar.',
   'helpCenter.start.card4Title': '4. Actualizaciones verificadas',
   'helpCenter.start.card4Body':
-    'TejonMap verifica nuevas versiones en GitHub Releases y comprueba el hash SHA-256 antes de ejecutar el instalador. Al actualizar, limpia automáticamente los instaladores temporales.',
+    'TejonMap verifica nuevas versiones en GitHub Releases y valida la firma digital Ed25519 (contra la clave pública oficial incrustada) junto con el hash SHA-256 antes de ejecutar el instalador, limpiando los temporales automáticamente.',
 
   // Capabilities and considerations
   'helpCenter.caps.title': 'Qué puede hacer y qué considerar',
@@ -117,13 +117,13 @@ export const helpEs = {
   'helpCenter.caps.queries.mysql': 'Sí. Sin variables DECLARE / SET.',
   'helpCenter.caps.queries.limits': 'Límite de filas de hasta 10.000. Si una consulta se rechaza, el mensaje dice si la bloqueó el Escudo de Solo Lectura o si el servidor devolvió un error.',
   'helpCenter.caps.context.name': 'Constructor de Contexto IA',
-  'helpCenter.caps.context.what': 'Empaqueta esquemas, relaciones, rutinas y notas en Markdown, JSON o Mermaid para tu asistente de IA.',
-  'helpCenter.caps.context.limits': 'Con 0 filas de datos y 0 contraseñas. Los nombres de servidor se anonimizan por defecto.',
+  'helpCenter.caps.context.what': 'Empaqueta esquemas, FKs, relaciones inferidas/virtuales, rutinas (completo o resumen), reglas de negocio y notas en M-Schema compacto, Markdown, JSON o Mermaid.',
+  'helpCenter.caps.context.limits': 'Con 0 filas de datos y 0 contraseñas; hosts anonimizados y secretos redactados incluso en objetivo/reglas. Incluye recetas 1-clic, barra de salud, pesos ~tok y copia dividida 1/N.',
   'helpCenter.caps.bundles.name': 'Paquetes de Equipo (.tejonmap) y espacios',
   'helpCenter.caps.bundles.what': 'Comparte catálogos, mapas, notas y consultas en archivos cifrados .tejonmap y separa equipos o clientes por espacios.',
   'helpCenter.caps.bundles.limits': 'Sin contraseñas ni claves API. Al importar eliges un espacio separado o fusionar con el actual.',
   'helpCenter.caps.updates.name': 'Actualizaciones y gobernanza TI',
-  'helpCenter.caps.updates.what': 'Busca versiones nuevas y verifica el instalador con SHA-256 antes de instalar. Admite políticas corporativas de TI.',
+  'helpCenter.caps.updates.what': 'Busca versiones nuevas y verifica firma digital Ed25519 y SHA-256 antes de instalar. Admite políticas corporativas de TI.',
   'helpCenter.caps.updates.limits': 'Una política TI puede exigir TLS estricto, bloquear overrides ÁMBAR o pausar la IA y las actualizaciones.',
 
   // Modules section header
@@ -160,6 +160,7 @@ export const helpEs = {
   'helpCenter.mod.map.b4': 'En el Nivel 3 (ER Enfocado) puedes ver una base entera con «Ver toda la base» o solo las tablas que marques, y cambiar entre las pestañas «Diagrama», «Relaciones FK» e «Impacto». Una línea de estado dice si ves toda la base o una parte.',
   'helpCenter.mod.map.b5': 'Vista rápida (pop-up): haz clic secundario sobre cualquier tabla, vista o rutina en el Mapa o Cascada SQL para inspeccionar columnas, relaciones, accesos y código SQL sin perder el zoom ni tu posición.',
   'helpCenter.mod.map.b6': 'Exportar PNG y SVG: guarda el diagrama completo (Niveles 1–3 y Cascada SQL) sin recortes desde la barra del lienzo; para diagramas muy grandes se recomienda SVG para conservar nitidez total.',
+  'helpCenter.mod.map.b7': 'Listas de bases enriquecidas y filtros limpios: tanto «Abrir base de datos» como el Inspector de Grafo muestran estado operativo, punto de color de marcador, aplicaciones vinculadas e indicador de descripción (marcadas primero). Las opciones de nodos externos, puentes de sesión y ocultar sueltos inician desactivadas con insignia de disponibilidad cuando hay datos para mostrar.',
   'helpCenter.mod.map.caption':
     'Mapa topológico interactivo con nodos SQL Server, PostgreSQL y relaciones entre motores.',
 
@@ -214,15 +215,21 @@ export const helpEs = {
     'Consultas SQL (solo lectura) con biblioteca guardada, editor SQL protegido y vista de resultados.',
 
   'helpCenter.mod.context.title': '6. Constructor de Contexto IA',
-  'helpCenter.mod.context.badge': 'Graph-RAG · Privacidad',
+  'helpCenter.mod.context.badge': 'Graph-RAG · M-Schema · Privacidad',
   'helpCenter.mod.context.summary':
-    'Empaqueta el esquema exacto, relaciones FK, rutinas y notas de Bitácora en Markdown, JSON o Mermaid listo para cualquier asistente IA sin exponer datos de filas ni credenciales.',
+    'Empaqueta el esquema exacto, relaciones FK, relaciones inferidas/virtuales, rutinas y notas en M-Schema compacto, Markdown, JSON o Mermaid listo para cualquier asistente IA con 0 filas de datos y 0 contraseñas.',
   'helpCenter.mod.context.b1':
-    'Contexto Inteligente (Graph-RAG SQLite): escribe una pregunta de negocio y TejonMap sugiere tablas relevantes + 1 salto de llaves foráneas + SPs dentro de tu presupuesto de tokens.',
+    'Sugerir IA (Graph-RAG SQLite): busca por descripción o en modo «Pegar SQL o código», elige qué elementos incluir con checkboxes individuales, sincroniza un presupuesto de tokens unificado (4k–128k) y filtra bases de datos por nombre, estado o marcador.',
   'helpCenter.mod.context.b2':
-    'Anonimización de hosts activa por defecto (<SERVER_01>), 0 filas de datos y 0 contraseñas garantizadas en cada vista previa.',
+    'Relaciones detectadas (ideal para bases con pocas o sin FKs): descubre vínculos reales desde JOINs en SPs/vistas/consultas, PKs compartidas y nombres de clave; filtra por Padres FK, Hijas FK, Inferidas/JOIN o De SPs, agrega tablas faltantes de un SP en 1 clic, confirma relaciones virtuales persistentes o descarta falsos positivos.',
   'helpCenter.mod.context.b3':
-    'Guarda presets reutilizables (ej. «Cierre Contable») o usa tu propio proveedor IA (BYOK) para inferir borradores de documentación.',
+    'Ahorro de tokens y precisión de dialecto: formato M-Schema compacto, reglas de dialecto SQL + versión del motor + intercalación automáticas, compresión de SPs («Resumen compacto» vs «Código SQL completo») y Barra de salud con pesos ~tok por elemento y eliminación rápida.',
+  'helpCenter.mod.context.b4':
+    'Recetas 1-clic, Objetivo/Reglas y Apps: aplica recetas rápidas (Consulta SQL segura, Depurar SP, Entender modelo, Revisar permisos), añade tu pregunta y reglas de negocio (o importa los activos y notas de una aplicación desde la pestaña Apps del Catálogo) y usa copia dividida automática (Parte 1/N) cuando el contexto supera tu presupuesto.',
+  'helpCenter.mod.context.b5':
+    'Privacidad verificable: anonimización de hosts activa por defecto (<SERVER_01>), redacción automática de secretos/hosts incluso en objetivo y reglas personalizadas, 0 filas y 0 contraseñas garantizadas, más inferencia opcional BYOK.',
+  'helpCenter.mod.context.b6':
+    'Presets reutilizables que conservan formato, modo de SPs, relaciones inferidas, presupuesto, objetivo y reglas de negocio.',
   'helpCenter.mod.context.caption':
     'Constructor de Contexto IA con buscador Graph-RAG, canasta de objetos y vista previa anonimizada.',
 
@@ -240,13 +247,13 @@ export const helpEs = {
     'Modal de Paquete de Equipo para exportar e importar archivos cifrados .tejonmap.',
 
   'helpCenter.mod.updates.title': '8. Actualizaciones y Gobernanza TI',
-  'helpCenter.mod.updates.badge': 'SHA-256 · Políticas TI',
+  'helpCenter.mod.updates.badge': 'Ed25519 · SHA-256 · Políticas TI',
   'helpCenter.mod.updates.summary':
-    'Mantén TejonMap actualizado con verificación criptográfica de instaladores y soporte opcional para políticas corporativas de seguridad en Windows.',
+    'Mantén TejonMap actualizado con verificación criptográfica Ed25519 + SHA-256 de instaladores y soporte opcional para políticas corporativas de seguridad en Windows.',
   'helpCenter.mod.updates.b1':
     'Comprobación automática o manual contra GitHub Releases, mostrando notas de versión curadas en español e inglés.',
   'helpCenter.mod.updates.b2':
-    'Descarga oficial con verificación SHA-256 obligatoria antes de lanzar el asistente de actualización y limpieza automática de temporales.',
+    'Descarga oficial con verificación obligatoria de firma digital Ed25519 (SHA256SUMS.txt.sig contra la clave pública incrustada) y hash SHA-256 antes de lanzar el asistente, con limpieza automática de temporales.',
   'helpCenter.mod.updates.b3':
     'Soporte para política TI corporativa (GPO/JSON): permite exigir TLS estricto, bloquear overrides AMBER, desactivar IA remota o pausar actualizaciones.',
   'helpCenter.mod.updates.caption':
@@ -326,10 +333,10 @@ export const helpEs = {
 
   'helpCenter.proc.4.title': 'Proceso 4: Generar contexto limpio para tu asistente IA',
   'helpCenter.proc.4.goal': 'Meta: acelerar análisis SQL y arquitectura con IA manteniendo 0 filas y 0 secretos.',
-  'helpCenter.proc.4.s1': 'Abre Constructor Contexto IA y escribe tu pregunta en Contexto Inteligente (Graph-RAG) o agrega tablas desde el panel inferior.',
-  'helpCenter.proc.4.s2': 'Activa «Incluir vecinos FK (1 salto)» y «Incluir SPs/funciones que referencian» para capturar relaciones clave.',
-  'helpCenter.proc.4.s3': 'Verifica la insignia verde «0 filas de datos · 0 contraseñas · Anonimización: ACTIVO» y revisa el presupuesto de tokens.',
-  'helpCenter.proc.4.s4': 'Copia al portapapeles o guarda como archivo .md / .json / .mmd, y guarda un Preset si lo usarás cada mes.',
+  'helpCenter.proc.4.s1': 'Abre Constructor Contexto IA y busca con Sugerir IA (por descripción o pegando SQL/código), o selecciona tablas, rutinas y aplicaciones completas desde el Catálogo.',
+  'helpCenter.proc.4.s2': 'Marca solo los elementos sugeridos que necesites y abre «Relaciones detectadas» en la cesta para sumar Padres/Hijas FK, relaciones inferidas/JOIN o tablas faltantes de tus SPs en 1 clic.',
+  'helpCenter.proc.4.s3': 'Elige una receta 1-clic (o formato M-Schema + SPs en Resumen compacto), añade tu objetivo y reglas de negocio si aplica, y revisa la barra de salud y la insignia verde de privacidad.',
+  'helpCenter.proc.4.s4': 'Copia al portapapeles (o usa copia dividida Parte 1/N si supera el presupuesto), guarda como .md / .txt / .json / .mmd y crea un Preset reutilizable.',
 
   'helpCenter.proc.5.title': 'Proceso 5: Compartir conocimiento con Paquetes de Equipo (.tejonmap)',
   'helpCenter.proc.5.goal': 'Meta: entregar catálogos y documentación a un colega sin exponer credenciales.',
@@ -454,6 +461,9 @@ export const helpEs = {
   'helpCenter.gloss.domino.term': 'Efecto dominó (Solo escrituras)',
   'helpCenter.gloss.domino.def':
     'Modo de la Cascada SQL que filtra únicamente los saltos que modifican datos o disparan lógica encadenada (triggers, llamadas entre SPs y escrituras INSERT/UPDATE/DELETE/MERGE), omitiendo lecturas pasivas.',
+  'helpCenter.gloss.ed25519.term': 'Firma digital Ed25519',
+  'helpCenter.gloss.ed25519.def':
+    'Firma criptográfica asimétrica que acompaña cada publicación oficial (SHA256SUMS.txt.sig). TejonMap la verifica contra la clave pública incrustada antes de descargar o ejecutar cualquier actualización.',
   'helpCenter.gloss.fdw.term': 'FDW (Foreign Data Wrapper)',
   'helpCenter.gloss.fdw.def':
     'Extensión de PostgreSQL (como postgres_fdw) que permite consultar tablas en servidores externos. TejonMap los detecta y grafica automáticamente en el Mapa de Arquitectura.',
@@ -462,7 +472,7 @@ export const helpEs = {
     'Protección en profundidad: (1) auditoría previa de privilegios RO, (2) AST Guard de consultas, (3) sesión/transacción READ ONLY en el motor y (4) timeouts más límite estricto de filas.',
   'helpCenter.gloss.graphRag.term': 'Graph-RAG (Contexto Inteligente)',
   'helpCenter.gloss.graphRag.def':
-    'Búsqueda local sobre el catálogo SQLite que combina coincidencia textual con saltos de 1 nivel por llaves foráneas (FK) y rutinas referenciadas para armar el mejor contexto IA.',
+    'Búsqueda local sobre el catálogo SQLite (por descripción o pegando SQL/código) que combina coincidencia textual con vecinos FK, relaciones virtuales/JOIN, claves compartidas y rutinas referenciadas dentro de tu presupuesto de tokens.',
   'helpCenter.gloss.appFootprint.term': 'Huella de aplicación',
   'helpCenter.gloss.appFootprint.def':
     'Conjunto de servidores, bases de datos, tablas, vistas, rutinas, cuentas y sistemas externos vinculados a una aplicación o servicio en TejonMap, con visibilidad de activos compartidos con otras apps.',
@@ -474,6 +484,9 @@ export const helpEs = {
   'helpCenter.gloss.linkedServer.term': 'Linked Server',
   'helpCenter.gloss.linkedServer.def':
     'Objeto de SQL Server que conecta una instancia con otra base o motor externo. TejonMap cataloga sus vínculos para revelar dependencias ocultas entre servidores.',
+  'helpCenter.gloss.mschema.term': 'M-Schema compacto',
+  'helpCenter.gloss.mschema.def':
+    'Formato estructurado y ultra compacto de esquema para asistentes IA que conserva columnas, tipos, PKs, notas, FKs, relaciones inferidas y reglas del dialecto SQL consumiendo muchos menos tokens que Markdown.',
   'helpCenter.gloss.override.term': 'Override ÁMBAR',
   'helpCenter.gloss.override.def':
     'Excepción controlada (solo sesión o temporal por horas) que permite escanear un servidor en estado ÁMBAR dejando registro obligatorio de motivo, actor, ticket y huella SHA-256.',
@@ -484,16 +497,19 @@ export const helpEs = {
     'Archivo o configuración administrada por Seguridad TI que impone reglas no modificables por el usuario (ej. TLS estricto, bloqueo de IA remota o de overrides ÁMBAR).',
   'helpCenter.gloss.preset.term': 'Preset de Contexto',
   'helpCenter.gloss.preset.def':
-    'Selección guardada de tablas, rutinas, formato (Markdown/JSON/Mermaid) y opciones de anonimización que puedes regenerar en un clic cada vez que el esquema cambie.',
+    'Selección guardada de tablas, rutinas, formato (M-Schema/Markdown/JSON/Mermaid), modo de SPs, presupuesto, objetivo y reglas de negocio que puedes regenerar en un clic.',
   'helpCenter.gloss.principal.term': 'Principal (Login / Usuario / Rol)',
   'helpCenter.gloss.principal.def':
     'Identidad de seguridad en SQL Server, PostgreSQL, MySQL o MariaDB (login de servidor, cuenta usuario@host, usuario de base o rol) cuyos permisos directos y heredados se auditan en Accesos & Cuentas y el Explorador.',
+  'helpCenter.gloss.virtualFk.term': 'Relación virtual / inferida',
+  'helpCenter.gloss.virtualFk.def':
+    'Vínculo entre tablas detectado offline por TejonMap a partir de JOINs en SPs, vistas o consultas guardadas, PKs compartidas o coincidencia de claves en bases sin FKs declaradas. Puede confirmarse para persistir en el catálogo y viajar en paquetes .tejonmap.',
   'helpCenter.gloss.rojo.term': 'ROJO (Bloqueo estricto)',
   'helpCenter.gloss.rojo.def':
     'Estado de auditoría asignado a cuentas con privilegios máximos (sysadmin, superuser, db_owner global). TejonMap bloquea el escaneo sin excepción para proteger producción.',
   'helpCenter.gloss.sha256.term': 'Cadena SHA-256 (Auditoría e Instalador)',
   'helpCenter.gloss.sha256.def':
-    'Huella criptográfica usada tanto para detectar alteraciones en el registro local de auditoría como para verificar la integridad del instalador antes de actualizar.',
+    'Huella criptográfica usada tanto para detectar alteraciones en el registro local de auditoría como, junto con la firma Ed25519, para verificar la integridad del instalador antes de actualizar.',
   'helpCenter.gloss.tejonmapRo.term': 'tejonmap_ro',
   'helpCenter.gloss.tejonmapRo.def':
     'Nombre convencional de la cuenta recomendada de solo lectura con privilegios mínimos de metadatos (VIEW ANY DEFINITION en SQL Server, pg_read_all_stats en PostgreSQL o SELECT, SHOW VIEW y PROCESS en MySQL/MariaDB) generada por TejonMap.',
@@ -501,7 +517,7 @@ export const helpEs = {
   'helpCenter.gloss.trackFunctions.def': 'Ajuste del servidor PostgreSQL que cuenta cuántas veces se ejecuta cada función. Debe estar en pl o all para que TejonMap muestre la frecuencia; en none no cuenta nada.',
   'helpCenter.gloss.vault.term': 'Bóveda Local (Frase Maestra)',
   'helpCenter.gloss.vault.def':
-    'Protección criptográfica opcional del catálogo SQLite local. Al bloquear la bóveda, nadie puede abrir servidores ni notas sin ingresar la Frase Maestra.',
+    'Protección criptográfica opcional del catálogo SQLite local. Al activarla, también cifra las contraseñas de servidores guardadas y claves de IA dentro de la bóveda (eliminándolas del Administrador de Credenciales de Windows) para que ningún otro programa pueda leerlas mientras está bloqueada.',
   'helpCenter.gloss.matView.term': 'Vista materializada',
   'helpCenter.gloss.matView.def': 'Vista de PostgreSQL que guarda su resultado como si fuera una tabla, en lugar de calcularlo cada vez. En la Bitácora lleva la marca «MAT». En SQL Server, las vistas indexadas se muestran como vistas normales.',
   'helpCenter.gloss.workspace.term': 'Workspace (Espacio de trabajo)',

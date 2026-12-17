@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.33.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.33.1</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -428,6 +428,7 @@
                       <li data-i18n="help.mod.2.b4">En el Nivel 3 (ER Enfocado) puedes ver una base entera con «Ver toda la base» o solo las tablas que marques, y cambiar entre las pestañas «Diagrama», «Relaciones FK» e «Impacto». Una línea de estado dice si ves toda la base o una parte.</li>
                       <li data-i18n="help.mod.2.b5">Vista rápida (pop-up): clic secundario sobre cualquier tabla, vista o rutina en el Mapa o Cascada SQL para ver columnas, accesos y código SQL sin perder el zoom ni la posición.</li>
                       <li data-i18n="help.mod.2.b6">Exportar PNG y SVG: guarda el diagrama completo sin recortes desde la barra del lienzo (SVG recomendado para diagramas grandes).</li>
+                      <li data-i18n="help.mod.2.b7">Listas de bases enriquecidas y filtros limpios: «Abrir base de datos» y el Inspector de Grafo muestran estado operativo, punto de color de marcador, apps vinculadas e indicador de descripción (marcadas primero); los filtros opcionales inician desactivados con insignia de disponibilidad.</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -543,14 +544,17 @@
                 <article id="mod-6" class="help-mod-card" data-help-item>
                   <div class="help-mod-head">
                     <h3 data-i18n="help.mod.6.title">6. Constructor de Contexto IA</h3>
-                    <span class="help-badge" data-i18n="help.mod.6.badge">Graph-RAG · Privacidad</span>
+                    <span class="help-badge" data-i18n="help.mod.6.badge">Graph-RAG · M-Schema · Privacidad</span>
                   </div>
-                  <p class="help-mod-summary" data-i18n="help.mod.6.summary">Empaqueta esquemas, FK, rutinas y notas en Markdown, JSON o Mermaid con 0 filas de datos y 0 contraseñas.</p>
+                  <p class="help-mod-summary" data-i18n="help.mod.6.summary">Empaqueta esquemas, FKs, relaciones inferidas/virtuales, rutinas y notas en M-Schema compacto, Markdown, JSON o Mermaid con 0 filas de datos y 0 contraseñas.</p>
                   <div class="help-mod-grid">
                     <ul class="help-bullets">
-                      <li data-i18n="help.mod.6.b1">Graph-RAG local sugiere tablas + 1 salto de FK + SPs dentro de tu presupuesto de tokens.</li>
-                      <li data-i18n="help.mod.6.b2">Anonimización de hosts (&lt;SERVER_01&gt;) activa por defecto en toda vista previa.</li>
-                      <li data-i18n="help.mod.6.b3">Presets reutilizables e inferencia opcional con tu proveedor IA (BYOK).</li>
+                      <li data-i18n="help.mod.6.b1">Sugerir IA (Graph-RAG local): busca por descripción o pegando SQL/código, marca elementos individuales con checkboxes, comparte presupuesto unificado (4k–128k) y filtra BDs por nombre, estado o marcador.</li>
+                      <li data-i18n="help.mod.6.b2">Relaciones detectadas (ideal para bases sin FKs): infiere vínculos reales desde JOINs en SPs/vistas/consultas, PKs compartidas y nombres de clave; filtra por Padres FK, Hijas FK, Inferidas/JOIN o De SPs, suma tablas faltantes de SPs en 1 clic y confirma relaciones virtuales.</li>
+                      <li data-i18n="help.mod.6.b3">M-Schema compacto, reglas del dialecto SQL + versión + intercalación automáticas, compresión de SPs («Resumen compacto» vs «Código completo») y Barra de salud con pesos ~tok por elemento.</li>
+                      <li data-i18n="help.mod.6.b4">Recetas 1-clic, Objetivo y Reglas de negocio (persistidas en presets o cargadas desde la pestaña Apps del Catálogo) y copia dividida automática (Parte 1/N).</li>
+                      <li data-i18n="help.mod.6.b5">Anonimización de hosts (&lt;SERVER_01&gt;) y redacción de secretos activas por defecto incluso en objetivo y reglas, más inferencia opcional BYOK.</li>
+                      <li data-i18n="help.mod.6.b6">Presets reutilizables que conservan formato, modo de SPs, relaciones inferidas, presupuesto, objetivo y reglas de negocio.</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -599,13 +603,13 @@
                 <article id="mod-8" class="help-mod-card" data-help-item>
                   <div class="help-mod-head">
                     <h3 data-i18n="help.mod.8.title">8. Actualizaciones y Gobernanza TI</h3>
-                    <span class="help-badge" data-i18n="help.mod.8.badge">SHA-256 · Políticas TI</span>
+                    <span class="help-badge" data-i18n="help.mod.8.badge">Ed25519 · SHA-256 · Políticas TI</span>
                   </div>
-                  <p class="help-mod-summary" data-i18n="help.mod.8.summary">Actualizaciones verificadas contra SHA256SUMS.txt y soporte para políticas corporativas de seguridad en Windows.</p>
+                  <p class="help-mod-summary" data-i18n="help.mod.8.summary">Actualizaciones verificadas con firma digital Ed25519 + SHA256SUMS.txt y soporte para políticas corporativas de seguridad en Windows.</p>
                   <div class="help-mod-grid">
                     <ul class="help-bullets">
                       <li data-i18n="help.mod.8.b1">Comprobación automática o manual contra GitHub Releases con notas bilingües curadas.</li>
-                      <li data-i18n="help.mod.8.b2">Descarga oficial verificada con SHA-256 y limpieza automática de temporales.</li>
+                      <li data-i18n="help.mod.8.b2">Descarga oficial verificada con firma digital Ed25519 (contra la clave pública oficial incrustada) y SHA-256, con limpieza automática de temporales.</li>
                       <li data-i18n="help.mod.8.b3">Política TI (GPO/JSON) para exigir TLS estricto, bloquear overrides ÁMBAR o pausar IA/updates.</li>
                     </ul>
                     <figure class="help-figure">
@@ -905,9 +909,11 @@
                   <button type="button" class="help-letter-btn" data-glossary-letter="A">A</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="B">B</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="D">D</button>
+                  <button type="button" class="help-letter-btn" data-glossary-letter="E">E</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="F">F</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="G">G</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="L">L</button>
+                  <button type="button" class="help-letter-btn" data-glossary-letter="M">M</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="O">O</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="P">P</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="R">R</button>
@@ -955,6 +961,10 @@
                   <dt data-i18n="help.gloss.dpapi.t">DPAPI (Windows Data Protection API)</dt>
                   <dd data-i18n="help.gloss.dpapi.d">Cifrado nativo de Windows vinculado al perfil de usuario del sistema operativo para proteger credenciales locales.</dd>
                 </div>
+                <div class="help-gloss-card" data-help-item data-letter="E">
+                  <dt data-i18n="help.gloss.ed25519.t">Firma digital Ed25519</dt>
+                  <dd data-i18n="help.gloss.ed25519.d">Firma criptográfica asimétrica que acompaña cada publicación oficial (SHA256SUMS.txt.sig) y se verifica contra la clave pública incrustada antes de actualizar.</dd>
+                </div>
                 <div class="help-gloss-card" data-help-item data-letter="F">
                   <dt data-i18n="help.gloss.fdw.t">FDW (Foreign Data Wrapper)</dt>
                   <dd data-i18n="help.gloss.fdw.d">Extensión de PostgreSQL para consultar servidores externos, detectada y graficada automáticamente por TejonMap.</dd>
@@ -979,6 +989,10 @@
                   <dt data-i18n="help.gloss.linked.t">Linked Server</dt>
                   <dd data-i18n="help.gloss.linked.d">Objeto de SQL Server que conecta una instancia con otra base o motor externo, visible en el Mapa de Arquitectura.</dd>
                 </div>
+                <div class="help-gloss-card" data-help-item data-letter="M">
+                  <dt data-i18n="help.gloss.mschema.t">M-Schema compacto</dt>
+                  <dd data-i18n="help.gloss.mschema.d">Formato compacto de esquema para IA que conserva columnas, tipos, PKs, notas, FKs, relaciones inferidas y reglas de dialecto SQL ahorrando tokens frente a Markdown.</dd>
+                </div>
                 <div class="help-gloss-card" data-help-item data-letter="O">
                   <dt data-i18n="help.gloss.override.t">Override ÁMBAR</dt>
                   <dd data-i18n="help.gloss.override.d">Excepción temporal o de sesión que permite escanear un servidor ÁMBAR dejando motivo, actor, ticket y huella SHA-256.</dd>
@@ -997,7 +1011,11 @@
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="P">
                   <dt data-i18n="help.gloss.principal.t">Principal (Login / Usuario / Rol)</dt>
-                  <dd data-i18n="help.gloss.principal.d">Identidad de seguridad en SQL Server o PostgreSQL cuyos permisos directos y heredados se auditan en el Explorador.</dd>
+                  <dd data-i18n="help.gloss.principal.d">Identidad de seguridad en SQL Server, PostgreSQL, MySQL o MariaDB cuyos permisos directos y heredados se auditan en Accesos &amp; Cuentas y el Explorador.</dd>
+                </div>
+                <div class="help-gloss-card" data-help-item data-letter="R">
+                  <dt data-i18n="help.gloss.virtualfk.t">Relación virtual / inferida</dt>
+                  <dd data-i18n="help.gloss.virtualfk.d">Vínculo entre tablas inferido offline desde JOINs en SPs, vistas o consultas guardadas, PKs compartidas o coincidencia de claves en bases sin FKs declaradas. Puede confirmarse y compartirse en paquetes .tejonmap.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="R">
                   <dt data-i18n="help.gloss.rojo.t">ROJO (Bloqueo estricto)</dt>
@@ -1123,7 +1141,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.33.0</code>
+              <code id="footer-version-meta">2.33.1</code>
             </p>
           </div>
           <div class="footer-brand">
