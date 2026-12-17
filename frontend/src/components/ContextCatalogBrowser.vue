@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Bookmark, Check, Database, FileCode2, FolderTree, Plus, Star } from 'lucide-vue-next'
-import { useI18n } from '../i18n'
+import { AppWindow, Bookmark, Check, Database, FileCode2, FolderTree, Plus, Star } from 'lucide-vue-next'
+import { useI18n, type MessageKey } from '../i18n'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
-import { extractMarkerType, markerBadgeClass, type MarkerType } from '../utils/markers'
+import { dbStatusBadgeClass, dbStatusBilingualTerms, extractDatabaseStatus, type DatabaseStatus } from '../utils/dbStatus'
+import { bookmarkSortRank, extractMarkerType, markerBadgeClass, markerDotClass, type MarkerType } from '../utils/markers'
 import {
   getApi,
+  type ApplicationRecord,
   type CatalogBookmarkRecord,
   type DatabaseCatalogView,
   type DatabaseRecord,
@@ -47,11 +49,14 @@ const selectedDatabaseId = ref('')
 const catalog = ref<DatabaseCatalogView | null>(null)
 const savedQueries = ref<SavedQueryRecord[]>([])
 const bookmarks = ref<CatalogBookmarkRecord[]>([])
+const applications = ref<ApplicationRecord[]>([])
+const addingAppId = ref<string | null>(null)
+const dbFilter = ref('')
 const loadingCatalog = ref(false)
 const filterText = ref('')
 const schemaFilter = ref('')
 const typeFilter = ref('')
-const activeSection = ref<'objects' | 'routines' | 'queries' | 'bookmarks'>('objects')
+const activeSection = ref<'objects' | 'routines' | 'queries' | 'bookmarks' | 'apps'>('objects')
 const loadError = ref<string | null>(null)
 
 // Rows rendered before "show more": a database with thousands of tables must not mount them all.
@@ -79,17 +84,69 @@ function markerLabel(tier: MarkerType): string {
   }
 }
 
+function dbStatusLabel(status: DatabaseStatus): string {
+  return t(`dbStatus.${status}` as MessageKey)
+}
+
+const dbBookmarkMap = computed(() => {
+  const m = new Map<string, CatalogBookmarkRecord>()
+  for (const b of bookmarks.value) {
+    if (b.target_kind === 'database' && b.target_id) {
+      m.set(b.target_id, b)
+    }
+  }
+  return m
+})
+
+function formatDbOption(db: DatabaseRecord): string {
+  const bm = dbBookmarkMap.value.get(db.id)
+  const marker = extractMarkerType(bm?.tags) as MarkerType | ''
+  const status = extractDatabaseStatus(bm?.tags) as DatabaseStatus | ''
+  const prefix = bm?.is_favorite ? '★ ' : marker ? '● ' : ''
+  const suffix = status ? ` [${dbStatusLabel(status)}]` : ''
+  return `${prefix}${db.name}${suffix}`
+}
+
+function matchesDbFilter(db: DatabaseRecord): boolean {
+  const needle = dbFilter.value.trim().toLowerCase()
+  if (!needle || db.id === selectedDatabaseId.value) return true
+  const bm = dbBookmarkMap.value.get(db.id)
+  const status = extractDatabaseStatus(bm?.tags) as DatabaseStatus | ''
+  const note = serversStore.databaseNotes[annotationKeyDatabase(selectedServerId.value, db.name)] ?? ''
+  const hay = `${db.name} ${dbStatusBilingualTerms(status)} ${note} ${(bm?.tags ?? []).join(' ')}`.toLowerCase()
+  return hay.includes(needle)
+}
+
+function sortDbsMarkedFirst(list: DatabaseRecord[]): DatabaseRecord[] {
+  return [...list].sort((a, b) => {
+    const rankDiff = bookmarkSortRank(dbBookmarkMap.value.get(a.id)) - bookmarkSortRank(dbBookmarkMap.value.get(b.id))
+    if (rankDiff !== 0) return rankDiff
+    return a.name.localeCompare(b.name)
+  })
+}
+
 const userDatabases = computed(() =>
-  [...databases.value]
-    .filter((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name))
+  sortDbsMarkedFirst(
+    databases.value.filter((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()) && matchesDbFilter(d))
+  )
 )
 
 const systemDatabases = computed(() =>
-  [...databases.value]
-    .filter((d) => SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name))
+  sortDbsMarkedFirst(
+    databases.value.filter((d) => SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()) && matchesDbFilter(d))
+  )
 )
+
+const selectedDbMeta = computed(() => {
+  const db = databases.value.find((d) => d.id === selectedDatabaseId.value)
+  if (!db) return null
+  const bm = dbBookmarkMap.value.get(db.id)
+  const marker = extractMarkerType(bm?.tags) as MarkerType | ''
+  const status = extractDatabaseStatus(bm?.tags) as DatabaseStatus | ''
+  const note = serversStore.databaseNotes[annotationKeyDatabase(selectedServerId.value, db.name)] ?? ''
+  if (!marker && !status && !note) return null
+  return { db, marker, status, note }
+})
 
 const bookmarkMap = computed(() => {
   const m = new Map<string, CatalogBookmarkRecord>()
@@ -184,6 +241,20 @@ const isFiltering = computed(
   () => Boolean(filterText.value.trim()) || Boolean(schemaFilter.value) || Boolean(typeFilter.value)
 )
 
+const filteredApplications = computed(() => {
+  const needle = filterText.value.trim().toLowerCase()
+  return applications.value.filter((a) => {
+    if (!needle) return true
+    return (
+      a.name.toLowerCase().includes(needle) ||
+      a.kind.toLowerCase().includes(needle) ||
+      (a.owner || '').toLowerCase().includes(needle) ||
+      (a.notes || '').toLowerCase().includes(needle) ||
+      (a.tags ?? []).some((tg) => tg.toLowerCase().includes(needle))
+    )
+  })
+})
+
 const activeTotal = computed(
   () =>
     ({
@@ -191,6 +262,7 @@ const activeTotal = computed(
       routines: filteredRoutines.value.length,
       queries: filteredQueries.value.length,
       bookmarks: filteredBookmarks.value.length,
+      apps: filteredApplications.value.length,
     })[activeSection.value]
 )
 
@@ -314,7 +386,7 @@ async function loadInitialCatalog(): Promise<void> {
   const client = getApi()
   loadError.value = null
   try {
-    const [srvList, sqList, bmList] = await Promise.all([
+    const [srvList, sqList, bmList, appList] = await Promise.all([
       client.listServers(),
       typeof client.listSavedQueries === 'function'
         ? client.listSavedQueries('', '', '', '', false, '')
@@ -322,11 +394,15 @@ async function loadInitialCatalog(): Promise<void> {
       typeof client.listCatalogBookmarks === 'function'
         ? client.listCatalogBookmarks('', '', '', false, '')
         : Promise.resolve([]),
+      typeof client.listApplications === 'function'
+        ? client.listApplications({})
+        : Promise.resolve([]),
     ])
     if (seq !== serversSeq) return
     servers.value = srvList ?? []
     savedQueries.value = sqList ?? []
     bookmarks.value = bmList ?? []
+    applications.value = appList ?? []
     const preferred = srvList.find((s) => s.id === prevServerId) ?? srvList[0]
     if (preferred) {
       await onServerChange(preferred.id, preferred.id === prevServerId ? prevDbId : '')
@@ -434,6 +510,41 @@ function addAllDatabase(): void {
   emit('added-feedback', objIds.length + rtIds.length + 1, c.database.name)
 }
 
+async function addApplicationFootprint(app: ApplicationRecord): Promise<void> {
+  const client = getApi()
+  if (typeof client.getApplicationDetail !== 'function') return
+  addingAppId.value = app.id
+  loadError.value = null
+  try {
+    const detail = await client.getApplicationDetail(app.id)
+    let added = 0
+    for (const a of detail.assets ?? []) {
+      if (!a.resolved) continue
+      if (a.asset_kind === 'server' && a.server_id) {
+        basket.addServer(a.server_id, a.server_name || a.display_name)
+        added++
+      } else if (a.asset_kind === 'database' && a.database_id) {
+        basket.addDatabase(a.database_id, a.database_name || a.display_name)
+        added++
+      } else if (a.asset_kind === 'object' && a.object_id) {
+        basket.addObject(a.object_id, a.display_name)
+        added++
+      } else if (a.asset_kind === 'routine' && a.routine_id) {
+        basket.addRoutine(a.routine_id, a.display_name)
+        added++
+      }
+    }
+    if (detail.application?.notes?.trim()) {
+      basket.appendDomainRule(`${detail.application.name}: ${detail.application.notes.trim()}`)
+    }
+    emit('added-feedback', added, detail.application?.name || app.name)
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    addingAppId.value = null
+  }
+}
+
 function addTablesOnly(): void {
   const c = catalog.value
   if (!c) return
@@ -493,6 +604,15 @@ function addTablesOnly(): void {
 
         <div>
           <label for="context-catalog-db" class="block text-[11px] font-semibold text-slate-600">{{ t('context.catalogDbLabel') }}</label>
+          <input
+            v-if="databases.length > 0"
+            v-model="dbFilter"
+            type="text"
+            data-testid="catalog-db-filter"
+            :aria-label="t('context.catalogDbFilterPlaceholder')"
+            :placeholder="t('context.catalogDbFilterPlaceholder')"
+            class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          />
           <select
             id="context-catalog-db"
             :value="selectedDatabaseId"
@@ -507,7 +627,7 @@ function addTablesOnly(): void {
                 :value="db.id"
                 :title="serversStore.databaseNotes[annotationKeyDatabase(selectedServerId, db.name)] || undefined"
               >
-                {{ db.name }}
+                {{ formatDbOption(db) }}
               </option>
             </optgroup>
             <optgroup v-if="systemDatabases.length > 0" :label="t('context.catalogSystemDbsGroup')">
@@ -517,10 +637,34 @@ function addTablesOnly(): void {
                 :value="db.id"
                 :title="serversStore.databaseNotes[annotationKeyDatabase(selectedServerId, db.name)] || undefined"
               >
-                {{ db.name }}
+                {{ formatDbOption(db) }}
               </option>
             </optgroup>
           </select>
+          <div
+            v-if="selectedDbMeta"
+            data-testid="catalog-selected-db-meta"
+            class="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]"
+          >
+            <span
+              v-if="selectedDbMeta.marker"
+              class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold"
+              :class="markerBadgeClass(selectedDbMeta.marker)"
+            >
+              <span class="h-1.5 w-1.5 rounded-full" :class="markerDotClass(selectedDbMeta.marker)" />
+              {{ markerLabel(selectedDbMeta.marker) }}
+            </span>
+            <span
+              v-if="selectedDbMeta.status"
+              class="rounded border px-1.5 py-0.5 font-semibold"
+              :class="dbStatusBadgeClass(selectedDbMeta.status)"
+            >
+              {{ dbStatusLabel(selectedDbMeta.status) }}
+            </span>
+            <span v-if="selectedDbMeta.note" class="truncate text-slate-500" :title="selectedDbMeta.note">
+              {{ selectedDbMeta.note }}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -594,6 +738,16 @@ function addTablesOnly(): void {
             @click="activeSection = 'bookmarks'"
           >
             {{ t('context.catalogBookmarksTab', { count: filteredBookmarks.length }) }}
+          </button>
+          <button
+            type="button"
+            data-testid="catalog-tab-apps"
+            class="rounded px-2 py-0.5 font-semibold"
+            :class="activeSection === 'apps' ? 'bg-white text-tejon-navy shadow-sm' : 'text-slate-600'"
+            :aria-pressed="activeSection === 'apps'"
+            @click="activeSection = 'apps'"
+          >
+            {{ t('context.catalogAppsTab', { count: filteredApplications.length }) }}
           </button>
         </div>
 
@@ -742,7 +896,7 @@ function addTablesOnly(): void {
           </button>
         </div>
 
-        <div v-else class="space-y-1">
+        <div v-else-if="activeSection === 'bookmarks'" class="space-y-1">
           <p v-if="filteredBookmarks.length === 0" class="px-2 py-2 text-[11px] text-slate-500">
             {{ t('context.catalogNoBookmarks') }}
           </p>
@@ -772,6 +926,37 @@ function addTablesOnly(): void {
               <Plus v-else class="h-3.5 w-3.5 text-slate-400" />
             </span>
           </button>
+        </div>
+
+        <div v-else class="space-y-1">
+          <p v-if="filteredApplications.length === 0" class="px-2 py-2 text-[11px] text-slate-500">
+            {{ t('context.catalogNoApps') }}
+          </p>
+          <div
+            v-for="app in filteredApplications.slice(0, renderLimit)"
+            :key="app.id"
+            class="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1.5"
+          >
+            <div class="min-w-0">
+              <p class="flex items-center gap-1.5 truncate font-semibold text-tejon-navy">
+                <AppWindow class="h-3.5 w-3.5 shrink-0 text-tejon-emerald-dark" />
+                <span class="truncate">{{ app.name }}</span>
+              </p>
+              <p class="truncate text-[10px] text-slate-500">
+                {{ app.kind }} · {{ app.asset_count }} · {{ app.notes || app.owner || '—' }}
+              </p>
+            </div>
+            <button
+              type="button"
+              :data-testid="`catalog-add-app-${app.id}`"
+              :disabled="addingAppId === app.id"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md bg-tejon-navy px-2 py-1 text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+              @click="addApplicationFootprint(app)"
+            >
+              <Plus class="h-3 w-3" />
+              {{ t('context.catalogAddAppBtn') }}
+            </button>
+          </div>
         </div>
 
         <p v-if="activeTotal > renderLimit" class="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-slate-500">

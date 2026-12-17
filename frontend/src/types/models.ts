@@ -691,6 +691,8 @@ export interface ExportRequest {
   include_inferred_relations?: boolean
   routine_mode?: RoutineExportMode
   omit_target_keys?: boolean
+  domain_rules?: string
+  user_goal?: string
   format: ExportFormat
   redact_hosts: boolean
   prompt_prefix?: string

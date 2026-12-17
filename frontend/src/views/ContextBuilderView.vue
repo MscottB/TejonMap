@@ -32,7 +32,12 @@ import {
   type SearchResults,
   type SmartContextResult,
 } from '../types/api'
-import { CONTEXT_BUDGET_TIERS } from '../utils/contextPrompts'
+import {
+  CONTEXT_BUDGET_TIERS,
+  CONTEXT_RECIPES,
+  type ContextRecipe,
+  type ContextSplitPart,
+} from '../utils/contextPrompts'
 
 const appStore = useAppStore()
 const basket = useContextBasketStore()
@@ -73,6 +78,8 @@ const relationsDiscovery = ref<ContextRelationDiscoveryResult | null>(null)
 const relationsLoading = ref(false)
 const relationsError = ref<string | null>(null)
 const showWeightsPanel = ref(false)
+const showGoalRules = ref(false)
+const copiedParts = ref<number[]>([])
 const showFullPreview = ref(false)
 const pendingDiscard = ref<{ count: number; run: () => void } | null>(null)
 const leftTab = ref<'suggest' | 'catalog' | 'basket' | 'presets'>('suggest')
@@ -90,6 +97,7 @@ const {
   tokenBudgetLimit,
   tokenBudget,
   contextSize,
+  contextParts,
   formattedPreviewContent,
   isPreviewStale,
   refreshPreview,
@@ -97,6 +105,7 @@ const {
   cancelScheduledPreview,
   ensureFreshPreview,
   handleCopyContext,
+  handleCopyPart,
   handleSaveFile,
   handleCopyInferencePrompt,
 } = useContextPreview(t, error, statusNotice)
@@ -203,6 +212,22 @@ async function resolveMissingLabels(): Promise<void> {
     }),
   ])
   if (Object.keys(found).length > 0) basket.labels = { ...basket.labels, ...found }
+}
+
+function applyRecipe(recipe: ContextRecipe): void {
+  basket.format = recipe.format
+  basket.routineMode = recipe.routineMode
+  selectedTemplate.value = recipe.template
+  basket.includePermissions = recipe.includePermissions
+  basket.includeInferredRelations = recipe.includeInferredRelations
+  statusNotice.value = t('context.recipeAppliedNotice', { name: t(recipe.labelKey) })
+}
+
+async function copySplitPart(part: ContextSplitPart): Promise<void> {
+  const ok = await handleCopyPart(part)
+  if (ok && !copiedParts.value.includes(part.index)) {
+    copiedParts.value = [...copiedParts.value, part.index]
+  }
 }
 
 function removeWeightedItem(w: ExportItemWeight): void {
@@ -333,6 +358,8 @@ watch(
     basket.includePermissions,
     basket.includeInferredRelations,
     basket.routineMode,
+    basket.domainRules,
+    basket.userGoal,
     basket.format,
     basket.redactHosts,
   ],
@@ -342,6 +369,10 @@ watch(
   },
   { deep: true }
 )
+
+watch(formattedPreviewContent, () => {
+  copiedParts.value = []
+})
 
 watch(
   () => [basket.objectIds, basket.routineIds, basket.savedQueryIds],
@@ -905,6 +936,68 @@ async function runQuickSearch(): Promise<void> {
 
           <!-- Compact inline format, template, and privacy options toolbar -->
           <div class="mt-2.5 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
+            <div data-testid="context-recipes-bar" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span class="font-semibold text-slate-600">{{ t('context.recipesLabel') }}:</span>
+              <button
+                v-for="rec in CONTEXT_RECIPES"
+                :key="rec.id"
+                type="button"
+                :data-testid="`recipe-${rec.id}`"
+                class="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-semibold text-tejon-navy transition hover:border-tejon-emerald hover:bg-emerald-50"
+                @click="applyRecipe(rec)"
+              >
+                {{ t(rec.labelKey) }}
+              </button>
+              <button
+                type="button"
+                data-testid="toggle-goal-rules-btn"
+                :aria-expanded="showGoalRules"
+                class="ml-auto rounded-full border px-2.5 py-0.5 font-semibold transition"
+                :class="
+                  showGoalRules || basket.userGoal.trim() || basket.domainRules.trim()
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-900'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                "
+                @click="showGoalRules = !showGoalRules"
+              >
+                {{ t('context.goalRulesToggle') }}
+              </button>
+            </div>
+
+            <div
+              v-if="showGoalRules"
+              data-testid="context-goal-rules-panel"
+              class="grid grid-cols-1 gap-2 rounded-lg border border-indigo-200 bg-white p-2 sm:grid-cols-2"
+            >
+              <div>
+                <label for="context-user-goal" class="block text-[11px] font-semibold text-tejon-navy">
+                  {{ t('context.userGoalLabel') }}
+                </label>
+                <textarea
+                  id="context-user-goal"
+                  v-model="basket.userGoal"
+                  rows="2"
+                  data-testid="context-user-goal-input"
+                  :placeholder="t('context.userGoalPlaceholder')"
+                  class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+                />
+              </div>
+              <div>
+                <label for="context-domain-rules" class="block text-[11px] font-semibold text-tejon-navy">
+                  {{ t('context.domainRulesLabel') }}
+                </label>
+                <textarea
+                  id="context-domain-rules"
+                  v-model="basket.domainRules"
+                  rows="2"
+                  data-testid="context-domain-rules-input"
+                  :placeholder="t('context.domainRulesPlaceholder')"
+                  class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-[11px] focus:border-tejon-emerald focus:outline-none"
+                />
+                <p class="mt-0.5 text-[10px] text-slate-500">{{ t('context.domainRulesRedactedHint') }}</p>
+              </div>
+            </div>
+
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div class="flex items-center gap-2">
                 <label for="context-format-select" class="shrink-0 text-[11px] font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
@@ -1189,6 +1282,36 @@ async function runQuickSearch(): Promise<void> {
                   </button>
                 </span>
               </div>
+            </div>
+          </div>
+
+          <!-- Multi-part copy bar (1/N) when context exceeds active token budget -->
+          <div
+            v-if="contextParts.length > 1"
+            data-testid="context-multipart-bar"
+            class="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-950"
+          >
+            <span class="font-semibold">
+              {{ t('context.multipartTitle', { total: contextParts.length, limit: `${tokenBudgetLimit / 1000}k` }) }}
+            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="part in contextParts"
+                :key="part.index"
+                type="button"
+                :data-testid="`copy-part-btn-${part.index}`"
+                class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold transition"
+                :class="
+                  copiedParts.includes(part.index)
+                    ? 'border-emerald-400 bg-emerald-100 text-emerald-900'
+                    : 'border-amber-400 bg-white text-amber-950 hover:bg-amber-100'
+                "
+                @click="copySplitPart(part)"
+              >
+                <Copy class="h-3 w-3" />
+                {{ t('context.multipartCopyBtn', { index: part.index, total: part.total }) }}
+                <span v-if="copiedParts.includes(part.index)" aria-hidden="true">✓</span>
+              </button>
             </div>
           </div>
 

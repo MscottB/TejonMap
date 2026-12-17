@@ -1007,3 +1007,64 @@ func TestRenderMSchemaRoutineSummaryOmitTargetKeysAndWeightsHealth(t *testing.T)
 		}
 	}
 }
+
+func TestRenderDomainRulesAndUserGoalScrubbing(t *testing.T) {
+	ds := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "srv-prod.corp.local", Engine: storage.EngineMSSQL, Host: "10.18.18.147"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "PACS", State: "ONLINE"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "o-1", DatabaseID: "db-1", SchemaName: "dbo", Name: "Marcas", ObjectType: "table"},
+		},
+	}
+
+	rules := "Solo registros con estado='V' en srv-prod.corp.local (10.18.18.147), password=UltraSecret123"
+	goal := "¿Por qué falla el cierre en 10.18.18.147 con pwd=AnotherSecret99?"
+
+	for _, tc := range []struct {
+		format    ExportFormat
+		wantRules string
+		wantGoal  string
+	}{
+		{FormatMarkdown, "## Domain & Business Rules", "## User Question / Goal"},
+		{FormatMSchema, "【Domain & Business Rules】", "【User Goal】"},
+		{FormatJSON, `"domain_rules"`, `"user_goal"`},
+	} {
+		res, err := Render(ExportRequest{
+			ObjectIDs:   []string{"o-1"},
+			Format:      tc.format,
+			RedactHosts: true,
+			DomainRules: rules,
+			UserGoal:    goal,
+		}, ds)
+		if err != nil {
+			t.Fatalf("Render %s: %v", tc.format, err)
+		}
+		if !strings.Contains(res.Content, tc.wantRules) || !strings.Contains(res.Content, tc.wantGoal) {
+			t.Errorf("%s missing expected sections:\n%s", tc.format, res.Content)
+		}
+		for _, leak := range []string{"srv-prod.corp.local", "10.18.18.147", "UltraSecret123", "AnotherSecret99"} {
+			if strings.Contains(res.Content, leak) {
+				t.Errorf("%s leaked %q:\n%s", tc.format, leak, res.Content)
+			}
+		}
+	}
+
+	// Mermaid must remain pure erDiagram without prose sections.
+	mmd, err := Render(ExportRequest{
+		ObjectIDs:   []string{"o-1"},
+		Format:      FormatMermaid,
+		RedactHosts: true,
+		DomainRules: rules,
+		UserGoal:    goal,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render mermaid: %v", err)
+	}
+	if strings.Contains(mmd.Content, "Domain & Business Rules") || strings.Contains(mmd.Content, "User Question") {
+		t.Errorf("mermaid should not include prose domain rules or user goal:\n%s", mmd.Content)
+	}
+}

@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { BrainCircuit, Search } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
-import { useI18n } from '../i18n'
+import { useI18n, type MessageKey } from '../i18n'
+import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
+import { CONTEXT_BUDGET_TIERS } from '../utils/contextPrompts'
+import { dbStatusBilingualTerms, extractDatabaseStatus, type DatabaseStatus } from '../utils/dbStatus'
+import { bookmarkSortRank, extractMarkerType, type MarkerType } from '../utils/markers'
 import {
   getApi,
+  type CatalogBookmarkRecord,
   type DatabaseRecord,
   type ServerView,
+  type SmartContextHit,
   type SmartContextResult,
 } from '../types/api'
 
@@ -16,12 +22,13 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const basket = useContextBasketStore()
 const serversStore = useServersStore()
 
 const queryText = ref('')
 const mode = ref<'query' | 'sql_code'>('query')
-const tokenBudget = ref(8000)
 const selectedDbId = ref('')
+const dbFilter = ref('')
 const includeFkNeighbors = ref(true)
 const includeInferredRelations = ref(true)
 const includeRoutines = ref(true)
@@ -29,19 +36,129 @@ const includeSavedQueries = ref(true)
 const searching = ref(false)
 const error = ref<string | null>(null)
 const result = ref<SmartContextResult | null>(null)
+const selectedItemKeys = ref<string[]>([])
 
+const dbBookmarksById = ref<Record<string, CatalogBookmarkRecord>>({})
 const dbOptions = ref<Array<{ id: string; label: string; serverId: string; dbName: string }>>([])
 let dbOptionsSeq = 0
 let searchSeq = 0
+
+function itemKey(item: Pick<SmartContextHit, 'kind' | 'id'>): string {
+  return `${item.kind}:${item.id}`
+}
+
+function dbStatusLabel(status: DatabaseStatus): string {
+  return t(`dbStatus.${status}` as MessageKey)
+}
+
+function formatDbOptionLabel(opt: { id: string; label: string }): string {
+  const bm = dbBookmarksById.value[opt.id]
+  const marker = extractMarkerType(bm?.tags) as MarkerType | ''
+  const status = extractDatabaseStatus(bm?.tags) as DatabaseStatus | ''
+  const prefix = bm?.is_favorite ? '★ ' : marker ? '● ' : ''
+  const suffix = status ? ` [${dbStatusLabel(status)}]` : ''
+  return `${prefix}${opt.label}${suffix}`
+}
+
+const filteredDbOptions = computed(() => {
+  const needle = dbFilter.value.trim().toLowerCase()
+  const sorted = [...dbOptions.value].sort((a, b) => {
+    const rankDiff = bookmarkSortRank(dbBookmarksById.value[a.id]) - bookmarkSortRank(dbBookmarksById.value[b.id])
+    if (rankDiff !== 0) return rankDiff
+    return a.label.localeCompare(b.label)
+  })
+  if (!needle) return sorted
+  return sorted.filter((opt) => {
+    if (opt.id === selectedDbId.value) return true
+    const bm = dbBookmarksById.value[opt.id]
+    const status = extractDatabaseStatus(bm?.tags) as DatabaseStatus | ''
+    const note = serversStore.databaseNotes[annotationKeyDatabase(opt.serverId, opt.dbName)] ?? ''
+    const hay = `${opt.label} ${dbStatusBilingualTerms(status)} ${note} ${(bm?.tags ?? []).join(' ')}`.toLowerCase()
+    return hay.includes(needle)
+  })
+})
+
+const selectedItems = computed(() => {
+  if (!result.value) return []
+  const set = new Set(selectedItemKeys.value)
+  return result.value.items.filter((item) => set.has(itemKey(item)))
+})
+
+const selectedEstimatedTokens = computed(() =>
+  selectedItems.value.reduce((acc, item) => acc + (item.estimated_tokens || 0), 0)
+)
+
+const allItemsSelected = computed(
+  () => Boolean(result.value && result.value.items.length > 0 && selectedItemKeys.value.length === result.value.items.length)
+)
+
+function toggleItemKey(key: string): void {
+  if (selectedItemKeys.value.includes(key)) {
+    selectedItemKeys.value = selectedItemKeys.value.filter((k) => k !== key)
+  } else {
+    selectedItemKeys.value = [...selectedItemKeys.value, key]
+  }
+}
+
+function toggleSelectAllItems(): void {
+  if (!result.value) return
+  if (allItemsSelected.value) {
+    selectedItemKeys.value = []
+  } else {
+    selectedItemKeys.value = result.value.items.map((item) => itemKey(item))
+  }
+}
+
+function applySelected(applyMode: 'replace' | 'merge'): void {
+  if (!result.value || selectedItems.value.length === 0) return
+  if (allItemsSelected.value) {
+    emit('apply', result.value, applyMode)
+    return
+  }
+  const kept = selectedItems.value
+  const objectIds: string[] = []
+  const routineIds: string[] = []
+  const savedQueryIds: string[] = []
+  const labels: Record<string, string> = {}
+  for (const item of kept) {
+    if (item.kind === 'object') objectIds.push(item.id)
+    else if (item.kind === 'routine') routineIds.push(item.id)
+    else if (item.kind === 'saved_query') savedQueryIds.push(item.id)
+    const existingLabel = result.value.labels?.[item.id]
+    if (existingLabel) {
+      labels[item.id] = existingLabel
+    } else if (item.label) {
+      labels[item.id] = item.label
+    }
+  }
+  emit(
+    'apply',
+    {
+      ...result.value,
+      object_ids: objectIds,
+      routine_ids: routineIds,
+      saved_query_ids: savedQueryIds,
+      labels,
+      items: kept,
+      estimated_tokens: selectedEstimatedTokens.value,
+    },
+    applyMode
+  )
+}
 
 async function loadDatabaseOptions(): Promise<void> {
   const seq = ++dbOptionsSeq
   const client = getApi()
   if (typeof client.listServers !== 'function' || typeof client.listServerDatabases !== 'function') return
   try {
-    const srvs: ServerView[] = (await client.listServers()) ?? []
+    const [srvs, bmList] = await Promise.all([
+      client.listServers(),
+      typeof client.listCatalogBookmarks === 'function'
+        ? client.listCatalogBookmarks('database', '', '', false, '')
+        : Promise.resolve([]),
+    ])
     const perSrv = await Promise.all(
-      srvs.map(async (srv) => {
+      (srvs ?? []).map(async (srv: ServerView) => {
         const dbs: DatabaseRecord[] = (await client.listServerDatabases?.(srv.id)) ?? []
         return dbs.map((db) => ({
           id: db.id,
@@ -53,6 +170,11 @@ async function loadDatabaseOptions(): Promise<void> {
     )
     if (seq === dbOptionsSeq) {
       dbOptions.value = perSrv.flat()
+      const bmMap: Record<string, CatalogBookmarkRecord> = {}
+      for (const bm of bmList ?? []) {
+        if (bm.target_id) bmMap[bm.target_id] = bm
+      }
+      dbBookmarksById.value = bmMap
     }
   } catch {
     // Non-fatal in Smart Context selector
@@ -71,11 +193,21 @@ watch(
 )
 
 watch(
-  [queryText, mode, selectedDbId, tokenBudget, includeFkNeighbors, includeInferredRelations, includeRoutines, includeSavedQueries],
+  [
+    queryText,
+    mode,
+    selectedDbId,
+    () => basket.tokenBudgetLimit,
+    includeFkNeighbors,
+    includeInferredRelations,
+    includeRoutines,
+    includeSavedQueries,
+  ],
   () => {
     searchSeq++
     searching.value = false
     result.value = null
+    selectedItemKeys.value = []
     error.value = null
   }
 )
@@ -100,7 +232,7 @@ async function runSmartSearch(): Promise<void> {
       mode: mode.value,
       server_id: selectedServerId.value,
       database_id: selectedDbId.value,
-      token_budget: tokenBudget.value,
+      token_budget: basket.tokenBudgetLimit,
       include_fk_neighbors: includeFkNeighbors.value,
       include_inferred_relations: includeInferredRelations.value,
       include_routines: includeRoutines.value,
@@ -108,6 +240,7 @@ async function runSmartSearch(): Promise<void> {
     })
     if (seq === searchSeq) {
       result.value = res
+      selectedItemKeys.value = (res.items ?? []).map((item) => itemKey(item))
     }
   } catch (err) {
     if (seq === searchSeq) {
@@ -248,36 +381,45 @@ function reasonBadgeClass(reason: string): string {
       </div>
 
       <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <select
-          v-model="selectedDbId"
-          data-testid="smart-context-db-select"
-          :aria-label="t('context.catalogDbLabel')"
-          class="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-        >
-          <option value="">{{ t('smartContext.allDbsOption') }}</option>
-          <option
-            v-for="opt in dbOptions"
-            :key="opt.id"
-            :value="opt.id"
-            :title="serversStore.databaseNotes[annotationKeyDatabase(opt.serverId, opt.dbName)] || undefined"
+        <div class="space-y-1">
+          <input
+            v-if="dbOptions.length > 0"
+            v-model="dbFilter"
+            type="text"
+            data-testid="smart-context-db-filter"
+            :aria-label="t('smartContext.dbFilterPlaceholder')"
+            :placeholder="t('smartContext.dbFilterPlaceholder')"
+            class="w-full rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
+          />
+          <select
+            v-model="selectedDbId"
+            data-testid="smart-context-db-select"
+            :aria-label="t('context.catalogDbLabel')"
+            class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
           >
-            {{ opt.label }}
-          </option>
-        </select>
+            <option value="">{{ t('smartContext.allDbsOption') }}</option>
+            <option
+              v-for="opt in filteredDbOptions"
+              :key="opt.id"
+              :value="opt.id"
+              :title="serversStore.databaseNotes[annotationKeyDatabase(opt.serverId, opt.dbName)] || undefined"
+            >
+              {{ formatDbOptionLabel(opt) }}
+            </option>
+          </select>
+        </div>
 
         <div class="flex items-center gap-2">
           <label for="smart-context-budget" class="font-semibold text-slate-600">{{ t('smartContext.budgetLabel') }}:</label>
           <select
             id="smart-context-budget"
-            v-model.number="tokenBudget"
+            v-model.number="basket.tokenBudgetLimit"
             data-testid="smart-context-budget-select"
             class="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
           >
-            <option :value="4000">4k</option>
-            <option :value="6000">6k</option>
-            <option :value="8000">8k</option>
-            <option :value="12000">12k</option>
-            <option :value="16000">16k</option>
+            <option v-for="tier in CONTEXT_BUDGET_TIERS" :key="tier" :value="tier">
+              {{ tier / 1000 }}k
+            </option>
           </select>
         </div>
       </div>
@@ -325,43 +467,76 @@ function reasonBadgeClass(reason: string): string {
         {{ t('smartContext.emptyNotice') }}
       </p>
 
-      <div v-else class="max-h-44 space-y-1 overflow-y-auto pr-0.5">
-        <div
-          v-for="item in result.items"
-          :key="`${item.kind}:${item.id}`"
-          class="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-1"
-        >
-          <div class="min-w-0">
-            <p class="truncate font-semibold text-tejon-navy">{{ item.label }}</p>
-            <p class="truncate text-[10px] text-slate-500">{{ item.database_name }} · ~{{ item.estimated_tokens }} tok</p>
-          </div>
-          <span
-            class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-            :class="reasonBadgeClass(item.reason)"
-          >
-            {{ reasonLabel(item.reason) }}
+      <template v-else>
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span data-testid="smart-selected-summary" class="text-slate-600">
+            {{
+              t('smartContext.selectedSummary', {
+                selected: selectedItems.length,
+                total: result.items.length,
+                tokens: selectedEstimatedTokens,
+              })
+            }}
           </span>
+          <button
+            type="button"
+            data-testid="smart-select-all-btn"
+            class="font-semibold text-tejon-emerald-dark hover:underline"
+            @click="toggleSelectAllItems"
+          >
+            {{ allItemsSelected ? t('smartContext.selectNone') : t('smartContext.selectAll') }}
+          </button>
         </div>
-      </div>
 
-      <div v-if="result.items.length > 0" class="flex flex-wrap gap-2 pt-1">
-        <button
-          type="button"
-          data-testid="smart-context-replace-btn"
-          class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E]"
-          @click="emit('apply', result, 'replace')"
-        >
-          {{ t('smartContext.replaceBtn') }}
-        </button>
-        <button
-          type="button"
-          data-testid="smart-context-merge-btn"
-          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50"
-          @click="emit('apply', result, 'merge')"
-        >
-          {{ t('smartContext.mergeBtn') }}
-        </button>
-      </div>
+        <div class="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+          <label
+            v-for="item in result.items"
+            :key="itemKey(item)"
+            class="flex cursor-pointer items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-1 hover:bg-indigo-50/40"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <input
+                type="checkbox"
+                :data-testid="`smart-item-check-${item.kind}-${item.id}`"
+                :checked="selectedItemKeys.includes(itemKey(item))"
+                class="rounded border-slate-300 text-tejon-emerald"
+                @change="toggleItemKey(itemKey(item))"
+              />
+              <div class="min-w-0">
+                <p class="truncate font-semibold text-tejon-navy">{{ item.label }}</p>
+                <p class="truncate text-[10px] text-slate-500">{{ item.database_name }} · ~{{ item.estimated_tokens }} tok</p>
+              </div>
+            </div>
+            <span
+              class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+              :class="reasonBadgeClass(item.reason)"
+            >
+              {{ reasonLabel(item.reason) }}
+            </span>
+          </label>
+        </div>
+
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            data-testid="smart-context-replace-btn"
+            :disabled="selectedItems.length === 0"
+            class="rounded-lg bg-tejon-emerald-dark px-3 py-1.5 font-semibold text-white hover:bg-[#07663E] disabled:opacity-45"
+            @click="applySelected('replace')"
+          >
+            {{ t('smartContext.replaceBtn') }}
+          </button>
+          <button
+            type="button"
+            data-testid="smart-context-merge-btn"
+            :disabled="selectedItems.length === 0"
+            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-tejon-navy hover:bg-slate-50 disabled:opacity-45"
+            @click="applySelected('merge')"
+          >
+            {{ t('smartContext.mergeBtn') }}
+          </button>
+        </div>
+      </template>
     </div>
   </div>
 </template>

@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.33.0
+
+### Español
+- **Selección granular en Sugerir IA y presupuesto de tokens unificado:** ahora puedes marcar o desmarcar cada tabla, procedimiento o consulta sugerida antes de agregarla a la cesta, viendo en vivo cuántos elementos y tokens vas a incluir; el presupuesto de tokens (`4k` a `128k`) se sincroniza automáticamente entre Sugerir IA y la barra de vista previa.
+- **Recetas 1-clic, objetivo personalizado y reglas de negocio:** agrega 4 recetas rápidas (`Consulta SQL segura`, `Depurar SP / lógica`, `Entender modelo` y `Revisar permisos`) y un panel desplegable para escribir tu pregunta para la IA y tus reglas de negocio o dominio (que se guardan con los presets y siempre pasan por redacción de secretos y anonimización de hosts al exportar).
+- **Pestaña «Apps» en el Catálogo y selector de bases buscable con estado y marcadores:** ahora puedes agregar todos los activos de una aplicación registrada (y sus notas de dominio) directamente desde el Catálogo del Constructor IA, además de filtrar el selector de bases de datos por nombre, estado operativo (`Activa`, `Pruebas`, etc.), marcador o nota.
+- **Copia dividida automática (`1/N`) para contextos extensos:** cuando el contexto supera el presupuesto activo, aparece una barra con botones `Parte 1/N`, `Parte 2/N`, … que divide el contenido limpiamente por secciones y tablas con encabezados de continuación, marcando con ✓ las partes ya copiadas.
+
+### English
+- **Selective checkboxes in AI Suggest & unified token budget:** you can now check or uncheck individual suggested tables, routines, or queries before adding them to the basket with a live selected token count, and the token budget (`4k` to `128k`) stays synchronized between AI Suggest and the preview budget bar.
+- **One-click recipes, custom user goal & domain business rules:** adds 4 quick recipes (`Safe SQL query`, `Debug SP / logic`, `Understand model`, `Review permissions`) plus a collapsible panel for your AI question and domain/business rules (persisted with presets and automatically scrubbed for secrets and anonymized hosts on export).
+- **Applications tab in Catalog & searchable DB selector with status and markers:** add any registered application's mapped footprint (along with its domain notes) directly from the AI Context Catalog, and filter database pickers by name, operational status, marker, or note.
+- **Automatic multi-part copy (`1/N`) for large contexts:** whenever a context exceeds the active token budget, a split-copy bar offers `Part 1/N`, `Part 2/N`, … buttons that break cleanly at section/table boundaries with continuation headers and checkmarks for copied parts.
+
 ## v2.32.0
 
 ### Español

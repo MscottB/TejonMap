@@ -19,6 +19,11 @@ func renderMSchema(re *resolvedExport) string {
 		}
 	}
 
+	if re.domainRules != "" {
+		b.WriteString("\n【Domain & Business Rules】\n")
+		b.WriteString(re.scrubText(re.domainRules) + "\n")
+	}
+
 	objsByDB := make(map[string][]storage.DBObjectRecord)
 	for _, obj := range re.objects {
 		objsByDB[obj.DatabaseID] = append(objsByDB[obj.DatabaseID], obj)
@@ -131,6 +136,11 @@ func renderMSchema(re *resolvedExport) string {
 			b.WriteString(fmt.Sprintf("- %s: %s %s ON %s %s\n",
 				re.scrubLogin(p.PrincipalID), p.State, p.PermissionName, p.ScopeType, re.scrubText(p.ObjectName)))
 		}
+	}
+
+	if re.userGoal != "" {
+		b.WriteString("\n【User Goal】\n")
+		b.WriteString(re.scrubText(re.userGoal) + "\n")
 	}
 
 	return b.String()

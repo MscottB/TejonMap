@@ -44,6 +44,8 @@ type ExportRequest struct {
 	IncludeInferredRelations bool         `json:"include_inferred_relations,omitempty"`
 	RoutineMode              string       `json:"routine_mode,omitempty"`
 	OmitTargetKeys           bool         `json:"omit_target_keys,omitempty"`
+	DomainRules              string       `json:"domain_rules,omitempty"`
+	UserGoal                 string       `json:"user_goal,omitempty"`
 	Format                   ExportFormat `json:"format"`
 	RedactHosts              bool         `json:"redact_hosts"`
 	PromptPrefix             string       `json:"prompt_prefix,omitempty"`
@@ -219,6 +221,8 @@ type resolvedExport struct {
 	redactHosts        bool
 	routineMode        string
 	omitTargetKeys     bool
+	domainRules        string
+	userGoal           string
 }
 
 func (re *resolvedExport) scrubText(s string) string {
@@ -554,6 +558,8 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		redactHosts:        req.RedactHosts,
 		routineMode:        routineMode,
 		omitTargetKeys:     req.OmitTargetKeys,
+		domainRules:        strings.TrimSpace(req.DomainRules),
+		userGoal:           strings.TrimSpace(req.UserGoal),
 	}
 }
 
@@ -567,6 +573,11 @@ func renderMarkdown(re *resolvedExport) string {
 		for _, r := range rules {
 			b.WriteString("- " + r + "\n")
 		}
+	}
+
+	if re.domainRules != "" {
+		b.WriteString("\n## Domain & Business Rules\n")
+		b.WriteString(re.scrubText(re.domainRules) + "\n")
 	}
 
 	if len(re.servers) > 0 {
@@ -798,6 +809,11 @@ func renderMarkdown(re *resolvedExport) string {
 			b.WriteString(fmt.Sprintf("- principal `%s`: `%s %s` on `%s %s`\n",
 				re.scrubLogin(p.PrincipalID), p.State, p.PermissionName, p.ScopeType, re.scrubText(p.ObjectName)))
 		}
+	}
+
+	if re.userGoal != "" {
+		b.WriteString("\n## User Question / Goal\n")
+		b.WriteString(re.scrubText(re.userGoal) + "\n")
 	}
 
 	return b.String()
