@@ -411,7 +411,10 @@ export const es = {
   'map.enginesLabel': 'Motores:',
   'map.provenanceLabel': 'Procedencia:',
   'map.unmappedToggle': 'Nodos externos sin mapear',
+  'map.unmappedAvailableHint': 'Hay {count} nodo(s) externo(s) sin mapear disponibles para mostrar.',
   'map.sessionToggle': 'Puentes de sesión activos',
+  'map.sessionAvailableHint': 'Hay {count} puente(s) de sesión activo(s) disponibles para mostrar.',
+  'map.isolatedAvailableHint': 'Hay {count} nodo(s) suelto(s) sin conexiones visibles que puedes ocultar.',
   'map.activeDbLabel': 'Base de datos activa:',
   'map.erFocusedPrefix': 'ER Enfocado:',
   'map.erFocusedDesc':

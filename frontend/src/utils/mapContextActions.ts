@@ -5,12 +5,26 @@ import type { GraphEdge, GraphNode } from '../types/api'
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string
 
+export interface ServerDatabaseMenuItem {
+  id: string
+  name: string
+  appSuffix?: string
+  statusLabel?: string
+  statusBadgeClass?: string
+  markerDotClass?: string
+  markerLabel?: string
+  hasNote?: boolean
+  notePreview?: string
+  searchText?: string
+  tooltip?: string
+}
+
 export interface NodeMenuCallbacks {
   t: TranslateFn
   level: 1 | 2 | 3
   selectedNodeId: string | null
   selectedObjectIds: string[]
-  serverDatabases: Array<{ id: string; name: string }>
+  serverDatabases: ServerDatabaseMenuItem[]
   resolveDbName?: (dbId: string) => string
   onDrillDb: (dbId: string, dbName: string) => void
   onDrillEr: (objectId: string, label?: string) => void
@@ -59,6 +73,15 @@ export function buildNodeContextMenuSections(
             id: `db-${db.id}`,
             label: db.name,
             sublabel: cb.t('mapMenu.level2Arrow'),
+            appSuffix: db.appSuffix,
+            badgeLabel: db.statusLabel,
+            badgeClass: db.statusBadgeClass,
+            markerDotClass: db.markerDotClass,
+            markerTitle: db.markerLabel,
+            hasNote: db.hasNote,
+            noteTitle: db.notePreview,
+            searchText: db.searchText,
+            title: db.tooltip || db.name,
             tone: 'primary' as const,
             onSelect: () => cb.onDrillDb(db.id, db.name),
           }))

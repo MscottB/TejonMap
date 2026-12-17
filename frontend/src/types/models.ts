@@ -379,6 +379,8 @@ export interface GraphPayload {
   level: number
   nodes: GraphNode[]
   edges: GraphEdge[]
+  available_unmapped_count?: number
+  available_session_bridge_count?: number
 }
 
 export interface BindManualLinkRequest {

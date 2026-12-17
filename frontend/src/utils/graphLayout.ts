@@ -24,6 +24,7 @@ export interface FilteredGraphResult {
   payload: GraphPayload
   hiddenPrincipalCount: number
   hiddenIsolatedCount: number
+  availableIsolatedCount: number
 }
 
 export interface FlowNodeData {
@@ -82,18 +83,22 @@ export function filterGraphForView(
   let edges = raw.edges.filter((e) => keepSet.has(e.source) && keepSet.has(e.target))
 
   let hiddenIsolatedCount = 0
-  if (opts.hideIsolatedNodes && edges.length > 0) {
+  let availableIsolatedCount = 0
+  if (edges.length > 0) {
     const connected = new Set<string>()
     for (const e of edges) {
       connected.add(e.source)
       connected.add(e.target)
     }
-    const filtered = nodes.filter((n) => connected.has(n.id))
-    if (filtered.length > 0) {
-      hiddenIsolatedCount = nodes.length - filtered.length
-      nodes = filtered
-      const nextKeep = new Set(nodes.map((n) => n.id))
-      edges = edges.filter((e) => nextKeep.has(e.source) && nextKeep.has(e.target))
+    const connectedNodes = nodes.filter((n) => connected.has(n.id))
+    if (connectedNodes.length > 0) {
+      availableIsolatedCount = nodes.length - connectedNodes.length
+      if (opts.hideIsolatedNodes) {
+        hiddenIsolatedCount = availableIsolatedCount
+        nodes = connectedNodes
+        const nextKeep = new Set(nodes.map((n) => n.id))
+        edges = edges.filter((e) => nextKeep.has(e.source) && nextKeep.has(e.target))
+      }
     }
   }
 
@@ -102,9 +107,12 @@ export function filterGraphForView(
       level: raw.level,
       nodes,
       edges,
+      available_unmapped_count: raw.available_unmapped_count,
+      available_session_bridge_count: raw.available_session_bridge_count,
     },
     hiddenPrincipalCount,
     hiddenIsolatedCount,
+    availableIsolatedCount,
   }
 }
 

@@ -17,6 +17,9 @@ const props = defineProps<{
   hideIsolatedNodes: boolean
   hideGlobalFilters?: boolean
   hiddenPrincipalCount: number
+  availableUnmappedCount?: number
+  availableSessionBridgeCount?: number
+  availableIsolatedCount?: number
   hasPayloadNodes: boolean
   erSearchQuery: string
   erSearchHits: SearchObjectHit[]
@@ -172,7 +175,10 @@ function selectAllFilteredTables(): void {
       </div>
 
       <div class="flex flex-wrap items-center gap-4">
-        <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+        <label
+          class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700"
+          :title="(availableUnmappedCount ?? 0) > 0 ? t('map.unmappedAvailableHint', { count: availableUnmappedCount ?? 0 }) : undefined"
+        >
           <input
             :checked="filter.show_unmapped_nodes"
             type="checkbox"
@@ -180,10 +186,21 @@ function selectAllFilteredTables(): void {
             class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             @change="emit('update:showUnmapped', ($event.target as HTMLInputElement).checked)"
           />
-          {{ t('map.unmappedToggle') }}
+          <span>{{ t('map.unmappedToggle') }}</span>
+          <span
+            v-if="(availableUnmappedCount ?? 0) > 0"
+            data-testid="filter-unmapped-available"
+            class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+            {{ availableUnmappedCount }}
+          </span>
         </label>
 
-        <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+        <label
+          class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700"
+          :title="(availableSessionBridgeCount ?? 0) > 0 ? t('map.sessionAvailableHint', { count: availableSessionBridgeCount ?? 0 }) : undefined"
+        >
           <input
             :checked="filter.show_session_bridges"
             type="checkbox"
@@ -191,10 +208,21 @@ function selectAllFilteredTables(): void {
             class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             @change="emit('update:showSession', ($event.target as HTMLInputElement).checked)"
           />
-          {{ t('map.sessionToggle') }}
+          <span>{{ t('map.sessionToggle') }}</span>
+          <span
+            v-if="(availableSessionBridgeCount ?? 0) > 0"
+            data-testid="filter-session-available"
+            class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0 text-[10px] font-semibold text-sky-800"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-sky-500" aria-hidden="true" />
+            {{ availableSessionBridgeCount }}
+          </span>
         </label>
 
-        <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+        <label
+          class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700"
+          :title="(availableIsolatedCount ?? 0) > 0 ? t('map.isolatedAvailableHint', { count: availableIsolatedCount ?? 0 }) : undefined"
+        >
           <input
             :checked="hideIsolatedNodes"
             type="checkbox"
@@ -202,7 +230,15 @@ function selectAllFilteredTables(): void {
             class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
             @change="emit('update:hideIsolatedNodes', ($event.target as HTMLInputElement).checked)"
           />
-          {{ t('map.hideIsolatedNodes') }}
+          <span>{{ t('map.hideIsolatedNodes') }}</span>
+          <span
+            v-if="(availableIsolatedCount ?? 0) > 0"
+            data-testid="filter-isolated-available"
+            class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0 text-[10px] font-semibold text-emerald-800"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+            {{ availableIsolatedCount }}
+          </span>
         </label>
       </div>
     </div>

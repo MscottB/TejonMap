@@ -4,10 +4,12 @@ import type { ContextMenuSection } from '../components/MapContextMenu.vue'
 import type { ServerOption } from '../components/ManualLinkModal.vue'
 import type { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
-import type { GraphEdge, GraphNode } from '../types/api'
+import { useServersStore } from '../stores/servers'
+import type { AssetApplicationLink, CatalogBookmarkRecord, GraphEdge, GraphNode } from '../types/api'
 
 type TranslateFn = ReturnType<typeof useI18n>['t']
 import { extractServerDatabases, type FlowEdgeData, type LayoutDirection } from '../utils/graphLayout'
+import { enrichAndSortMapDatabases } from '../utils/mapDbDisplay'
 import {
   buildEdgeContextMenuSections,
   buildNodeContextMenuSections,
@@ -21,6 +23,8 @@ interface UseMapContextMenuOptions {
   selectedNode: Ref<GraphNode | null>
   selectedObjectIds: Ref<string[]>
   knownServers: Ref<ServerOption[]>
+  bookmarks?: Ref<CatalogBookmarkRecord[]>
+  assetAppLinks?: Ref<AssetApplicationLink[]>
   nodeLabelsById: Ref<Record<string, string>>
   findDbName: (dbId: string) => string
   drillToDatabase: (dbId: string, dbName?: string) => void
@@ -43,6 +47,7 @@ interface UseMapContextMenuOptions {
 
 export function useMapContextMenu(opts: UseMapContextMenuOptions) {
   const appStore = useAppStore()
+  const serversStore = useServersStore()
   const ctxMenu = reactive<{
     open: boolean
     x: number
@@ -69,7 +74,14 @@ export function useMapContextMenu(opts: UseMapContextMenuOptions) {
       level: opts.level.value,
       selectedNodeId: opts.selectedNode.value?.id ?? null,
       selectedObjectIds: opts.selectedObjectIds.value,
-      serverDatabases: extractServerDatabases(node).map((d) => ({ id: d.id, name: d.name })),
+      serverDatabases: enrichAndSortMapDatabases(
+        node.id,
+        extractServerDatabases(node),
+        opts.bookmarks?.value ?? [],
+        opts.assetAppLinks?.value ?? [],
+        serversStore.databaseNotes,
+        opts.t
+      ),
       resolveDbName: opts.findDbName,
       onDrillDb: opts.drillToDatabase,
       onDrillEr: opts.drillToER,
