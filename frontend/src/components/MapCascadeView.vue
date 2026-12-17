@@ -435,11 +435,20 @@ async function exportCascadeImage(format: 'png' | 'svg'): Promise<void> {
   error.value = null
   try {
     const baseName = `tejonmap-cascade-${rootLabel.value || result.value.root_id || 'diagram'}`
-    const path = await exportDiagramImage({
+    const res = await exportDiagramImage({
       format,
       filenameBase: baseName,
       title: rootLabel.value || t('map.cascadeBtn'),
       subtitle: `${t(`cascade.dir.${direction.value}`)} · ${t('cascade.summary.tables', { count: result.value.summary.tables_affected })} · ${t('cascade.summary.routines', { count: result.value.summary.routines_hit })}`,
+      warningBanner: result.value.summary.truncated
+        ? formatCascadeTruncatedReason(result.value.truncated_reason, t)
+        : undefined,
+      labels: {
+        rootBadge: t('cascade.rootBadge'),
+        dbPrefix: t('map.exportDbPrefix'),
+        databasesCount: (count) => t('map.exportDatabasesCount', { count }),
+        moreColumns: (count) => t('map.exportMoreColumns', { count }),
+      },
       nodes: flowNodes.value,
       edges: flowEdges.value,
       direction: layoutDir.value,
@@ -450,8 +459,13 @@ async function exportCascadeImage(format: 'png' | 'svg'): Promise<void> {
         { label: t('cascade.edge.reads'), color: '#64748b', dashed: true },
       ],
     })
-    if (path) {
-      emit('basket-notice', t('map.exportedImageNotice', { path }))
+    if (res.path) {
+      emit(
+        'basket-notice',
+        res.lowReadability
+          ? t('map.exportPngLowResWarning', { path: res.path })
+          : t('map.exportedImageNotice', { path: res.path })
+      )
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)

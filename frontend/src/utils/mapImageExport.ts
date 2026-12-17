@@ -1,7 +1,12 @@
 import type { Edge, Node } from '@vue-flow/core'
 import { api, getApi, type CascadeNode, type ColumnRecord, type GraphNode } from '../types/api'
+import { formatLocalDateTimeLabel } from './baselines'
 import { cascadeNodeDisplayName } from './cascadeGraph'
 import type { LayoutDirection } from './graphLayout'
+
+export const MAX_PNG_DIM = 8192
+export const MAX_PNG_PIXELS = 48_000_000
+export const PNG_LOW_READABILITY_SCALE = 0.75
 
 export interface DiagramLegendItem {
   label: string
@@ -9,13 +14,28 @@ export interface DiagramLegendItem {
   dashed?: boolean
 }
 
+export interface DiagramExportLabels {
+  rootBadge?: string
+  dbPrefix?: string
+  databasesCount?: (count: number) => string
+  moreColumns?: (count: number) => string
+}
+
 export interface DiagramExportOptions {
   title: string
   subtitle?: string
+  warningBanner?: string
+  labels?: DiagramExportLabels
   nodes: Node[]
   edges: Edge[]
   direction: LayoutDirection
   legendItems?: DiagramLegendItem[]
+}
+
+export interface DiagramExportResult {
+  path: string
+  scale: number
+  lowReadability: boolean
 }
 
 interface RenderNodeBox {
@@ -25,7 +45,7 @@ interface RenderNodeBox {
   width: number
   height: number
   badge: string
-  title: string
+  titleLines: string[]
   meta: string
   extraLines: string[]
   fill: string
@@ -44,15 +64,56 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function truncateText(text: string, maxChars: number): string {
-  const s = String(text ?? '')
-  return s.length > maxChars ? `${s.slice(0, Math.max(1, maxChars - 1))}…` : s
+export function wrapSvgText(text: string, maxCharsPerLine: number): string[] {
+  const s = String(text ?? '').trim()
+  if (!s) return ['']
+  const limit = Math.max(8, maxCharsPerLine)
+  if (s.length <= limit) return [s]
+  const lines: string[] = []
+  let rest = s
+  while (rest.length > limit) {
+    let splitAt = -1
+    for (let i = limit; i >= Math.max(4, Math.floor(limit * 0.45)); i--) {
+      const ch = rest[i - 1]
+      if (ch === '.' || ch === '_' || ch === '/' || ch === ' ' || ch === '-') {
+        splitAt = i
+        break
+      }
+    }
+    if (splitAt <= 0) splitAt = limit
+    lines.push(rest.slice(0, splitAt).trimEnd())
+    rest = rest.slice(splitAt).trimStart()
+  }
+  if (rest) lines.push(rest)
+  return lines
 }
 
-function extractRenderBox(n: Node): RenderNodeBox {
+export function computePngExportScale(
+  width: number,
+  height: number
+): { scale: number; pixelWidth: number; pixelHeight: number; lowReadability: boolean } {
+  const w = Math.max(1, width)
+  const h = Math.max(1, height)
+  const maxDim = Math.max(w, h)
+  const dimScale = MAX_PNG_DIM / maxDim
+  const areaScale = Math.sqrt(MAX_PNG_PIXELS / (w * h))
+  const scale = Math.min(2, dimScale, areaScale)
+  return {
+    scale,
+    pixelWidth: Math.max(1, Math.round(w * scale)),
+    pixelHeight: Math.max(1, Math.round(h * scale)),
+    lowReadability: scale < PNG_LOW_READABILITY_SCALE,
+  }
+}
+
+function extractRenderBox(n: Node, labels?: DiagramExportLabels): RenderNodeBox {
   const x = Number(n.position?.x ?? 0)
   const y = Number(n.position?.y ?? 0)
   const rawData = (n.data ?? {}) as Record<string, unknown>
+  const rootBadgeText = labels?.rootBadge || 'ROOT'
+  const dbPrefixText = labels?.dbPrefix || 'DB'
+  const dbCountText = labels?.databasesCount ?? ((count: number) => `${count} DB(s)`)
+  const moreColsText = labels?.moreColumns ?? ((count: number) => `+${count} col.`)
 
   // Cascade node
   if (n.type === 'cascade' && rawData.node && typeof rawData.node === 'object') {
@@ -89,15 +150,17 @@ function extractRenderBox(n: Node): RenderNodeBox {
     }
 
     const extra: string[] = []
-    if (cn.cross_db && cn.database_name) extra.push(`BD: ${cn.database_name}`)
+    if (cn.cross_db && cn.database_name) extra.push(`${dbPrefixText}: ${cn.database_name}`)
     if (cn.trigger_event) extra.push(cn.trigger_event)
     if (sharedCount >= 2) extra.push(`×${sharedCount}`)
     if (cn.applications && cn.applications.length > 0) {
       extra.push(cn.applications.slice(0, 2).map((a) => a.name).join(', '))
     }
 
+    const titleLines = wrapSvgText(cascadeNodeDisplayName(cn), 29)
+    const wrappedExtra = extra.slice(0, 3).flatMap((line) => wrapSvgText(line, 36))
     const width = 248
-    const height = Math.max(82, 66 + extra.length * 16)
+    const height = Math.max(82, 48 + titleLines.length * 14 + wrappedExtra.length * 15)
     return {
       id: n.id,
       x,
@@ -105,9 +168,9 @@ function extractRenderBox(n: Node): RenderNodeBox {
       width,
       height,
       badge: (cn.sub_type || cn.kind || 'NODE').toUpperCase(),
-      title: cascadeNodeDisplayName(cn),
-      meta: isRoot ? 'ORIGEN' : cn.depth > 0 ? `+${cn.depth}` : `${cn.depth}`,
-      extraLines: extra.slice(0, 3),
+      titleLines,
+      meta: isRoot ? rootBadgeText : cn.depth > 0 ? `+${cn.depth}` : `${cn.depth}`,
+      extraLines: wrappedExtra,
       fill,
       stroke,
       badgeBg,
@@ -148,17 +211,19 @@ function extractRenderBox(n: Node): RenderNodeBox {
 
   const extra: string[] = []
   if (nodeType === 'server' && typeof gn?.data?.database_count === 'number') {
-    extra.push(`${gn.data.database_count} DB(s)`)
+    extra.push(dbCountText(gn.data.database_count))
   }
   if (cols.length > 0) {
     for (const c of cols.slice(0, 6)) {
       extra.push(`${c.is_pk ? '[PK] ' : ''}${c.name}: ${c.data_type || ''}`)
     }
-    if (cols.length > 6) extra.push(`+${cols.length - 6} col.`)
+    if (cols.length > 6) extra.push(moreColsText(cols.length - 6))
   }
 
+  const titleLines = wrapSvgText(label, 28)
+  const wrappedExtra = extra.flatMap((line) => wrapSvgText(line, 34))
   const width = 240
-  const height = Math.max(78, 62 + extra.length * 15)
+  const height = Math.max(78, 46 + titleLines.length * 14 + wrappedExtra.length * 15)
   return {
     id: n.id,
     x,
@@ -166,9 +231,9 @@ function extractRenderBox(n: Node): RenderNodeBox {
     width,
     height,
     badge: nodeType.toUpperCase(),
-    title: label,
+    titleLines,
     meta: engine.toUpperCase(),
-    extraLines: extra,
+    extraLines: wrappedExtra,
     fill,
     stroke,
     badgeBg,
@@ -179,11 +244,13 @@ function extractRenderBox(n: Node): RenderNodeBox {
 
 /** Build a standalone, unclipped SVG document from the current laid-out VueFlow graph. */
 export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; width: number; height: number } {
-  const boxes = opts.nodes.map(extractRenderBox)
+  const boxes = opts.nodes.map((n) => extractRenderBox(n, opts.labels))
   const boxById = new Map<string, RenderNodeBox>(boxes.map((b) => [b.id, b]))
 
   const PAD = 48
   const HEADER_H = 64
+  const warningText = (opts.warningBanner || '').trim()
+  const BANNER_H = warningText ? 30 : 0
   const LEGEND_H = opts.legendItems && opts.legendItems.length > 0 ? 42 : 0
 
   let minX = 0
@@ -201,10 +268,10 @@ export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; widt
   const contentW = Math.max(480, maxX - minX)
   const contentH = Math.max(240, maxY - minY)
   const totalW = Math.ceil(contentW + PAD * 2)
-  const totalH = Math.ceil(HEADER_H + contentH + PAD * 2 + LEGEND_H)
+  const totalH = Math.ceil(HEADER_H + BANNER_H + contentH + PAD * 2 + LEGEND_H)
 
   const offsetX = PAD - minX
-  const offsetY = HEADER_H + PAD - minY
+  const offsetY = HEADER_H + BANNER_H + PAD - minY
 
   const colorMarkers = new Map<string, string>()
   const markerIdFor = (color: string): string => {
@@ -275,16 +342,19 @@ export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; widt
         b.dashed ? ' stroke-dasharray="5 3"' : ''
       } />` +
       `<rect x="${nx + 10}" y="${ny + 9}" width="${badgeW}" height="17" rx="4" fill="${b.badgeBg}" />` +
-      `<text x="${nx + 16}" y="${ny + 21}" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="${b.badgeText}">${escapeXml(truncateText(b.badge, 18))}</text>`
+      `<text x="${nx + 16}" y="${ny + 21}" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="${b.badgeText}">${escapeXml(b.badge)}</text>`
 
     if (b.meta) {
-      body += `<text x="${nx + b.width - 10}" y="${ny + 21}" text-anchor="end" font-family="Consolas, monospace" font-size="9.5" font-weight="700" fill="#475569">${escapeXml(truncateText(b.meta, 12))}</text>`
+      body += `<text x="${nx + b.width - 10}" y="${ny + 21}" text-anchor="end" font-family="Consolas, monospace" font-size="9.5" font-weight="700" fill="#475569">${escapeXml(b.meta)}</text>`
     }
 
-    body += `<text x="${nx + 10}" y="${ny + 44}" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#0f172a">${escapeXml(truncateText(b.title, 30))}</text>`
+    b.titleLines.forEach((line, idx) => {
+      body += `<text x="${nx + 10}" y="${ny + 42 + idx * 14}" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#0f172a">${escapeXml(line)}</text>`
+    })
 
+    const extraStartY = ny + 46 + b.titleLines.length * 14
     b.extraLines.forEach((line, idx) => {
-      body += `<text x="${nx + 10}" y="${ny + 61 + idx * 15}" font-family="Segoe UI, Arial, sans-serif" font-size="10" fill="#475569">${escapeXml(truncateText(line, 36))}</text>`
+      body += `<text x="${nx + 10}" y="${extraStartY + idx * 15}" font-family="Segoe UI, Arial, sans-serif" font-size="10" fill="#475569">${escapeXml(line)}</text>`
     })
 
     nodeParts.push(body)
@@ -315,7 +385,10 @@ export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; widt
     }
   }
 
-  const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+  const timestamp = formatLocalDateTimeLabel()
+  const warningPart = warningText
+    ? `<g id="warning-banner"><rect x="0" y="${HEADER_H}" width="${totalW}" height="${BANNER_H}" fill="#fef3c7" /><line x1="0" y1="${HEADER_H + BANNER_H}" x2="${totalW}" y2="${HEADER_H + BANNER_H}" stroke="#f59e0b" stroke-width="1" /><text x="24" y="${HEADER_H + 19}" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#92400e">⚠ ${escapeXml(warningText)}</text></g>`
+    : ''
   const svg = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}">`,
@@ -329,6 +402,7 @@ export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; widt
       : '',
     `<text x="${totalW - 24}" y="28" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#059669">TejonMap</text>`,
     `<text x="${totalW - 24}" y="46" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10" fill="#64748b">${escapeXml(timestamp)}</text>`,
+    warningPart,
     `<g id="edges">${edgeParts.join('')}</g>`,
     `<g id="nodes">${nodeParts.join('')}</g>`,
     legendParts.length > 0 ? `<g id="legend">${legendParts.join('')}</g>` : '',
@@ -340,13 +414,16 @@ export function buildDiagramSVG(opts: DiagramExportOptions): { svg: string; widt
   return { svg, width: totalW, height: totalH }
 }
 
-/** Rasterize a standalone SVG into a 2x HiDPI PNG data URL using an offscreen canvas. */
-export async function renderSvgToPngBase64(svg: string, width: number, height: number): Promise<string> {
-  const maxDim = Math.max(width, height, 1)
-  const scale = Math.min(2, 4096 / maxDim)
+/** Rasterize a standalone SVG into a HiDPI PNG data URL using an offscreen canvas. */
+export async function renderSvgToPngBase64(
+  svg: string,
+  width: number,
+  height: number
+): Promise<{ dataUrl: string; scale: number; lowReadability: boolean }> {
+  const { scale, pixelWidth, pixelHeight, lowReadability } = computePngExportScale(width, height)
   const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(width * scale))
-  canvas.height = Math.max(1, Math.round(height * scale))
+  canvas.width = pixelWidth
+  canvas.height = pixelHeight
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     throw new Error('Canvas 2D context unavailable')
@@ -364,7 +441,7 @@ export async function renderSvgToPngBase64(svg: string, width: number, height: n
   ctx.fillRect(0, 0, canvas.width, canvas.height)
   ctx.scale(scale, scale)
   ctx.drawImage(img, 0, 0, width, height)
-  return canvas.toDataURL('image/png')
+  return { dataUrl: canvas.toDataURL('image/png'), scale, lowReadability }
 }
 
 function triggerBrowserDownload(filename: string, href: string): string {
@@ -378,23 +455,24 @@ function triggerBrowserDownload(filename: string, href: string): string {
 /** Export any laid-out Architecture Map or SQL Cascade diagram as SVG or HiDPI PNG. */
 export async function exportDiagramImage(
   opts: DiagramExportOptions & { format: 'png' | 'svg'; filenameBase: string }
-): Promise<string> {
+): Promise<DiagramExportResult> {
   const safeBase = (opts.filenameBase || 'tejonmap-diagram').replace(/[^a-zA-Z0-9_-]+/g, '_')
   const { svg, width, height } = buildDiagramSVG(opts)
 
   if (opts.format === 'svg') {
     const filename = `${safeBase}.svg`
-    if (typeof getApi().saveTextExportFile === 'function') {
-      return await api.saveTextExportFile(filename, 'SVG (*.svg)', '*.svg', svg)
-    }
-    const href = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-    return triggerBrowserDownload(filename, href)
+    const path =
+      typeof getApi().saveTextExportFile === 'function'
+        ? await api.saveTextExportFile(filename, 'SVG (*.svg)', '*.svg', svg)
+        : triggerBrowserDownload(filename, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`)
+    return { path, scale: 1, lowReadability: false }
   }
 
   const filename = `${safeBase}.png`
-  const dataUrl = await renderSvgToPngBase64(svg, width, height)
-  if (typeof getApi().saveBinaryExportFile === 'function') {
-    return await api.saveBinaryExportFile(filename, 'PNG (*.png)', '*.png', dataUrl)
-  }
-  return triggerBrowserDownload(filename, dataUrl)
+  const { dataUrl, scale, lowReadability } = await renderSvgToPngBase64(svg, width, height)
+  const path =
+    typeof getApi().saveBinaryExportFile === 'function'
+      ? await api.saveBinaryExportFile(filename, 'PNG (*.png)', '*.png', dataUrl)
+      : triggerBrowserDownload(filename, dataUrl)
+  return { path, scale, lowReadability }
 }

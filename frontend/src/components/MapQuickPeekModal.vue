@@ -12,7 +12,8 @@ import {
   Table2,
   X,
 } from 'lucide-vue-next'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import {
   api,
@@ -155,19 +156,11 @@ watch(activeTab, (tab) => {
   if (tab === 'access') void ensureAccessLoaded()
 })
 
-function onKeydown(evt: KeyboardEvent): void {
-  if (props.open && evt.key === 'Escape') {
-    evt.preventDefault()
-    evt.stopPropagation()
-    emit('close')
-  }
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', onKeydown)
-})
-onUnmounted(() => {
-  window.removeEventListener('keydown', onKeydown)
+const dialogRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => Boolean(props.open && props.target),
+  containerRef: dialogRef,
+  onClose: () => emit('close'),
 })
 
 const filteredColumns = computed(() => {
@@ -237,7 +230,7 @@ async function copyPayload(): Promise<void> {
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     @click.self="emit('close')"
   >
-    <div class="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div ref="dialogRef" tabindex="-1" class="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
       <!-- Header -->
       <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3">
         <div class="min-w-0 space-y-1">

@@ -386,7 +386,11 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
                 class="rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase"
                 :class="appCritClass(app.criticality)"
               >
-                {{ app.criticality }}
+                {{
+                  ['critical', 'high', 'medium', 'low'].includes((app.criticality || '').toLowerCase())
+                    ? t(`apps.criticality.${app.criticality.toLowerCase()}` as never)
+                    : app.criticality
+                }}
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
@@ -589,6 +593,15 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
               <span v-if="fk.constraint_name" class="font-mono text-[11px] text-slate-500">{{ fk.constraint_name }}</span>
             </li>
           </ul>
+          <button
+            v-if="filteredFKs.length > visibleLimit"
+            type="button"
+            data-testid="diff-more-fks"
+            class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            @click="visibleLimit += PAGE_SIZE"
+          >
+            {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredFKs.length }) }}
+          </button>
         </div>
       </div>
 
@@ -662,6 +675,15 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
             </div>
           </div>
         </article>
+        <button
+          v-if="filteredRoutines.length > visibleLimit"
+          type="button"
+          data-testid="diff-more-routines"
+          class="w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          @click="visibleLimit += PAGE_SIZE"
+        >
+          {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredRoutines.length }) }}
+        </button>
       </div>
 
       <!-- Tab: Permissions & Role Memberships -->
@@ -708,6 +730,15 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
               </tbody>
             </table>
           </div>
+          <button
+            v-if="filteredPermissions.length > visibleLimit"
+            type="button"
+            data-testid="diff-more-permissions"
+            class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            @click="visibleLimit += PAGE_SIZE"
+          >
+            {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredPermissions.length }) }}
+          </button>
         </div>
 
         <div v-if="filteredMemberships.length > 0" class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -725,6 +756,15 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
               <span class="text-[11px] text-slate-500">({{ m.scope }})</span>
             </li>
           </ul>
+          <button
+            v-if="filteredMemberships.length > visibleLimit"
+            type="button"
+            data-testid="diff-more-memberships"
+            class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            @click="visibleLimit += PAGE_SIZE"
+          >
+            {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredMemberships.length }) }}
+          </button>
         </div>
       </div>
     </template>

@@ -42,6 +42,7 @@ const viewMode = ref<'catalog' | 'coverage'>('catalog')
 const detailTab = ref<'assets' | 'discover' | 'overview'>('assets')
 
 const applications = ref<ApplicationRecord[]>([])
+const allApplications = ref<ApplicationRecord[]>([])
 const loadingList = ref(false)
 const listError = ref<string | null>(null)
 
@@ -49,6 +50,17 @@ const searchQuery = ref('')
 const filterKind = ref('')
 const filterEnv = ref('')
 const filterCriticality = ref('')
+
+const hasActiveAppFilters = computed(() =>
+  Boolean(searchQuery.value.trim() || filterKind.value || filterEnv.value || filterCriticality.value)
+)
+
+function clearAppFilters(): void {
+  searchQuery.value = ''
+  filterKind.value = ''
+  filterEnv.value = ''
+  filterCriticality.value = ''
+}
 
 const selectedAppId = ref<string | null>(null)
 const detail = ref<ApplicationDetailView | null>(null)
@@ -69,6 +81,10 @@ const editingApp = ref<ApplicationRecord | null>(null)
 const showPickerModal = ref(false)
 const deleteTarget = ref<ApplicationRecord | null>(null)
 const deleting = ref(false)
+const deleteAppError = ref<string | null>(null)
+const removeAssetTarget = ref<ResolvedApplicationAsset | null>(null)
+const removingAsset = ref(false)
+const removeAssetError = ref<string | null>(null)
 const notice = ref<string | null>(null)
 
 let loadedCatalogVersion = 0
@@ -90,7 +106,10 @@ const selectedSuggestionsList = computed(() =>
 const resolvedContextCount = computed(() => {
   if (!detail.value) return 0
   return detail.value.assets.filter(
-    (a) => a.resolved && (a.server_id || a.database_id || a.object_id || a.routine_id)
+    (a) =>
+      a.resolved &&
+      a.asset_kind !== 'principal' &&
+      Boolean(a.server_id || a.database_id || a.object_id || a.routine_id)
   ).length
 })
 
@@ -126,21 +145,25 @@ async function loadApplications(selectId?: string): Promise<void> {
   loadingList.value = true
   listError.value = null
   try {
-    const list =
-      (await api.listApplications({
+    const [list, unfiltered] = await Promise.all([
+      api.listApplications({
         kind: filterKind.value || undefined,
         environment: filterEnv.value || undefined,
         criticality: filterCriticality.value || undefined,
         search: searchQuery.value.trim() || undefined,
-      })) ?? []
+      }),
+      hasActiveAppFilters.value ? api.listApplications({}) : Promise.resolve(null),
+    ])
     if (seq !== listSeq) return
-    applications.value = list
+    const safeList = list ?? []
+    applications.value = safeList
+    allApplications.value = unfiltered ?? safeList
     const targetId = selectId ?? selectedAppId.value
-    if (targetId && list.some((a) => a.id === targetId)) {
+    if (targetId && safeList.some((a) => a.id === targetId)) {
       await selectApplication(targetId)
-    } else if (list.length > 0 && !selectedAppId.value) {
-      await selectApplication(list[0]!.id)
-    } else if (list.length === 0) {
+    } else if (safeList.length > 0 && !selectedAppId.value) {
+      await selectApplication(safeList[0]!.id)
+    } else if (safeList.length === 0) {
       detailSeq++
       suggestSeq++
       selectedAppId.value = null
@@ -224,6 +247,7 @@ async function handleAppSaved(saved: ApplicationRecord): Promise<void> {
 async function confirmDeleteApp(): Promise<void> {
   if (!deleteTarget.value) return
   deleting.value = true
+  deleteAppError.value = null
   const id = deleteTarget.value.id
   try {
     await api.deleteApplication(id)
@@ -239,7 +263,9 @@ async function confirmDeleteApp(): Promise<void> {
       await loadCoverage()
     }
   } catch (err) {
-    detailError.value = err instanceof Error ? err.message : String(err)
+    const msg = err instanceof Error ? err.message : String(err)
+    deleteAppError.value = msg
+    detailError.value = msg
   } finally {
     deleting.value = false
   }
@@ -285,18 +311,31 @@ async function handleUpdateAssetRole(asset: ResolvedApplicationAsset, nextRole: 
   }
 }
 
-async function handleRemoveAsset(assetId: string): Promise<void> {
+function requestRemoveAsset(asset: ResolvedApplicationAsset): void {
+  removeAssetError.value = null
+  removeAssetTarget.value = asset
+}
+
+async function confirmRemoveAsset(): Promise<void> {
+  const asset = removeAssetTarget.value
   const appId = detail.value?.application.id
-  if (!appId) return
+  if (!asset || !appId || removingAsset.value) return
+  removingAsset.value = true
+  removeAssetError.value = null
   try {
-    await api.deleteApplicationAsset(assetId)
+    await api.deleteApplicationAsset(asset.id)
+    removeAssetTarget.value = null
     appStore.bumpApplicationsVersion()
     loadedAppsVersion = appStore.applicationsVersion
     await loadApplications(selectedAppId.value ?? undefined)
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    removeAssetError.value = msg
     if (selectedAppId.value === appId) {
-      detailError.value = err instanceof Error ? err.message : String(err)
+      detailError.value = msg
     }
+  } finally {
+    removingAsset.value = false
   }
 }
 
@@ -734,8 +773,22 @@ onActivated(() => {
             class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500"
           >
             <Layers class="mx-auto mb-2 h-6 w-6 text-slate-400" />
-            <p class="font-semibold text-slate-700">{{ t('apps.emptyTitle') }}</p>
-            <p class="mt-1 text-[11px]">{{ t('apps.emptySubtitle') }}</p>
+            <template v-if="hasActiveAppFilters">
+              <p class="font-semibold text-slate-700">{{ t('apps.filteredEmptyTitle') }}</p>
+              <p class="mt-1 text-[11px]">{{ t('apps.filteredEmptySubtitle') }}</p>
+              <button
+                type="button"
+                data-testid="apps-clear-filters-btn"
+                class="mt-2.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-tejon-navy hover:bg-slate-50"
+                @click="clearAppFilters"
+              >
+                {{ t('apps.clearFiltersBtn') }}
+              </button>
+            </template>
+            <template v-else>
+              <p class="font-semibold text-slate-700">{{ t('apps.emptyTitle') }}</p>
+              <p class="mt-1 text-[11px]">{{ t('apps.emptySubtitle') }}</p>
+            </template>
           </div>
         </div>
       </aside>
@@ -784,6 +837,11 @@ onActivated(() => {
                   type="button"
                   data-testid="app-send-context-btn"
                   :disabled="resolvedContextCount === 0"
+                  :title="
+                    resolvedContextCount === 0 && detail.assets.length > 0
+                      ? t('apps.sendContextOnlyAccountsHint')
+                      : undefined
+                  "
                   class="inline-flex items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
                   @click="sendFootprintToAIContext"
                 >
@@ -811,10 +869,12 @@ onActivated(() => {
                 <button
                   type="button"
                   data-testid="app-delete-btn"
+                  :aria-label="t('apps.deleteConfirmTitle')"
+                  :title="t('apps.deleteConfirmTitle')"
                   class="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700 hover:bg-red-100"
-                  @click="deleteTarget = detail.application"
+                  @click="deleteAppError = null; deleteTarget = detail.application"
                 >
-                  <Trash2 class="h-3.5 w-3.5" />
+                  <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -963,35 +1023,40 @@ onActivated(() => {
                       type="button"
                       class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       :title="t('apps.jumpExplorer')"
+                      :aria-label="t('apps.jumpExplorer')"
                       @click="jumpToExplorer(asset)"
                     >
-                      <ExternalLink class="h-3 w-3" />
+                      <ExternalLink class="h-3 w-3" aria-hidden="true" />
                     </button>
                     <button
                       v-if="asset.resolved && (asset.object_id || asset.routine_id)"
                       type="button"
                       class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       :title="t('apps.jumpCascade')"
+                      :aria-label="t('apps.jumpCascade')"
                       @click="jumpToCascade(asset)"
                     >
-                      <GitBranch class="h-3 w-3" />
+                      <GitBranch class="h-3 w-3" aria-hidden="true" />
                     </button>
                     <button
                       v-if="asset.resolved && asset.server_id && asset.asset_kind !== 'principal'"
                       type="button"
                       class="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                       :title="t('apps.jumpLogbook')"
+                      :aria-label="t('apps.jumpLogbook')"
                       @click="jumpToLogbook(asset)"
                     >
-                      <BookOpen class="h-3 w-3" />
+                      <BookOpen class="h-3 w-3" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
+                      :data-testid="`app-remove-asset-${asset.id}`"
                       class="rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
                       :title="t('apps.removeAssetBtn')"
-                      @click="handleRemoveAsset(asset.id)"
+                      :aria-label="t('apps.removeAssetBtn')"
+                      @click="requestRemoveAsset(asset)"
                     >
-                      <Trash2 class="h-3 w-3" />
+                      <Trash2 class="h-3 w-3" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -1164,7 +1229,7 @@ onActivated(() => {
     <ApplicationCoveragePanel
       v-else
       :report="coverageReport"
-      :applications="applications"
+      :applications="allApplications"
       :loading="loadingCoverage"
       @refresh="loadCoverage"
       @open-app="openAppFromReference"
@@ -1196,9 +1261,24 @@ onActivated(() => {
       :title="t('apps.deleteConfirmTitle')"
       :message="t('apps.deleteConfirmMessage', { name: deleteTarget?.name || '' })"
       :confirm-label="t('apps.deleteConfirmBtn')"
-      :busy="deleting"
-      @cancel="deleteTarget = null"
+      :loading="deleting"
+      :error="deleteAppError"
+      @cancel="deleteTarget = null; deleteAppError = null"
       @confirm="confirmDeleteApp"
+    />
+
+    <ConfirmDialog
+      :open="Boolean(removeAssetTarget)"
+      :title="t('apps.removeAssetConfirmTitle')"
+      :message="t('apps.removeAssetConfirmMessage', { name: removeAssetTarget?.display_name || '' })"
+      :confirm-label="t('apps.removeAssetBtn')"
+      :loading="removingAsset"
+      :error="removeAssetError"
+      test-id="confirm-remove-asset-dialog"
+      confirm-test-id="confirm-remove-asset-btn"
+      cancel-test-id="cancel-remove-asset-btn"
+      @cancel="removeAssetTarget = null; removeAssetError = null"
+      @confirm="confirmRemoveAsset"
     />
   </div>
 </template>

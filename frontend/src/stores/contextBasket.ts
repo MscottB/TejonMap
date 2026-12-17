@@ -239,6 +239,7 @@ async function readClipboardText(): Promise<string | null> {
   }
 
   function setAttachedDiffContext(title: string, markdown: string): void {
+    format.value = 'markdown'
     attachedDiffContext.value = { title: title.trim(), markdown }
   }
 
@@ -305,6 +306,9 @@ async function readClipboardText(): Promise<string | null> {
     includePermissions.value = Boolean(parsed.include_permissions)
     if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
       format.value = preset.format
+      if (preset.format !== 'markdown') {
+        attachedDiffContext.value = null
+      }
     }
     const enforceRedaction = useAppStore().enterprisePolicy.enforce_host_redaction
     redactHosts.value = enforceRedaction ? true : preset.redact_hosts

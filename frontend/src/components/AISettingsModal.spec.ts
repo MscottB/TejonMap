@@ -140,6 +140,9 @@ describe('AISettingsModal', () => {
 
     await wrapper.find('[data-testid="ai-delete-key-btn"]').trigger('click')
     await flushPromises()
+    expect(deleteAIAPIKey).not.toHaveBeenCalled()
+    await wrapper.find('[data-testid="confirm-delete-ai-key-btn"]').trigger('click')
+    await flushPromises()
     expect(deleteAIAPIKey).toHaveBeenCalledWith('openai')
     expect(wrapper.find('[data-testid="ai-delete-key-btn"]').exists()).toBe(false)
 

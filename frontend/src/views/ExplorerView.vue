@@ -15,6 +15,7 @@ import ServerActivityCard from '../components/ServerActivityCard.vue'
 import ExplorerSearchResultsCard from '../components/ExplorerSearchResultsCard.vue'
 import PermissionLensPanel from '../components/PermissionLensPanel.vue'
 import RoutineSourceCard from '../components/RoutineSourceCard.vue'
+import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
@@ -82,12 +83,22 @@ const savingNote = ref(false)
 const noteStatus = ref<string | null>(null)
 
 const showImportPanel = ref(false)
+const importDialogRef = ref<HTMLElement | null>(null)
 const explorerMode = ref<'catalog' | 'activity' | 'matcher' | 'permissions'>('catalog')
 const detailTab = ref<'columns' | 'lineage' | 'routines' | 'notes'>('columns')
 const routineTab = ref<'source' | 'lineage'>('source')
 const importDraftsRaw = ref('')
 const importingDrafts = ref(false)
 const importedCount = ref<number | null>(null)
+
+useModalA11y({
+  open: () => showImportPanel.value,
+  containerRef: importDialogRef,
+  dismissible: () => !importingDrafts.value,
+  onClose: () => {
+    showImportPanel.value = false
+  },
+})
 
 const targetServerId = ref('')
 const targetDbName = ref('')
@@ -930,14 +941,15 @@ async function handleImportDrafts(): Promise<void> {
             type="text"
             data-testid="explorer-search-input"
             :placeholder="t('explorer.searchPlaceholder')"
-            class="min-w-[180px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+            :title="t('explorer.searchPlaceholder')"
+            class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
             @keyup.enter="runSearch"
           />
           <button
             type="button"
             data-testid="explorer-search-btn"
             :disabled="searching"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-tejon-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             @click="runSearch"
           >
             <Search class="h-3.5 w-3.5" />
@@ -1187,18 +1199,9 @@ async function handleImportDrafts(): Promise<void> {
       <ServerActivityCard :embedded="true" />
     </div>
 
-    <!-- Mode 3: Identify DB from Source Code -->
-    <div v-else-if="explorerMode === 'matcher'" class="min-h-0 flex-1 overflow-y-auto pr-1">
-      <DatabaseMatcherPanel
-        :servers="serversStore.servers"
-        @select-object="selectObject"
-        @open-routine="openRoutine"
-      />
-    </div>
-
     <!-- Mode 4: Dual Permission Lens -->
     <div
-      v-else
+      v-else-if="explorerMode === 'permissions'"
       class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]"
     >
       <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-5 xl:col-span-4 lg:overflow-y-auto lg:pr-1">
@@ -1242,18 +1245,28 @@ async function handleImportDrafts(): Promise<void> {
       </div>
     </div>
 
+    <!-- Mode 3: Identify DB from Source Code (kept mounted with v-show so opening a match preserves pasted input) -->
+    <div v-show="explorerMode === 'matcher'" class="min-h-0 flex-1 overflow-y-auto pr-1">
+      <DatabaseMatcherPanel
+        :servers="serversStore.servers"
+        @select-object="selectObject"
+        @open-routine="openRoutine"
+      />
+    </div>
+
     <!-- Lightweight modal for JSON AI draft imports -->
     <div
       v-if="showImportPanel"
       data-testid="import-drafts-modal"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="import-drafts-modal-title"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
-      @click.self="showImportPanel = false"
+      @click.self="!importingDrafts && (showImportPanel = false)"
     >
-      <div class="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+      <div ref="importDialogRef" tabindex="-1" class="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
         <div class="mb-3 flex items-center justify-between gap-2">
-          <h3 class="flex items-center gap-2 text-sm font-bold text-tejon-navy">
+          <h3 id="import-drafts-modal-title" class="flex items-center gap-2 text-sm font-bold text-tejon-navy">
             <FileJson class="h-4 w-4 text-tejon-emerald-dark" />
             {{ t('explorer.importDraftsBtn') }}
           </h3>

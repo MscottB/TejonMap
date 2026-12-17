@@ -663,10 +663,12 @@ watch(
             <button
               type="button"
               :data-testid="`baseline-delete-${rec.id}`"
+              :aria-label="t('history.deleteTitle')"
+              :title="t('history.deleteTitle')"
               class="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
-              @click="deleteTarget = rec"
+              @click="deleteTarget = rec; error = null"
             >
-              <Trash2 class="h-3.5 w-3.5" />
+              <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         </article>
@@ -702,12 +704,13 @@ watch(
       "
       :confirm-label="t('history.deleteConfirmBtn')"
       :loading="deleting"
+      :error="error"
       variant="danger"
       test-id="baseline-delete-modal"
       confirm-test-id="confirm-delete-baseline-btn"
       cancel-test-id="cancel-delete-baseline-btn"
       @confirm="confirmDelete"
-      @cancel="deleteTarget = null"
+      @cancel="deleteTarget = null; error = null"
     />
   </section>
 </template>

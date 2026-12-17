@@ -2,6 +2,7 @@
 import { Lock, X } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { useModalA11y } from '../composables/useModalA11y'
 import { api, type BaselineCategory, type BaselineRecord } from '../types/api'
 import { BASELINE_CATEGORIES, baselineCategoryKey } from '../utils/baselines'
 
@@ -54,6 +55,14 @@ async function handleSave(): Promise<void> {
     saving.value = false
   }
 }
+
+const dialogRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => Boolean(props.baseline),
+  containerRef: dialogRef,
+  dismissible: () => !saving.value,
+  onClose: () => emit('close'),
+})
 </script>
 
 <template>
@@ -63,14 +72,17 @@ async function handleSave(): Promise<void> {
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="baseline-edit-modal-title"
+    @click.self="!saving && emit('close')"
   >
-    <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div ref="dialogRef" tabindex="-1" class="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl">
       <header class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-        <h3 class="text-sm font-bold text-tejon-navy">{{ t('history.editTitle') }}</h3>
+        <h3 id="baseline-edit-modal-title" class="text-sm font-bold text-tejon-navy">{{ t('history.editTitle') }}</h3>
         <button
           type="button"
           class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
           :disabled="saving"
+          :aria-label="t('common.close')"
           @click="emit('close')"
         >
           <X class="h-4 w-4" />

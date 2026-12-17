@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.26.6</code>
+          <code id="header-version-pill" class="brand-ver">v2.26.7</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -103,6 +103,8 @@
           <li><a href="index.html#install" data-i18n="nav.install">Instalar</a></li>
           <li><a href="index.html#faq" data-i18n="nav.faq">FAQ</a></li>
           <li><a href="ayuda.html" class="is-active" aria-current="page" data-i18n="nav.help">Ayuda</a></li>
+          <li><a href="https://github.com/MscottB/TejonMap/releases/latest" data-release-href="latest" data-i18n="nav.downloadBtn">Descargar</a></li>
+          <li><a href="https://github.com/MscottB/TejonMap" data-i18n="hero.repoBtn">Ver en GitHub</a></li>
         </ul>
       </div>
     </header>
@@ -394,6 +396,7 @@
                       <li data-i18n="help.mod.1.b2">Generador de script tejonmap_ro listo para copiar y ejecutar en SQL Server, PostgreSQL, MySQL o MariaDB.</li>
                       <li data-i18n="help.mod.1.b3">Escaneo seguro con progreso en vivo, cancelación inmediata y cadena de auditoría verificable.</li>
                       <li data-i18n="help.mod.1.b4">Paginación, filtros y orden en Servidores, Explorador, Accesos &amp; Cuentas y Constructor de Contexto IA para que cientos de servidores, bases y tablas sigan siendo manejables.</li>
+                      <li data-i18n="help.mod.1.b5">Cuándo conviene un escaneo completo: desmarca «Omitir bases sin cambios de esquema» en Opciones de escaneo tras otorgar permisos nuevos a tejonmap_ro o cuando necesites refrescar por completo el catálogo y sus estadísticas.</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -423,6 +426,8 @@
                       <li data-i18n="help.mod.2.b2">Diferencia vínculos detectados en el motor (línea continua) de enlaces manuales (línea punteada).</li>
                       <li data-i18n="help.mod.2.b3">Envía nodos directamente al Constructor de Contexto IA o a la Bitácora.</li>
                       <li data-i18n="help.mod.2.b4">En el Nivel 3 (ER Enfocado) puedes ver una base entera con «Ver toda la base» o solo las tablas que marques, y cambiar entre las pestañas «Diagrama», «Relaciones FK» e «Impacto». Una línea de estado dice si ves toda la base o una parte.</li>
+                      <li data-i18n="help.mod.2.b5">Vista rápida (pop-up): clic secundario sobre cualquier tabla, vista o rutina en el Mapa o Cascada SQL para ver columnas, accesos y código SQL sin perder el zoom ni la posición.</li>
+                      <li data-i18n="help.mod.2.b6">Exportar PNG y SVG: guarda el diagrama completo sin recortes desde la barra del lienzo (SVG recomendado para diagramas grandes).</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -453,6 +458,8 @@
                       <li data-i18n="help.mod.3.b3">Auditoría de accesos efectivos incluyendo herencia de roles de servidor y base.</li>
                       <li data-i18n="help.mod.3.b4">Linaje: para cada tabla, qué procedimientos, funciones y triggers la forman, de dónde toman los datos y a qué alimenta, en SQL Server, PostgreSQL, MySQL y MariaDB.</li>
                       <li data-i18n="help.mod.3.b5">Actividad del servidor: cada cuánto corre cada procedimiento o función y qué jobs programados fallan, con el texto del último error.</li>
+                      <li data-i18n="help.mod.3.b6">Grupos de favoritos: organiza marcadores en grupos con nombre, filtra por grupo, mueve elementos o renombra grupos completos.</li>
+                      <li data-i18n="help.mod.3.b7">Permisos agrupados: en la Lente de Permisos alterna entre vista agrupada por categoría (con DENY siempre visibles) y tabla detallada.</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -484,6 +491,8 @@
                       <li data-i18n="help.mod.4.b4">Catálogo ordenado con favoritos y marcados primero (o alfabético) y etiqueta de aplicación de texto libre entre paréntesis junto al nombre de un servidor, base o tabla, p. ej. ContabilidadDB (Facturación ERP).</li>
                       <li data-i18n="help.mod.4.b5">Descripciones más rápidas: Ctrl+Enter guarda y un modo permite describir todas las columnas de una tabla de una pasada.</li>
                       <li data-i18n="help.mod.4.b6">El árbol del catálogo lista «Tablas» y «Vistas» por separado (en PostgreSQL las vistas materializadas llevan la marca «MAT») y cada objeto o rutina tiene una sección «Quién tiene acceso».</li>
+                      <li data-i18n="help.mod.4.b7">Aplicaciones vinculadas desde la Bitácora: asocia o crea aplicaciones directamente en la ficha con sincronización única hacia Aplicaciones &amp; Servicios.</li>
+                      <li data-i18n="help.mod.4.b8">Conversión de etiquetas: convierte etiquetas cortas antiguas en aplicaciones formales de forma individual o masiva con «Unificar ahora».</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -627,6 +636,7 @@
                       <li data-i18n="help.mod.9.b2">Modo «Por objeto» («Quién tiene acceso») para ver qué cuentas alcanzan una tabla, vista o rutina (directo, vía rol, esquema/BD o DENY).</li>
                       <li data-i18n="help.mod.9.b3">Registro cifrado de custodia y entrega (persona/equipo, área, ticket, fecha y propósito), compartible en paquetes .tejonmap sin contraseñas.</li>
                       <li data-i18n="help.mod.9.b4">Diagnóstico explícito de visibilidad con SQL mínimo recomendado cuando faltan permisos de catálogo, más exportación a CSV y Markdown.</li>
+                      <li data-i18n="help.mod.9.b5">Pestañas separadas «Cuentas», «Roles» y «Por objeto» con contadores totales/filtrados y unificación de credenciales repetidas con desglose por base de datos.</li>
                     </ul>
                     <figure class="help-figure">
                       <button
@@ -783,7 +793,7 @@
                   <ol class="help-steps">
                     <li data-i18n="help.proc.7.s1">En SQL Server, la cuenta de escaneo necesita VIEW SERVER STATE para la frecuencia de los procedimientos, y SELECT sobre msdb.dbo.sysjobs, sysjobsteps y sysjobhistory para los jobs de SQL Server Agent y su historial.</li>
                     <li data-i18n="help.proc.7.s2">En PostgreSQL, la frecuencia de las funciones requiere el parámetro del servidor track_functions en pl o all; los jobs programados se leen de la extensión pg_cron cuando está instalada. PostgreSQL no guarda la fecha de la última ejecución de las funciones.</li>
-                    <li data-i18n="help.proc.7.s3">Escanea el servidor y abre Explorador sin nada seleccionado: verás la tarjeta «Actividad del servidor». Elige el servidor.</li>
+                    <li data-i18n="help.proc.7.s3">Escanea el servidor, abre Explorador y selecciona la pestaña «Actividad &amp; Último uso». Elige el servidor.</li>
                     <li data-i18n="help.proc.7.s4">Revisa ejecuciones, fallos, última ejecución y texto del último error de cada job, y cada cuánto corre cada procedimiento o función.</li>
                     <li data-i18n="help.proc.7.s5">Si falta un permiso, track_functions está apagado o pg_cron no está instalado, TejonMap no muestra una lista vacía: indica exactamente qué falta y muestra el comando para activarlo. El escaneo se completa igual.</li>
                   </ol>
@@ -1113,7 +1123,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.26.6</code>
+              <code id="footer-version-meta">2.26.7</code>
             </p>
           </div>
           <div class="footer-brand">

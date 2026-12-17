@@ -12,7 +12,8 @@ import {
   X,
   ZoomIn,
 } from 'lucide-vue-next'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useModalA11y } from '../composables/useModalA11y'
 import {
   HELP_CAPABILITIES,
   HELP_GLOSSARY,
@@ -148,11 +149,12 @@ function closeLightbox(): void {
   lightboxShot.value = null
 }
 
-function handleKeyDown(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape' && lightboxShot.value) {
-    closeLightbox()
-  }
-}
+const lightboxRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => Boolean(lightboxShot.value),
+  containerRef: lightboxRef,
+  onClose: closeLightbox,
+})
 
 watch(
   () => appStore.pendingHelpSection,
@@ -164,14 +166,6 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  document.addEventListener('keydown', handleKeyDown)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('keydown', handleKeyDown)
-})
 </script>
 
 <template>
@@ -659,7 +653,7 @@ onUnmounted(() => {
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
       @click.self="closeLightbox"
     >
-      <div class="max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-white/15 bg-slate-900 shadow-2xl">
+      <div ref="lightboxRef" tabindex="-1" class="max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-white/15 bg-slate-900 shadow-2xl">
         <div class="flex items-center justify-between border-b border-white/10 px-4 py-3 text-white">
           <p class="truncate text-sm font-semibold">{{ lightboxShot.title }}</p>
           <button

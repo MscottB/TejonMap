@@ -562,10 +562,11 @@ function addServerToBasket(srv: ServerView): void {
         <button
           type="button"
           class="rounded p-1 text-red-700 hover:bg-red-100"
+          :aria-label="t('servers.dismissError')"
           :title="t('servers.dismissError')"
           @click="globalError = null; store.error = null"
         >
-          <X class="h-3.5 w-3.5" />
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -581,9 +582,10 @@ function addServerToBasket(srv: ServerView): void {
         type="button"
         class="rounded p-1 text-emerald-800 hover:bg-emerald-100"
         :aria-label="t('common.close')"
+        :title="t('common.close')"
         @click="globalNotice = null"
       >
-        <X class="h-3.5 w-3.5" />
+        <X class="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
 

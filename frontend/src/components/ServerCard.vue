@@ -483,10 +483,11 @@ function onDetailsToggle(event: Event): void {
           <button
             type="button"
             class="rounded p-1 text-red-700 hover:bg-red-100"
+            :aria-label="t('servers.dismissError')"
             :title="t('servers.dismissError')"
             @click="emit('dismiss-error')"
           >
-            <X class="h-3.5 w-3.5" />
+            <X class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -501,10 +502,11 @@ function onDetailsToggle(event: Event): void {
         <button
           type="button"
           class="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+          :aria-label="t('servers.dismissError')"
           :title="t('servers.dismissError')"
           @click="emit('dismiss-notice')"
         >
-          <X class="h-3.5 w-3.5" />
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 

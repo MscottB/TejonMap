@@ -11,7 +11,7 @@ export const helpEs = {
   'helpCenter.tocTitle': 'Índice rápido',
   'helpCenter.tocStart': 'Primeros pasos',
   'helpCenter.tocCapabilities': 'Qué puede hacer y qué considerar',
-  'helpCenter.tocModules': 'Módulos (10 guías)',
+  'helpCenter.tocModules': 'Módulos (11 guías)',
   'helpCenter.tocProcesses': 'Procesos paso a paso',
   'helpCenter.tocGlossary': 'Glosario A–Z',
   'helpCenter.tocShortcuts': 'Atajos de teclado',
@@ -143,6 +143,7 @@ export const helpEs = {
   'helpCenter.mod.servers.b3':
     'Escaneo seguro con progreso en vivo, cancelación inmediata y registro de auditoría encadenado con SHA-256.',
   'helpCenter.mod.servers.b4': 'Paginación, filtros y orden en Servidores, Explorador, Accesos & Cuentas y Constructor de Contexto IA para que cientos de servidores, bases y tablas sigan siendo manejables.',
+  'helpCenter.mod.servers.b5': 'Cuándo conviene un escaneo completo: por defecto «Omitir bases sin cambios de esquema (incremental)» acelera re-escaneos; desmárcalo en Opciones de escaneo cuando otorgues permisos nuevos a la cuenta (p. ej. VIEW SERVER STATE o msdb) o necesites refrescar por completo el catálogo y sus estadísticas.',
   'helpCenter.mod.servers.caption':
     'Vista Servidores & Seguridad mostrando instancias auditadas en VERDE, filtros por semáforo y acceso al script tejonmap_ro.',
 
@@ -157,6 +158,8 @@ export const helpEs = {
   'helpCenter.mod.map.b3':
     'Exporta diagramas o agrega nodos clave directamente al Constructor de Contexto IA.',
   'helpCenter.mod.map.b4': 'En el Nivel 3 (ER Enfocado) puedes ver una base entera con «Ver toda la base» o solo las tablas que marques, y cambiar entre las pestañas «Diagrama», «Relaciones FK» e «Impacto». Una línea de estado dice si ves toda la base o una parte.',
+  'helpCenter.mod.map.b5': 'Vista rápida (pop-up): haz clic secundario sobre cualquier tabla, vista o rutina en el Mapa o Cascada SQL para inspeccionar columnas, relaciones, accesos y código SQL sin perder el zoom ni tu posición.',
+  'helpCenter.mod.map.b6': 'Exportar PNG y SVG: guarda el diagrama completo (Niveles 1–3 y Cascada SQL) sin recortes desde la barra del lienzo; para diagramas muy grandes se recomienda SVG para conservar nitidez total.',
   'helpCenter.mod.map.caption':
     'Mapa topológico interactivo con nodos SQL Server, PostgreSQL y relaciones entre motores.',
 
@@ -172,6 +175,8 @@ export const helpEs = {
     'Auditoría de privilegios: consulta «¿A qué accede este login?» o «¿Quién tiene acceso a esta tabla?» incluyendo herencia de roles.',
   'helpCenter.mod.explorer.b4': 'Linaje y Cascada multi-salto: traza qué triggers, procedimientos y funciones leen o escriben una tabla en cadena (efecto dominó) y ábrelo en el Mapa o envíalo al Constructor IA.',
   'helpCenter.mod.explorer.b5': 'Actividad del servidor e Identificador de BD: revisa último uso (DML/DDL) por BD y tabla con tachado de descartes, o pega identificadores de tu código fuente para encontrar la BD exacta y sus tipos de dato.',
+  'helpCenter.mod.explorer.b6': 'Grupos de favoritos: organiza tus marcadores en grupos con nombre, filtra por grupo, cambia elementos de carpeta o renombra grupos completos desde el panel de favoritos.',
+  'helpCenter.mod.explorer.b7': 'Permisos agrupados: en la Lente de Permisos alterna entre vista agrupada por categoría (Bloqueos DENY siempre visibles, Administración, Escritura, Ejecución, Lectura y Básico) y tabla detallada.',
   'helpCenter.mod.explorer.caption':
     'Explorador de catálogo con inspección de columnas, relaciones y pestaña de permisos efectivos.',
 
@@ -188,6 +193,8 @@ export const helpEs = {
   'helpCenter.mod.logbook.b4': 'Catálogo ordenado con favoritos y marcados primero (o alfabético) y etiqueta de aplicación de texto libre entre paréntesis junto al nombre de un servidor, base o tabla, p. ej. ContabilidadDB (Facturación ERP).',
   'helpCenter.mod.logbook.b5': 'Descripciones más rápidas: Ctrl+Enter guarda y un modo permite describir todas las columnas de una tabla de una pasada.',
   'helpCenter.mod.logbook.b6': 'El árbol del catálogo lista «Tablas» y «Vistas» por separado (en PostgreSQL las vistas materializadas llevan la marca «MAT») y cada objeto o rutina tiene una sección «Quién tiene acceso».',
+  'helpCenter.mod.logbook.b7': 'Aplicaciones vinculadas desde la Bitácora: asocia o crea aplicaciones directamente en la ficha del elemento con sincronización única hacia Aplicaciones & Servicios.',
+  'helpCenter.mod.logbook.b8': 'Conversión de etiquetas: convierte una etiqueta corta antigua en una aplicación formal con un clic o usa el aviso «Unificar ahora» para migrar etiquetas previas sin perder roles ni notas.',
   'helpCenter.mod.logbook.caption':
     'Bitácora de Catálogo con resumen por base de datos, editor de notas y etiquetas de importancia.',
 
@@ -257,6 +264,8 @@ export const helpEs = {
     'Registro cifrado de custodia y entrega (persona/equipo, área, ticket, fecha, propósito y notas), compartible en paquetes .tejonmap sin contraseñas.',
   'helpCenter.mod.access.b4':
     'Diagnóstico explícito de visibilidad con SQL mínimo recomendado cuando faltan permisos de catálogo, más exportación a CSV y Markdown.',
+  'helpCenter.mod.access.b5':
+    'Pestañas separadas «Cuentas», «Roles» y «Por objeto» con contadores totales/filtrados y opción para unificar credenciales repetidas manteniendo el desglose por base de datos.',
   'helpCenter.mod.access.caption':
     'Módulo Accesos & Cuentas con matriz de cuentas, nivel de acceso, registro de custodia y detalle de permisos.',
 
@@ -274,7 +283,7 @@ export const helpEs = {
     'Las líneas base sobreviven a re-escaneos o eliminaciones de servidores y pueden incluirse opcionalmente en paquetes .tejonmap deduplicadas por SHA-256.',
   'helpCenter.mod.history.caption':
     'Módulo Historial & Cambios con líneas base inmutables, visor histórico de solo lectura y comparador de cambios.',
-  'helpCenter.mod.applications.title': 'Aplicaciones & Servicios',
+  'helpCenter.mod.applications.title': '11. Aplicaciones & Servicios',
   'helpCenter.mod.applications.badge': 'Portafolio · Multi-BD',
   'helpCenter.mod.applications.summary':
     'Agrupa en un solo lugar qué servidores, bases de datos, tablas, vistas, procedimientos, cuentas y sistemas externos utiliza cada aplicación, plataforma o servicio.',
@@ -341,7 +350,7 @@ export const helpEs = {
   'helpCenter.proc.7.goal': 'Meta: detectar jobs programados que fallan y saber qué rutinas se usan de verdad.',
   'helpCenter.proc.7.s1': 'En SQL Server, la cuenta de escaneo necesita VIEW SERVER STATE para la frecuencia de los procedimientos, y SELECT sobre msdb.dbo.sysjobs, sysjobsteps y sysjobhistory para los jobs de SQL Server Agent y su historial.',
   'helpCenter.proc.7.s2': 'En PostgreSQL, la frecuencia requiere track_functions en pl o all y los jobs se leen de pg_cron (no guarda fecha de última ejecución de funciones). En MySQL y MariaDB, la frecuencia usa performance_schema (performance_schema=ON) y los eventos programados se leen de information_schema.EVENTS.',
-  'helpCenter.proc.7.s3': 'Escanea el servidor y abre Explorador sin nada seleccionado: verás la tarjeta «Actividad del servidor». Elige el servidor.',
+  'helpCenter.proc.7.s3': 'Escanea el servidor, abre Explorador y selecciona la pestaña «Actividad & Último uso». Elige el servidor.',
   'helpCenter.proc.7.s4': 'Revisa ejecuciones, fallos, última ejecución y texto del último error de cada job, y cada cuánto corre cada procedimiento o función.',
   'helpCenter.proc.7.s5': 'Si falta un permiso, track_functions está apagado o pg_cron no está instalado, TejonMap no muestra una lista vacía: indica exactamente qué falta y muestra el comando para activarlo. El escaneo se completa igual.',
 

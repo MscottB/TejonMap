@@ -491,13 +491,13 @@ onUnmounted(() => {
   }
 })
 
-function showMapNotice(text: string): void {
+function showMapNotice(text: string, durationMs = 2200): void {
   mapNotice.value = text
   if (mapNoticeTimer !== null) clearTimeout(mapNoticeTimer)
   mapNoticeTimer = setTimeout(() => {
     mapNotice.value = null
     mapNoticeTimer = null
-  }, 2200)
+  }, durationMs)
 }
 
 function handleNodeSelect(node: GraphNode): void {
@@ -822,23 +822,33 @@ async function exportMapImage(format: 'png' | 'svg'): Promise<void> {
       ? `${t('map.title')} · ${t(`map.level${level.value}Btn`)} · ${activeDbName.value}`
       : `${t('map.title')} · ${t(`map.level${level.value}Btn`)}`
     const filenameBase = `tejonmap-${levelTag}-${activeDbName.value || 'architecture'}`
-    const path = await exportDiagramImage({
+    const res = await exportDiagramImage({
       format,
       filenameBase,
       title,
       subtitle: activeServerLabel.value || undefined,
+      labels: {
+        rootBadge: t('cascade.rootBadge'),
+        dbPrefix: t('map.exportDbPrefix'),
+        databasesCount: (count) => t('map.exportDatabasesCount', { count }),
+        moreColumns: (count) => t('map.exportMoreColumns', { count }),
+      },
       nodes: flowNodes.value,
       edges: flowEdges.value,
       direction: effectiveNodeDirection.value,
       legendItems: [
-        { label: 'catalog', color: '#475569' },
-        { label: 'code', color: '#059669' },
-        { label: 'session', color: '#0284c7', dashed: true },
-        { label: 'manual', color: '#d97706' },
+        { label: t('map.provenance.catalog'), color: '#475569' },
+        { label: t('map.provenance.code'), color: '#059669' },
+        { label: t('map.provenance.session'), color: '#0284c7', dashed: true },
+        { label: t('map.provenance.manual'), color: '#d97706' },
       ],
     })
-    if (path) {
-      showMapNotice(t('map.exportedImageNotice', { path }))
+    if (res.path) {
+      if (res.lowReadability) {
+        showMapNotice(t('map.exportPngLowResWarning', { path: res.path }), 6000)
+      } else {
+        showMapNotice(t('map.exportedImageNotice', { path: res.path }))
+      }
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)

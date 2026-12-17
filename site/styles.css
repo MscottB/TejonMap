@@ -1832,6 +1832,21 @@ dialog.help-lightbox::backdrop {
   }
 }
 
+@media (max-width: 720px) {
+  .header-inner {
+    gap: 0.5rem;
+  }
+
+  .header-controls {
+    gap: 0.35rem;
+  }
+
+  .header-controls #github-repo-link,
+  .header-controls #header-download-link {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .hero-specs,
   .vault-pipeline,
@@ -1841,6 +1856,18 @@ dialog.help-lightbox::backdrop {
 
   .guard-verdict {
     margin-left: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .brand-ver {
+    display: none;
+  }
+
+  .lang-picker select {
+    max-width: 96px;
+    padding: 0 0.45rem;
+    font-size: 0.78rem;
   }
 }
 

@@ -22,6 +22,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
+import { formatLocalDateTime } from '../utils/dateFormat'
 import { formatPrincipalType } from '../utils/principals'
 import { buildAccessGovernanceCSV, buildAccessGovernanceMarkdown } from '../utils/accessExport'
 import {
@@ -49,7 +50,8 @@ const DETAIL_PAGE = 100
 const ROLE_SUGGESTIONS = 50
 const FILTER_DEBOUNCE_MS = 200
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const appStore = useAppStore()
 const serversStore = useServersStore()
 
@@ -1017,7 +1019,7 @@ onMounted(async () => {
         <ShieldCheck class="h-4 w-4 shrink-0 text-emerald-700" />
         <div>
           <strong class="font-semibold">{{ t('access.visFullTitle') }}.</strong>
-          <span class="ml-1">{{ t('access.visFullDesc', { date: report.visibility.last_scanned_at || '—' }) }}</span>
+          <span class="ml-1">{{ t('access.visFullDesc', { date: fmtDate(report.visibility.last_scanned_at) || '—' }) }}</span>
         </div>
       </div>
 
@@ -1682,7 +1684,7 @@ onMounted(async () => {
 
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span v-if="detail.account.custody?.updated_at" class="text-[10px] text-slate-400">
-                  {{ t('access.custodyUpdatedAt', { date: detail.account.custody.updated_at }) }}
+                  {{ t('access.custodyUpdatedAt', { date: fmtDate(detail.account.custody.updated_at) }) }}
                 </span>
                 <div class="ml-auto flex items-center gap-2">
                   <button
