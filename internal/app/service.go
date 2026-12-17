@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -542,8 +543,9 @@ func (s *Service) AcceptDisclaimer() error {
 	return s.saveDisclaimerSetting(ctx, ds)
 }
 
-// UnlockVault unlocks the local DEK using the configured Argon2id passphrase
-// and flushes any pending EULA acceptance audit record.
+// UnlockVault unlocks the local DEK using the configured Argon2id passphrase,
+// flushes any pending EULA acceptance audit record, and eagerly migrates any
+// pre-v2.28.0 OS keyring credentials into the encrypted vault.
 func (s *Service) UnlockVault(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
@@ -551,7 +553,14 @@ func (s *Service) UnlockVault(pass string) error {
 	if err := s.vault.Unlock(pass); err != nil {
 		return err
 	}
-	return s.flushPendingDisclaimerAudit(s.baseContext())
+	ctx := s.baseContext()
+	if err := s.flushPendingDisclaimerAudit(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateCredentialsToVault(ctx); err != nil {
+		log.Printf("app: migrate legacy keyring credentials to vault: %s", scanner.SanitizeSecrets(err.Error()))
+	}
+	return nil
 }
 
 func (s *Service) saveDisclaimerSetting(ctx context.Context, ds disclaimerSetting) error {
@@ -604,12 +613,91 @@ func (s *Service) flushPendingDisclaimerAudit(ctx context.Context) error {
 	return s.saveDisclaimerSetting(ctx, ds)
 }
 
-// SetMasterPassphrase protects the local DEK with a user-chosen Argon2id passphrase.
+// SetMasterPassphrase protects the local DEK with a user-chosen Argon2id passphrase
+// and migrates saved server passwords and AI API keys out of the OS keyring into the encrypted vault.
 func (s *Service) SetMasterPassphrase(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
 	}
-	return s.vault.SetMasterPassphrase(pass)
+	if err := s.vault.SetMasterPassphrase(pass); err != nil {
+		return err
+	}
+	return s.migrateCredentialsToVault(s.baseContext())
+}
+
+func (s *Service) collectCredentialMigrationTargets(ctx context.Context) ([]string, []string) {
+	serverKeys := make([]string, 0)
+	if s.rootStore != nil {
+		if srvs, err := s.rootStore.ListServers(ctx); err == nil {
+			for _, srv := range srvs {
+				if k := s.serverPasswordKeyForWS(DefaultWorkspaceID, srv.ID); k != "" {
+					serverKeys = append(serverKeys, k)
+				}
+			}
+		}
+		s.storeMu.RLock()
+		activeID := s.activeWSID
+		activeStore := s.activeWSStore
+		s.storeMu.RUnlock()
+		if activeID != "" && activeID != DefaultWorkspaceID && activeStore != nil && activeStore != s.rootStore {
+			if srvs, err := activeStore.ListServers(ctx); err == nil {
+				for _, srv := range srvs {
+					if k := s.serverPasswordKeyForWS(activeID, srv.ID); k != "" {
+						serverKeys = append(serverKeys, k)
+					}
+				}
+			}
+		}
+		if entries, err := s.loadWorkspaceRegistry(ctx); err == nil {
+			for _, entry := range entries {
+				if entry.ID == "" || entry.ID == DefaultWorkspaceID || entry.ID == activeID {
+					continue
+				}
+				wsPath, pErr := s.workspaceDBPath(entry.ID)
+				if pErr != nil {
+					continue
+				}
+				if _, statErr := os.Stat(wsPath); statErr != nil {
+					continue
+				}
+				wsStore, openErr := storage.Open(wsPath, s.vault)
+				if openErr != nil {
+					continue
+				}
+				if srvs, lErr := wsStore.ListServers(ctx); lErr == nil {
+					for _, srv := range srvs {
+						if k := s.serverPasswordKeyForWS(entry.ID, srv.ID); k != "" {
+							serverKeys = append(serverKeys, k)
+						}
+					}
+				}
+				_ = wsStore.Close()
+			}
+		}
+	}
+
+	aiProviders := make([]string, 0, len(knownAIProviderIDs)+4)
+	aiProviders = append(aiProviders, knownAIProviderIDs...)
+	if cfg, err := s.loadAIProviderConfig(); err == nil && strings.TrimSpace(cfg.ProviderID) != "" {
+		aiProviders = append(aiProviders, strings.TrimSpace(cfg.ProviderID))
+	}
+	if bindings, err := s.loadAIKeyBoundURLs(); err == nil {
+		for pid := range bindings {
+			if strings.TrimSpace(pid) != "" {
+				aiProviders = append(aiProviders, strings.TrimSpace(pid))
+			}
+		}
+	}
+	return serverKeys, aiProviders
+}
+
+func (s *Service) migrateCredentialsToVault(ctx context.Context) error {
+	if s.vault == nil || !s.vault.IsPassphraseEnabled() || !s.vault.IsUnlocked() {
+		return nil
+	}
+	serverKeys, aiProviders := s.collectCredentialMigrationTargets(ctx)
+	_, err := s.vault.MigrateCredentialsToVault(serverKeys, aiProviders)
+	return err
 }
 
 // LockVault cancels in-flight scans/exports/queries, waits briefly for scan cleanup/audit
