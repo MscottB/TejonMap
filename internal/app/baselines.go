@@ -81,16 +81,17 @@ func buildBaselinePayloadFromStore(
 			}
 		}
 		bObjs = append(bObjs, storage.BaselineObject{
-			SchemaName:   o.SchemaName,
-			Name:         o.Name,
-			ObjectType:   o.ObjectType,
-			ParentSchema: parentSchema,
-			ParentName:   parentName,
-			RowEstimate:  o.RowEstimate,
-			Description:  o.Description,
-			IsEncrypted:  o.IsEncrypted,
-			ContentHash:  o.ContentHash,
-			Columns:      colsByObj[o.ID],
+			SchemaName:         o.SchemaName,
+			Name:               o.Name,
+			ObjectType:         o.ObjectType,
+			ParentSchema:       parentSchema,
+			ParentName:         parentName,
+			RowEstimate:        o.RowEstimate,
+			Description:        o.Description,
+			IsEncrypted:        o.IsEncrypted,
+			ContentHash:        o.ContentHash,
+			ViewDefinitionHash: storage.ExtractViewDefinitionHash(o.MetadataJSON),
+			Columns:            colsByObj[o.ID],
 		})
 	}
 

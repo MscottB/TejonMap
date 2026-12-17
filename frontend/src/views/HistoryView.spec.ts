@@ -505,9 +505,9 @@ describe('HistoryView', () => {
     }
     const listSpy = vi.fn(async (filter: { created_from?: string; created_to?: string }) => {
       return [sample.baseline, older].filter((b) => {
-        const d = b.created_at.slice(0, 10)
-        if (filter.created_from && d < filter.created_from) return false
-        if (filter.created_to && d > filter.created_to) return false
+        const ts = new Date(b.created_at).getTime()
+        if (filter.created_from && ts < new Date(filter.created_from).getTime()) return false
+        if (filter.created_to && ts > new Date(filter.created_to).getTime()) return false
         return true
       })
     })
@@ -527,7 +527,10 @@ describe('HistoryView', () => {
     await flushPromises()
 
     expect(listSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ created_from: '2026-12-01', created_to: '2026-12-31' })
+      expect.objectContaining({
+        created_from: new Date(2026, 11, 1, 0, 0, 0, 0).toISOString(),
+        created_to: new Date(2026, 11, 31, 23, 59, 59, 999).toISOString(),
+      })
     )
     expect(wrapper.findAll('[data-testid^="baseline-card-"]')).toHaveLength(1)
 
@@ -541,7 +544,9 @@ describe('HistoryView', () => {
     await wrapper.get('[data-testid="history-preset-7d"]').trigger('click')
     await flushPromises()
     expect(listSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ created_from: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) })
+      expect.objectContaining({
+        created_from: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      })
     )
 
     await wrapper.get('[data-testid="history-clear-filters"]').trigger('click')

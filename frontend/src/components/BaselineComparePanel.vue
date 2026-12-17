@@ -32,6 +32,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'run', req: CompareBaselinesRequest): void
+  (e: 'preset-consumed'): void
 }>()
 
 const { t } = useI18n()
@@ -142,8 +143,10 @@ async function applyCrossDbPreset(): Promise<void> {
   const secondSrv = props.servers[1]?.id || firstSrv
   if (firstSrv) {
     await selectLeftServer(firstSrv)
-    const listR = await ensureDbs(secondSrv)
+    const seq = ++rightLoadSeq
     rightServerId.value = secondSrv
+    const listR = await ensureDbs(secondSrv)
+    if (seq !== rightLoadSeq) return
     if (secondSrv === firstSrv && listR.length > 1) {
       rightDbId.value = listR[1]!.id
     } else {
@@ -173,7 +176,10 @@ watch(
     } else {
       await selectRightServer(p.rightServerId || props.servers[0]?.id || '', p.rightId)
     }
-    if (p.autoRun && effectiveLeftId.value && effectiveRightId.value) {
+    const rightMatched = !p.rightId || p.rightKind === 'baseline' || rightDbId.value === p.rightId
+    const leftMatched = !p.leftId || p.leftKind === 'baseline' || leftDbId.value === p.leftId
+    emit('preset-consumed')
+    if (p.autoRun && leftMatched && rightMatched && effectiveLeftId.value && effectiveRightId.value) {
       runCompare()
     }
   },

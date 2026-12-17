@@ -274,6 +274,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 				dbCreateDates[strings.ToLower(strings.TrimSpace(dbName))] = strings.TrimSpace(createdAt)
 			}
 		}
+		_ = cRows.Err()
 		cRows.Close()
 	}
 	cCancel()
@@ -307,13 +308,17 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		meta.AddActivityNote("usage", "mssql_usage_needs_view_server_state")
+		lowErr := strings.ToLower(dErr.Error())
+		if strings.Contains(lowErr, "permission") || strings.Contains(lowErr, "view server state") || strings.Contains(lowErr, "denied") {
+			meta.AddActivityNote("usage", "mssql_usage_needs_view_server_state")
+		} else {
+			meta.AddActivityNote("usage", "mssql_usage_unavailable")
+		}
 		for _, rec := range dbUsageByLower {
 			meta.UsageStats = append(meta.UsageStats, rec)
 		}
-		if len(dbUsageByLower) > 0 {
-			meta.ActivityKinds = append(meta.ActivityKinds, "usage")
-		}
+		// B16: do NOT append "usage" to meta.ActivityKinds when DML index usage failed;
+		// DDL create dates alone must not make the UI report "No activity".
 		return nil
 	}
 	for dRows.Next() {
@@ -344,10 +349,14 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 		rec.CapturedAt = capturedAt
 		dbUsageByLower[low] = rec
 	}
+	dIterErr := dRows.Err()
 	dRows.Close()
 	dCancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if dIterErr != nil {
+		meta.AddActivityNote("usage", "mssql_usage_unavailable")
 	}
 
 	for _, rec := range dbUsageByLower {
@@ -357,6 +366,8 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 	tCtx, tCancel := withQueryTimeout(ctx)
 	tRows, tErr := ro.QueryContext(tCtx, queryIndexUsageByTable)
 	if tErr == nil {
+		const maxMSSQLUsageTables = 8000
+		tblCount := 0
 		for tRows.Next() {
 			var (
 				dbName, schemaName, objName, lastRead, lastWrite string
@@ -371,6 +382,11 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 			if dbName == "" || objName == "" {
 				continue
 			}
+			if tblCount >= maxMSSQLUsageTables {
+				meta.AddActivityNote("usage", "mssql_usage_table_cap_reached")
+				break
+			}
+			tblCount++
 			meta.UsageStats = append(meta.UsageStats, storage.ObjectUsageStatRecord{
 				ID:           makeStableID("usgtbl", serverKey, strings.ToLower(dbName), strings.ToLower(schemaName), strings.ToLower(objName)),
 				ServerID:     serverID,
@@ -386,14 +402,21 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 				CapturedAt:   capturedAt,
 			})
 		}
+		if tIterErr := tRows.Err(); tIterErr != nil {
+			meta.AddActivityNote("usage", "mssql_usage_table_unavailable")
+		}
 		tRows.Close()
+	} else {
+		meta.AddActivityNote("usage", "mssql_usage_table_unavailable")
 	}
 	tCancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 
-	meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+	if dIterErr == nil {
+		meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+	}
 	return nil
 }
 

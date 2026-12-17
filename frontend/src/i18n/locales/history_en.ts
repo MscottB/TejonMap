@@ -137,6 +137,11 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
     'You are comparing different engines ({leftEngine} vs. {rightEngine}). Enable "Ignore schema name" if default schemas differ.',
   'history.diffCollisionNotice':
     'With "Ignore schema name" enabled, some object names appeared in multiple schemas; they were kept schema-qualified so no changes are hidden.',
+  'history.diffViewDefNotComparedNotice':
+    'One or both sides contain views without a stored SQL definition hash (legacy baseline): changes inside view SQL that do not alter output columns are not detected.',
+  'history.diffViewDefChanged': 'View SQL changed',
+  'history.rescanPartialWarn':
+    'The re-scan finished with partial status ({detail}); the baseline will be saved with the captured metadata.',
 
   'history.kpiTotal': 'Total changes',
   'history.kpiBreaking': 'Breaking',

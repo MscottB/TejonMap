@@ -45,18 +45,22 @@ type CrossDBObjectHit struct {
 	AccessKind   string // "WRITE" | "READ"
 }
 
-const qualifiedIdentRe = identPart + `(?:\s*\.\s*` + identPart + `){0,2}`
+const (
+	qualifiedIdentRe            = identPart + `(?:\s*\.\s*` + identPart + `){0,2}`
+	qualifiedIdentEmptyMiddleRe = identPart + `(?:\s*\.\s*(?:` + identPart + `)?\s*\.\s*` + identPart + `|\s*\.\s*` + identPart + `)?`
+)
 
 var (
-	mysqlTriggerCommentRe = regexp.MustCompile(`(?im)^\s*--\s*(BEFORE|AFTER)\s+(INSERT|UPDATE|DELETE)\s+ON\s+(` + qualifiedIdentRe + `)\s*$`)
+	mysqlTriggerCommentRe = regexp.MustCompile(`(?im)^\s*--\s*(BEFORE|AFTER)\s+(INSERT|UPDATE|DELETE)\s+ON\s+([^\r\n]+?)\s*$`)
 	mysqlCreateTriggerRe  = regexp.MustCompile(`(?is)\bCREATE\s+(?:DEFINER\s*=\s*\S+\s+)?TRIGGER\s+` + qualifiedIdentRe + `\s+(BEFORE|AFTER)\s+(INSERT|UPDATE|DELETE)\s+ON\s+(` + qualifiedIdentRe + `)\s+FOR\s+EACH\s+ROW\b`)
-	pgCreateTriggerRe     = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+` + qualifiedIdentRe + `\s+(BEFORE|AFTER|INSTEAD\s+OF)\s+(.+?)\s+ON\s+(` + qualifiedIdentRe + `)\b`)
+	pgCreateTriggerRe     = regexp.MustCompile(`(?is)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+` + qualifiedIdentRe + `\s+(BEFORE|AFTER|INSTEAD\s+OF)\s+(.+?)\s+ON\s+(` + qualifiedIdentRe + `)(?:\s|FOR\b|FROM\b|DEFERRABLE\b|NOT\b|INITIALLY\b|WHEN\b|EXECUTE\b|$)`)
 	pgTriggerExecFnRe     = regexp.MustCompile(`(?is)\bEXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(` + qualifiedIdentRe + `)\s*\(`)
-	mssqlCreateTriggerRe  = regexp.MustCompile(`(?is)\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?TRIGGER\s+` + qualifiedIdentRe + `\s+ON\s+(` + qualifiedIdentRe + `)\s+(?:WITH\s+[^()]+?\s+)?(FOR|AFTER|INSTEAD\s+OF)\s+((?:INSERT|UPDATE|DELETE)(?:\s*,\s*(?:INSERT|UPDATE|DELETE))*)(?:\s+NOT\s+FOR\s+REPLICATION)?\s+AS\b`)
+	mssqlCreateTriggerRe  = regexp.MustCompile(`(?is)\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?TRIGGER\s+` + qualifiedIdentRe + `\s+ON\s+(` + qualifiedIdentRe + `)\s+(?:WITH\s+[^()]+?\s+)?(FOR|AFTER|INSTEAD\s+OF)\s+((?:INSERT|UPDATE|DELETE)(?:\s*,\s*(?:INSERT|UPDATE|DELETE))*)(?:\s+WITH\s+APPEND)?(?:\s+NOT\s+FOR\s+REPLICATION)?\s+AS\b`)
+	mssqlTriggerSigRe     = regexp.MustCompile(`(?is)^\s*ON\s+(` + qualifiedIdentRe + `)\s+(AFTER|INSTEAD\s+OF|FOR)(?:\s+(.*))?$`)
 
 	// Routine call patterns (evaluated against comment-stripped, string-blanked SQL).
-	mssqlExecRe       = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s+(?:@[A-Za-z0-9_]+\s*=\s*)?(` + qualifiedIdentRe + `)`)
-	sqlCallStmtRe     = regexp.MustCompile(`(?i)\bCALL\s+(` + qualifiedIdentRe + `)\s*\(`)
+	mssqlExecRe       = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s+(?:@[A-Za-z0-9_]+\s*=\s*)?(` + qualifiedIdentEmptyMiddleRe + `)`)
+	sqlCallStmtRe     = regexp.MustCompile(`(?im)\bCALL\s+(` + qualifiedIdentRe + `)(?:\s*\(|\s*;|\s*$|\s+END\b)`)
 	pgPerformRe       = regexp.MustCompile(`(?i)\bPERFORM\s+(` + qualifiedIdentRe + `)\s*\(`)
 	mssqlDynExecParRe = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s*\(`)
 	mssqlDynExecSpRe  = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s+(?:@[A-Za-z0-9_]+\s*=\s*)?(?:\[?dbo\]?\s*\.\s*)?\[?sp_executesql\]?\b`)
@@ -81,7 +85,9 @@ func ParseTriggerMetadata(engine storage.EngineKind, rt storage.RoutineRecord) T
 	meta := TriggerMetadata{IsTrigger: true, Body: rt.Definition}
 	raw := rt.Definition
 	if strings.TrimSpace(raw) == "" {
-		return fallbackTriggerFromName(engine, rt, meta)
+		meta = fallbackTriggerFromName(engine, rt, meta)
+		meta.EventLabel = formatTriggerEventLabel(meta.Timing, meta.Events)
+		return meta
 	}
 
 	switch engine {
@@ -146,6 +152,22 @@ func fallbackTriggerFromName(engine storage.EngineKind, rt storage.RoutineRecord
 			}
 		}
 	}
+	if meta.TargetTable == "" && strings.TrimSpace(rt.Signature) != "" {
+		// mssql/scan_db.go stores "ON [schema].[table] AFTER INSERT, UPDATE" in Signature for triggers
+		// (including encrypted triggers whose Definition is empty).
+		if m := mssqlTriggerSigRe.FindStringSubmatch(strings.TrimSpace(rt.Signature)); len(m) >= 3 {
+			_, meta.TargetSchema, meta.TargetTable = splitQualified3(m[1])
+			if meta.TargetSchema == "" {
+				meta.TargetSchema = rt.SchemaName
+			}
+			if meta.Timing == "" {
+				meta.Timing = normalizeTiming(m[2])
+			}
+			if len(meta.Events) == 0 && len(m) >= 4 {
+				meta.Events = normalizeEvents(m[3])
+			}
+		}
+	}
 	return meta
 }
 
@@ -159,12 +181,21 @@ func normalizeTiming(raw string) string {
 	}
 }
 
+var triggerEventTokenRe = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|TRUNCATE)\b`)
+
 func normalizeEvents(raw string) []string {
-	up := strings.ToUpper(raw)
+	// Stop before PG `OF col1, col2` column list so column names like `delete_flag` are never matched.
+	if idx := strings.Index(strings.ToUpper(raw), " OF "); idx >= 0 {
+		raw = raw[:idx]
+	}
+	seen := make(map[string]bool, 4)
+	for _, m := range triggerEventTokenRe.FindAllStringSubmatch(raw, -1) {
+		seen[strings.ToUpper(m[1])] = true
+	}
 	order := []string{"INSERT", "UPDATE", "DELETE", "TRUNCATE"}
 	var out []string
 	for _, ev := range order {
-		if strings.Contains(up, ev) {
+		if seen[ev] {
 			out = append(out, ev)
 		}
 	}
@@ -330,7 +361,7 @@ func CrossDBTableAccess(
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	cleaned := StripSQLCommentsForEngine(engine, definition)
+	cleaned := blankStringLiterals(StripSQLCommentsForEngine(engine, definition))
 
 	dbByLower := make(map[string]storage.DatabaseRecord, len(dbs))
 	for _, d := range dbs {
@@ -424,15 +455,29 @@ func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
 	if strings.TrimSpace(schemaName) != "" {
 		qual = dbPart + `\s*\.\s*` + identMatchToken(schemaName) + `\s*\.\s*` + tblPart
 	} else {
-		qual = dbPart + `\s*\.\s*(?:` + identPart + `\s*\.\s*)?` + tblPart
+		qual = dbPart + `\s*\.\s*(?:(?:` + identPart + `)?\s*\.\s*)?` + tblPart
 	}
-	writeRe := regexp.MustCompile(`(?i)\b(?:INSERT\s+(?:INTO\s+)?|MERGE\s+(?:INTO\s+)?|DELETE\s+(?:FROM\s+)?|UPDATE\s+)` + qual + `\b`)
+	endBound := `(?:[^A-Za-z0-9_@$#]|$)`
+	writeRe := regexp.MustCompile(`(?i)\b(?:INSERT\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|REPLACE\s+(?:INTO\s+)?|MERGE\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|DELETE\s+(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?|UPDATE\s+(?:TOP\s*\([^)]*\)\s+)?|TRUNCATE\s+TABLE\s+)` + qual + endBound)
 	if writeRe.MatchString(cleaned) {
 		return true
 	}
-	// Also handle T-SQL `UPDATE alias SET ... FROM db.schema.table alias`.
-	fromWriteRe := regexp.MustCompile(`(?is)\bUPDATE\s+` + identPart + `\s+SET\b[^;]*\bFROM\s+` + qual + `\b`)
-	return fromWriteRe.MatchString(cleaned)
+	// Handle T-SQL `UPDATE alias SET ... FROM ... db.schema.table [AS] alias` and `DELETE alias FROM ... db.schema.table [AS] alias`,
+	// verifying that the alias updated/deleted matches the alias bound to qual.
+	aliasStmtRe := regexp.MustCompile(`(?is)\b(?:UPDATE|DELETE)\s+(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `)\s+(?:SET\b|FROM\b)[^;]*`)
+	for _, sm := range aliasStmtRe.FindAllStringSubmatch(cleaned, -1) {
+		stmt := sm[0]
+		alias := unquoteIdent(sm[1])
+		if alias == "" {
+			continue
+		}
+		qa := identMatchToken(alias)
+		boundRe := regexp.MustCompile(`(?is)\b(?:FROM|JOIN)\s+` + qual + `\s+(?:AS\s+)?` + qa + endBound)
+		if boundRe.MatchString(stmt) {
+			return true
+		}
+	}
+	return false
 }
 
 func identMatchToken(name string) string {
@@ -544,6 +589,7 @@ func splitIdentParts(raw string) []string {
 	var parts []string
 	cur := strings.Builder{}
 	var quote byte
+	hasContent := false
 	for i := 0; i < len(raw); i++ {
 		ch := raw[i]
 		if quote != 0 {
@@ -557,14 +603,16 @@ func splitIdentParts(raw string) []string {
 		switch ch {
 		case '[', '"', '`':
 			quote = ch
+			hasContent = true
 		case '.':
 			parts = append(parts, strings.TrimSpace(cur.String()))
 			cur.Reset()
+			hasContent = true
 		default:
 			cur.WriteByte(ch)
 		}
 	}
-	if s := strings.TrimSpace(cur.String()); s != "" {
+	if s := strings.TrimSpace(cur.String()); s != "" || (hasContent && len(parts) > 0) {
 		parts = append(parts, s)
 	}
 	return parts

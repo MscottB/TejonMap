@@ -520,6 +520,8 @@ export const en: Record<MessageKey, string> = {
   'matcher.runBtn': 'Find matching DB',
   'matcher.hideDiscarded': 'Hide crossed-off',
   'matcher.summary': 'Analyzed {terms} identifiers · {count} candidate database(s).',
+  'matcher.termsTruncatedWarn': 'Only the first {shown} of {total} unique identifiers were analyzed (current limit: {max}).',
+  'matcher.candidatesTruncatedWarn': 'Showing the top {shown} candidate databases out of {total} matches (current limit: {max}).',
   'matcher.hiddenDiscardedNote': '{count} crossed-off database(s) hidden.',
   'matcher.noMatches': 'No scanned database matches those identifiers.',
   'matcher.discardBtn': 'Cross off',

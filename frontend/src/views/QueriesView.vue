@@ -44,7 +44,7 @@ const isViewActive = ref(true)
 const initialLoaded = ref(false)
 let loadedCatalogVersion = 0
 
-const servers = ref<ServerView[]>([])
+const servers = computed<ServerView[]>(() => serversStore.servers)
 const queries = ref<SavedQueryRecord[]>([])
 const dbBookmarks = ref<DbBookmarks>(new Map())
 const dbAppNames = ref<DbAppNames>(new Map())
@@ -358,11 +358,13 @@ async function fetchInitial(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [srvList, qList] = await Promise.all([
-      api.listServers(),
+    const [, qList] = await Promise.all([
+      serversStore.fetchServers(),
       api.listSavedQueries('', '', '', '', false, ''),
     ])
-    servers.value = srvList ?? []
+    if (serversStore.error) {
+      throw new Error(serversStore.error)
+    }
     queries.value = qList ?? []
     if (importTargetServerId.value && !servers.value.some((s) => s.id === importTargetServerId.value)) {
       importTargetServerId.value = ''
@@ -381,6 +383,15 @@ async function fetchInitial(): Promise<void> {
     loading.value = false
   }
 }
+
+watch(servers, (list) => {
+  if (importTargetServerId.value && !list.some((s) => s.id === importTargetServerId.value)) {
+    importTargetServerId.value = ''
+  }
+  if (selectedServerFilter.value && !list.some((s) => s.id === selectedServerFilter.value)) {
+    selectedServerFilter.value = ''
+  }
+})
 
 onMounted(() => {
   loadedCatalogVersion = serversStore.catalogVersion

@@ -333,7 +333,7 @@ func (s *Service) buildBundleDataset(ctx context.Context, includeBaselines bool)
 
 	var baselines []storage.BaselineDetail
 	if includeBaselines {
-		blMeta, err := st.ListBaselines(ctx, storage.BaselineFilter{Limit: 500})
+		blMeta, err := st.ListBaselines(ctx, storage.BaselineFilter{})
 		if err != nil {
 			return bundle.BundleDataset{}, err
 		}
@@ -504,7 +504,7 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		existingQueries[sq.ID] = sq
 	}
 
-	blList, err := st.ListBaselines(ctx, storage.BaselineFilter{Limit: 500})
+	blList, err := st.ListBaselines(ctx, storage.BaselineFilter{})
 	if err != nil {
 		return bundle.LocalState{}, err
 	}

@@ -209,15 +209,16 @@ func (s *Service) GetExecutionCascade(req CascadeRequest) (CascadeResult, error)
 }
 
 type cascadeDBCache struct {
-	db             storage.DatabaseRecord
-	objects        []storage.DBObjectRecord
-	objByID        map[string]storage.DBObjectRecord
-	routines       []storage.RoutineRecord
-	rtByID         map[string]storage.RoutineRecord
-	catalogFuncs   []storage.RoutineRecord
-	triggersByObj  map[string][]storage.RoutineRecord
-	analysisByRtID map[string]analyzer.RoutineAnalysis
-	refs           []storage.CodeReferenceRecord
+	db                        storage.DatabaseRecord
+	objects                   []storage.DBObjectRecord
+	objByID                   map[string]storage.DBObjectRecord
+	routines                  []storage.RoutineRecord
+	rtByID                    map[string]storage.RoutineRecord
+	catalogFuncs              []storage.RoutineRecord
+	triggersByObj             map[string][]storage.RoutineRecord
+	unlinkedEncryptedTriggers []string
+	analysisByRtID            map[string]analyzer.RoutineAnalysis
+	refs                      []storage.CodeReferenceRecord
 }
 
 type cascadeBuilder struct {
@@ -229,20 +230,22 @@ type cascadeBuilder struct {
 	maxNodes   int
 	writesOnly bool
 
-	dbs             []storage.DatabaseRecord
-	dbByID          map[string]storage.DatabaseRecord
-	dbByLowerName   map[string]storage.DatabaseRecord
-	loadedDBs       map[string]*cascadeDBCache
-	refsByDB        map[string][]storage.CodeReferenceRecord
-	routineStat     map[string]*storage.ActivityStatRecord
-	allRefsLoaded   bool
-	crossRefSources map[string]map[string]bool // lower(targetDB) -> set of sourceDBID
+	dbs                 []storage.DatabaseRecord
+	dbByID              map[string]storage.DatabaseRecord
+	dbByLowerName       map[string]storage.DatabaseRecord
+	knownDBLowerSet     map[string]bool
+	loadedDBs           map[string]*cascadeDBCache
+	refsByDB            map[string][]storage.CodeReferenceRecord
+	routineStat         map[string]*storage.ActivityStatRecord
+	allRefsLoaded       bool
+	crossRefSources     map[string]map[string]bool // lower(targetDB) -> set of sourceDBID
 
-	nodes           map[string]CascadeNode
-	edges           map[string]CascadeEdge
-	truncated       bool
-	truncatedReason string
-	cyclesDetected  int
+	nodes                map[string]CascadeNode
+	edges                map[string]CascadeEdge
+	unlinkedEncryptedIDs map[string]bool
+	truncated            bool
+	truncatedReason      string
+	cyclesDetected       int
 }
 
 func newCascadeBuilder(ctx context.Context, st *storage.Store, srv storage.ServerRecord, rootDBID string, maxDepth, maxNodes int, writesOnly bool) (*cascadeBuilder, error) {
@@ -252,9 +255,14 @@ func newCascadeBuilder(ctx context.Context, st *storage.Store, srv storage.Serve
 	}
 	dbByID := make(map[string]storage.DatabaseRecord, len(dbs))
 	dbByLower := make(map[string]storage.DatabaseRecord, len(dbs))
+	knownDBLower := make(map[string]bool, len(dbs))
 	for _, d := range dbs {
 		dbByID[d.ID] = d
-		dbByLower[strings.ToLower(strings.TrimSpace(d.Name))] = d
+		low := strings.ToLower(strings.TrimSpace(d.Name))
+		dbByLower[low] = d
+		if low != "" {
+			knownDBLower[low] = true
+		}
 	}
 
 	stats, err := st.ListActivityStats(ctx, srv.ID)
@@ -277,15 +285,17 @@ func newCascadeBuilder(ctx context.Context, st *storage.Store, srv storage.Serve
 		maxDepth:        maxDepth,
 		maxNodes:        maxNodes,
 		writesOnly:      writesOnly,
-		dbs:             dbs,
-		dbByID:          dbByID,
-		dbByLowerName:   dbByLower,
-		loadedDBs:       make(map[string]*cascadeDBCache),
-		refsByDB:        make(map[string][]storage.CodeReferenceRecord),
-		routineStat:     rtStat,
-		crossRefSources: make(map[string]map[string]bool),
-		nodes:           make(map[string]CascadeNode),
-		edges:           make(map[string]CascadeEdge),
+		dbs:                  dbs,
+		dbByID:               dbByID,
+		dbByLowerName:        dbByLower,
+		knownDBLowerSet:      knownDBLower,
+		loadedDBs:            make(map[string]*cascadeDBCache),
+		refsByDB:             make(map[string][]storage.CodeReferenceRecord),
+		routineStat:          rtStat,
+		crossRefSources:      make(map[string]map[string]bool),
+		nodes:                make(map[string]CascadeNode),
+		edges:                make(map[string]CascadeEdge),
+		unlinkedEncryptedIDs: make(map[string]bool),
 	}, nil
 }
 
@@ -357,6 +367,7 @@ func (b *cascadeBuilder) loadDB(dbID string) (*cascadeDBCache, error) {
 	rtByID := make(map[string]storage.RoutineRecord, len(rts))
 	var catalogFuncs []storage.RoutineRecord
 	triggersByObj := make(map[string][]storage.RoutineRecord)
+	var unlinkedEncTriggers []string
 	for _, rt := range rts {
 		rtByID[rt.ID] = rt
 		if strings.Contains(strings.ToUpper(rt.RoutineType), "FUNCTION") {
@@ -368,20 +379,23 @@ func (b *cascadeBuilder) loadDB(dbID string) (*cascadeDBCache, error) {
 				if owner, ok := matchObjectRecord(objs, meta.TargetSchema, meta.TargetTable); ok {
 					triggersByObj[owner.ID] = append(triggersByObj[owner.ID], rt)
 				}
+			} else if rt.IsEncrypted {
+				unlinkedEncTriggers = append(unlinkedEncTriggers, rt.ID)
 			}
 		}
 	}
 
 	c := &cascadeDBCache{
-		db:             db,
-		objects:        objs,
-		objByID:        objByID,
-		routines:       rts,
-		rtByID:         rtByID,
-		catalogFuncs:   catalogFuncs,
-		triggersByObj:  triggersByObj,
-		analysisByRtID: make(map[string]analyzer.RoutineAnalysis),
-		refs:           refs,
+		db:                        db,
+		objects:                   objs,
+		objByID:                   objByID,
+		routines:                  rts,
+		rtByID:                    rtByID,
+		catalogFuncs:              catalogFuncs,
+		triggersByObj:             triggersByObj,
+		unlinkedEncryptedTriggers: unlinkedEncTriggers,
+		analysisByRtID:            make(map[string]analyzer.RoutineAnalysis),
+		refs:                      refs,
 	}
 	b.loadedDBs[dbID] = c
 	return c, nil
@@ -522,9 +536,17 @@ type bfsItem struct {
 	depth  int
 }
 
+func (b *cascadeBuilder) markDepthTruncated() {
+	b.truncated = true
+	if b.truncatedReason == "" {
+		b.truncatedReason = fmt.Sprintf("max_depth (%d) reached", b.maxDepth)
+	}
+}
+
 func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 	visited := map[string]bool{rootNodeID: true}
 	queue := []bfsItem{{nodeID: rootNodeID, depth: 0}}
+	var frontier []string
 
 	enqueueOrCycle := func(srcID, dstID, edgeKind, label string, crossDB bool, nextDepth int) {
 		if dstID == "" {
@@ -538,6 +560,8 @@ func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 		visited[dstID] = true
 		if nextDepth < b.maxDepth {
 			queue = append(queue, bfsItem{nodeID: dstID, depth: nextDepth})
+		} else {
+			frontier = append(frontier, dstID)
 		}
 	}
 
@@ -563,6 +587,9 @@ func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 				continue
 			}
 			// 1. Triggers fired by modifying this object.
+			for _, trigID := range c.unlinkedEncryptedTriggers {
+				b.unlinkedEncryptedIDs[trigID] = true
+			}
 			for _, trg := range c.triggersByObj[obj.ID] {
 				an := b.analyzeRoutine(c, trg)
 				dstID := b.addRoutineNode(c.db, trg, nextDepth, "downstream")
@@ -610,13 +637,13 @@ func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 				enqueueOrCycle(cur.nodeID, dstID, "calls", strings.ToUpper(call.CallKind), crossDB, nextDepth)
 			}
 
-			// 2. Tables/views written by this routine (same DB).
+			// 2. Tables/views written by this routine (same DB, with cross-DB refs masked).
 			body := rt.Definition
 			if an.Trigger.IsTrigger {
 				body = an.Trigger.Body
 			}
 			if strings.TrimSpace(body) != "" {
-				_, writes := analyzer.TableAccess(body, c.objects)
+				_, writes := analyzer.TableAccessForDB(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet, c.objects)
 				for _, wObj := range writes {
 					dstID := b.addObjectNode(c.db, wObj, nextDepth, "downstream")
 					enqueueOrCycle(cur.nodeID, dstID, "writes", "WRITE", false, nextDepth)
@@ -629,7 +656,128 @@ func (b *cascadeBuilder) traverseDownstream(rootNodeID string) error {
 			}
 		}
 	}
+	if !b.truncated && len(frontier) > 0 {
+		hasPending, err := b.hasPendingDownstream(frontier, visited)
+		if err != nil {
+			return err
+		}
+		if hasPending {
+			b.markDepthTruncated()
+		}
+	}
 	return nil
+}
+
+func (b *cascadeBuilder) hasPendingDownstream(frontier []string, visited map[string]bool) (bool, error) {
+	for _, nid := range frontier {
+		node, ok := b.nodes[nid]
+		if !ok {
+			continue
+		}
+		c, err := b.loadDB(node.DatabaseID)
+		if err != nil {
+			return false, err
+		}
+		if node.Kind == "object" {
+			obj, ok := c.objByID[node.EntityID]
+			if !ok {
+				continue
+			}
+			for _, trg := range c.triggersByObj[obj.ID] {
+				if !visited[routineNodeID(trg.ID)] {
+					return true, nil
+				}
+			}
+			if !b.writesOnly {
+				target := qualifiedOrUniqueTarget(obj, c.objects)
+				lowName := strings.ToLower(obj.Name)
+				var cands []storage.RoutineRecord
+				for _, rt := range c.routines {
+					if visited[routineNodeID(rt.ID)] {
+						continue
+					}
+					body := rt.Definition
+					if analyzer.IsTriggerRoutine(rt) {
+						body = b.analyzeRoutine(c, rt).Trigger.Body
+					}
+					if strings.Contains(strings.ToLower(body), lowName) {
+						cp := rt
+						cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+						cands = append(cands, cp)
+					}
+				}
+				for _, hit := range analyzer.FindRoutinesReferencing(target, "", cands) {
+					if hit.AccessKind != "WRITE" && !visited[routineNodeID(hit.RoutineID)] {
+						return true, nil
+					}
+				}
+			}
+			continue
+		}
+		if node.Kind == "routine" {
+			rt, ok := c.rtByID[node.EntityID]
+			if !ok {
+				continue
+			}
+			an := b.analyzeRoutine(c, rt)
+			for _, call := range an.Calls {
+				targetCache := c
+				if call.TargetDB != "" && !strings.EqualFold(call.TargetDB, c.db.Name) {
+					otherDB, found := b.dbByLowerName[strings.ToLower(call.TargetDB)]
+					if !found {
+						continue
+					}
+					otherCache, err := b.loadDB(otherDB.ID)
+					if err != nil {
+						return false, err
+					}
+					targetCache = otherCache
+				}
+				if callee, found := matchRoutineRecord(targetCache.routines, call.TargetSchema, call.TargetName); found && callee.ID != rt.ID && !visited[routineNodeID(callee.ID)] {
+					return true, nil
+				}
+			}
+			body := rt.Definition
+			if an.Trigger.IsTrigger {
+				body = an.Trigger.Body
+			}
+			if strings.TrimSpace(body) != "" {
+				_, writes := analyzer.TableAccessForDB(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet, c.objects)
+				for _, wObj := range writes {
+					if !visited[objectNodeID(wObj.ID)] {
+						return true, nil
+					}
+				}
+				if b.srv.Engine != storage.EnginePostgres {
+					refs := analyzer.ParseCodeReferencesForEngine(b.srv.Engine, "", "", "", body)
+					objsByDB := make(map[string][]storage.DBObjectRecord)
+					for _, ref := range refs {
+						if ref.TargetServerRaw != "" || ref.TargetDBRaw == "" || strings.EqualFold(ref.TargetDBRaw, c.db.Name) {
+							continue
+						}
+						if otherDB, ok := b.dbByLowerName[strings.ToLower(strings.TrimSpace(ref.TargetDBRaw))]; ok {
+							if _, loaded := objsByDB[otherDB.ID]; !loaded {
+								otherCache, err := b.loadDB(otherDB.ID)
+								if err != nil {
+									return false, err
+								}
+								objsByDB[otherDB.ID] = otherCache.objects
+							}
+						}
+					}
+					if len(objsByDB) > 0 {
+						_, xWrites := analyzer.CrossDBTableAccess(b.srv.Engine, body, c.db.Name, b.dbs, objsByDB)
+						for _, w := range xWrites {
+							if !visited[objectNodeID(w.Object.ID)] {
+								return true, nil
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func (b *cascadeBuilder) expandObjectReaders(
@@ -649,7 +797,7 @@ func (b *cascadeBuilder) expandObjectReaders(
 		}
 		if strings.Contains(strings.ToLower(body), lowName) {
 			cp := rt
-			cp.Definition = body
+			cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
 			candidates = append(candidates, cp)
 		}
 	}
@@ -744,6 +892,7 @@ func (b *cascadeBuilder) expandRoutineCrossDBWrites(
 func (b *cascadeBuilder) traverseUpstream(rootNodeID string) error {
 	visited := map[string]bool{rootNodeID: true}
 	queue := []bfsItem{{nodeID: rootNodeID, depth: 0}}
+	var frontier []string
 
 	// Note: in upstream traversal, edges keep their true execution direction (upstreamSource -> currentNode).
 	enqueueOrCycle := func(upID, curID, edgeKind, label string, crossDB bool, nextAbsDepth int) {
@@ -758,6 +907,8 @@ func (b *cascadeBuilder) traverseUpstream(rootNodeID string) error {
 		visited[upID] = true
 		if nextAbsDepth < b.maxDepth {
 			queue = append(queue, bfsItem{nodeID: upID, depth: nextAbsDepth})
+		} else {
+			frontier = append(frontier, upID)
 		}
 	}
 
@@ -858,7 +1009,7 @@ func (b *cascadeBuilder) traverseUpstream(rootNodeID string) error {
 					body = an.Trigger.Body
 				}
 				if strings.TrimSpace(body) != "" {
-					reads, _ := analyzer.TableAccess(body, c.objects)
+					reads, _ := analyzer.TableAccessForDB(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet, c.objects)
 					for _, rObj := range reads {
 						upID := b.addObjectNode(c.db, rObj, negDepth, "upstream")
 						enqueueOrCycle(upID, cur.nodeID, "reads", "READ", false, nextAbs)
@@ -867,7 +1018,101 @@ func (b *cascadeBuilder) traverseUpstream(rootNodeID string) error {
 			}
 		}
 	}
+	if !b.truncated && len(frontier) > 0 {
+		hasPending, err := b.hasPendingUpstream(frontier, visited)
+		if err != nil {
+			return err
+		}
+		if hasPending {
+			b.markDepthTruncated()
+		}
+	}
 	return nil
+}
+
+func (b *cascadeBuilder) hasPendingUpstream(frontier []string, visited map[string]bool) (bool, error) {
+	for _, nid := range frontier {
+		node, ok := b.nodes[nid]
+		if !ok {
+			continue
+		}
+		c, err := b.loadDB(node.DatabaseID)
+		if err != nil {
+			return false, err
+		}
+		if node.Kind == "object" {
+			obj, ok := c.objByID[node.EntityID]
+			if !ok {
+				continue
+			}
+			target := qualifiedOrUniqueTarget(obj, c.objects)
+			lowName := strings.ToLower(obj.Name)
+			var cands []storage.RoutineRecord
+			for _, rt := range c.routines {
+				if visited[routineNodeID(rt.ID)] {
+					continue
+				}
+				body := rt.Definition
+				if analyzer.IsTriggerRoutine(rt) {
+					body = b.analyzeRoutine(c, rt).Trigger.Body
+				}
+				if strings.Contains(strings.ToLower(body), lowName) {
+					cp := rt
+					cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+					cands = append(cands, cp)
+				}
+			}
+			for _, hit := range analyzer.FindRoutinesReferencing(target, "", cands) {
+				if hit.AccessKind == "WRITE" && !visited[routineNodeID(hit.RoutineID)] {
+					return true, nil
+				}
+			}
+			continue
+		}
+		if node.Kind == "routine" {
+			rt, ok := c.rtByID[node.EntityID]
+			if !ok {
+				continue
+			}
+			an := b.analyzeRoutine(c, rt)
+			if an.Trigger.IsTrigger && an.Trigger.TargetTable != "" {
+				if owner, found := matchObjectRecord(c.objects, an.Trigger.TargetSchema, an.Trigger.TargetTable); found && !visited[objectNodeID(owner.ID)] {
+					return true, nil
+				}
+			}
+			lowRtName := strings.ToLower(rt.Name)
+			for _, cand := range c.routines {
+				if cand.ID == rt.ID || visited[routineNodeID(cand.ID)] || !strings.Contains(strings.ToLower(cand.Definition), lowRtName) {
+					continue
+				}
+				candAn := b.analyzeRoutine(c, cand)
+				for _, call := range candAn.Calls {
+					if call.TargetDB != "" && !strings.EqualFold(call.TargetDB, c.db.Name) {
+						continue
+					}
+					if strings.EqualFold(call.TargetName, rt.Name) &&
+						(call.TargetSchema == "" || rt.SchemaName == "" || strings.EqualFold(call.TargetSchema, rt.SchemaName)) {
+						return true, nil
+					}
+				}
+			}
+			if !b.writesOnly {
+				body := rt.Definition
+				if an.Trigger.IsTrigger {
+					body = an.Trigger.Body
+				}
+				if strings.TrimSpace(body) != "" {
+					reads, _ := analyzer.TableAccessForDB(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet, c.objects)
+					for _, rObj := range reads {
+						if !visited[objectNodeID(rObj.ID)] {
+							return true, nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func (b *cascadeBuilder) expandObjectWritersUpstream(
@@ -888,7 +1133,7 @@ func (b *cascadeBuilder) expandObjectWritersUpstream(
 		}
 		if strings.Contains(strings.ToLower(body), lowName) {
 			cp := rt
-			cp.Definition = body
+			cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
 			candidates = append(candidates, cp)
 		}
 	}
@@ -969,6 +1214,11 @@ func (b *cascadeBuilder) finalize(rootID, rootKind, direction string) CascadeRes
 			summary.DynamicSQLCount++
 		}
 		if n.IsEncrypted {
+			summary.EncryptedCount++
+		}
+	}
+	for encID := range b.unlinkedEncryptedIDs {
+		if _, alreadyNode := b.nodes[routineNodeID(encID)]; !alreadyNode {
 			summary.EncryptedCount++
 		}
 	}

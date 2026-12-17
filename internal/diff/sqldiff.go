@@ -52,30 +52,51 @@ func isIdentRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
 }
 
+func runesEqualFoldLower(a, lowerTarget []rune) bool {
+	if len(a) != len(lowerTarget) {
+		return false
+	}
+	for i := range a {
+		if unicode.ToLower(a[i]) != lowerTarget[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // replaceSelfDBReferences replaces case-insensitive identifier occurrences of dbName
 // (bare word, [dbName], `dbName`, or "dbName") with <SELF_DB> while avoiding partial
-// matches inside longer identifiers (e.g. Sales inside SalesOrders).
+// matches inside longer identifiers (e.g. Sales inside SalesOrders). Operates on runes
+// so Unicode characters whose lowercase changes UTF-8 byte length (e.g. 'İ', 'K') never
+// misalign or panic.
 func replaceSelfDBReferences(sqlText, dbName string) string {
 	if dbName == "" || sqlText == "" {
 		return sqlText
 	}
-	lowerSQL := strings.ToLower(sqlText)
-	lowerDB := strings.ToLower(dbName)
-	dbLen := len(lowerDB)
+	sqlRunes := []rune(sqlText)
+	rawDBRunes := []rune(dbName)
+	dbLower := make([]rune, len(rawDBRunes))
+	for i, r := range rawDBRunes {
+		dbLower[i] = unicode.ToLower(r)
+	}
+	dbLen := len(dbLower)
+	if dbLen == 0 {
+		return sqlText
+	}
 
 	var b strings.Builder
 	b.Grow(len(sqlText))
 
 	i := 0
-	n := len(sqlText)
+	n := len(sqlRunes)
 	for i < n {
 		// Quoted forms: [db], `db`, "db"
-		if (sqlText[i] == '[' || sqlText[i] == '`' || sqlText[i] == '"') && i+1+dbLen < n {
-			closeChar := sqlText[i]
+		if (sqlRunes[i] == '[' || sqlRunes[i] == '`' || sqlRunes[i] == '"') && i+1+dbLen < n {
+			closeChar := sqlRunes[i]
 			if closeChar == '[' {
 				closeChar = ']'
 			}
-			if sqlText[i+1+dbLen] == closeChar && lowerSQL[i+1:i+1+dbLen] == lowerDB {
+			if sqlRunes[i+1+dbLen] == closeChar && runesEqualFoldLower(sqlRunes[i+1:i+1+dbLen], dbLower) {
 				b.WriteString(selfDBPlaceholder)
 				i += dbLen + 2
 				continue
@@ -83,9 +104,9 @@ func replaceSelfDBReferences(sqlText, dbName string) string {
 		}
 
 		// Bare word bounded by non-identifier runes
-		if i+dbLen <= n && lowerSQL[i:i+dbLen] == lowerDB {
-			prevOK := i == 0 || !isIdentRune(rune(sqlText[i-1]))
-			nextOK := i+dbLen == n || !isIdentRune(rune(sqlText[i+dbLen]))
+		if i+dbLen <= n && runesEqualFoldLower(sqlRunes[i:i+dbLen], dbLower) {
+			prevOK := i == 0 || !isIdentRune(sqlRunes[i-1])
+			nextOK := i+dbLen == n || !isIdentRune(sqlRunes[i+dbLen])
 			if prevOK && nextOK {
 				b.WriteString(selfDBPlaceholder)
 				i += dbLen
@@ -93,7 +114,7 @@ func replaceSelfDBReferences(sqlText, dbName string) string {
 			}
 		}
 
-		b.WriteByte(sqlText[i])
+		b.WriteRune(sqlRunes[i])
 		i++
 	}
 	return b.String()

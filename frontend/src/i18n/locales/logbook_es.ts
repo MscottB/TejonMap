@@ -119,6 +119,7 @@ export const logbookEs = {
   'logbook.askAnswerTitle': 'Respuesta de la IA',
   'logbook.askOpenAsQueryBtn': 'Abrir como consulta RO',
   'logbook.askTruncatedNotice': 'El contexto fue recortado al límite máximo de tokens/bytes antes de enviarse.',
+  'logbook.askEditedWhileWaitingNotice': 'Esta respuesta corresponde a la pregunta enviada antes de editar el texto.',
   'logbook.askUsedTitle': 'Entidades incluidas en el contexto ({count}):',
   'logbook.askPrivacyBar': 'Destino: {host} · 0 filas de datos · Hosts anonimizados: {anon}',
   'logbook.askAdHocPolicyBanner':

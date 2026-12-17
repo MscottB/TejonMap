@@ -283,6 +283,28 @@ func RenderJSON(rep DiffReport, opts RenderOptions) (string, error) {
 	return string(b) + "\n", nil
 }
 
+func formatDiffNoteText(note string, en bool) string {
+	switch note {
+	case "view_definitions_not_compared":
+		if en {
+			return "One or both sides contain views without a stored SQL definition hash (legacy baseline): changes inside view SQL that do not alter output columns are not detected."
+		}
+		return "Uno o ambos lados contienen vistas sin hash de definición SQL guardado (línea base anterior): los cambios en el SQL interno de una vista que no alteren sus columnas no se detectan."
+	case "cross_engine_comparison":
+		if en {
+			return "Cross-engine comparison: type names and SQL dialects may differ between engines."
+		}
+		return "Comparación entre motores distintos: los tipos de datos y dialectos SQL pueden diferir."
+	case "schema_name_collision_when_ignored":
+		if en {
+			return "Schema names were kept for objects/routines that collide across schemas even with Ignore Schema enabled."
+		}
+		return "Se conservaron los nombres de esquema en objetos o rutinas que colisionan entre esquemas aunque «Ignorar esquema» esté activo."
+	default:
+		return note
+	}
+}
+
 // RenderMarkdown builds a complete, human-readable Markdown change report (0 data rows).
 func RenderMarkdown(rep DiffReport, opts RenderOptions) string {
 	en := isEnglish(opts.Locale)
@@ -321,6 +343,18 @@ func RenderMarkdown(rep DiffReport, opts RenderOptions) string {
 		fmt.Fprintf(&b, "| Rutinas y triggers (+ / ~ / -) | +%d / ~%d / -%d |\n", clean.Summary.RoutinesAdded, clean.Summary.RoutinesModified, clean.Summary.RoutinesRemoved)
 		fmt.Fprintf(&b, "| Claves foráneas (+ / -) | +%d / -%d |\n", clean.Summary.ForeignKeysAdded, clean.Summary.ForeignKeysRemoved)
 		fmt.Fprintf(&b, "| Permisos (+ / ~ / -) | +%d / ~%d / -%d |\n\n", clean.Summary.PermissionsAdded, clean.Summary.PermissionsModified, clean.Summary.PermissionsRemoved)
+	}
+
+	if len(clean.Notes) > 0 {
+		if en {
+			b.WriteString("## Notes\n\n")
+		} else {
+			b.WriteString("## Avisos de comparación\n\n")
+		}
+		for _, n := range clean.Notes {
+			fmt.Fprintf(&b, "- %s\n", formatDiffNoteText(n, en))
+		}
+		b.WriteString("\n")
 	}
 
 	if clean.Summary.TotalChanges == 0 {
@@ -523,6 +557,15 @@ footer{text-align:center;font-size:11px;color:#64748b;margin-top:24px}
 	fmt.Fprintf(&b, "<div class=\"kpi wrn\"><div class=\"lbl\">%s</div><div class=\"val\">%d</div></div>\n", esc(tern(en, "Warning", "Atención")), clean.Summary.WarningCount)
 	fmt.Fprintf(&b, "<div class=\"kpi inf\"><div class=\"lbl\">%s</div><div class=\"val\">%d</div></div>\n", esc(tern(en, "Info", "Informativos")), clean.Summary.InfoCount)
 	b.WriteString("</div>\n")
+
+	if len(clean.Notes) > 0 {
+		b.WriteString("<section>\n")
+		fmt.Fprintf(&b, "<h2>%s</h2>\n<ul>\n", esc(tern(en, "Comparison notes", "Avisos de comparación")))
+		for _, n := range clean.Notes {
+			fmt.Fprintf(&b, "<li>%s</li>\n", esc(formatDiffNoteText(n, en)))
+		}
+		b.WriteString("</ul>\n</section>\n")
+	}
 
 	if clean.Summary.TotalChanges == 0 {
 		fmt.Fprintf(&b, "<section><p>%s</p></section>\n", esc(tern(en, "No differences detected.", "No se detectaron diferencias.")))

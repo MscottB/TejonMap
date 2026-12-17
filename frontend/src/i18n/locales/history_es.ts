@@ -135,6 +135,11 @@ export const historyEs = {
     'Estás comparando motores distintos ({leftEngine} vs. {rightEngine}). Activa «Ignorar nombre de esquema» si los esquemas por defecto difieren.',
   'history.diffCollisionNotice':
     'Con «Ignorar nombre de esquema» activo hubo objetos repetidos en más de un esquema; se conservaron calificados por esquema para no omitir cambios.',
+  'history.diffViewDefNotComparedNotice':
+    'Uno o ambos lados contienen vistas sin hash de definición SQL guardado (línea base anterior): los cambios en el SQL interno de una vista que no alteren sus columnas no se detectan.',
+  'history.diffViewDefChanged': 'SQL de vista modificado',
+  'history.rescanPartialWarn':
+    'El re-escaneo terminó con estado parcial ({detail}); la línea base se guardará con los metadatos capturados.',
 
   'history.kpiTotal': 'Total cambios',
   'history.kpiBreaking': 'Críticos (Breaking)',

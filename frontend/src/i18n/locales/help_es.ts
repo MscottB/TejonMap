@@ -106,7 +106,7 @@ export const helpEs = {
   'helpCenter.caps.logbook.limits': 'El árbol del catálogo lista «Tablas» y «Vistas» por separado. Cada objeto y cada rutina tiene una sección «Quién tiene acceso».',
   'helpCenter.caps.history.name': 'Historial & Cambios (Líneas base y Diff)',
   'helpCenter.caps.history.what': 'Congela fotografías inmutables de metadatos (0 filas), compara cambios críticos y cruza ambientes como DESA vs. PROD.',
-  'helpCenter.caps.history.limits': '100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).',
+  'helpCenter.caps.history.limits': '100 % local y cifrado (gzip + AES-256-GCM). Sobrevive a re-escaneos o eliminaciones del catálogo. Las vistas se comparan por hash de su definición SQL (no línea a línea) y las líneas base anteriores sin hash muestran un aviso. Exporta a Markdown, HTML autocontenido, JSON o al Constructor IA y puede viajar opcionalmente en paquetes .tejonmap (deduplicado por SHA-256).',
   'helpCenter.caps.applications.name': 'Aplicaciones & Servicios',
   'helpCenter.caps.applications.what': 'Mapea qué BDs, tablas, vistas, rutinas, cuentas y servicios externos utiliza cada aplicación o plataforma, descubre activos offline desde notas/custodia/sesiones y detecta activos compartidos y BDs sin dueño.',
   'helpCenter.caps.applications.limits': '100 % offline y cifrado en reposo. Las referencias usan claves canónicas que sobreviven a re-escaneos y se remapean automáticamente al importar paquetes .tejonmap.',
@@ -267,7 +267,7 @@ export const helpEs = {
   'helpCenter.mod.history.b1':
     'Captura instantánea desde el catálogo local o re-escaneo solo lectura focalizado en esa única BD antes de congelarla.',
   'helpCenter.mod.history.b2':
-    'Clasificación automática de Breaking Changes (Crítico / Atención / Informativo) y diff SQL línea a línea con opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.',
+    'Clasificación automática de Breaking Changes (Crítico / Atención / Informativo), diff SQL línea a línea de rutinas y detección de cambios en el SQL de vistas por hash de definición (con aviso cuando comparas líneas base anteriores sin hash), además de opciones para ignorar espacios, comentarios, esquemas o normalizar el nombre de cada BD.',
   'helpCenter.mod.history.b3':
     'Exporta reportes a Markdown, HTML autocontenido o JSON, o envía un resumen anonimizado directamente al Constructor de Contexto IA.',
   'helpCenter.mod.history.b4':

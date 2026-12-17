@@ -68,13 +68,35 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 			database_name   = excluded.database_name,
 			schema_name     = excluded.schema_name,
 			object_name     = excluded.object_name,
-			last_read_at    = CASE WHEN excluded.last_read_at <> '' THEN excluded.last_read_at ELSE object_usage_stats.last_read_at END,
-			last_write_at   = CASE WHEN excluded.last_write_at <> '' THEN excluded.last_write_at ELSE object_usage_stats.last_write_at END,
-			ddl_modified_at = CASE WHEN excluded.ddl_modified_at <> '' THEN excluded.ddl_modified_at ELSE object_usage_stats.ddl_modified_at END,
+			last_read_at    = CASE
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.last_read_at
+				WHEN excluded.last_read_at <> '' AND excluded.last_read_at >= object_usage_stats.last_read_at THEN excluded.last_read_at
+				ELSE object_usage_stats.last_read_at
+			END,
+			last_write_at   = CASE
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.last_write_at
+				WHEN excluded.last_write_at <> '' AND excluded.last_write_at >= object_usage_stats.last_write_at THEN excluded.last_write_at
+				ELSE object_usage_stats.last_write_at
+			END,
+			ddl_modified_at = CASE
+				WHEN excluded.ddl_modified_at <> '' AND excluded.ddl_modified_at >= object_usage_stats.ddl_modified_at THEN excluded.ddl_modified_at
+				ELSE object_usage_stats.ddl_modified_at
+			END,
 			created_at      = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
-			read_ops        = CASE WHEN excluded.read_ops > 0 OR excluded.last_read_at <> '' THEN excluded.read_ops ELSE object_usage_stats.read_ops END,
-			write_ops       = CASE WHEN excluded.write_ops > 0 OR excluded.last_write_at <> '' THEN excluded.write_ops ELSE object_usage_stats.write_ops END,
-			stats_since     = CASE WHEN excluded.stats_since <> '' THEN excluded.stats_since ELSE object_usage_stats.stats_since END,
+			read_ops        = CASE
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.read_ops
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since < object_usage_stats.stats_since THEN object_usage_stats.read_ops
+				ELSE MAX(object_usage_stats.read_ops, excluded.read_ops)
+			END,
+			write_ops       = CASE
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.write_ops
+				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since < object_usage_stats.stats_since THEN object_usage_stats.write_ops
+				ELSE MAX(object_usage_stats.write_ops, excluded.write_ops)
+			END,
+			stats_since     = CASE
+				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR excluded.stats_since >= object_usage_stats.stats_since) THEN excluded.stats_since
+				ELSE object_usage_stats.stats_since
+			END,
 			captured_at     = excluded.captured_at`,
 		rec.ID, rec.ServerID, rec.Scope, rec.DatabaseName, rec.SchemaName, rec.ObjectName,
 		rec.LastReadAt, rec.LastWriteAt, rec.DDLModifiedAt, rec.CreatedAt,
@@ -93,19 +115,25 @@ func (s *Store) UpsertDatabaseUsageStats(ctx context.Context, serverID, dbName s
 		return nil
 	}
 	return s.withTx(ctx, "UpsertDatabaseUsageStats", func(tx sqlExecutor) error {
+		hasDMLMetrics := false
 		for _, rec := range stats {
 			if rec.DatabaseName == "" {
 				rec.DatabaseName = dbName
+			}
+			if rec.ReadOps > 0 || rec.WriteOps > 0 || rec.LastReadAt != "" || rec.LastWriteAt != "" {
+				hasDMLMetrics = true
 			}
 			if err := upsertObjectUsageStat(ctx, tx, serverID, rec); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO activity_captures (server_id, kind, captured_at, detail) VALUES (?, 'usage', ?, '')
-			ON CONFLICT(server_id, kind) DO UPDATE SET captured_at = excluded.captured_at
-			WHERE activity_captures.captured_at = ''`, serverID, nowUTC()); err != nil {
-			return fmt.Errorf("record usage activity capture: %w", err)
+		if hasDMLMetrics {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO activity_captures (server_id, kind, captured_at, detail) VALUES (?, 'usage', ?, '')
+				ON CONFLICT(server_id, kind) DO UPDATE SET captured_at = excluded.captured_at
+				WHERE activity_captures.captured_at = ''`, serverID, nowUTC()); err != nil {
+				return fmt.Errorf("record usage activity capture: %w", err)
+			}
 		}
 		return nil
 	})

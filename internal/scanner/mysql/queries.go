@@ -293,7 +293,7 @@ WHERE OBJECT_TYPE = 'TABLE'
 	AND OBJECT_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
 	AND (COUNT_READ > 0 OR COUNT_WRITE > 0)
 ORDER BY (COUNT_READ + COUNT_WRITE) DESC
-LIMIT 8000`
+LIMIT 8001`
 
 	queryMySQLDBTableTimestamps = `
 SELECT

@@ -13,7 +13,7 @@ import {
   type ServerView,
   type UnsubscribeFn,
 } from '../types/api'
-import { BASELINE_CATEGORIES, baselineCategoryKey } from '../utils/baselines'
+import { BASELINE_CATEGORIES, baselineCategoryKey, formatLocalDateTimeLabel } from '../utils/baselines'
 
 const props = defineProps<{
   open: boolean
@@ -62,6 +62,8 @@ const needsEphemeralPassword = computed(() => {
   return srv.auth_mode === 'sql' || srv.auth_mode === 'pg_password'
 })
 
+let abortPendingScan: (() => void) | null = null
+
 function cleanupScanListeners(): void {
   if (unsubProgress) {
     unsubProgress()
@@ -71,6 +73,11 @@ function cleanupScanListeners(): void {
     unsubDone()
     unsubDone = null
   }
+  if (abortPendingScan) {
+    const abort = abortPendingScan
+    abortPendingScan = null
+    abort()
+  }
 }
 
 onUnmounted(() => {
@@ -78,8 +85,7 @@ onUnmounted(() => {
 })
 
 function suggestLabel(dbName: string): string {
-  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
-  return `${dbName} — ${stamp}`
+  return `${dbName} — ${formatLocalDateTimeLabel(new Date())}`
 }
 
 async function loadDatabasesForServer(serverId: string, preferDbId?: string): Promise<void> {
@@ -141,6 +147,21 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => props.servers,
+  (srvs) => {
+    if (!props.open || selectedServerId.value || srvs.length === 0) return
+    const srvId =
+      (props.initialServerId && srvs.some((s) => s.id === props.initialServerId)
+        ? props.initialServerId
+        : srvs[0]?.id) || ''
+    if (srvId) {
+      selectedServerId.value = srvId
+      void loadDatabasesForServer(srvId, props.initialDatabaseId)
+    }
+  }
+)
+
 function handleServerChange(): void {
   label.value = ''
   void loadDatabasesForServer(selectedServerId.value)
@@ -152,12 +173,67 @@ function handleDatabaseChange(): void {
   }
 }
 
-function waitForSingleDBScan(serverId: string, dbName: string, scanRunId: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+function matchesScanEvent(
+  ev: { scan_run_id?: string; server_id?: string },
+  expectedRunId: string,
+  expectedServerId: string
+): boolean {
+  if (expectedRunId && ev.scan_run_id) {
+    return ev.scan_run_id === expectedRunId
+  }
+  if (expectedRunId && !ev.scan_run_id) {
+    return ev.server_id === expectedServerId
+  }
+  return ev.server_id === expectedServerId
+}
+
+async function runSingleDBScanAndWait(serverId: string, dbName: string): Promise<string | null> {
+  cleanupScanListeners()
+  const client = getApi()
+  let expectedRunId = ''
+  let settled = false
+  const bufferedDone: ScanDoneEvent[] = []
+  let settleResolve: ((warn: string | null) => void) | null = null
+  let settleReject: ((err: Error) => void) | null = null
+
+  const evaluateDone = (ev: ScanDoneEvent): void => {
+    if (settled) return
+    settled = true
+    abortPendingScan = null
     cleanupScanListeners()
-    const client = getApi()
+    const scannedAny = (ev.db_count ?? 0) > 0 || (ev.unchanged_count ?? 0) > 0
+    if (ev.status === 'completed' || (ev.status === 'partial' && scannedAny)) {
+      if (ev.status === 'partial') {
+        const detail = ev.warnings?.slice(0, 2).join('; ') || ev.error_message || 'partial'
+        settleResolve?.(t('history.rescanPartialWarn', { detail }))
+      } else {
+        settleResolve?.(null)
+      }
+      return
+    }
+    const detail = ev.error_message || ev.warnings?.slice(0, 2).join('; ') || ''
+    settleReject?.(
+      new Error(
+        t('history.rescanFailed', {
+          status: ev.status || 'failed',
+          detail,
+        })
+      )
+    )
+  }
+
+  const waitPromise = new Promise<string | null>((resolve, reject) => {
+    settleResolve = resolve
+    settleReject = reject
+    abortPendingScan = () => {
+      if (!settled) {
+        settled = true
+        reject(new Error('scan cancelled'))
+      }
+    }
+    // B13: subscribe BEFORE calling startScanWithOptions so fast scans cannot race past listener registration.
     unsubProgress = client.eventsOn<ScanProgressEvent>('scan:progress', (ev) => {
-      if (ev.scan_run_id !== scanRunId && ev.server_id !== serverId) return
+      if (!matchesScanEvent(ev, expectedRunId, serverId)) return
       rescanStatus.value = t('history.rescanProgress', {
         db: ev.database || dbName,
         percent: ev.percent ?? 0,
@@ -165,22 +241,37 @@ function waitForSingleDBScan(serverId: string, dbName: string, scanRunId: string
       })
     })
     unsubDone = client.eventsOn<ScanDoneEvent>('scan:done', (ev) => {
-      if (ev.scan_run_id !== scanRunId && ev.server_id !== serverId) return
-      cleanupScanListeners()
-      if (ev.status === 'completed') {
-        resolve()
-      } else {
-        reject(
-          new Error(
-            t('history.rescanFailed', {
-              status: ev.status || 'failed',
-              detail: ev.error_message || '',
-            })
-          )
-        )
+      if (!expectedRunId) {
+        if (ev.server_id === serverId) bufferedDone.push(ev)
+        return
       }
+      if (!matchesScanEvent(ev, expectedRunId, serverId)) return
+      evaluateDone(ev)
     })
   })
+
+  try {
+    expectedRunId = await api.startScanWithOptions({
+      server_id: serverId,
+      ephemeral_password: ephemeralPassword.value,
+      target_databases: [dbName],
+      force_full_scan: true,
+    })
+  } catch (err) {
+    settled = true
+    abortPendingScan = null
+    cleanupScanListeners()
+    throw err
+  }
+
+  for (const ev of bufferedDone) {
+    if (matchesScanEvent(ev, expectedRunId, serverId)) {
+      evaluateDone(ev)
+      break
+    }
+  }
+
+  return waitPromise
 }
 
 async function handleSubmit(): Promise<void> {
@@ -196,14 +287,14 @@ async function handleSubmit(): Promise<void> {
         percent: 0,
         message: '',
       })
-      const runId = await api.startScanWithOptions({
-        server_id: selectedServerId.value,
-        ephemeral_password: ephemeralPassword.value,
-        target_databases: [selectedDatabase.value.name],
-        force_full_scan: true,
-      })
-      await waitForSingleDBScan(selectedServerId.value, selectedDatabase.value.name, runId)
+      const partialWarning = await runSingleDBScanAndWait(
+        selectedServerId.value,
+        selectedDatabase.value.name
+      )
       rescanning.value = false
+      if (partialWarning) {
+        rescanStatus.value = partialWarning
+      }
     }
 
     const created = await api.createDatabaseBaseline({
@@ -216,8 +307,11 @@ async function handleSubmit(): Promise<void> {
     })
     emit('created', created)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (props.open) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
   } finally {
+    abortPendingScan = null
     cleanupScanListeners()
     rescanning.value = false
     saving.value = false

@@ -108,7 +108,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.logbook.limits': 'The catalog tree lists "Tables" and "Views" separately. Every object and routine has a "Who has access" section.',
   'helpCenter.caps.history.name': 'History & Drift (Baselines & Diff)',
   'helpCenter.caps.history.what': 'Freezes immutable metadata snapshots (0 rows), flags breaking changes, and compares environments like DEV vs. PROD.',
-  'helpCenter.caps.history.limits': '100% local and encrypted (gzip + AES-256-GCM). Survives catalog rescans or server deletions. Exports to Markdown, standalone HTML, JSON, or AI Context Builder, and optionally travels in .tejonmap bundles (SHA-256 deduplicated).',
+  'helpCenter.caps.history.limits': '100% local and encrypted (gzip + AES-256-GCM). Survives catalog rescans or server deletions. Views are compared by SQL definition hash (not line-by-line) and legacy baselines without a stored hash display a notice. Exports to Markdown, standalone HTML, JSON, or AI Context Builder, and optionally travels in .tejonmap bundles (SHA-256 deduplicated).',
   'helpCenter.caps.applications.name': 'Applications & Services',
   'helpCenter.caps.applications.what': 'Maps which databases, tables, views, routines, accounts, and external services belong to each application or platform, suggests assets offline from notes/custody/sessions, and highlights shared assets and unmapped databases.',
   'helpCenter.caps.applications.limits': '100% offline and encrypted at rest. Asset references use stable canonical keys that survive rescans and automatically remap when importing .tejonmap team bundles.',
@@ -269,7 +269,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.history.b1':
     'Instant capture from the local catalog or focused read-only single-database re-scan right before freezing.',
   'helpCenter.mod.history.b2':
-    'Automatic Breaking Changes classification (Breaking / Warning / Info) and line-by-line SQL diff with options to ignore whitespace, comments, schema names, or normalize each database name.',
+    'Automatic Breaking Changes classification (Breaking / Warning / Info), line-by-line routine SQL diff, and view SQL change detection via definition hash (with a notice when comparing legacy baselines without hashes), plus options to ignore whitespace, comments, schema names, or normalize each database name.',
   'helpCenter.mod.history.b3':
     'Export change reports to Markdown, standalone HTML, or JSON, or send an anonymized change brief straight to the AI Context Builder.',
   'helpCenter.mod.history.b4':

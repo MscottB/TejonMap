@@ -11,6 +11,7 @@ import {
   cascadeEdgeMeta,
   cascadeNodeDisplayName,
   collectCascadeBasketItems,
+  formatCascadeTruncatedReason,
 } from '../utils/cascadeGraph'
 
 const props = defineProps<{
@@ -304,9 +305,10 @@ function openInMap(): void {
         </p>
         <p
           v-if="result.summary.truncated"
-          class="rounded border border-slate-300 bg-slate-100 px-2.5 py-1 text-slate-700"
+          data-testid="cascade-truncated-warning"
+          class="rounded border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-900"
         >
-          {{ result.truncated_reason || t('cascade.warn.truncated') }}
+          {{ formatCascadeTruncatedReason(result.truncated_reason, t) }}
         </p>
       </div>
 

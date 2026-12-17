@@ -21,7 +21,7 @@ type RoutineHit struct {
 	Snippets            []string `json:"snippets"`
 }
 
-const identPart = "(?:`[^`]+`|\\[[^\\]]+\\]|\"[^\"]+\"|[A-Za-z_@#][A-Za-z0-9_@#$]*)"
+const identPart = "(?:`[^`]+`|\\[[^\\]]+\\]|\"[^\"]+\"|[0-9]+[A-Za-z_$][A-Za-z0-9_$]*|[A-Za-z_@#][A-Za-z0-9_@#$]*)"
 
 var (
 	fourPartRe   = regexp.MustCompile(`(` + identPart + `)\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)?\s*\.\s*(` + identPart + `)`)
@@ -116,7 +116,7 @@ func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceN
 				continue
 			}
 			prevKw := prevKeywordBefore(neutral, start)
-			if isFollowedByOpenParen(neutral, end) && prevKw != "CALL" && prevKw != "INTO" {
+			if isFollowedByOpenParen(neutral, end) && prevKw != "CALL" && prevKw != "INTO" && prevKw != "INSERT" {
 				continue
 			}
 			if !hasTSQLObjectRefContext(neutral, start) {
@@ -136,7 +136,11 @@ func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceN
 			if overlapsAny(start, end, fourSpans) || hasDotBoundary(neutral, start, end) {
 				continue
 			}
-			if isFollowedByOpenParen(neutral, end) || !hasTSQLObjectRefContext(neutral, start) {
+			prevKw := prevKeywordBefore(neutral, start)
+			if isFollowedByOpenParen(neutral, end) && prevKw != "INTO" && prevKw != "INSERT" {
+				continue
+			}
+			if !hasTSQLObjectRefContext(neutral, start) {
 				continue
 			}
 			addRef(storage.CodeReferenceRecord{
@@ -167,7 +171,7 @@ func hasTSQLObjectRefContext(s string, start int) bool {
 	if i == 0 {
 		return false
 	}
-	if isDirectTSQLRefKeyword(prevUpperWord(s, i)) {
+	if isDirectTSQLRefKeyword(prevUpperWord(s, skipTrailingTopClause(s, i))) {
 		return true
 	}
 	if s[i-1] != ',' {
@@ -205,18 +209,52 @@ func hasTSQLObjectRefContext(s string, start int) bool {
 
 func isDirectTSQLRefKeyword(word string) bool {
 	switch word {
-	case "FROM", "JOIN", "INTO", "UPDATE", "EXEC", "EXECUTE", "APPLY", "CALL", "TABLE":
+	case "FROM", "JOIN", "INTO", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "APPLY", "CALL", "TABLE":
 		return true
 	default:
 		return false
 	}
 }
 
-func prevKeywordBefore(s string, start int) string {
-	i := start
+func skipTrailingTopClause(s string, end int) int {
+	i := end
 	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\r' || s[i-1] == '\n') {
 		i--
 	}
+	// Handle optional `TOP (expr)` right before table target (e.g. `DELETE TOP (10) B.dbo.T`).
+	if i > 0 && s[i-1] == ')' {
+		depth := 0
+		j := i - 1
+		for j >= 0 {
+			if s[j] == ')' {
+				depth++
+			} else if s[j] == '(' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+			j--
+		}
+		if j > 0 && depth == 0 {
+			k := j
+			for k > 0 && (s[k-1] == ' ' || s[k-1] == '\t' || s[k-1] == '\r' || s[k-1] == '\n') {
+				k--
+			}
+			if prevUpperWord(s, k) == "TOP" {
+				k -= 3
+				for k > 0 && (s[k-1] == ' ' || s[k-1] == '\t' || s[k-1] == '\r' || s[k-1] == '\n') {
+					k--
+				}
+				return k
+			}
+		}
+	}
+	return i
+}
+
+func prevKeywordBefore(s string, start int) string {
+	i := skipTrailingTopClause(s, start)
 	return prevUpperWord(s, i)
 }
 
@@ -688,7 +726,7 @@ func buildTableMatchRegex(schema, table string) *regexp.Regexp {
 	if schema != "" {
 		qs := regexp.QuoteMeta(schema)
 		schemaPart := "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")"
-		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
 	}
 	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
 }
@@ -718,10 +756,14 @@ func classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol string, tab
 		}
 	}
 
-	// Check DELETE targeting table (only a WRITE when searching at table level)
+	// Check DELETE / TRUNCATE targeting table (only a WRITE when searching at table level)
 	if bareCol == "" {
-		deletePattern := buildTableTargetRegex(`DELETE\s+(?:FROM\s+)?`, schemaFilter, bareTable)
+		deletePattern := buildTableTargetRegex(`DELETE\s+(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?`, schemaFilter, bareTable)
 		if deletePattern.MatchString(cleaned) {
+			return "WRITE"
+		}
+		truncatePattern := buildTableTargetRegex(`TRUNCATE\s+TABLE\s+`, schemaFilter, bareTable)
+		if truncatePattern.MatchString(cleaned) {
 			return "WRITE"
 		}
 	}
@@ -810,12 +852,12 @@ func updateTargetsTable(stmt, schemaFilter, bareTable string, tableRe *regexp.Re
 		qa := regexp.QuoteMeta(alias)
 		var fromRe *regexp.Regexp
 		qt := regexp.QuoteMeta(bareTable)
-		tableExpr := `(?:\[` + qt + `\]|"` + qt + `"|` + qt + `)`
+		tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
 		if schemaFilter != "" {
 			qs := regexp.QuoteMeta(schemaFilter)
-			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:\[` + qs + `\]|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+			fromRe = regexp.MustCompile("(?i)\\bFROM\\b[^;]*?(?:^|[^A-Za-z0-9_.])(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "\\s+(?:AS\\s+)?" + qa + "\\b")
 		} else {
-			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:^|[^A-Za-z0-9_.])(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
 		}
 		if fromRe.MatchString(stmt) {
 			return alias, true

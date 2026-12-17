@@ -520,6 +520,8 @@ export const es = {
   'matcher.runBtn': 'Buscar BD coincidente',
   'matcher.hideDiscarded': 'Ocultar tachadas',
   'matcher.summary': 'Analizados {terms} identificadores · {count} base(s) candidatas.',
+  'matcher.termsTruncatedWarn': 'Se analizaron solo los primeros {shown} de {total} identificadores únicos (límite actual: {max}).',
+  'matcher.candidatesTruncatedWarn': 'Se muestran las {shown} mejores bases candidatas de {total} coincidencias (límite actual: {max}).',
   'matcher.hiddenDiscardedNote': '{count} base(s) tachadas ocultas.',
   'matcher.noMatches': 'Ninguna base de datos escaneada coincide con esos identificadores.',
   'matcher.discardBtn': 'Tachar',

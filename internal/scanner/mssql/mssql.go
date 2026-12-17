@@ -276,11 +276,11 @@ func escapeTSQLString(s string) string {
 }
 
 func objectMapKey(schemaName, name string) string {
-	return strings.ToLower(schemaName) + "." + strings.ToLower(name)
+	return strings.TrimSpace(schemaName) + "." + strings.TrimSpace(name)
 }
 
 func columnMapKey(schemaName, tableName, colName string) string {
-	return strings.ToLower(schemaName) + "." + strings.ToLower(tableName) + "." + strings.ToLower(colName)
+	return strings.TrimSpace(schemaName) + "." + strings.TrimSpace(tableName) + "." + strings.TrimSpace(colName)
 }
 
 func makeStableID(prefix string, parts ...string) string {

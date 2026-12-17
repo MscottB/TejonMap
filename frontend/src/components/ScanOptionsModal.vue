@@ -73,7 +73,7 @@ async function loadCatalogDatabases(srvId: string): Promise<void> {
   loadingDBs.value = true
   try {
     const list = (await client.listServerDatabases(srvId)) ?? []
-    if (seq !== dbLoadSeq) return
+    if (seq !== dbLoadSeq || !props.open || props.server?.id !== srvId) return
     catalogDBs.value = list.filter((d) => d.accessible)
   } catch (err) {
     if (seq === dbLoadSeq) {
@@ -102,7 +102,8 @@ watch(
     selectedDBNames.value = []
     catalogDBs.value = []
     void loadCatalogDatabases(srvId)
-  }
+  },
+  { immediate: true }
 )
 
 function toggleDB(name: string): void {

@@ -56,3 +56,24 @@ export function formatBaselineDate(iso: string): string {
     minute: '2-digit',
   })
 }
+
+export function localDateBoundToRFC3339(ymd: string, endOfDay: boolean): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd || '').trim())
+  if (!m) return ymd
+  const y = Number(m[1])
+  const mo = Number(m[2]) - 1
+  const d = Number(m[3])
+  const dt = endOfDay
+    ? new Date(y, mo, d, 23, 59, 59, 999)
+    : new Date(y, mo, d, 0, 0, 0, 0)
+  return Number.isNaN(dt.getTime()) ? ymd : dt.toISOString()
+}
+
+export function formatLocalDateTimeLabel(d: Date = new Date()): string {
+  const y = d.getFullYear()
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${mo}-${day} ${hh}:${mm}`
+}

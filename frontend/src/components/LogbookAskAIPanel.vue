@@ -33,14 +33,37 @@ const aiConfig = ref<AIConfigView>({
   model: '',
   has_api_key: false,
 })
+interface AskAIScopeSnapshot {
+  scopeKey: string
+  serverId: string
+  databaseId: string
+  databaseName: string
+  label: string
+}
+
+interface ScopedAskAnswer {
+  result: AskAIResult
+  scope: AskAIScopeSnapshot
+  askedQuestion: string
+  editedWhileWaiting: boolean
+}
+
 const question = ref('')
 const redactHosts = ref(true)
 const asking = ref(false)
 const askError = ref<string | null>(null)
-const result = ref<AskAIResult | null>(null)
+const answersByScope = ref<Record<string, ScopedAskAnswer>>({})
+const inFlightScopeKey = ref<string | null>(null)
+let editedDuringInFlight = false
 
-// shortcut: sin memoria entre preguntas; añadir historial en memoria si se pide
-let askSeq = 0
+const currentScopeKey = computed(() =>
+  props.selected ? `${props.selected.kind}|${props.selected.canonicalKey}` : 'global'
+)
+
+const activeAnswer = computed<ScopedAskAnswer | null>(
+  () => answersByScope.value[currentScopeKey.value] ?? null
+)
+const result = computed<AskAIResult | null>(() => activeAnswer.value?.result ?? null)
 
 const targetHost = computed(() => {
   const raw = aiConfig.value.base_url.trim()
@@ -95,9 +118,13 @@ watch(
   { immediate: true }
 )
 
-watch([question, redactHosts, () => props.selected?.canonicalKey], () => {
-  askSeq++
-  asking.value = false
+watch(question, () => {
+  if (asking.value) {
+    editedDuringInFlight = true
+  }
+})
+
+watch(currentScopeKey, () => {
   askError.value = null
 })
 
@@ -105,55 +132,73 @@ async function submitQuestion(): Promise<void> {
   const q = question.value.trim()
   if (!q || asking.value || !aiConfig.value.enabled || remoteAIBlocked.value) return
   const effectiveRedactHosts = enforceHostRedaction.value || redactHosts.value
-  const seq = ++askSeq
+  const reqScope: AskAIScopeSnapshot = {
+    scopeKey: currentScopeKey.value,
+    serverId: props.selected?.serverId ?? '',
+    databaseId: props.selected?.databaseId ?? '',
+    databaseName: props.selected?.databaseName ?? '',
+    label: props.selected?.label ?? '',
+  }
+  const selection = props.selected
+    ? {
+        server_ids: props.selected.kind === 'server' && props.selected.serverId ? [props.selected.serverId] : [],
+        database_ids:
+          props.selected.kind === 'database' && props.selected.databaseId ? [props.selected.databaseId] : [],
+        object_ids:
+          (props.selected.kind === 'object' || props.selected.kind === 'column') && props.selected.objectId
+            ? [props.selected.objectId]
+            : [],
+        routine_ids:
+          props.selected.kind === 'routine' && props.selected.routineId
+            ? [props.selected.routineId]
+            : [],
+        link_ids: [],
+        include_permissions: false,
+        format: 'markdown' as const,
+        redact_hosts: effectiveRedactHosts,
+      }
+    : undefined
+
   asking.value = true
+  inFlightScopeKey.value = reqScope.scopeKey
+  editedDuringInFlight = false
   askError.value = null
   try {
-    const selection = props.selected
-      ? {
-          server_ids: props.selected.kind === 'server' && props.selected.serverId ? [props.selected.serverId] : [],
-          database_ids:
-            props.selected.kind === 'database' && props.selected.databaseId ? [props.selected.databaseId] : [],
-          object_ids:
-            (props.selected.kind === 'object' || props.selected.kind === 'column') && props.selected.objectId
-              ? [props.selected.objectId]
-              : [],
-          routine_ids:
-            props.selected.kind === 'routine' && props.selected.routineId
-              ? [props.selected.routineId]
-              : [],
-          link_ids: [],
-          include_permissions: false,
-          format: 'markdown' as const,
-          redact_hosts: effectiveRedactHosts,
-        }
-      : undefined
     const res = await api.askAIAboutCatalog({
       question: q,
-      server_id: props.selected?.serverId ?? '',
-      database_id: props.selected?.databaseId ?? '',
+      server_id: reqScope.serverId,
+      database_id: reqScope.databaseId,
       selection,
       redact_hosts: effectiveRedactHosts,
     })
-    if (seq !== askSeq) return
-    result.value = res
-  } catch (err) {
-    if (seq !== askSeq) return
-    askError.value = err instanceof Error ? err.message : String(err)
-  } finally {
-    if (seq === askSeq) {
-      asking.value = false
+    answersByScope.value = {
+      ...answersByScope.value,
+      [reqScope.scopeKey]: {
+        result: res,
+        scope: reqScope,
+        askedQuestion: q,
+        editedWhileWaiting: editedDuringInFlight,
+      },
     }
+  } catch (err) {
+    if (currentScopeKey.value === reqScope.scopeKey) {
+      askError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    asking.value = false
+    inFlightScopeKey.value = null
+    editedDuringInFlight = false
   }
 }
 
 function openCodeAsQuery(sqlText: string): void {
   if (adHocDisabled.value) return
+  const scope = activeAnswer.value?.scope
   appStore.openNewQueryDraft({
-    serverId: props.selected?.serverId ?? '',
-    databaseId: props.selected?.databaseId ?? '',
-    databaseName: props.selected?.databaseName ?? '',
-    title: props.selected ? `IA: ${props.selected.label}` : 'IA: Consulta RO',
+    serverId: scope?.serverId ?? '',
+    databaseId: scope?.databaseId ?? '',
+    databaseName: scope?.databaseName ?? '',
+    title: scope?.label ? `IA: ${scope.label}` : 'IA: Consulta RO',
     sqlText,
   })
 }
@@ -284,6 +329,14 @@ function openCodeAsQuery(sqlText: string): void {
 
       <p v-if="result.truncated" class="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
         {{ t('logbook.askTruncatedNotice') }}
+      </p>
+
+      <p
+        v-if="activeAnswer?.editedWhileWaiting"
+        data-testid="ask-ai-edited-hint"
+        class="rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-900"
+      >
+        {{ t('logbook.askEditedWhileWaitingNotice') }}
       </p>
 
       <div class="space-y-2">

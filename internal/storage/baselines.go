@@ -32,8 +32,6 @@ const (
 
 	rawGzipPrefix                = "rawgz:v1:"
 	maxBaselineDecompressedBytes = 128 << 20 // 128 MiB safety cap against corrupted/oversized gzip payloads.
-	defaultBaselinesLimit        = 200
-	maxBaselinesLimit            = 500
 )
 
 // NormalizeBaselineCategory maps any unrecognized or empty category to "manual".
@@ -66,16 +64,62 @@ type BaselineColumn struct {
 
 // BaselineObject captures a table, view, materialized view, partition, or synonym by natural key.
 type BaselineObject struct {
-	SchemaName   string           `json:"schema_name"`
-	Name         string           `json:"name"`
-	ObjectType   string           `json:"object_type"`
-	ParentSchema string           `json:"parent_schema,omitempty"`
-	ParentName   string           `json:"parent_name,omitempty"`
-	RowEstimate  int64            `json:"row_estimate"`
-	Description  string           `json:"description,omitempty"`
-	IsEncrypted  bool             `json:"is_encrypted,omitempty"`
-	ContentHash  string           `json:"content_hash,omitempty"`
-	Columns      []BaselineColumn `json:"columns"`
+	SchemaName         string           `json:"schema_name"`
+	Name               string           `json:"name"`
+	ObjectType         string           `json:"object_type"`
+	ParentSchema       string           `json:"parent_schema,omitempty"`
+	ParentName         string           `json:"parent_name,omitempty"`
+	RowEstimate        int64            `json:"row_estimate"`
+	Description        string           `json:"description,omitempty"`
+	IsEncrypted        bool             `json:"is_encrypted,omitempty"`
+	ContentHash        string           `json:"content_hash,omitempty"`
+	ViewDefinitionHash string           `json:"view_definition_hash,omitempty"`
+	Columns            []BaselineColumn `json:"columns"`
+}
+
+// ComputeViewDefinitionHash returns a deterministic SHA-256 hex digest of normalized view SQL,
+// or "" when the definition is empty. Only the hash (never raw SQL) is stored in object metadata.
+func ComputeViewDefinitionHash(def string) string {
+	norm := strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(def, "\r\n", "\n"), "\r", "\n")), " ")
+	if norm == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:])
+}
+
+// ExtractViewDefinitionHash reads view_def_hash from a DBObjectRecord.MetadataJSON string.
+func ExtractViewDefinitionHash(metadataJSON string) string {
+	raw := strings.TrimSpace(metadataJSON)
+	if raw == "" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return ""
+	}
+	if v, ok := m["view_def_hash"].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// WithViewDefinitionHash merges view_def_hash into an object's MetadataJSON string.
+func WithViewDefinitionHash(metadataJSON, hash string) string {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return metadataJSON
+	}
+	m := map[string]any{}
+	if raw := strings.TrimSpace(metadataJSON); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &m)
+	}
+	m["view_def_hash"] = hash
+	b, err := json.Marshal(m)
+	if err != nil {
+		return metadataJSON
+	}
+	return string(b)
 }
 
 // BaselineForeignKey captures a foreign-key constraint using natural table and column names.
@@ -283,7 +327,13 @@ func CanonicalizeBaselinePayload(p *BaselinePayload) {
 		if c := compareCI(a.Name, b.Name); c != 0 {
 			return c < 0
 		}
-		return compareCI(a.RoutineType, b.RoutineType) < 0
+		if c := compareCI(a.RoutineType, b.RoutineType); c != 0 {
+			return c < 0
+		}
+		if c := compareCI(a.Signature, b.Signature); c != 0 {
+			return c < 0
+		}
+		return a.Definition < b.Definition
 	})
 
 	if p.Permissions == nil {
@@ -595,27 +645,21 @@ func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]Bas
 	if fromBound, _, err := parseBaselineDateBound(filter.CreatedFrom, false); err != nil {
 		return nil, fmt.Errorf("list baselines created_from: %w", err)
 	} else if fromBound != "" {
-		where = append(where, "created_at >= ?")
+		where = append(where, "julianday(created_at) >= julianday(?)")
 		args = append(args, fromBound)
 	}
 	if toBound, exclusive, err := parseBaselineDateBound(filter.CreatedTo, true); err != nil {
 		return nil, fmt.Errorf("list baselines created_to: %w", err)
 	} else if toBound != "" {
 		if exclusive {
-			where = append(where, "created_at < ?")
+			where = append(where, "julianday(created_at) < julianday(?)")
 		} else {
-			where = append(where, "created_at <= ?")
+			where = append(where, "julianday(created_at) <= julianday(?)")
 		}
 		args = append(args, toBound)
 	}
 
 	limit := filter.Limit
-	if limit <= 0 {
-		limit = defaultBaselinesLimit
-	}
-	if limit > maxBaselinesLimit {
-		limit = maxBaselinesLimit
-	}
 	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
@@ -629,8 +673,14 @@ func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]Bas
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, offset)
+	query += " ORDER BY created_at DESC, id DESC"
+	if limit > 0 {
+		query += " LIMIT ? OFFSET ?"
+		args = append(args, limit, offset)
+	} else if offset > 0 {
+		query += " LIMIT -1 OFFSET ?"
+		args = append(args, offset)
+	}
 
 	rows, err := s.exec().QueryContext(ctx, query, args...)
 	if err != nil {

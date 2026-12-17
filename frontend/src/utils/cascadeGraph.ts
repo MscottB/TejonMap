@@ -4,6 +4,24 @@ import type { MessageKey } from '../i18n'
 import type { CascadeEdge, CascadeNode, CascadeResult } from '../types/api'
 import type { LayoutDirection } from './graphLayout'
 
+type CascadeTranslate = (key: MessageKey, params?: Record<string, string | number>) => string
+
+export function formatCascadeTruncatedReason(
+  reason: string | undefined,
+  t: CascadeTranslate
+): string {
+  const raw = (reason ?? '').trim()
+  const nodesMatch = /^max_nodes\s*\((\d+)\)/i.exec(raw)
+  if (nodesMatch?.[1]) {
+    return t('cascade.warn.truncatedMaxNodes', { count: Number(nodesMatch[1]) })
+  }
+  const depthMatch = /^max_depth\s*\((\d+)\)/i.exec(raw)
+  if (depthMatch?.[1]) {
+    return t('cascade.warn.truncatedMaxDepth', { depth: Number(depthMatch[1]) })
+  }
+  return t('cascade.warn.truncated')
+}
+
 export interface CascadeEdgeMeta {
   labelKey: MessageKey
   stroke: string

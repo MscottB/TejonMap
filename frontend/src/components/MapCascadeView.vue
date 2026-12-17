@@ -41,6 +41,7 @@ import {
   cascadeEdgeMeta,
   cascadeNodeDisplayName,
   collectCascadeBasketItems,
+  formatCascadeTruncatedReason,
   layoutCascadeWithDagre,
   type CascadeFlowEdgeData,
   type CascadeFlowNodeData,
@@ -766,6 +767,14 @@ function sendWholeCascadeToBasket(): void {
         >
           <Repeat class="h-3 w-3" />
           {{ t('cascade.warn.cyclesShort', { count: result.summary.cycles_detected }) }}
+        </span>
+        <span
+          v-if="result.summary.truncated"
+          data-testid="map-cascade-truncated-warning"
+          class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-950 ring-1 ring-amber-300"
+        >
+          <AlertTriangle class="h-3 w-3" />
+          {{ formatCascadeTruncatedReason(result.truncated_reason, t) }}
         </span>
       </div>
 

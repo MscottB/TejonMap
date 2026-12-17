@@ -290,26 +290,33 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, ser
 	objIDs := make(map[string]string)
 	for rows.Next() {
 		var (
-			schemaName, name, typeCode, desc string
-			rowEst                           int64
-			isEncrypted                      bool
+			schemaName, name, typeCode, desc, viewDef string
+			rowEst                                    int64
+			isEncrypted                               bool
 		)
-		if err := rows.Scan(&schemaName, &name, &typeCode, &rowEst, &desc, &isEncrypted); err != nil {
+		if err := rows.Scan(&schemaName, &name, &typeCode, &rowEst, &desc, &isEncrypted, &viewDef); err != nil {
 			return nil, fmt.Errorf("scan mssql object row: %w", err)
 		}
 		id := makeStableID("obj", serverKey, dbName, schemaName, name)
 		objIDs[objectMapKey(schemaName, name)] = id
 		objType := mapMSSQLObjectType(typeCode)
+		metaJSON := ""
+		if objType == "view" && !isEncrypted {
+			if vh := storage.ComputeViewDefinitionHash(viewDef); vh != "" {
+				metaJSON = storage.WithViewDefinitionHash("", vh)
+			}
+		}
 		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
-			ID:          id,
-			SchemaName:  schemaName,
-			Name:        name,
-			ObjectType:  objType,
-			RowEstimate: rowEst,
-			Description: desc,
-			IsEncrypted: isEncrypted,
-			ContentHash: hashStrings(schemaName, name, objType, strconv.FormatInt(rowEst, 10), desc, strconv.FormatBool(isEncrypted)),
-			LastSeenAt:  seenAt,
+			ID:           id,
+			SchemaName:   schemaName,
+			Name:         name,
+			ObjectType:   objType,
+			RowEstimate:  rowEst,
+			Description:  desc,
+			IsEncrypted:  isEncrypted,
+			MetadataJSON: metaJSON,
+			ContentHash:  hashStrings(schemaName, name, objType, strconv.FormatInt(rowEst, 10), desc, strconv.FormatBool(isEncrypted), metaJSON),
+			LastSeenAt:   seenAt,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -455,8 +462,11 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 		var (
 			schemaName, name, typeCode, desc string
 			def                              sql.NullString
+			parentSchema, parentTable        string
+			isInsteadOf                      bool
+			hasIns, hasUpd, hasDel           int
 		)
-		if err := rows.Scan(&schemaName, &name, &typeCode, &def, &desc); err != nil {
+		if err := rows.Scan(&schemaName, &name, &typeCode, &def, &desc, &parentSchema, &parentTable, &isInsteadOf, &hasIns, &hasUpd, &hasDel); err != nil {
 			return fmt.Errorf("scan mssql routine row: %w", err)
 		}
 		rType := mapMSSQLRoutineType(typeCode)
@@ -465,6 +475,10 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 		if def.Valid {
 			cleanDef = scanner.SanitizeSecrets(def.String)
 		}
+		sig := ""
+		if rType == "trigger" && strings.TrimSpace(parentTable) != "" {
+			sig = formatMSSQLTriggerSignature(parentSchema, parentTable, isInsteadOf, hasIns > 0, hasUpd > 0, hasDel > 0)
+		}
 		rtID := makeStableID("rt", serverKey, dbName, schemaName, name, rType)
 		idx := len(snap.Routines)
 		snap.Routines = append(snap.Routines, storage.RoutineRecord{
@@ -472,10 +486,11 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 			SchemaName:  schemaName,
 			Name:        name,
 			RoutineType: rType,
+			Signature:   sig,
 			Description: desc,
 			Definition:  cleanDef,
 			IsEncrypted: isEncrypted,
-			ContentHash: hashStrings(schemaName, name, rType, cleanDef, desc, strconv.FormatBool(isEncrypted)),
+			ContentHash: hashStrings(schemaName, name, rType, sig, cleanDef, desc, strconv.FormatBool(isEncrypted)),
 			LastSeenAt:  seenAt,
 		})
 		routineIdxByKey[objectMapKey(schemaName, name)] = idx
@@ -541,6 +556,35 @@ func (s *Scanner) scanDBRoutinesAndParams(ctx context.Context, ro *scanner.ReadO
 		}
 	}
 	return nil
+}
+
+func formatMSSQLTriggerSignature(parentSchema, parentTable string, isInsteadOf, hasIns, hasUpd, hasDel bool) string {
+	parentTable = strings.TrimSpace(parentTable)
+	if parentTable == "" {
+		return ""
+	}
+	target := quoteTSQLIdent(parentTable)
+	if ps := strings.TrimSpace(parentSchema); ps != "" {
+		target = quoteTSQLIdent(ps) + "." + target
+	}
+	timing := "AFTER"
+	if isInsteadOf {
+		timing = "INSTEAD OF"
+	}
+	var evs []string
+	if hasIns {
+		evs = append(evs, "INSERT")
+	}
+	if hasUpd {
+		evs = append(evs, "UPDATE")
+	}
+	if hasDel {
+		evs = append(evs, "DELETE")
+	}
+	if len(evs) == 0 {
+		return fmt.Sprintf("ON %s %s", target, timing)
+	}
+	return fmt.Sprintf("ON %s %s %s", target, timing, strings.Join(evs, ", "))
 }
 
 func (s *Scanner) scanDBSynonyms(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot) error {

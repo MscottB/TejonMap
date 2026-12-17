@@ -434,10 +434,10 @@ func TestScanDatabaseEncryptedModulesAndLimits(t *testing.T) {
 	const prefix = `^SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; `
 
 	mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}).
-			AddRow("dbo", "Pedidos", "U", int64(1500), "Tabla maestra de pedidos", false).
-			AddRow("dbo", "Clientes", "U", int64(200), "", false).
-			AddRow("dbo", "v_PedidosActivos", "V", int64(0), "", false),
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted", "view_def"}).
+			AddRow("dbo", "Pedidos", "U", int64(1500), "Tabla maestra de pedidos", false, "").
+			AddRow("dbo", "Clientes", "U", int64(200), "", false, "").
+			AddRow("dbo", "v_PedidosActivos", "V", int64(0), "", false, "CREATE VIEW dbo.v_PedidosActivos AS SELECT 1 AS id"),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}).
@@ -453,11 +453,11 @@ func TestScanDatabaseEncryptedModulesAndLimits(t *testing.T) {
 			AddRow("FK_Pedidos_Clientes", "dbo", "Pedidos", "ClienteID", "dbo", "Clientes", "ClienteID"),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}).
-			AddRow("dbo", "sp_Oculto", "P", nil, "").
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description", "parent_schema", "parent_table", "is_instead_of", "has_ins", "has_upd", "has_del"}).
+			AddRow("dbo", "sp_Oculto", "P", nil, "", "", "", false, 0, 0, 0).
 			AddRow("dbo", "sp_SyncRemoto", "P",
 				"CREATE PROCEDURE dbo.sp_SyncRemoto AS SELECT * FROM OPENROWSET('SQLNCLI', 'Server=10.0.0.88;Uid=sa;Pwd=SuperSecret99;', 'SELECT 1')",
-				"Sincroniza datos externos"),
+				"Sincroniza datos externos", "", "", false, 0, 0, 0),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}).
@@ -898,7 +898,7 @@ func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
 
 	expectDBScan := func(mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
-			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}),
+			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted", "view_def"}),
 		)
 		mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
 			sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}),
@@ -910,10 +910,10 @@ func TestScanDatabaseDistinctCodeRefIDsAcrossDBs(t *testing.T) {
 			sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}),
 		)
 		mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
-			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}).
+			sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description", "parent_schema", "parent_table", "is_instead_of", "has_ins", "has_upd", "has_del"}).
 				AddRow("dbo", "sp_Cierre", "P",
 					"CREATE PROCEDURE dbo.sp_Cierre AS SELECT * FROM [SRV_FIN].[Contabilidad].[dbo].[Asientos]",
-					""),
+					"", "", "", false, 0, 0, 0),
 		)
 		mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
 			sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}),
@@ -1061,8 +1061,8 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}).
-			AddRow("dbo", "Orders", "U", int64(10), "", false),
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted", "view_def"}).
+			AddRow("dbo", "Orders", "U", int64(10), "", false, ""),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}).
@@ -1077,7 +1077,7 @@ func TestNullableCatalogColumnsAndOrphanFKsAndParamErr(t *testing.T) {
 			AddRow("FK_Orders_Missing", "dbo", "Orders", "CustId", "dbo", "MissingTarget", "Id"),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}),
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description", "parent_schema", "parent_table", "is_instead_of", "has_ins", "has_upd", "has_del"}),
 	)
 	mock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}).
@@ -1181,7 +1181,7 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 	defer dbConn.Close()
 
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.objects`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted"}),
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "row_estimate", "description", "is_encrypted", "view_def"}),
 	)
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.columns`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "table_name", "ordinal_pos", "column_name", "data_type", "max_length", "precision", "scale", "is_nullable", "is_pk", "default_expr", "description"}),
@@ -1193,7 +1193,7 @@ func TestMSSQLPermissionDeduplication(t *testing.T) {
 		sqlmock.NewRows([]string{"constraint_name", "src_schema", "src_table", "src_column", "dst_schema", "dst_table", "dst_column"}),
 	)
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.sql_modules`).WillReturnRows(
-		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description"}),
+		sqlmock.NewRows([]string{"schema_name", "name", "type_code", "definition", "description", "parent_schema", "parent_table", "is_instead_of", "has_ins", "has_upd", "has_del"}),
 	)
 	dbMock.ExpectQuery(prefix + `.*FROM sys\.parameters`).WillReturnRows(
 		sqlmock.NewRows([]string{"schema_name", "routine_name", "param_name", "data_type", "max_length", "precision", "scale", "is_output"}),

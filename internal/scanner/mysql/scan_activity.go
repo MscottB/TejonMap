@@ -223,6 +223,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 		return ctx.Err()
 	}
 
+	dbUsageOK := false
 	dbMap := make(map[string]storage.ObjectUsageStatRecord)
 	tCtx, tCancel := withQueryTimeout(ctx)
 	rows, err := ro.QueryContext(tCtx, queryMySQLDBUsage)
@@ -248,11 +249,17 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 				CapturedAt:    capturedAt,
 			}
 		}
+		if rIterErr := rows.Err(); rIterErr == nil {
+			dbUsageOK = true
+		}
 		rows.Close()
 	}
 	tCancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if !dbUsageOK && err != nil {
+		meta.AddActivityNote("usage", "mysql_usage_unavailable")
 	}
 
 	rCtx, rCancel := withQueryTimeout(ctx)
@@ -285,6 +292,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 			}
 			dbMap[low] = rec
 		}
+		_ = rRows.Err()
 		rRows.Close()
 	}
 	rCancel()
@@ -293,56 +301,83 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 	}
 
 	var tableIOStats []storage.ObjectUsageStatRecord
-	pCtx, pCancel := withQueryTimeout(ctx)
-	pRows, pErr := ro.QueryContext(pCtx, queryMySQLPerfSchemaTableIO)
-	if pErr == nil {
-		for pRows.Next() {
-			var (
-				dbName, tblName   string
-				readOps, writeOps int64
-			)
-			if scanErr := pRows.Scan(&dbName, &tblName, &readOps, &writeOps); scanErr != nil {
-				continue
-			}
-			dbName = strings.TrimSpace(dbName)
-			tblName = strings.TrimSpace(tblName)
-			if dbName == "" || tblName == "" || isMySQLSystemDB(dbName) {
-				continue
-			}
-			low := strings.ToLower(dbName)
-			rec, ok := dbMap[low]
-			if !ok {
-				rec = storage.ObjectUsageStatRecord{
-					ID:           makeStableID("usgdb", serverKey, low),
-					ServerID:     serverID,
-					Scope:        "database",
-					DatabaseName: dbName,
-					StatsSince:   serverStartedAt,
-					CapturedAt:   capturedAt,
-				}
-			}
-			rec.ReadOps += readOps
-			rec.WriteOps += writeOps
-			dbMap[low] = rec
-
-			tableIOStats = append(tableIOStats, storage.ObjectUsageStatRecord{
-				ID:           makeStableID("usgtbl", serverKey, low, "", strings.ToLower(tblName)),
-				ServerID:     serverID,
-				Scope:        "table",
-				DatabaseName: dbName,
-				SchemaName:   "",
-				ObjectName:   tblName,
-				ReadOps:      readOps,
-				WriteOps:     writeOps,
-				StatsSince:   serverStartedAt,
-				CapturedAt:   capturedAt,
-			})
+	perfSchemaOff := false
+	psCtx, psCancel := withQueryTimeout(ctx)
+	var psVal string
+	if psErr := ro.QueryRowContext(psCtx, queryPerfSchemaSetting).Scan(&psVal); psErr == nil {
+		norm := strings.ToUpper(strings.TrimSpace(psVal))
+		if norm == "0" || norm == "OFF" || norm == "FALSE" {
+			perfSchemaOff = true
+			meta.AddActivityNote("usage", "mysql_usage_perf_schema_off")
 		}
-		pRows.Close()
 	}
-	pCancel()
+	psCancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+
+	if !perfSchemaOff {
+		pCtx, pCancel := withQueryTimeout(ctx)
+		pRows, pErr := ro.QueryContext(pCtx, queryMySQLPerfSchemaTableIO)
+		if pErr == nil {
+			const maxMySQLUsageTables = 8000
+			for pRows.Next() {
+				var (
+					dbName, tblName   string
+					readOps, writeOps int64
+				)
+				if scanErr := pRows.Scan(&dbName, &tblName, &readOps, &writeOps); scanErr != nil {
+					continue
+				}
+				dbName = strings.TrimSpace(dbName)
+				tblName = strings.TrimSpace(tblName)
+				if dbName == "" || tblName == "" || isMySQLSystemDB(dbName) {
+					continue
+				}
+				if len(tableIOStats) >= maxMySQLUsageTables {
+					meta.AddActivityNote("usage", "mysql_usage_table_cap_reached")
+					break
+				}
+				low := strings.ToLower(dbName)
+				rec, ok := dbMap[low]
+				if !ok {
+					rec = storage.ObjectUsageStatRecord{
+						ID:           makeStableID("usgdb", serverKey, low),
+						ServerID:     serverID,
+						Scope:        "database",
+						DatabaseName: dbName,
+						StatsSince:   serverStartedAt,
+						CapturedAt:   capturedAt,
+					}
+				}
+				rec.ReadOps += readOps
+				rec.WriteOps += writeOps
+				dbMap[low] = rec
+
+				tableIOStats = append(tableIOStats, storage.ObjectUsageStatRecord{
+					ID:           makeStableID("usgtbl", serverKey, low, "", strings.ToLower(tblName)),
+					ServerID:     serverID,
+					Scope:        "table",
+					DatabaseName: dbName,
+					SchemaName:   "",
+					ObjectName:   tblName,
+					ReadOps:      readOps,
+					WriteOps:     writeOps,
+					StatsSince:   serverStartedAt,
+					CapturedAt:   capturedAt,
+				})
+			}
+			if pIterErr := pRows.Err(); pIterErr != nil {
+				meta.AddActivityNote("usage", "mysql_usage_table_io_unavailable")
+			}
+			pRows.Close()
+		} else if dbUsageOK {
+			meta.AddActivityNote("usage", "mysql_usage_table_io_unavailable")
+		}
+		pCancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 
 	if len(dbMap) == 0 && len(tableIOStats) == 0 {
@@ -356,7 +391,9 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 		meta.AddActivityNote("usage", "server_started_at|"+serverStartedAt)
 	}
 	meta.AddActivityNote("usage", "mysql_usage_update_time_caveat")
-	meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+	if dbUsageOK || len(tableIOStats) > 0 {
+		meta.ActivityKinds = append(meta.ActivityKinds, "usage")
+	}
 	return nil
 }
 

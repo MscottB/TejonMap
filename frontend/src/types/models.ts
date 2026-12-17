@@ -1295,6 +1295,12 @@ export interface DatabaseMatchCandidate {
 export interface MatchDatabasesResult {
   terms: string[]
   candidates: DatabaseMatchCandidate[]
+  terms_truncated?: boolean
+  total_terms_input?: number
+  max_terms?: number
+  candidates_truncated?: boolean
+  total_candidates?: number
+  max_candidates?: number
 }
 
 export interface LineageJob {
