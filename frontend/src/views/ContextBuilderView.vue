@@ -26,6 +26,8 @@ import {
   getApi,
   type AIConfigView,
   type ContextPresetRecord,
+  type ContextRelationDiscoveryResult,
+  type ContextRelationEdge,
   type SearchResults,
   type SmartContextResult,
 } from '../types/api'
@@ -66,6 +68,9 @@ const deletePresetError = ref<string | null>(null)
 const quickQuery = ref('')
 const quickResults = ref<SearchResults | null>(null)
 const expanding = ref(false)
+const relationsDiscovery = ref<ContextRelationDiscoveryResult | null>(null)
+const relationsLoading = ref(false)
+const relationsError = ref<string | null>(null)
 const showFullPreview = ref(false)
 const pendingDiscard = ref<{ count: number; run: () => void } | null>(null)
 const leftTab = ref<'suggest' | 'catalog' | 'basket' | 'presets'>('suggest')
@@ -73,6 +78,7 @@ const leftTab = ref<'suggest' | 'catalog' | 'basket' | 'presets'>('suggest')
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
 let quickSearchSeq = 0
+let relationsSeq = 0
 
 const {
   preview,
@@ -177,6 +183,37 @@ const targetAiHost = computed(() => {
   }
 })
 
+async function refreshRelationsDiscovery(): Promise<void> {
+  if (basket.objectIds.length === 0 && basket.routineIds.length === 0) {
+    relationsSeq++
+    relationsDiscovery.value = null
+    relationsLoading.value = false
+    relationsError.value = null
+    return
+  }
+  const seq = ++relationsSeq
+  relationsLoading.value = true
+  relationsError.value = null
+  try {
+    const res = await api.discoverContextRelations({
+      object_ids: [...basket.objectIds],
+      routine_ids: [...basket.routineIds],
+      saved_query_ids: [...basket.savedQueryIds],
+    })
+    if (seq === relationsSeq) {
+      relationsDiscovery.value = res
+    }
+  } catch (err) {
+    if (seq === relationsSeq) {
+      relationsError.value = err instanceof Error ? err.message : String(err)
+    }
+  } finally {
+    if (seq === relationsSeq) {
+      relationsLoading.value = false
+    }
+  }
+}
+
 async function loadInitial(): Promise<void> {
   try {
     const [cfg, presetList] = await Promise.all([api.getAIConfig(), api.listPresets()])
@@ -185,7 +222,7 @@ async function loadInitial(): Promise<void> {
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   }
-  await refreshPreview()
+  await Promise.all([refreshPreview(), refreshRelationsDiscovery()])
 }
 
 onMounted(() => {
@@ -200,6 +237,7 @@ onActivated(() => {
     void loadInitial()
   } else if (isPreviewStale()) {
     void refreshPreview()
+    void refreshRelationsDiscovery()
   }
 })
 
@@ -249,12 +287,22 @@ watch(
     basket.linkIds,
     basket.savedQueryIds,
     basket.includePermissions,
+    basket.includeInferredRelations,
     basket.format,
     basket.redactHosts,
   ],
   () => {
     if (!isViewActive.value) return
     void refreshPreview()
+  },
+  { deep: true }
+)
+
+watch(
+  () => [basket.objectIds, basket.routineIds, basket.savedQueryIds],
+  () => {
+    if (!isViewActive.value) return
+    void refreshRelationsDiscovery()
   },
   { deep: true }
 )
@@ -274,6 +322,105 @@ function handleApplySmartContext(res: SmartContextResult, mode: 'replace' | 'mer
     statusNotice.value = t('smartContext.appliedNotice', { count: res.items.length })
     leftTab.value = 'basket'
   })
+}
+
+function handleAddRelatedTables(items: Array<{ id: string; label: string }>): void {
+  if (items.length === 0) return
+  const labelMap: Record<string, string> = {}
+  const ids = items.map((item) => {
+    labelMap[item.id] = item.label
+    return item.id
+  })
+  basket.addObjects(ids, labelMap)
+  statusNotice.value = t('context.relationsAddedNotice', { count: ids.length })
+}
+
+function handleAddRelatedRoutines(items: Array<{ id: string; label: string }>): void {
+  if (items.length === 0) return
+  const labelMap: Record<string, string> = {}
+  const ids = items.map((item) => {
+    labelMap[item.id] = item.label
+    return item.id
+  })
+  basket.addRoutines(ids, labelMap)
+  statusNotice.value = t('context.relationsAddedNotice', { count: ids.length })
+}
+
+function handleAddRelatedQueries(items: Array<{ id: string; label: string }>): void {
+  if (items.length === 0) return
+  const labelMap: Record<string, string> = {}
+  const ids = items.map((item) => {
+    labelMap[item.id] = item.label
+    return item.id
+  })
+  basket.addSavedQueries(ids, labelMap)
+  statusNotice.value = t('context.relationsAddedNotice', { count: ids.length })
+}
+
+async function handleConfirmVirtualRelation(edge: ContextRelationEdge): Promise<void> {
+  error.value = null
+  expanding.value = true
+  try {
+    await api.confirmVirtualRelation({
+      relation_key: edge.key,
+      server_id: edge.server_id,
+      database_name: edge.database_name,
+      src_object_name: edge.src_object_name,
+      src_column: edge.src_column,
+      dst_object_name: edge.dst_object_name,
+      dst_column: edge.dst_column,
+      notes: edge.evidence || '',
+    })
+    statusNotice.value = t('context.relationsConfirmedNotice')
+    await Promise.all([refreshRelationsDiscovery(), refreshPreview()])
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
+  }
+}
+
+async function handleRemoveVirtualRelation(edge: ContextRelationEdge): Promise<void> {
+  if (!edge.dependency_id) return
+  error.value = null
+  expanding.value = true
+  try {
+    await api.deleteCatalogDependency(edge.dependency_id)
+    statusNotice.value = t('context.relationsRemovedNotice')
+    await Promise.all([refreshRelationsDiscovery(), refreshPreview()])
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
+  }
+}
+
+async function handleDismissRelation(edge: ContextRelationEdge): Promise<void> {
+  error.value = null
+  expanding.value = true
+  try {
+    await api.dismissInferredRelation(edge.key)
+    statusNotice.value = t('context.relationsDismissedNotice')
+    await Promise.all([refreshRelationsDiscovery(), refreshPreview()])
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
+  }
+}
+
+async function handleResetDismissedRelations(): Promise<void> {
+  error.value = null
+  expanding.value = true
+  try {
+    await api.resetDismissedRelations()
+    statusNotice.value = t('context.relationsResetDismissedNotice')
+    await Promise.all([refreshRelationsDiscovery(), refreshPreview()])
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    expanding.value = false
+  }
 }
 
 async function handleExpandFK(): Promise<void> {
@@ -643,11 +790,22 @@ async function runQuickSearch(): Promise<void> {
               v-model:quick-query="quickQuery"
               :quick-results="quickResults"
               :busy="expanding"
+              :relations-discovery="relationsDiscovery"
+              :relations-loading="relationsLoading"
+              :relations-error="relationsError"
               @clear="confirmDiscard(basket.totalCount, basket.clearBasket)"
               @quick-search="runQuickSearch"
               @expand-db="expandDatabaseInBasket"
               @expand-fk="handleExpandFK"
               @expand-routines="handleExpandRoutines"
+              @add-related-tables="handleAddRelatedTables"
+              @add-related-routines="handleAddRelatedRoutines"
+              @add-related-queries="handleAddRelatedQueries"
+              @confirm-relation="handleConfirmVirtualRelation"
+              @remove-virtual-relation="handleRemoveVirtualRelation"
+              @dismiss-relation="handleDismissRelation"
+              @reset-dismissed="handleResetDismissedRelations"
+              @refresh-relations="refreshRelationsDiscovery"
             />
           </div>
 
@@ -756,6 +914,16 @@ async function runQuickSearch(): Promise<void> {
                   class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
                 />
                 <span class="font-medium text-slate-700">{{ t('context.includePermissions') }}</span>
+              </label>
+
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  v-model="basket.includeInferredRelations"
+                  type="checkbox"
+                  data-testid="include-inferred-toggle"
+                  class="rounded border-slate-300 text-tejon-emerald focus:ring-tejon-emerald"
+                />
+                <span class="font-medium text-slate-700">{{ t('context.includeInferredRelations') }}</span>
               </label>
 
               <label class="inline-flex cursor-pointer items-center gap-1.5">

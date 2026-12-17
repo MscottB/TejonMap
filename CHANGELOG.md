@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.31.0
+
+### Español
+- **Detección offline de relaciones inferidas y virtuales en el Constructor de Contexto IA:** cuando una base de datos no tiene claves foráneas declaradas (o tiene pocas), TejonMap ahora detecta automáticamente relaciones reales a partir de `JOIN`s en procedimientos almacenados, vistas y consultas guardadas, columnas PK compartidas y coincidencias de claves por nombre, mostrando la evidencia encontrada.
+- **Panel interactivo de «Relaciones detectadas» y relaciones virtuales confirmadas:** desde la cesta puedes revisar tablas relacionadas filtradas por dirección (`Padres FK`, `Hijas FK`, `Inferidas / JOIN`, `De SPs`), procedimientos y consultas vinculadas, agregarlas con un clic, confirmar relaciones virtuales para que se guarden en tu catálogo y viajen en paquetes de equipo, o descartar falsos positivos (con opción de restaurarlos).
+- **Aviso inmediato al partir desde un SP:** si agregas un procedimiento almacenado a la cesta y sus tablas aún no están incluidas, aparece un aviso con botón de un clic para sumarlas al instante.
+- **Modo «Pegar SQL o código» en Sugerir IA:** además de describir lo que necesitas en lenguaje natural, ahora puedes pegar una consulta SQL, un error o un fragmento de código para detectar localmente las tablas, procedimientos y vecinos relacionados por `JOIN` o clave compartida.
+- **Contexto exportado más completo para IA:** los contextos en Markdown, JSON y Mermaid incluyen ahora las referencias entrantes (`Referenced By`), las relaciones inferidas/virtuales (como líneas punteadas en Mermaid) y los patrones de `JOIN` observados en SPs y consultas guardadas, respetando siempre la anonimización y redacción de secretos (con opción para activar o desactivar relaciones inferidas).
+
+### English
+- **Offline detection of inferred and virtual relationships in the AI Context Builder:** when a database has few or no declared foreign keys, TejonMap now automatically infers real relationships from `JOIN` clauses in stored procedures, views, and saved queries, shared primary-key columns, and key-name matches, showing the supporting evidence.
+- **Interactive "Detected relations" drawer & confirmed virtual relationships:** right from the basket you can browse related tables filtered by direction (`FK Parents`, `FK Children`, `Inferred / JOIN`, `From SPs`), related routines, and saved queries, add them in one click, confirm virtual relationships so they persist in your catalog and travel in team bundles, or dismiss false positives (with an option to restore them).
+- **One-click alert when starting from an SP:** if you add a stored procedure to the basket and its referenced tables are not included yet, a banner lets you add all missing tables in a single click.
+- **"Paste SQL or code" mode in AI Suggest:** in addition to natural-language descriptions, you can now paste a SQL query, error message, or code snippet to locally detect matching tables, routines, and neighbors linked via `JOIN`s or shared key columns.
+- **Richer AI context exports:** Markdown, JSON, and Mermaid exports now include incoming foreign-key references (`Referenced By`), inferred/virtual relationships (rendered as dashed lines in Mermaid), and common `JOIN` patterns observed in SPs and saved queries, always respecting host anonymization and secret redaction (with a toggle to include or exclude inferred relations).
+
 ## v2.30.0
 
 ### Español

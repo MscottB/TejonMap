@@ -687,6 +687,7 @@ export interface ExportRequest {
   link_ids: string[]
   saved_query_ids?: string[]
   include_permissions: boolean
+  include_inferred_relations?: boolean
   format: ExportFormat
   redact_hosts: boolean
   prompt_prefix?: string
@@ -775,12 +776,98 @@ export interface CatalogBookmarkRecord {
 
 export interface SmartContextRequest {
   query: string
+  mode?: 'query' | 'sql_code'
   server_id: string
   database_id: string
   token_budget: number
   include_fk_neighbors: boolean
+  include_inferred_relations?: boolean
   include_routines: boolean
   include_saved_queries: boolean
+}
+
+export interface ContextRelationDiscoveryRequest {
+  object_ids: string[]
+  routine_ids: string[]
+  saved_query_ids?: string[]
+}
+
+export interface RelatedTableSuggestion {
+  id: string
+  label: string
+  database_id: string
+  database_name: string
+  server_id: string
+  group:
+    | 'fk_parent'
+    | 'fk_child'
+    | 'virtual'
+    | 'routine_join'
+    | 'query_join'
+    | 'pk_match'
+    | 'name_match'
+    | 'routine_table'
+    | string
+  confidence: string
+  evidence: string
+  access_kind?: string
+}
+
+export interface RelatedRoutineSuggestion {
+  id: string
+  label: string
+  routine_type: string
+  database_id: string
+  database_name: string
+  reason: 'references_table' | 'called_by_routine' | 'calls_routine' | string
+  evidence: string
+}
+
+export interface RelatedQuerySuggestion {
+  id: string
+  title: string
+  database_id: string
+  database_name: string
+  matched_table: string
+}
+
+export interface ContextRelationEdge {
+  key: string
+  server_id: string
+  database_id: string
+  database_name: string
+  src_object_id: string
+  src_object_name: string
+  src_column: string
+  dst_object_id: string
+  dst_object_name: string
+  dst_column: string
+  source: string
+  confidence: string
+  evidence: string
+  join_snippet?: string
+  confirmed: boolean
+  dependency_id?: string
+}
+
+export interface ContextRelationDiscoveryResult {
+  related_tables: RelatedTableSuggestion[]
+  missing_routine_tables: RelatedTableSuggestion[]
+  related_routines: RelatedRoutineSuggestion[]
+  related_queries: RelatedQuerySuggestion[]
+  relations: ContextRelationEdge[]
+  dismissed_count: number
+}
+
+export interface VirtualRelationRequest {
+  relation_key: string
+  server_id: string
+  database_name: string
+  src_object_name: string
+  src_column: string
+  dst_object_name: string
+  dst_column: string
+  notes: string
 }
 
 export interface SmartContextHit {

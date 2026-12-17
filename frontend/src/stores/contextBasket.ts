@@ -11,6 +11,7 @@ interface SelectionSnapshot {
   link_ids?: string[]
   saved_query_ids?: string[]
   include_permissions?: boolean
+  include_inferred_relations?: boolean
 }
 
 function addUnique(list: string[], id: string): string[] {
@@ -41,6 +42,7 @@ export const useContextBasketStore = defineStore('contextBasket', () => {
   const attachedDiffContext = ref<{ title: string; markdown: string } | null>(null)
   const labels = ref<Record<string, string>>({})
   const includePermissions = ref(false)
+  const includeInferredRelations = ref(true)
   const format = ref<ExportFormat>('markdown')
   const redactHosts = ref(true)
   const autoClearClipboard = ref(true)
@@ -269,6 +271,7 @@ async function readClipboardText(): Promise<string | null> {
       link_ids: [...linkIds.value],
       saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
+      include_inferred_relations: includeInferredRelations.value,
       format: format.value,
       redact_hosts: enforceRedaction ? true : redactHosts.value,
     }
@@ -283,6 +286,7 @@ async function readClipboardText(): Promise<string | null> {
       link_ids: [...linkIds.value],
       saved_query_ids: [...savedQueryIds.value],
       include_permissions: includePermissions.value,
+      include_inferred_relations: includeInferredRelations.value,
     }
     return JSON.stringify(payload)
   }
@@ -304,6 +308,8 @@ async function readClipboardText(): Promise<string | null> {
     linkIds.value = Array.isArray(parsed.link_ids) ? [...parsed.link_ids] : []
     savedQueryIds.value = Array.isArray(parsed.saved_query_ids) ? [...parsed.saved_query_ids] : []
     includePermissions.value = Boolean(parsed.include_permissions)
+    includeInferredRelations.value =
+      typeof parsed.include_inferred_relations === 'boolean' ? parsed.include_inferred_relations : true
     if (preset.format === 'mermaid' || preset.format === 'json' || preset.format === 'markdown') {
       format.value = preset.format
       if (preset.format !== 'markdown') {
@@ -325,6 +331,7 @@ async function readClipboardText(): Promise<string | null> {
     attachedDiffContext,
     labels,
     includePermissions,
+    includeInferredRelations,
     format,
     redactHosts,
     autoClearClipboard,

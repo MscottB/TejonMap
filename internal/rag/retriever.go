@@ -11,6 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"tejonmap/internal/analyzer"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/storage"
 )
@@ -24,13 +25,15 @@ const (
 
 // SmartContextRequest configures an in-memory FTS5 + Graph-RAG context retrieval query.
 type SmartContextRequest struct {
-	Query               string `json:"query"`
-	ServerID            string `json:"server_id"`
-	DatabaseID          string `json:"database_id"`
-	TokenBudget         int    `json:"token_budget"`
-	IncludeFKNeighbors  bool   `json:"include_fk_neighbors"`
-	IncludeRoutines     bool   `json:"include_routines"`
-	IncludeSavedQueries bool   `json:"include_saved_queries"`
+	Query                    string `json:"query"`
+	Mode                     string `json:"mode,omitempty"` // "query" (default) | "sql_code"
+	ServerID                 string `json:"server_id"`
+	DatabaseID               string `json:"database_id"`
+	TokenBudget              int    `json:"token_budget"`
+	IncludeFKNeighbors       bool   `json:"include_fk_neighbors"`
+	IncludeInferredRelations bool   `json:"include_inferred_relations,omitempty"`
+	IncludeRoutines          bool   `json:"include_routines"`
+	IncludeSavedQueries      bool   `json:"include_saved_queries"`
 }
 
 // SmartContextHit describes one item recommended by FTS5 BM25 or graph expansion.
@@ -71,8 +74,9 @@ type Dataset struct {
 	Routines     []storage.RoutineRecord
 	Annotations  []storage.AnnotationRecord
 	Dependencies []storage.CatalogDependencyRecord
-	SavedQueries []storage.SavedQueryRecord
-	Bookmarks    []storage.CatalogBookmarkRecord
+	SavedQueries          []storage.SavedQueryRecord
+	Bookmarks             []storage.CatalogBookmarkRecord
+	DismissedRelationKeys map[string]bool
 }
 
 var stopWords = map[string]struct{}{
@@ -185,9 +189,17 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 		TokenBudget:   budget,
 	}
 
+	isSQLCodeMode := strings.EqualFold(strings.TrimSpace(req.Mode), "sql_code")
 	ftsExpr := BuildSafeFTSQuery(req.Query)
-	if ftsExpr == "" {
+	if !isSQLCodeMode && ftsExpr == "" {
 		return res, nil
+	}
+	var codeIdents []string
+	if isSQLCodeMode {
+		codeIdents = analyzer.ExtractSQLCodeIdentifiers(req.Query)
+		if len(codeIdents) == 0 && ftsExpr == "" {
+			return res, nil
+		}
 	}
 
 	dbByID := make(map[string]storage.DatabaseRecord, len(ds.Databases))
@@ -449,18 +461,6 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 	}
 	_ = insertStmt.Close()
 
-	rows, err := memDB.QueryContext(ctx, `
-		SELECT doc_id, bm25(docs, 0.0, 0.0, 0.0, 0.0, 8.0, 4.0, 1.5) AS rank
-		FROM docs
-		WHERE docs MATCH ?
-		ORDER BY rank ASC, doc_id ASC
-		LIMIT ?
-	`, ftsExpr, maxSeedHits)
-	if err != nil {
-		return res, fmt.Errorf("query fts5: %w", err)
-	}
-	defer rows.Close()
-
 	type rankedHit struct {
 		doc    indexedDoc
 		reason string
@@ -469,33 +469,169 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 	candidates := make([]rankedHit, 0)
 	seenDoc := make(map[string]bool)
 	seedObjIDs := make([]string, 0)
+	seedRoutineIDs := make([]string, 0)
+	addSeedObj := func(id string) {
+		for _, existing := range seedObjIDs {
+			if existing == id {
+				return
+			}
+		}
+		seedObjIDs = append(seedObjIDs, id)
+	}
 
-	for rows.Next() {
-		var docID string
-		var rank float64
-		if err := rows.Scan(&docID, &rank); err != nil {
-			return res, fmt.Errorf("scan fts5 hit: %w", err)
+	if isSQLCodeMode && len(codeIdents) > 0 {
+		identSet := make(map[string]bool, len(codeIdents))
+		for _, idt := range codeIdents {
+			identSet[strings.ToLower(idt)] = true
 		}
-		doc, ok := docs[docID]
-		if !ok || seenDoc[docID] {
-			continue
+		type codeScored struct {
+			doc   indexedDoc
+			score float64
 		}
-		seenDoc[docID] = true
-		reason := "bm25_match"
-		if doc.kind == "saved_query" {
-			reason = "saved_query"
+		matched := make([]codeScored, 0)
+		for _, obj := range ds.Objects {
+			if obj.ParentObjectID != "" {
+				continue
+			}
+			docID := "object|" + obj.ID
+			doc, ok := docs[docID]
+			if !ok {
+				continue
+			}
+			qLow := strings.ToLower(qualifiedName(obj.SchemaName, obj.Name))
+			nLow := strings.ToLower(obj.Name)
+			score := 0.0
+			if identSet[qLow] {
+				score += 10.0
+			} else if identSet[nLow] {
+				score += 8.0
+			}
+			for _, col := range colsByObj[obj.ID] {
+				cLow := strings.ToLower(col.Name)
+				if identSet[nLow+"."+cLow] {
+					score += 4.0
+				} else if len([]rune(cLow)) >= 4 && identSet[cLow] {
+					score += 1.5
+				}
+			}
+			if score > 0 {
+				matched = append(matched, codeScored{doc: doc, score: score})
+			}
 		}
-		score := math.Round((-rank)*100) / 100
-		if score <= 0 {
-			score = 0.01
+		for _, rt := range ds.Routines {
+			docID := "routine|" + rt.ID
+			doc, ok := docs[docID]
+			if !ok {
+				continue
+			}
+			qLow := strings.ToLower(qualifiedName(rt.SchemaName, rt.Name))
+			nLow := strings.ToLower(rt.Name)
+			if identSet[qLow] || identSet[nLow] {
+				score := 9.0
+				if identSet[qLow] {
+					score = 10.0
+				}
+				matched = append(matched, codeScored{doc: doc, score: score})
+			}
 		}
-		candidates = append(candidates, rankedHit{doc: doc, reason: reason, score: score})
-		if doc.kind == "object" {
-			seedObjIDs = append(seedObjIDs, doc.id)
+		sort.Slice(matched, func(i, j int) bool {
+			if matched[i].score != matched[j].score {
+				return matched[i].score > matched[j].score
+			}
+			return matched[i].doc.label < matched[j].doc.label
+		})
+		for _, m := range matched {
+			if len(candidates) >= maxSeedHits {
+				break
+			}
+			docID := m.doc.kind + "|" + m.doc.id
+			if seenDoc[docID] {
+				continue
+			}
+			seenDoc[docID] = true
+			candidates = append(candidates, rankedHit{doc: m.doc, reason: "code_match", score: m.score})
+			if m.doc.kind == "object" {
+				addSeedObj(m.doc.id)
+			} else if m.doc.kind == "routine" {
+				seedRoutineIDs = append(seedRoutineIDs, m.doc.id)
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return res, err
+
+	if len(candidates) == 0 && ftsExpr != "" {
+		rows, err := memDB.QueryContext(ctx, `
+			SELECT doc_id, bm25(docs, 0.0, 0.0, 0.0, 0.0, 8.0, 4.0, 1.5) AS rank
+			FROM docs
+			WHERE docs MATCH ?
+			ORDER BY rank ASC, doc_id ASC
+			LIMIT ?
+		`, ftsExpr, maxSeedHits)
+		if err != nil {
+			return res, fmt.Errorf("query fts5: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var docID string
+			var rank float64
+			if err := rows.Scan(&docID, &rank); err != nil {
+				return res, fmt.Errorf("scan fts5 hit: %w", err)
+			}
+			doc, ok := docs[docID]
+			if !ok || seenDoc[docID] {
+				continue
+			}
+			seenDoc[docID] = true
+			reason := "bm25_match"
+			if doc.kind == "saved_query" {
+				reason = "saved_query"
+			}
+			score := math.Round((-rank)*100) / 100
+			if score <= 0 {
+				score = 0.01
+			}
+			candidates = append(candidates, rankedHit{doc: doc, reason: reason, score: score})
+			if doc.kind == "object" {
+				addSeedObj(doc.id)
+			} else if doc.kind == "routine" {
+				seedRoutineIDs = append(seedRoutineIDs, doc.id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return res, err
+		}
+	}
+
+	// Bidirectional expansion: when seed routines matched, pull in the tables they read/write.
+	if len(seedRoutineIDs) > 0 {
+		rtByID := make(map[string]storage.RoutineRecord, len(ds.Routines))
+		for _, rt := range ds.Routines {
+			rtByID[rt.ID] = rt
+		}
+		objsByDB := make(map[string][]storage.DBObjectRecord)
+		for _, o := range ds.Objects {
+			if o.ParentObjectID == "" {
+				objsByDB[o.DatabaseID] = append(objsByDB[o.DatabaseID], o)
+			}
+		}
+		for _, rtID := range seedRoutineIDs {
+			rt, ok := rtByID[rtID]
+			if !ok || strings.TrimSpace(rt.Definition) == "" {
+				continue
+			}
+			reads, writes := analyzer.TableAccess(rt.Definition, objsByDB[rt.DatabaseID])
+			for _, touched := range append(writes, reads...) {
+				docID := "object|" + touched.ID
+				if seenDoc[docID] {
+					continue
+				}
+				if doc, ok := docs[docID]; ok && inScope(doc.serverID, doc.databaseID) {
+					seenDoc[docID] = true
+					candidates = append(candidates, rankedHit{doc: doc, reason: "routine_table", score: 0.75})
+					addSeedObj(touched.ID)
+				}
+			}
+		}
 	}
 
 	if req.IncludeFKNeighbors && len(seedObjIDs) > 0 {
@@ -507,6 +643,89 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 			if doc, ok := docs[docID]; ok && inScope(doc.serverID, doc.databaseID) {
 				seenDoc[docID] = true
 				candidates = append(candidates, rankedHit{doc: doc, reason: "fk_neighbor", score: 0.5})
+			}
+		}
+	}
+
+	if req.IncludeInferredRelations && len(seedObjIDs) > 0 {
+		seedDBSet := make(map[string]bool)
+		seedObjSet := make(map[string]bool, len(seedObjIDs))
+		for _, id := range seedObjIDs {
+			seedObjSet[id] = true
+			if doc, ok := docs["object|"+id]; ok && doc.databaseID != "" {
+				seedDBSet[doc.databaseID] = true
+			}
+		}
+		for dbID := range seedDBSet {
+			db, ok := dbByID[dbID]
+			if !ok {
+				continue
+			}
+			var dbObjs []storage.DBObjectRecord
+			var dbCols []storage.ColumnRecord
+			var dbFKs []storage.ForeignKeyRecord
+			var dbRts []storage.RoutineRecord
+			for _, o := range ds.Objects {
+				if o.DatabaseID == dbID && o.ParentObjectID == "" {
+					dbObjs = append(dbObjs, o)
+					dbCols = append(dbCols, colsByObj[o.ID]...)
+				}
+			}
+			for _, fk := range ds.ForeignKeys {
+				if fk.DatabaseID == dbID {
+					dbFKs = append(dbFKs, fk)
+				}
+			}
+			for _, rt := range ds.Routines {
+				if rt.DatabaseID == dbID {
+					dbRts = append(dbRts, rt)
+				}
+			}
+			rels := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
+				ServerID:       db.ServerID,
+				Database:       db,
+				Objects:        dbObjs,
+				Columns:        dbCols,
+				ForeignKeys:    dbFKs,
+				Routines:       dbRts,
+				SavedQueries:   ds.SavedQueries,
+				Dependencies:   ds.Dependencies,
+				DismissedKeys:  ds.DismissedRelationKeys,
+				FocusObjectIDs: seedObjSet,
+			})
+			for _, rel := range rels {
+				if rel.Source == "fk" {
+					continue
+				}
+				neighborID := ""
+				if seedObjSet[rel.SrcObjectID] && !seedObjSet[rel.DstObjectID] {
+					neighborID = rel.DstObjectID
+				} else if seedObjSet[rel.DstObjectID] && !seedObjSet[rel.SrcObjectID] {
+					neighborID = rel.SrcObjectID
+				}
+				if neighborID == "" {
+					continue
+				}
+				docID := "object|" + neighborID
+				if seenDoc[docID] {
+					continue
+				}
+				doc, ok := docs[docID]
+				if !ok || !inScope(doc.serverID, doc.databaseID) {
+					continue
+				}
+				seenDoc[docID] = true
+				reason := "key_column_match"
+				score := 0.38
+				switch rel.Source {
+				case "virtual":
+					reason = "virtual_relation"
+					score = 0.65
+				case "routine_join", "query_join":
+					reason = "join_neighbor"
+					score = 0.55
+				}
+				candidates = append(candidates, rankedHit{doc: doc, reason: reason, score: score})
 			}
 		}
 	}
@@ -540,9 +759,8 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 			if !ok {
 				continue
 			}
-			lowerSQL := strings.ToLower(sq.SQLText)
 			for _, tbl := range seedNames {
-				if strings.Contains(lowerSQL, tbl) {
+				if analyzer.Mentions(sq.SQLText, tbl) {
 					seenDoc[docID] = true
 					candidates = append(candidates, rankedHit{doc: doc, reason: "saved_query", score: 0.35})
 					break

@@ -34,18 +34,36 @@ type jsonForeignKey struct {
 	DstColumn      string `json:"dst_column"`
 }
 
+type jsonIncomingForeignKey struct {
+	ConstraintName string `json:"constraint_name"`
+	SrcTable       string `json:"src_table"`
+	SrcColumn      string `json:"src_column"`
+	DstColumn      string `json:"dst_column"`
+}
+
+type jsonInferredRelation struct {
+	SrcTable   string `json:"src_table"`
+	SrcColumn  string `json:"src_column,omitempty"`
+	DstTable   string `json:"dst_table"`
+	DstColumn  string `json:"dst_column,omitempty"`
+	Source     string `json:"source"`
+	Confidence string `json:"confidence"`
+	Evidence   string `json:"evidence,omitempty"`
+}
+
 type jsonObject struct {
-	TargetKey   string           `json:"target_key"`
-	Database    string           `json:"database"`
-	SchemaName  string           `json:"schema_name"`
-	Name        string           `json:"name"`
-	ObjectType  string           `json:"object_type"`
-	RowEstimate int64            `json:"row_estimate"`
-	Description  string           `json:"description,omitempty"`
-	Annotations  []jsonAnnotation `json:"annotations"`
-	Dependencies []jsonDependency `json:"dependencies,omitempty"`
-	Columns      []jsonColumn     `json:"columns"`
-	ForeignKeys  []jsonForeignKey `json:"foreign_keys"`
+	TargetKey           string                   `json:"target_key"`
+	Database            string                   `json:"database"`
+	SchemaName          string                   `json:"schema_name"`
+	Name                string                   `json:"name"`
+	ObjectType          string                   `json:"object_type"`
+	RowEstimate         int64                    `json:"row_estimate"`
+	Description         string                   `json:"description,omitempty"`
+	Annotations         []jsonAnnotation         `json:"annotations"`
+	Dependencies        []jsonDependency         `json:"dependencies,omitempty"`
+	Columns             []jsonColumn             `json:"columns"`
+	ForeignKeys         []jsonForeignKey         `json:"foreign_keys"`
+	IncomingForeignKeys []jsonIncomingForeignKey `json:"incoming_foreign_keys,omitempty"`
 }
 
 type jsonRoutine struct {
@@ -108,14 +126,16 @@ type jsonSavedQuery struct {
 }
 
 type jsonExportPayload struct {
-	PrivacySummary PrivacySummary   `json:"privacy_summary"`
-	Servers        []jsonServer     `json:"servers"`
-	Databases      []jsonDatabase   `json:"databases"`
-	Objects        []jsonObject     `json:"objects"`
-	Routines       []jsonRoutine    `json:"routines"`
-	Links          []jsonLink       `json:"links"`
-	SavedQueries   []jsonSavedQuery `json:"saved_queries,omitempty"`
-	Permissions    []jsonPermission `json:"permissions"`
+	PrivacySummary        PrivacySummary         `json:"privacy_summary"`
+	Servers               []jsonServer           `json:"servers"`
+	Databases             []jsonDatabase         `json:"databases"`
+	Objects               []jsonObject           `json:"objects"`
+	InferredRelationships []jsonInferredRelation `json:"inferred_relationships,omitempty"`
+	CommonJoinPatterns    []string               `json:"common_join_patterns,omitempty"`
+	Routines              []jsonRoutine          `json:"routines"`
+	Links                 []jsonLink             `json:"links"`
+	SavedQueries          []jsonSavedQuery       `json:"saved_queries,omitempty"`
+	Permissions           []jsonPermission       `json:"permissions"`
 }
 
 func renderJSON(re *resolvedExport) (string, error) {
@@ -189,19 +209,54 @@ func renderJSON(re *resolvedExport) (string, error) {
 				DstColumn:      fk.DstColumn,
 			})
 		}
+		var jInFKs []jsonIncomingForeignKey
+		for _, fk := range re.fksByDst[obj.ID] {
+			srcName := fk.SrcObjectID
+			if srcObj, ok := re.objByID[fk.SrcObjectID]; ok {
+				srcName = qualifiedName(srcObj.SchemaName, srcObj.Name)
+			}
+			jInFKs = append(jInFKs, jsonIncomingForeignKey{
+				ConstraintName: fk.ConstraintName,
+				SrcTable:       srcName,
+				SrcColumn:      fk.SrcColumn,
+				DstColumn:      fk.DstColumn,
+			})
+		}
 		payload.Objects = append(payload.Objects, jsonObject{
-			TargetKey:    re.scrubText(objectTargetKey(obj, db, srv)),
-			Database:     db.Name,
-			SchemaName:   obj.SchemaName,
-			Name:         obj.Name,
-			ObjectType:   obj.ObjectType,
-			RowEstimate:  obj.RowEstimate,
-			Description:  re.scrubText(obj.Description),
-			Annotations:  toJSONAnnotations(re.anns.forObject(obj, db, srv), re.scrubText),
-			Dependencies: re.deps.toJSONDependencies(re.deps.forObject(obj, db, srv), re),
-			Columns:      jCols,
-			ForeignKeys:  jFKs,
+			TargetKey:           re.scrubText(objectTargetKey(obj, db, srv)),
+			Database:            db.Name,
+			SchemaName:          obj.SchemaName,
+			Name:                obj.Name,
+			ObjectType:          obj.ObjectType,
+			RowEstimate:         obj.RowEstimate,
+			Description:         re.scrubText(obj.Description),
+			Annotations:         toJSONAnnotations(re.anns.forObject(obj, db, srv), re.scrubText),
+			Dependencies:        re.deps.toJSONDependencies(re.deps.forObject(obj, db, srv), re),
+			Columns:             jCols,
+			ForeignKeys:         jFKs,
+			IncomingForeignKeys: jInFKs,
 		})
+	}
+
+	if len(re.inferredRelations) > 0 {
+		payload.InferredRelationships = make([]jsonInferredRelation, 0, len(re.inferredRelations))
+		for _, r := range re.inferredRelations {
+			payload.InferredRelationships = append(payload.InferredRelationships, jsonInferredRelation{
+				SrcTable:   re.scrubText(r.SrcObjectName),
+				SrcColumn:  re.scrubText(r.SrcColumn),
+				DstTable:   re.scrubText(r.DstObjectName),
+				DstColumn:  re.scrubText(r.DstColumn),
+				Source:     r.Source,
+				Confidence: r.Confidence,
+				Evidence:   re.scrubText(r.Evidence),
+			})
+		}
+	}
+	if len(re.commonJoinPatterns) > 0 {
+		payload.CommonJoinPatterns = make([]string, 0, len(re.commonJoinPatterns))
+		for _, snip := range re.commonJoinPatterns {
+			payload.CommonJoinPatterns = append(payload.CommonJoinPatterns, re.scrubText(snip))
+		}
 	}
 
 	for _, rt := range re.routines {

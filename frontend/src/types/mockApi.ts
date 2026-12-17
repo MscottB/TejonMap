@@ -1268,6 +1268,32 @@ export function createFallbackMockApi(): TejonApi {
     async formatApplicationReport(appID: string, format: string): Promise<string> {
       return format === 'json' ? JSON.stringify({ id: appID }, null, 2) : `# Application ${appID}\n`
     },
+    async discoverContextRelations(_req) {
+      return {
+        related_tables: [],
+        missing_routine_tables: [],
+        related_routines: [],
+        related_queries: [],
+        relations: [],
+        dismissed_count: 0,
+      }
+    },
+    async confirmVirtualRelation(req) {
+      return {
+        id: `vrel-${Date.now()}`,
+        source_kind: 'column',
+        source_key: `${req.server_id}/${req.database_name}/${req.src_object_name}.${req.src_column}`,
+        target_kind: 'column',
+        target_key: `${req.server_id}/${req.database_name}/${req.dst_object_name}.${req.dst_column}`,
+        dep_type: 'virtual_fk',
+        notes: req.notes || '',
+        source: 'virtual_fk',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }
+    },
+    async dismissInferredRelation(_relationKey: string): Promise<void> {},
+    async resetDismissedRelations(): Promise<void> {},
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {

@@ -13,6 +13,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"tejonmap/internal/ai"
+	"tejonmap/internal/analyzer"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/storage"
 )
@@ -277,22 +278,84 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		}
 		ds.ForeignKeys = fks
 
-		var missingDstIDs []string
+		var missingRefObjIDs []string
 		for _, fk := range fks {
-			if _, isSrc := selObjSet[fk.SrcObjectID]; !isSrc || fk.DstObjectID == "" {
-				continue
+			if _, isSrc := selObjSet[fk.SrcObjectID]; isSrc && fk.DstObjectID != "" {
+				if _, loaded := loadedObjSet[fk.DstObjectID]; !loaded {
+					loadedObjSet[fk.DstObjectID] = struct{}{}
+					missingRefObjIDs = append(missingRefObjIDs, fk.DstObjectID)
+				}
 			}
-			if _, loaded := loadedObjSet[fk.DstObjectID]; !loaded {
-				loadedObjSet[fk.DstObjectID] = struct{}{}
-				missingDstIDs = append(missingDstIDs, fk.DstObjectID)
+			if _, isDst := selObjSet[fk.DstObjectID]; isDst && fk.SrcObjectID != "" {
+				if _, loaded := loadedObjSet[fk.SrcObjectID]; !loaded {
+					loadedObjSet[fk.SrcObjectID] = struct{}{}
+					missingRefObjIDs = append(missingRefObjIDs, fk.SrcObjectID)
+				}
 			}
 		}
-		if len(missingDstIDs) > 0 {
-			extraObjs, err := st.ListDBObjectsByIDs(ctx, missingDstIDs)
+		if len(missingRefObjIDs) > 0 {
+			extraObjs, err := st.ListDBObjectsByIDs(ctx, missingRefObjIDs)
 			if err != nil {
 				return exporter.ExportDataset{}, err
 			}
 			ds.Objects = append(ds.Objects, extraObjs...)
+		}
+
+		if req.IncludeInferredRelations && len(objDBIDs) > 0 {
+			dismissed := s.loadDismissedRelationKeys(ctx)
+			allSavedQueries := ds.SavedQueries
+			if len(allSavedQueries) == 0 {
+				if sqs, sqErr := st.ListSavedQueries(ctx); sqErr == nil {
+					allSavedQueries = sqs
+				}
+			}
+			focusSet := make(map[string]bool, len(selObjSet))
+			for id := range selObjSet {
+				focusSet[id] = true
+			}
+			for _, dbID := range objDBIDs {
+				dbRec, ok := dbByID[dbID]
+				if !ok {
+					continue
+				}
+				dbObjs, oErr := st.ListDBObjects(ctx, dbID)
+				if oErr != nil {
+					continue
+				}
+				dbObjIDs := make([]string, 0, len(dbObjs))
+				for _, o := range dbObjs {
+					if o.ParentObjectID == "" {
+						dbObjIDs = append(dbObjIDs, o.ID)
+					}
+				}
+				dbCols, cErr := st.ListColumnsByObjectIDs(ctx, dbObjIDs)
+				if cErr != nil {
+					continue
+				}
+				dbRts, rErr := st.ListRoutines(ctx, dbID)
+				if rErr != nil {
+					continue
+				}
+				var dbFKs []storage.ForeignKeyRecord
+				for _, fk := range fks {
+					if fk.DatabaseID == dbID {
+						dbFKs = append(dbFKs, fk)
+					}
+				}
+				inferred := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
+					ServerID:       dbRec.ServerID,
+					Database:       dbRec,
+					Objects:        dbObjs,
+					Columns:        dbCols,
+					ForeignKeys:    dbFKs,
+					Routines:       dbRts,
+					SavedQueries:   allSavedQueries,
+					Dependencies:   deps,
+					DismissedKeys:  dismissed,
+					FocusObjectIDs: focusSet,
+				})
+				ds.InferredRelations = append(ds.InferredRelations, inferred...)
+			}
 		}
 	}
 

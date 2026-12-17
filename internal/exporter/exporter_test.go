@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"tejonmap/internal/analyzer"
 	"tejonmap/internal/storage"
 )
 
@@ -760,5 +761,112 @@ func TestRedactorLinkedServerPrincipalsDomainExecuteAsEmailsD7(t *testing.T) {
 	}
 	if !strings.Contains(got, `C:\Users\admin\erp.bak`) {
 		t.Fatalf("Windows file path must not be misidentified as DOMAIN\\user:\n%s", got)
+	}
+}
+
+func TestRenderIncomingFKsInferredRelationsJoinPatternsAndRedaction(t *testing.T) {
+	ds := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "srv-secret-01.corp.local", Engine: storage.EngineMSSQL, Host: "10.18.18.147"},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "PACS", State: "ONLINE"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "o-marcas", DatabaseID: "db-1", SchemaName: "dbo", Name: "Marcas", ObjectType: "table"},
+			{ID: "o-personas", DatabaseID: "db-1", SchemaName: "dbo", Name: "Personas", ObjectType: "table"},
+			{ID: "o-casinos", DatabaseID: "db-1", SchemaName: "dbo", Name: "Casinos", ObjectType: "table"},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "o-marcas", Name: "id_persona", DataType: "int"},
+			{ID: "c2", ObjectID: "o-marcas", Name: "cod_casino", DataType: "varchar(10)"},
+			{ID: "c3", ObjectID: "o-personas", Name: "id_persona", DataType: "int", IsPK: true},
+			{ID: "c4", ObjectID: "o-casinos", Name: "cod_casino", DataType: "varchar(10)", IsPK: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-1", DatabaseID: "db-1", ConstraintName: "FK_Marcas_Personas", SrcObjectID: "o-marcas", SrcColumn: "id_persona", DstObjectID: "o-personas", DstColumn: "id_persona"},
+		},
+		InferredRelations: []analyzer.InferredRelation{
+			{
+				Key:           "db-1|o-marcas|cod_casino|o-casinos|cod_casino",
+				DatabaseID:    "db-1",
+				SrcObjectID:   "o-marcas",
+				SrcObjectName: "dbo.Marcas",
+				SrcColumn:     "cod_casino",
+				DstObjectID:   "o-casinos",
+				DstObjectName: "dbo.Casinos",
+				DstColumn:     "cod_casino",
+				Source:        "routine_join",
+				Confidence:    "high",
+				Evidence:      "JOIN en dbo.sp_Marcas (srv-secret-01.corp.local)",
+				JoinSnippet:   "JOIN dbo.Casinos c ON m.cod_casino = c.cod_casino -- host 10.18.18.147 Pwd=TopSecret!",
+			},
+		},
+	}
+
+	// Markdown
+	mdRes, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas", "o-personas", "o-casinos"},
+		Format:                   FormatMarkdown,
+		RedactHosts:              true,
+		IncludeInferredRelations: true,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render markdown: %v", err)
+	}
+	for _, want := range []string{
+		"Referenced By (Incoming FKs):",
+		"`FK_Marcas_Personas`: `dbo.Marcas(id_persona)` -> `id_persona`",
+		"## Inferred & Virtual Relationships (No Declared FK)",
+		"`dbo.Marcas.cod_casino` -> `dbo.Casinos.cod_casino` [routine_join | high]",
+		"## Common Join Patterns (from SPs & Saved Queries)",
+		"JOIN dbo.Casinos c ON m.cod_casino = c.cod_casino",
+	} {
+		if !strings.Contains(mdRes.Content, want) {
+			t.Errorf("markdown missing %q in:\n%s", want, mdRes.Content)
+		}
+	}
+	for _, leak := range []string{"srv-secret-01.corp.local", "10.18.18.147", "TopSecret!"} {
+		if strings.Contains(mdRes.Content, leak) {
+			t.Errorf("markdown leaked %q in:\n%s", leak, mdRes.Content)
+		}
+	}
+
+	// Mermaid dashed line for inferred relation + solid line for FK
+	mmdRes, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas", "o-personas", "o-casinos"},
+		Format:                   FormatMermaid,
+		RedactHosts:              true,
+		IncludeInferredRelations: true,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render mermaid: %v", err)
+	}
+	if !strings.Contains(mmdRes.Content, `dbo_Marcas }o--|| dbo_Personas : "id_persona -> id_persona"`) {
+		t.Errorf("mermaid missing solid FK line:\n%s", mmdRes.Content)
+	}
+	if !strings.Contains(mmdRes.Content, `dbo_Marcas }o..|| dbo_Casinos : "cod_casino -> cod_casino (JOIN)"`) {
+		t.Errorf("mermaid missing dashed inferred line:\n%s", mmdRes.Content)
+	}
+
+	// JSON
+	jsonRes, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas", "o-personas", "o-casinos"},
+		Format:                   FormatJSON,
+		RedactHosts:              true,
+		IncludeInferredRelations: true,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render json: %v", err)
+	}
+	for _, want := range []string{`"incoming_foreign_keys"`, `"inferred_relationships"`, `"common_join_patterns"`} {
+		if !strings.Contains(jsonRes.Content, want) {
+			t.Errorf("json missing %s", want)
+		}
+	}
+	for _, leak := range []string{"srv-secret-01.corp.local", "10.18.18.147", "TopSecret!"} {
+		if strings.Contains(jsonRes.Content, leak) {
+			t.Errorf("json leaked %q", leak)
+		}
 	}
 }
