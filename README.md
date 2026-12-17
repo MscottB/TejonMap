@@ -46,8 +46,8 @@ Descarga la última versión estable desde **[GitHub Releases](https://github.co
    - Detecta automáticamente si es instalación nueva, actualización o reinstalación y conserva intactos tus datos locales en `%APPDATA%\TejonMap`.
 2. **Ejecutable portable (`TejonMap-<versión>-windows-amd64.exe`):**
    - Binario único listo para ejecutar directamente.
-3. **Verificación de integridad (`SHA256SUMS.txt`):**
-   - Cada release publica `SHA256SUMS.txt`. El actualizador integrado en TejonMap valida el digest **SHA-256** antes de lanzar el asistente de actualización y limpia automáticamente los archivos temporales.
+3. **Verificación de autenticidad e integridad (`SHA256SUMS.txt` + `SHA256SUMS.txt.sig`):**
+   - Cada release publica `SHA256SUMS.txt` junto a su firma digital **Ed25519** (`SHA256SUMS.txt.sig`). El actualizador integrado en TejonMap verifica primero la firma Ed25519 contra la clave pública incrustada y luego el digest **SHA-256** del instalador antes de lanzarlo, limpiando automáticamente los archivos temporales.
 
 ## Módulos y capacidades principales
 

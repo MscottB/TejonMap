@@ -180,7 +180,7 @@ func (s *Service) DownloadAndInstallUpdate() (UpdateActionResult, error) {
 	client := s.getUpdaterClient()
 
 	var rel updater.ReleaseInfo
-	if cachedRel != nil && cachedRel.UpdateAvailable && cachedRel.InstallerURL != "" && cachedRel.ChecksumsURL != "" {
+	if cachedRel != nil && cachedRel.UpdateAvailable && cachedRel.InstallerURL != "" && cachedRel.ChecksumsURL != "" && cachedRel.ChecksumsSigURL != "" {
 		rel = *cachedRel
 	} else {
 		fresh, err := client.CheckLatest(dlCtx, bi.Version, loc)
@@ -203,6 +203,9 @@ func (s *Service) DownloadAndInstallUpdate() (UpdateActionResult, error) {
 	if rel.InstallerURL == "" || rel.ChecksumsURL == "" {
 		return UpdateActionResult{}, errors.New(msg(loc, "update.missing_installer"))
 	}
+	if rel.ChecksumsSigURL == "" {
+		return UpdateActionResult{}, errors.New(msg(loc, "update.signature_missing"))
+	}
 
 	downloaded, err := client.DownloadAndVerify(dlCtx, rel, func(p updater.DownloadProgress) {
 		s.emitEvent("update:progress", UpdateProgressEvent{
@@ -215,6 +218,12 @@ func (s *Service) DownloadAndInstallUpdate() (UpdateActionResult, error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return UpdateActionResult{}, errors.New(msg(loc, "update.download_cancelled"))
+		}
+		if errors.Is(err, updater.ErrSignatureMissing) {
+			return UpdateActionResult{}, errors.New(msg(loc, "update.signature_missing"))
+		}
+		if errors.Is(err, updater.ErrSignatureInvalid) {
+			return UpdateActionResult{}, errors.New(msg(loc, "update.signature_failed"))
 		}
 		if errors.Is(err, updater.ErrChecksumMismatch) {
 			return UpdateActionResult{}, errors.New(msg(loc, "update.checksum_failed"))

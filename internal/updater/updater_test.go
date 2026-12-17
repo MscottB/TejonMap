@@ -3,7 +3,11 @@ package updater
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -14,6 +18,21 @@ import (
 	"strings"
 	"testing"
 )
+
+func newSignedTestClient(t *testing.T) (*Client, func(string) string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test ed25519 key: %v", err)
+	}
+	client := NewClient()
+	client.TempDir = t.TempDir()
+	client.VerifyPublicKey = pub
+	sign := func(body string) string {
+		return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(body))) + "\n"
+	}
+	return client, sign
+}
 
 type roundTripFunc func(req *http.Request) (*http.Response, error)
 
@@ -193,14 +212,19 @@ func TestCheckLatestAndDownloadAndVerifySuccess(t *testing.T) {
 				"name": "SHA256SUMS.txt",
 				"size": 120,
 				"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt"
+			},
+			{
+				"name": "SHA256SUMS.txt.sig",
+				"size": 89,
+				"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig"
 			}
 		]
 	}`
 
 	checksumsBody := expectedHex + "  TejonMap-2.5.0-windows-amd64-setup.exe\n"
 
-	client := NewClient()
-	client.TempDir = t.TempDir()
+	client, sign := newSignedTestClient(t)
+	checksumsSig := sign(checksumsBody)
 	client.HTTPClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.String() {
@@ -208,6 +232,8 @@ func TestCheckLatestAndDownloadAndVerifySuccess(t *testing.T) {
 				return makeResponse(http.StatusOK, releaseJSON, nil), nil
 			case "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt":
 				return makeResponse(http.StatusOK, checksumsBody, nil), nil
+			case "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig":
+				return makeResponse(http.StatusOK, checksumsSig, nil), nil
 			case "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe":
 				// Simulate GitHub's 302 redirect to official objects.githubusercontent.com
 				return makeResponse(http.StatusFound, "", map[string]string{
@@ -257,13 +283,17 @@ func TestCheckLatestAndDownloadAndVerifySuccess(t *testing.T) {
 
 func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTemp(t *testing.T) {
 	t.Run("untrusted_redirect_blocked", func(t *testing.T) {
-		tempBase := t.TempDir()
-		client := NewClient()
-		client.TempDir = tempBase
+		client, sign := newSignedTestClient(t)
+		tempBase := client.TempDir
+		sums := strings.Repeat("a", 64) + "  TejonMap-2.5.0-windows-amd64-setup.exe\n"
+		sig := sign(sums)
 		client.HTTPClient = &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
-					return makeResponse(http.StatusOK, strings.Repeat("a", 64)+"  TejonMap-2.5.0-windows-amd64-setup.exe\n", nil), nil
+					return makeResponse(http.StatusOK, sums, nil), nil
+				}
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig") {
+					return makeResponse(http.StatusOK, sig, nil), nil
 				}
 				return makeResponse(http.StatusFound, "", map[string]string{
 					"Location": "https://evil.example.com/malware.exe",
@@ -272,11 +302,12 @@ func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTe
 		}
 
 		_, err := client.DownloadAndVerify(context.Background(), ReleaseInfo{
-			CurrentVersion: "2.4.0",
-			LatestVersion:  "2.5.0",
-			InstallerName:  "TejonMap-2.5.0-windows-amd64-setup.exe",
-			InstallerURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
-			ChecksumsURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			CurrentVersion:  "2.4.0",
+			LatestVersion:   "2.5.0",
+			InstallerName:   "TejonMap-2.5.0-windows-amd64-setup.exe",
+			InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
+			ChecksumsURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig",
 		}, nil)
 		if err == nil || !errors.Is(err, ErrUntrustedURL) {
 			t.Fatalf("expected ErrUntrustedURL, got %v", err)
@@ -288,24 +319,29 @@ func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTe
 	})
 
 	t.Run("checksum_mismatch_deletes_temp_dir", func(t *testing.T) {
-		tempBase := t.TempDir()
-		client := NewClient()
-		client.TempDir = tempBase
+		client, sign := newSignedTestClient(t)
+		tempBase := client.TempDir
+		sums := strings.Repeat("0", 64) + "  TejonMap-2.5.0-windows-amd64-setup.exe\n"
+		sig := sign(sums)
 		client.HTTPClient = &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
-					return makeResponse(http.StatusOK, strings.Repeat("0", 64)+"  TejonMap-2.5.0-windows-amd64-setup.exe\n", nil), nil
+					return makeResponse(http.StatusOK, sums, nil), nil
+				}
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig") {
+					return makeResponse(http.StatusOK, sig, nil), nil
 				}
 				return makeResponse(http.StatusOK, "tampered-installer-content", nil), nil
 			}),
 		}
 
 		_, err := client.DownloadAndVerify(context.Background(), ReleaseInfo{
-			CurrentVersion: "2.4.0",
-			LatestVersion:  "2.5.0",
-			InstallerName:  "TejonMap-2.5.0-windows-amd64-setup.exe",
-			InstallerURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
-			ChecksumsURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			CurrentVersion:  "2.4.0",
+			LatestVersion:   "2.5.0",
+			InstallerName:   "TejonMap-2.5.0-windows-amd64-setup.exe",
+			InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
+			ChecksumsURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig",
 		}, nil)
 		if err == nil || !errors.Is(err, ErrChecksumMismatch) {
 			t.Fatalf("expected ErrChecksumMismatch, got %v", err)
@@ -319,11 +355,12 @@ func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTe
 	t.Run("missing_checksums_fails_closed", func(t *testing.T) {
 		client := NewClient()
 		_, err := client.DownloadAndVerify(context.Background(), ReleaseInfo{
-			CurrentVersion: "2.4.0",
-			LatestVersion:  "2.5.0",
-			InstallerName:  "TejonMap-2.5.0-windows-amd64-setup.exe",
-			InstallerURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
-			ChecksumsURL:   "",
+			CurrentVersion:  "2.4.0",
+			LatestVersion:   "2.5.0",
+			InstallerName:   "TejonMap-2.5.0-windows-amd64-setup.exe",
+			InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
+			ChecksumsURL:    "",
+			ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig",
 		}, nil)
 		if !errors.Is(err, ErrChecksumsMissing) {
 			t.Fatalf("expected ErrChecksumsMissing, got %v", err)
@@ -331,14 +368,18 @@ func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTe
 	})
 
 	t.Run("cancelled_context_cleans_temp_dir", func(t *testing.T) {
-		tempBase := t.TempDir()
 		ctx, cancel := context.WithCancel(context.Background())
-		client := NewClient()
-		client.TempDir = tempBase
+		client, sign := newSignedTestClient(t)
+		tempBase := client.TempDir
+		sums := strings.Repeat("a", 64) + "  TejonMap-2.5.0-windows-amd64-setup.exe\n"
+		sig := sign(sums)
 		client.HTTPClient = &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
-					return makeResponse(http.StatusOK, strings.Repeat("a", 64)+"  TejonMap-2.5.0-windows-amd64-setup.exe\n", nil), nil
+					return makeResponse(http.StatusOK, sums, nil), nil
+				}
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig") {
+					return makeResponse(http.StatusOK, sig, nil), nil
 				}
 				cancel()
 				return makeResponse(http.StatusOK, "partial-data", nil), nil
@@ -346,11 +387,12 @@ func TestDownloadAndVerifyRejectsUntrustedRedirectAndChecksumMismatchAndCleansTe
 		}
 
 		_, err := client.DownloadAndVerify(ctx, ReleaseInfo{
-			CurrentVersion: "2.4.0",
-			LatestVersion:  "2.5.0",
-			InstallerName:  "TejonMap-2.5.0-windows-amd64-setup.exe",
-			InstallerURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
-			ChecksumsURL:   "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			CurrentVersion:  "2.4.0",
+			LatestVersion:   "2.5.0",
+			InstallerName:   "TejonMap-2.5.0-windows-amd64-setup.exe",
+			InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/TejonMap-2.5.0-windows-amd64-setup.exe",
+			ChecksumsURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt",
+			ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v2.5.0/SHA256SUMS.txt.sig",
 		}, nil)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
@@ -494,8 +536,8 @@ func TestCheckLatestFallsBackToWebRedirectOnAPI403AndVerifiesDownload(t *testing
 	expectedHex := hex.EncodeToString(sum[:])
 	checksumsBody := expectedHex + "  TejonMap-2.8.1-windows-amd64-setup.exe\n"
 
-	client := NewClient()
-	client.TempDir = t.TempDir()
+	client, sign := newSignedTestClient(t)
+	checksumsSig := sign(checksumsBody)
 	client.HTTPClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.String() {
@@ -509,6 +551,8 @@ func TestCheckLatestFallsBackToWebRedirectOnAPI403AndVerifiesDownload(t *testing
 				}), nil
 			case "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/SHA256SUMS.txt":
 				return makeResponse(http.StatusOK, checksumsBody, nil), nil
+			case "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/SHA256SUMS.txt.sig":
+				return makeResponse(http.StatusOK, checksumsSig, nil), nil
 			case "https://github.com/MscottB/TejonMap/releases/download/v2.8.1/TejonMap-2.8.1-windows-amd64-setup.exe":
 				return &http.Response{
 					StatusCode:    http.StatusOK,
@@ -606,4 +650,160 @@ func TestNSISInstallerScriptHasUTF8BOMAndBuildScriptPassesInputCharset(t *testin
 	if !strings.Contains(string(buildPS1), `"/INPUTCHARSET", "UTF8"`) {
 		t.Errorf("scripts/build.ps1 must pass /INPUTCHARSET UTF8 to makensis")
 	}
+}
+
+func TestEmbeddedReleasePublicKeyValidAndSPKILayout(t *testing.T) {
+	pub, err := EmbeddedReleasePublicKey()
+	if err != nil {
+		t.Fatalf("EmbeddedReleasePublicKey: %v", err)
+	}
+	if len(pub) != ed25519.PublicKeySize {
+		t.Fatalf("public key len = %d, want %d", len(pub), ed25519.PublicKeySize)
+	}
+	spkiDER, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("MarshalPKIXPublicKey: %v", err)
+	}
+	if len(spkiDER) != 44 {
+		t.Fatalf("Ed25519 SPKI DER length = %d, want 44", len(spkiDER))
+	}
+	if !bytes.Equal(spkiDER[len(spkiDER)-32:], pub) {
+		t.Fatalf("trailing 32 bytes of SPKI DER do not match raw Ed25519 public key")
+	}
+}
+
+func TestDownloadAndVerifyEnforcesEd25519Signature(t *testing.T) {
+	installerBytes := []byte("attacker-rebuilt-setup-exe")
+	sum := sha256.Sum256(installerBytes)
+	attackerHex := hex.EncodeToString(sum[:])
+	attackerSums := attackerHex + "  TejonMap-2.30.0-windows-amd64-setup.exe\n"
+
+	baseRel := ReleaseInfo{
+		CurrentVersion:  "2.29.0",
+		LatestVersion:   "2.30.0",
+		InstallerName:   "TejonMap-2.30.0-windows-amd64-setup.exe",
+		InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.30.0/TejonMap-2.30.0-windows-amd64-setup.exe",
+		ChecksumsURL:    "https://github.com/MscottB/TejonMap/releases/download/v2.30.0/SHA256SUMS.txt",
+		ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v2.30.0/SHA256SUMS.txt.sig",
+	}
+
+	t.Run("missing_sig_url_fails_closed_without_downloading_installer", func(t *testing.T) {
+		client, _ := newSignedTestClient(t)
+		installerFetched := false
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, ".exe") {
+					installerFetched = true
+				}
+				return makeResponse(http.StatusOK, attackerSums, nil), nil
+			}),
+		}
+		rel := baseRel
+		rel.ChecksumsSigURL = ""
+		_, err := client.DownloadAndVerify(context.Background(), rel, nil)
+		if !errors.Is(err, ErrSignatureMissing) {
+			t.Fatalf("expected ErrSignatureMissing, got %v", err)
+		}
+		if installerFetched {
+			t.Fatalf("installer must not be downloaded when signature URL is missing")
+		}
+	})
+
+	t.Run("http_404_on_sig_returns_ErrSignatureMissing", func(t *testing.T) {
+		client, _ := newSignedTestClient(t)
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
+					return makeResponse(http.StatusOK, attackerSums, nil), nil
+				}
+				return makeResponse(http.StatusNotFound, "not found", nil), nil
+			}),
+		}
+		_, err := client.DownloadAndVerify(context.Background(), baseRel, nil)
+		if !errors.Is(err, ErrSignatureMissing) {
+			t.Fatalf("expected ErrSignatureMissing on 404, got %v", err)
+		}
+	})
+
+	t.Run("tampered_checksums_and_matching_installer_rejected_before_download", func(t *testing.T) {
+		client, sign := newSignedTestClient(t)
+		origSums := strings.Repeat("b", 64) + "  TejonMap-2.30.0-windows-amd64-setup.exe\n"
+		origSig := sign(origSums)
+		installerFetched := false
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt"):
+					return makeResponse(http.StatusOK, attackerSums, nil), nil
+				case strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig"):
+					return makeResponse(http.StatusOK, origSig, nil), nil
+				default:
+					installerFetched = true
+					return makeResponse(http.StatusOK, string(installerBytes), nil), nil
+				}
+			}),
+		}
+		_, err := client.DownloadAndVerify(context.Background(), baseRel, nil)
+		if !errors.Is(err, ErrSignatureInvalid) {
+			t.Fatalf("expected ErrSignatureInvalid for tampered SHA256SUMS.txt, got %v", err)
+		}
+		if installerFetched {
+			t.Fatalf("installer must never be downloaded when SHA256SUMS.txt signature fails")
+		}
+	})
+
+	t.Run("wrong_signing_key_rejected", func(t *testing.T) {
+		client, _ := newSignedTestClient(t)
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate other key: %v", err)
+		}
+		wrongSig := base64.StdEncoding.EncodeToString(ed25519.Sign(otherPriv, []byte(attackerSums))) + "\n"
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
+					return makeResponse(http.StatusOK, attackerSums, nil), nil
+				}
+				return makeResponse(http.StatusOK, wrongSig, nil), nil
+			}),
+		}
+		_, err = client.DownloadAndVerify(context.Background(), baseRel, nil)
+		if !errors.Is(err, ErrSignatureInvalid) {
+			t.Fatalf("expected ErrSignatureInvalid for wrong signing key, got %v", err)
+		}
+	})
+
+	t.Run("corrupt_base64_signature_rejected", func(t *testing.T) {
+		client, _ := newSignedTestClient(t)
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
+					return makeResponse(http.StatusOK, attackerSums, nil), nil
+				}
+				return makeResponse(http.StatusOK, "not-valid-base64!!!\n", nil), nil
+			}),
+		}
+		_, err := client.DownloadAndVerify(context.Background(), baseRel, nil)
+		if !errors.Is(err, ErrSignatureInvalid) {
+			t.Fatalf("expected ErrSignatureInvalid for corrupt base64, got %v", err)
+		}
+	})
+
+	t.Run("untrusted_redirect_on_sig_rejected", func(t *testing.T) {
+		client, _ := newSignedTestClient(t)
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
+					return makeResponse(http.StatusOK, attackerSums, nil), nil
+				}
+				return makeResponse(http.StatusFound, "", map[string]string{
+					"Location": "https://evil.example.com/SHA256SUMS.txt.sig",
+				}), nil
+			}),
+		}
+		_, err := client.DownloadAndVerify(context.Background(), baseRel, nil)
+		if !errors.Is(err, ErrUntrustedURL) {
+			t.Fatalf("expected ErrUntrustedURL on untrusted sig redirect, got %v", err)
+		}
+	})
 }

@@ -258,12 +258,43 @@ jobs:
           cd dist
           tr -d '\r' < SHA256SUMS.txt | sha256sum -c -
 
+      - name: Sign SHA256SUMS.txt with Ed25519
+        shell: bash
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          EXPECTED_RELEASE_PUBKEY_B64: "DVmX5r8klBrhckXznZyFhxh5unUtKTtMRhVVj6KlvrM="
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "RELEASE_SIGNING_KEY secret is missing; refusing to publish unsigned release." >&2
+            exit 1
+          fi
+          umask 077
+          KEY_FILE="$RUNNER_TEMP/release-signing.pem"
+          PUB_FILE="$RUNNER_TEMP/release-signing.pub.pem"
+          SIG_BIN="$RUNNER_TEMP/SHA256SUMS.txt.sig.bin"
+          trap 'rm -f "$KEY_FILE" "$PUB_FILE" "$SIG_BIN"' EXIT
+
+          printf '%s\n' "$RELEASE_SIGNING_KEY" | tr -d '\r' > "$KEY_FILE"
+          openssl pkey -in "$KEY_FILE" -pubout -out "$PUB_FILE" >/dev/null 2>&1
+          DERIVED_PUB_B64="$(openssl pkey -in "$KEY_FILE" -pubout -outform DER | tail -c 32 | base64 -w 0)"
+          if [[ "$DERIVED_PUB_B64" != "$EXPECTED_RELEASE_PUBKEY_B64" ]]; then
+            echo "RELEASE_SIGNING_KEY public key mismatch (got '$DERIVED_PUB_B64', expected '$EXPECTED_RELEASE_PUBKEY_B64')." >&2
+            exit 1
+          fi
+
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in dist/SHA256SUMS.txt -out "$SIG_BIN"
+          openssl pkeyutl -verify -pubin -inkey "$PUB_FILE" -rawin -in dist/SHA256SUMS.txt -sigfile "$SIG_BIN" >/dev/null
+          base64 -w 0 "$SIG_BIN" > dist/SHA256SUMS.txt.sig
+          printf '\n' >> dist/SHA256SUMS.txt.sig
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/TejonMap-*.exe
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -276,3 +307,4 @@ jobs:
           files: |
             dist/TejonMap-*.exe
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig
