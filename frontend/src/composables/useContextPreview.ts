@@ -15,7 +15,8 @@ import {
 export function useContextPreview(
   t: TranslateFn,
   error: Ref<string | null>,
-  statusNotice: Ref<string | null>
+  statusNotice: Ref<string | null>,
+  options?: { debounceMs?: number }
 ) {
   const basket = useContextBasketStore()
   const preview = ref<ExportResult | null>(null)
@@ -24,9 +25,35 @@ export function useContextPreview(
   const selectedTemplate = ref<PromptTemplateId>('pure')
   const tokenBudgetLimit = ref<number>(32000)
   const lastPreviewSignature = ref('')
+  const debounceMs =
+    options?.debounceMs !== undefined
+      ? options.debounceMs
+      : import.meta.env.MODE === 'test'
+        ? 0
+        : 200
 
   let inFlightPreview: Promise<void> | null = null
   let previewRequestSeq = 0
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+  function cancelScheduledPreview(): void {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer)
+      debounceTimer = null
+    }
+  }
+
+  function scheduleRefreshPreview(): void {
+    cancelScheduledPreview()
+    if (debounceMs <= 0) {
+      void refreshPreview()
+      return
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      void refreshPreview()
+    }, debounceMs)
+  }
 
   const formattedPreviewContent = computed(() => {
     const base = formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
@@ -85,6 +112,7 @@ export function useContextPreview(
   }
 
   async function ensureFreshPreview(): Promise<ExportResult | null> {
+    cancelScheduledPreview()
     const sig = currentPreviewSignature()
     if (inFlightPreview && lastPreviewSignature.value !== sig) {
       await inFlightPreview
@@ -181,6 +209,8 @@ export function useContextPreview(
     currentPreviewSignature,
     isPreviewStale,
     refreshPreview,
+    scheduleRefreshPreview,
+    cancelScheduledPreview,
     ensureFreshPreview,
     handleCopyContext,
     handleSaveFile,

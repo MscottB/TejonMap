@@ -15,8 +15,14 @@ type ExportFormat string
 
 const (
 	FormatMarkdown ExportFormat = "markdown"
+	FormatMSchema  ExportFormat = "mschema"
 	FormatMermaid  ExportFormat = "mermaid"
 	FormatJSON     ExportFormat = "json"
+)
+
+const (
+	RoutineModeFull    = "full"
+	RoutineModeSummary = "summary"
 )
 
 // PrivacySummary documents the privacy guarantees applied to an export.
@@ -36,6 +42,8 @@ type ExportRequest struct {
 	SavedQueryIDs            []string     `json:"saved_query_ids,omitempty"`
 	IncludePermissions       bool         `json:"include_permissions"`
 	IncludeInferredRelations bool         `json:"include_inferred_relations,omitempty"`
+	RoutineMode              string       `json:"routine_mode,omitempty"`
+	OmitTargetKeys           bool         `json:"omit_target_keys,omitempty"`
 	Format                   ExportFormat `json:"format"`
 	RedactHosts              bool         `json:"redact_hosts"`
 	PromptPrefix             string       `json:"prompt_prefix,omitempty"`
@@ -61,12 +69,34 @@ type ExportDataset struct {
 	InferredRelations []analyzer.InferredRelation       `json:"-"`
 }
 
-// ExportResult contains the rendered export content, size/token estimate, and privacy metadata.
+// ExportItemWeight estimates how many tokens a single selected item contributes to the export.
+type ExportItemWeight struct {
+	Kind            string `json:"kind"` // "object" | "routine" | "saved_query" | "link"
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	EstimatedTokens int    `json:"estimated_tokens"`
+	Percent         int    `json:"percent"`
+}
+
+// ExportHealth summarizes quality and token balance metrics for the rendered AI context.
+type ExportHealth struct {
+	TotalTables      int    `json:"total_tables"`
+	TotalRoutines    int    `json:"total_routines"`
+	TablesWithNotes  int    `json:"tables_with_notes"`
+	DeclaredFKCount  int    `json:"declared_fk_count"`
+	InferredRelCount int    `json:"inferred_rel_count"`
+	RoutineTokenPct  int    `json:"routine_token_pct"`
+	RoutineMode      string `json:"routine_mode"`
+}
+
+// ExportResult contains the rendered export content, size/token estimate, weights, health, and privacy metadata.
 type ExportResult struct {
-	Content         string         `json:"content"`
-	CharCount       int            `json:"char_count"`
-	EstimatedTokens int            `json:"estimated_tokens"`
-	PrivacySummary  PrivacySummary `json:"privacy_summary"`
+	Content         string             `json:"content"`
+	CharCount       int                `json:"char_count"`
+	EstimatedTokens int                `json:"estimated_tokens"`
+	PrivacySummary  PrivacySummary     `json:"privacy_summary"`
+	ItemWeights     []ExportItemWeight `json:"item_weights,omitempty"`
+	Health          ExportHealth       `json:"health"`
 }
 
 // ExpandOneHopFK returns selectedObjectIDs plus all direct 1-hop foreign-key neighbor object IDs.
@@ -187,6 +217,8 @@ type resolvedExport struct {
 	deps               *dependencyLookup
 	redactor           *Redactor
 	redactHosts        bool
+	routineMode        string
+	omitTargetKeys     bool
 }
 
 func (re *resolvedExport) scrubText(s string) string {
@@ -226,7 +258,7 @@ func Render(req ExportRequest, data ExportDataset) (ExportResult, error) {
 		format = FormatMarkdown
 	}
 	switch format {
-	case FormatMarkdown, FormatMermaid, FormatJSON:
+	case FormatMarkdown, FormatMSchema, FormatMermaid, FormatJSON:
 	default:
 		return ExportResult{}, fmt.Errorf("unsupported export format %q", req.Format)
 	}
@@ -238,6 +270,8 @@ func Render(req ExportRequest, data ExportDataset) (ExportResult, error) {
 	switch format {
 	case FormatMarkdown:
 		content = renderMarkdown(re)
+	case FormatMSchema:
+		content = renderMSchema(re)
 	case FormatMermaid:
 		content = renderMermaid(re)
 	case FormatJSON:
@@ -247,15 +281,20 @@ func Render(req ExportRequest, data ExportDataset) (ExportResult, error) {
 		}
 	}
 
+	totalTokens := (len(content) + 3) / 4
+	weights, health := computeWeightsAndHealth(re, format, totalTokens)
+
 	return ExportResult{
 		Content:         content,
 		CharCount:       len(content),
-		EstimatedTokens: (len(content) + 3) / 4,
+		EstimatedTokens: totalTokens,
 		PrivacySummary: PrivacySummary{
 			RowDataIncluded: false,
 			SecretsRedacted: true,
 			HostsAnonymized: req.RedactHosts,
 		},
+		ItemWeights: weights,
+		Health:      health,
 	}, nil
 }
 
@@ -486,17 +525,22 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 	redactor := NewRedactorWithTargets(data.Servers, data.Snapshots, preRegLinks, data.CodeReferences)
 	redactor.RegisterPrincipals(data.Principals)
 
+	routineMode := RoutineModeFull
+	if strings.EqualFold(strings.TrimSpace(req.RoutineMode), RoutineModeSummary) {
+		routineMode = RoutineModeSummary
+	}
+
 	return &resolvedExport{
-		servers:      servers,
-		databases:    databases,
-		objects:      objects,
-		routines:     routines,
-		links:        links,
-		savedQueries: savedQueries,
-		permissions:  perms,
-		serverByID:   serverByID,
-		dbByID:       dbByID,
-		objByID:      objByID,
+		servers:            servers,
+		databases:          databases,
+		objects:            objects,
+		routines:           routines,
+		links:              links,
+		savedQueries:       savedQueries,
+		permissions:        perms,
+		serverByID:         serverByID,
+		dbByID:             dbByID,
+		objByID:            objByID,
 		colsByObj:          colsByObj,
 		fksBySrc:           fksBySrc,
 		fksByDst:           fksByDst,
@@ -505,9 +549,11 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 		commonJoinPatterns: joinPatterns,
 		selObjIDs:          selObjIDs,
 		anns:               newAnnotationLookup(data.Annotations),
-		deps:         newDependencyLookup(data.Dependencies, data.Servers),
-		redactor:     redactor,
-		redactHosts:  req.RedactHosts,
+		deps:               newDependencyLookup(data.Dependencies, data.Servers),
+		redactor:           redactor,
+		redactHosts:        req.RedactHosts,
+		routineMode:        routineMode,
+		omitTargetKeys:     req.OmitTargetKeys,
 	}
 }
 
@@ -516,11 +562,27 @@ func renderMarkdown(re *resolvedExport) string {
 	b.WriteString("# TejonMap AI Context\n\n")
 	b.WriteString(fmt.Sprintf("Privacy: 0 row data | secrets redacted | hosts anonymized: %t\n", re.redactHosts))
 
+	if rules := collectDialectRules(re.servers); len(rules) > 0 {
+		b.WriteString("\n## SQL Dialect & Environment\n")
+		for _, r := range rules {
+			b.WriteString("- " + r + "\n")
+		}
+	}
+
 	if len(re.servers) > 0 {
 		b.WriteString("\n## Servers\n")
 		for _, srv := range re.servers {
-			b.WriteString(fmt.Sprintf("- **%s** (`%s`, host: `%s`, target_key: `%s`)\n",
-				re.scrubHost(srv.Name), srv.Engine, re.scrubHost(srv.Host), re.scrubText(serverTargetKey(srv))))
+			engMeta := formatServerEngineMeta(srv, re.scrubText)
+			if engMeta == "" {
+				engMeta = string(srv.Engine)
+			}
+			if re.omitTargetKeys {
+				b.WriteString(fmt.Sprintf("- **%s** (`%s`, host: `%s`)\n",
+					re.scrubHost(srv.Name), engMeta, re.scrubHost(srv.Host)))
+			} else {
+				b.WriteString(fmt.Sprintf("- **%s** (`%s`, host: `%s`, target_key: `%s`)\n",
+					re.scrubHost(srv.Name), engMeta, re.scrubHost(srv.Host), re.scrubText(serverTargetKey(srv))))
+			}
 			for _, ann := range re.anns.forServer(srv) {
 				b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
@@ -535,8 +597,14 @@ func renderMarkdown(re *resolvedExport) string {
 			if srv.ID != "" {
 				srvLabel = re.scrubHost(srv.Name)
 			}
-			b.WriteString(fmt.Sprintf("- **%s** (server: `%s`, state: `%s`, target_key: `%s`)\n",
-				db.Name, srvLabel, db.State, re.scrubText(databaseTargetKey(db, srv))))
+			dbMeta := []string{fmt.Sprintf("server: `%s`", srvLabel), fmt.Sprintf("state: `%s`", db.State)}
+			if col := strings.TrimSpace(db.Collation); col != "" {
+				dbMeta = append(dbMeta, fmt.Sprintf("collation: `%s`", col))
+			}
+			if !re.omitTargetKeys {
+				dbMeta = append(dbMeta, fmt.Sprintf("target_key: `%s`", re.scrubText(databaseTargetKey(db, srv))))
+			}
+			b.WriteString(fmt.Sprintf("- **%s** (%s)\n", db.Name, strings.Join(dbMeta, ", ")))
 			for _, ann := range re.anns.forDatabase(db, srv) {
 				b.WriteString(fmt.Sprintf("  - Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
@@ -551,7 +619,9 @@ func renderMarkdown(re *resolvedExport) string {
 			srv := re.serverByID[db.ServerID]
 			objName := qualifiedName(obj.SchemaName, obj.Name)
 			b.WriteString(fmt.Sprintf("\n### %s (`%s`, rows~%d)\n", objName, obj.ObjectType, obj.RowEstimate))
-			b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(objectTargetKey(obj, db, srv))))
+			if !re.omitTargetKeys {
+				b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(objectTargetKey(obj, db, srv))))
+			}
 			if db.Name != "" {
 				b.WriteString(fmt.Sprintf("Database: `%s` (server: `%s`)\n", db.Name, re.scrubHost(srv.Name)))
 			}
@@ -583,7 +653,9 @@ func renderMarkdown(re *resolvedExport) string {
 					if col.CheckOrEnumValues != "" {
 						parts = append(parts, re.scrubText(col.CheckOrEnumValues))
 					}
-					parts = append(parts, fmt.Sprintf("target_key: `%s`", re.scrubText(columnTargetKey(col, obj, db, srv))))
+					if !re.omitTargetKeys {
+						parts = append(parts, fmt.Sprintf("target_key: `%s`", re.scrubText(columnTargetKey(col, obj, db, srv))))
+					}
 					line := "- " + strings.Join(parts, " | ")
 					if col.Description != "" {
 						line += " — " + re.scrubText(col.Description)
@@ -660,7 +732,9 @@ func renderMarkdown(re *resolvedExport) string {
 			db := re.dbByID[rt.DatabaseID]
 			srv := re.serverByID[db.ServerID]
 			b.WriteString(fmt.Sprintf("\n### %s (`%s`)\n", qualifiedName(rt.SchemaName, rt.Name), rt.RoutineType))
-			b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(routineTargetKey(rt, db, srv))))
+			if !re.omitTargetKeys {
+				b.WriteString(fmt.Sprintf("Target key: `%s`\n", re.scrubText(routineTargetKey(rt, db, srv))))
+			}
 			if rt.Signature != "" {
 				b.WriteString(fmt.Sprintf("Signature: `%s`\n", re.scrubText(rt.Signature)))
 			}
@@ -671,13 +745,18 @@ func renderMarkdown(re *resolvedExport) string {
 				b.WriteString(fmt.Sprintf("Note: %s\n", formatAnnotation(ann, re.scrubText)))
 			}
 			b.WriteString(re.deps.formatMarkdownLines(re.deps.forRoutine(rt, db, srv), "", re))
-			b.WriteString("```sql\n")
-			defText := strings.TrimSpace(re.scrubText(rt.Definition))
-			if rt.IsEncrypted && defText == "" {
-				defText = "-- Definición encriptada en origen"
+			if re.routineMode == RoutineModeSummary {
+				sum := summarizeRoutine(srv.Engine, rt, re.scrubText)
+				b.WriteString(formatRoutineSummaryMarkdown(sum))
+			} else {
+				b.WriteString("```sql\n")
+				defText := strings.TrimSpace(re.scrubText(rt.Definition))
+				if rt.IsEncrypted && defText == "" {
+					defText = "-- Definición encriptada en origen"
+				}
+				b.WriteString(defText)
+				b.WriteString("\n```\n")
 			}
-			b.WriteString(defText)
-			b.WriteString("\n```\n")
 		}
 	}
 
@@ -722,6 +801,146 @@ func renderMarkdown(re *resolvedExport) string {
 	}
 
 	return b.String()
+}
+
+func computeWeightsAndHealth(re *resolvedExport, format ExportFormat, totalTokens int) ([]ExportItemWeight, ExportHealth) {
+	weights := make([]ExportItemWeight, 0, len(re.objects)+len(re.routines)+len(re.savedQueries)+len(re.links))
+	tablesWithNotes := 0
+	declaredFKSet := make(map[string]struct{})
+	routineTokens := 0
+
+	for _, obj := range re.objects {
+		db := re.dbByID[obj.DatabaseID]
+		srv := re.serverByID[db.ServerID]
+		if strings.TrimSpace(obj.Description) != "" || len(re.anns.forObject(obj, db, srv)) > 0 {
+			tablesWithNotes++
+		}
+		for _, fk := range re.fksBySrc[obj.ID] {
+			declaredFKSet[fk.ID] = struct{}{}
+		}
+		for _, fk := range re.fksByDst[obj.ID] {
+			declaredFKSet[fk.ID] = struct{}{}
+		}
+
+		// Estimate rendered char footprint for this object.
+		chars := len(obj.Name) + len(obj.SchemaName) + len(obj.Description) + 48
+		for _, ann := range re.anns.forObject(obj, db, srv) {
+			chars += len(ann.Notes) + 20
+		}
+		perColOverhead := 28
+		if format == FormatMSchema {
+			perColOverhead = 14
+		} else if !re.omitTargetKeys {
+			perColOverhead += 45
+		}
+		for _, col := range re.colsByObj[obj.ID] {
+			chars += len(col.Name) + len(col.DataType) + len(col.DefaultExpr) + len(col.Description) + len(col.CheckOrEnumValues) + perColOverhead
+			for _, ann := range re.anns.forColumn(col, obj, db, srv) {
+				chars += len(ann.Notes) + 16
+			}
+		}
+		chars += (len(re.fksBySrc[obj.ID]) + len(re.fksByDst[obj.ID])) * 48
+		tok := (chars + 3) / 4
+		weights = append(weights, ExportItemWeight{
+			Kind:            "object",
+			ID:              obj.ID,
+			Label:           qualifiedName(obj.SchemaName, obj.Name),
+			EstimatedTokens: tok,
+		})
+	}
+
+	for _, rt := range re.routines {
+		db := re.dbByID[rt.DatabaseID]
+		srv := re.serverByID[db.ServerID]
+		chars := len(rt.Name) + len(rt.SchemaName) + len(rt.Signature) + len(rt.Description) + 48
+		for _, ann := range re.anns.forRoutine(rt, db, srv) {
+			chars += len(ann.Notes) + 20
+		}
+		if re.routineMode == RoutineModeSummary {
+			sum := summarizeRoutine(srv.Engine, rt, re.scrubText)
+			if format == FormatMSchema {
+				chars += len(formatRoutineSummaryCompact(sum)) + 16
+			} else {
+				chars += len(formatRoutineSummaryMarkdown(sum))
+			}
+		} else {
+			chars += len(rt.Definition) + 16
+		}
+		tok := (chars + 3) / 4
+		routineTokens += tok
+		weights = append(weights, ExportItemWeight{
+			Kind:            "routine",
+			ID:              rt.ID,
+			Label:           qualifiedName(rt.SchemaName, rt.Name),
+			EstimatedTokens: tok,
+		})
+	}
+
+	for _, sq := range re.savedQueries {
+		chars := len(sq.Title) + len(sq.Description) + len(sq.SQLText) + 48
+		tok := (chars + 3) / 4
+		weights = append(weights, ExportItemWeight{
+			Kind:            "saved_query",
+			ID:              sq.ID,
+			Label:           re.scrubText(sq.Title),
+			EstimatedTokens: tok,
+		})
+	}
+
+	for _, lnk := range re.links {
+		chars := len(lnk.Name) + len(lnk.TargetHost) + len(lnk.TargetDB) + len(lnk.TargetRaw) + 48
+		tok := (chars + 3) / 4
+		weights = append(weights, ExportItemWeight{
+			Kind:            "link",
+			ID:              lnk.ID,
+			Label:           re.scrubText(lnk.Name),
+			EstimatedTokens: tok,
+		})
+	}
+
+	denom := totalTokens
+	sumItemTokens := 0
+	for _, w := range weights {
+		sumItemTokens += w.EstimatedTokens
+	}
+	if sumItemTokens > denom {
+		denom = sumItemTokens
+	}
+	if denom <= 0 {
+		denom = 1
+	}
+	for i := range weights {
+		pct := (weights[i].EstimatedTokens * 100) / denom
+		if pct > 100 {
+			pct = 100
+		}
+		weights[i].Percent = pct
+	}
+	sort.Slice(weights, func(i, j int) bool {
+		if weights[i].EstimatedTokens != weights[j].EstimatedTokens {
+			return weights[i].EstimatedTokens > weights[j].EstimatedTokens
+		}
+		return weights[i].Label < weights[j].Label
+	})
+
+	routinePct := 0
+	if routineTokens > 0 && denom > 0 {
+		routinePct = (routineTokens * 100) / denom
+		if routinePct > 100 {
+			routinePct = 100
+		}
+	}
+
+	health := ExportHealth{
+		TotalTables:      len(re.objects),
+		TotalRoutines:    len(re.routines),
+		TablesWithNotes:  tablesWithNotes,
+		DeclaredFKCount:  len(declaredFKSet),
+		InferredRelCount: len(re.inferredRelations),
+		RoutineTokenPct:  routinePct,
+		RoutineMode:      re.routineMode,
+	}
+	return weights, health
 }
 
 func toSet(items []string) map[string]struct{} {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BookOpen,
   Bot,
@@ -28,6 +28,7 @@ import {
   type ContextPresetRecord,
   type ContextRelationDiscoveryResult,
   type ContextRelationEdge,
+  type ExportItemWeight,
   type SearchResults,
   type SmartContextResult,
 } from '../types/api'
@@ -71,6 +72,7 @@ const expanding = ref(false)
 const relationsDiscovery = ref<ContextRelationDiscoveryResult | null>(null)
 const relationsLoading = ref(false)
 const relationsError = ref<string | null>(null)
+const showWeightsPanel = ref(false)
 const showFullPreview = ref(false)
 const pendingDiscard = ref<{ count: number; run: () => void } | null>(null)
 const leftTab = ref<'suggest' | 'catalog' | 'basket' | 'presets'>('suggest')
@@ -91,6 +93,8 @@ const {
   formattedPreviewContent,
   isPreviewStale,
   refreshPreview,
+  scheduleRefreshPreview,
+  cancelScheduledPreview,
   ensureFreshPreview,
   handleCopyContext,
   handleSaveFile,
@@ -142,35 +146,70 @@ function runPendingDiscard(): void {
   pending?.run()
 }
 
-// FK/routine expansion and saved presets only carry ids; without this their chips show raw ids.
+// FK/routine expansion and saved presets only carry ids; resolve them in a single batch call.
 async function resolveMissingLabels(): Promise<void> {
   const client = getApi()
+  const missingObjects = basket.objectIds.filter((id) => !basket.labels[id])
+  const missingRoutines = basket.routineIds.filter((id) => !basket.labels[id])
+  const missingServers = basket.serverIds.filter((id) => !basket.labels[id])
+  const missingDatabases = basket.databaseIds.filter((id) => !basket.labels[id])
+  const missingQueries = basket.savedQueryIds.filter((id) => !basket.labels[id])
+  if (
+    missingObjects.length === 0 &&
+    missingRoutines.length === 0 &&
+    missingServers.length === 0 &&
+    missingDatabases.length === 0 &&
+    missingQueries.length === 0
+  ) {
+    return
+  }
+  if (typeof client.resolveCatalogLabels === 'function') {
+    try {
+      const resolved = await client.resolveCatalogLabels({
+        server_ids: missingServers,
+        database_ids: missingDatabases,
+        object_ids: missingObjects,
+        routine_ids: missingRoutines,
+        saved_query_ids: missingQueries,
+      })
+      if (resolved && Object.keys(resolved).length > 0) {
+        basket.labels = { ...basket.labels, ...resolved }
+        return
+      }
+    } catch {
+      // Fall back to best-effort per-id lookup below
+    }
+  }
   const qualified = (r: { schema_name: string; name: string }) =>
     r.schema_name ? `${r.schema_name}.${r.name}` : r.name
   const found: Record<string, string> = {}
   const lookup = (ids: string[], fetchName: (id: string) => Promise<string | undefined>) =>
-    ids
-      .filter((id) => !basket.labels[id])
-      .slice(0, LABEL_LOOKUP_CAP)
-      .map(async (id) => {
-        try {
-          const name = await fetchName(id)
-          if (name) found[id] = name
-        } catch {
-          // Cosmetic only: the chip keeps showing the id.
-        }
-      })
+    ids.slice(0, LABEL_LOOKUP_CAP).map(async (id) => {
+      try {
+        const name = await fetchName(id)
+        if (name) found[id] = name
+      } catch {
+        // Cosmetic only: the chip keeps showing the id.
+      }
+    })
   await Promise.all([
-    ...lookup(basket.objectIds, async (id) => {
+    ...lookup(missingObjects, async (id) => {
       const detail = await client.getObjectDetail?.(id)
       return detail ? qualified(detail.object) : undefined
     }),
-    ...lookup(basket.routineIds, async (id) => {
+    ...lookup(missingRoutines, async (id) => {
       const rt = await client.getRoutineDetail?.(id)
       return rt ? qualified(rt) : undefined
     }),
   ])
   if (Object.keys(found).length > 0) basket.labels = { ...basket.labels, ...found }
+}
+
+function removeWeightedItem(w: ExportItemWeight): void {
+  if (w.kind === 'object') basket.removeObject(w.id)
+  else if (w.kind === 'routine') basket.removeRoutine(w.id)
+  else if (w.kind === 'saved_query') basket.removeSavedQuery(w.id)
+  else if (w.kind === 'link') basket.removeLink(w.id)
 }
 
 const targetAiHost = computed(() => {
@@ -243,6 +282,11 @@ onActivated(() => {
 
 onDeactivated(() => {
   isViewActive.value = false
+  cancelScheduledPreview()
+})
+
+onUnmounted(() => {
+  cancelScheduledPreview()
 })
 
 watch(
@@ -288,12 +332,13 @@ watch(
     basket.savedQueryIds,
     basket.includePermissions,
     basket.includeInferredRelations,
+    basket.routineMode,
     basket.format,
     basket.redactHosts,
   ],
   () => {
     if (!isViewActive.value) return
-    void refreshPreview()
+    scheduleRefreshPreview()
   },
   { deep: true }
 )
@@ -790,6 +835,7 @@ async function runQuickSearch(): Promise<void> {
               v-model:quick-query="quickQuery"
               :quick-results="quickResults"
               :busy="expanding"
+              :item-weights="preview?.item_weights ?? []"
               :relations-discovery="relationsDiscovery"
               :relations-loading="relationsLoading"
               :relations-error="relationsError"
@@ -859,7 +905,7 @@ async function runQuickSearch(): Promise<void> {
 
           <!-- Compact inline format, template, and privacy options toolbar -->
           <div class="mt-2.5 shrink-0 space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 text-xs">
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div class="flex items-center gap-2">
                 <label for="context-format-select" class="shrink-0 text-[11px] font-semibold text-slate-700">{{ t('context.formatLabel') }}</label>
                 <select
@@ -869,8 +915,22 @@ async function runQuickSearch(): Promise<void> {
                   class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
                 >
                   <option value="markdown">{{ t('context.formatMarkdown') }}</option>
+                  <option value="mschema">{{ t('context.formatMSchema') }}</option>
                   <option value="mermaid">{{ t('context.formatMermaid') }}</option>
                   <option value="json">{{ t('context.formatJson') }}</option>
+                </select>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <label for="context-routine-mode-select" class="shrink-0 text-[11px] font-semibold text-slate-700">{{ t('context.routineModeLabel') }}</label>
+                <select
+                  id="context-routine-mode-select"
+                  v-model="basket.routineMode"
+                  data-testid="routine-mode-select"
+                  class="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+                >
+                  <option value="full">{{ t('context.routineModeFull') }}</option>
+                  <option value="summary">{{ t('context.routineModeSummary') }}</option>
                 </select>
               </div>
 
@@ -1047,6 +1107,88 @@ async function runQuickSearch(): Promise<void> {
                 <FileCode2 class="h-3 w-3 text-indigo-600" />
                 {{ t('context.openQueriesShortcut') }}
               </button>
+            </div>
+          </div>
+
+          <!-- Context Health Strip & Top Token Weights -->
+          <div
+            v-if="basket.totalCount > 0 && preview?.health"
+            data-testid="context-health-strip"
+            class="mt-2 shrink-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/90 px-3 py-2 text-[11px]"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 text-slate-700">
+                <span class="rounded bg-white px-1.5 py-0.5 font-semibold text-tejon-navy ring-1 ring-slate-200">
+                  {{ t('context.healthTablesNotes', { noted: preview.health.tables_with_notes, total: preview.health.total_tables }) }}
+                </span>
+                <span class="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+                  {{ t('context.healthRelations', { fks: preview.health.declared_fk_count, inferred: preview.health.inferred_rel_count }) }}
+                </span>
+                <span
+                  v-if="preview.health.total_routines > 0"
+                  class="rounded bg-white px-1.5 py-0.5 font-medium ring-1 ring-slate-200"
+                  :class="preview.health.routine_token_pct >= 60 ? 'text-amber-800' : 'text-slate-700'"
+                >
+                  {{ t('context.healthRoutineShare', { pct: preview.health.routine_token_pct }) }}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-if="preview.health.routine_token_pct >= 60 && basket.routineMode === 'full' && preview.health.total_routines > 0"
+                  type="button"
+                  data-testid="switch-routine-summary-btn"
+                  class="rounded-md bg-amber-100 px-2 py-0.5 font-semibold text-amber-900 hover:bg-amber-200"
+                  @click="basket.routineMode = 'summary'"
+                >
+                  {{ t('context.healthSwitchRoutineSummary') }}
+                </button>
+                <button
+                  v-if="basket.format === 'markdown' && contextSize.tokens > tokenBudgetLimit * 0.75"
+                  type="button"
+                  data-testid="switch-mschema-btn"
+                  class="rounded-md bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-900 hover:bg-emerald-200"
+                  @click="basket.format = 'mschema'"
+                >
+                  {{ t('context.healthSwitchMSchema') }}
+                </button>
+                <button
+                  v-if="(preview.item_weights?.length ?? 0) > 0"
+                  type="button"
+                  data-testid="toggle-weights-btn"
+                  :aria-expanded="showWeightsPanel"
+                  class="rounded-md border border-slate-300 bg-white px-2 py-0.5 font-semibold text-tejon-navy hover:bg-slate-100"
+                  @click="showWeightsPanel = !showWeightsPanel"
+                >
+                  {{ t('context.weightsToggleBtn', { count: Math.min(preview.item_weights?.length ?? 0, 8) }) }}
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="showWeightsPanel && (preview.item_weights?.length ?? 0) > 0"
+              data-testid="context-weights-list"
+              class="grid grid-cols-1 gap-1 border-t border-slate-200 pt-1.5 sm:grid-cols-2"
+            >
+              <div
+                v-for="w in (preview.item_weights ?? []).slice(0, 8)"
+                :key="`${w.kind}:${w.id}`"
+                class="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+              >
+                <span class="min-w-0 truncate font-medium text-tejon-navy">{{ w.label }}</span>
+                <span class="flex shrink-0 items-center gap-1.5 text-slate-600">
+                  <span>~{{ fmt(w.estimated_tokens) }} tok ({{ w.percent }}%)</span>
+                  <button
+                    type="button"
+                    :data-testid="`remove-weight-${w.kind}-${w.id}`"
+                    :aria-label="t('context.removeItemAria', { label: w.label })"
+                    class="rounded px-1 font-bold text-slate-500 hover:bg-red-50 hover:text-red-700"
+                    @click="removeWeightedItem(w)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
             </div>
           </div>
 

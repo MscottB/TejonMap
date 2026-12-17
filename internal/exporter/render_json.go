@@ -15,7 +15,7 @@ type jsonAnnotation struct {
 }
 
 type jsonColumn struct {
-	TargetKey         string           `json:"target_key"`
+	TargetKey         string           `json:"target_key,omitempty"`
 	Name              string           `json:"name"`
 	DataType          string           `json:"data_type"`
 	IsPK              bool             `json:"is_pk"`
@@ -52,7 +52,7 @@ type jsonInferredRelation struct {
 }
 
 type jsonObject struct {
-	TargetKey           string                   `json:"target_key"`
+	TargetKey           string                   `json:"target_key,omitempty"`
 	Database            string                   `json:"database"`
 	SchemaName          string                   `json:"schema_name"`
 	Name                string                   `json:"name"`
@@ -67,33 +67,37 @@ type jsonObject struct {
 }
 
 type jsonRoutine struct {
-	TargetKey    string           `json:"target_key"`
+	TargetKey    string           `json:"target_key,omitempty"`
 	Database     string           `json:"database"`
 	SchemaName   string           `json:"schema_name"`
 	Name         string           `json:"name"`
 	RoutineType  string           `json:"routine_type"`
 	Signature    string           `json:"signature,omitempty"`
 	Description  string           `json:"description,omitempty"`
-	Definition   string           `json:"definition"`
+	Definition   string           `json:"definition,omitempty"`
+	Summary      *RoutineSummary  `json:"summary,omitempty"`
 	Annotations  []jsonAnnotation `json:"annotations"`
 	Dependencies []jsonDependency `json:"dependencies,omitempty"`
 }
 
 type jsonServer struct {
-	ID          string           `json:"id"`
-	TargetKey   string           `json:"target_key"`
-	Name        string           `json:"name"`
-	Engine      string           `json:"engine"`
-	Host        string           `json:"host"`
-	Annotations []jsonAnnotation `json:"annotations"`
+	ID            string           `json:"id"`
+	TargetKey     string           `json:"target_key,omitempty"`
+	Name          string           `json:"name"`
+	Engine        string           `json:"engine"`
+	EngineVersion string           `json:"engine_version,omitempty"`
+	EngineEdition string           `json:"engine_edition,omitempty"`
+	Host          string           `json:"host"`
+	Annotations   []jsonAnnotation `json:"annotations"`
 }
 
 type jsonDatabase struct {
 	ID           string           `json:"id"`
-	TargetKey    string           `json:"target_key"`
+	TargetKey    string           `json:"target_key,omitempty"`
 	ServerName   string           `json:"server_name"`
 	Name         string           `json:"name"`
 	State        string           `json:"state"`
+	Collation    string           `json:"collation,omitempty"`
 	Annotations  []jsonAnnotation `json:"annotations"`
 	Dependencies []jsonDependency `json:"dependencies,omitempty"`
 }
@@ -127,6 +131,7 @@ type jsonSavedQuery struct {
 
 type jsonExportPayload struct {
 	PrivacySummary        PrivacySummary         `json:"privacy_summary"`
+	DialectRules          []string               `json:"dialect_rules,omitempty"`
 	Servers               []jsonServer           `json:"servers"`
 	Databases             []jsonDatabase         `json:"databases"`
 	Objects               []jsonObject           `json:"objects"`
@@ -145,23 +150,33 @@ func renderJSON(re *resolvedExport) (string, error) {
 			SecretsRedacted: true,
 			HostsAnonymized: re.redactHosts,
 		},
-		Servers:     make([]jsonServer, 0, len(re.servers)),
-		Databases:   make([]jsonDatabase, 0, len(re.databases)),
-		Objects:     make([]jsonObject, 0, len(re.objects)),
-		Routines:    make([]jsonRoutine, 0, len(re.routines)),
+		DialectRules: collectDialectRules(re.servers),
+		Servers:      make([]jsonServer, 0, len(re.servers)),
+		Databases:    make([]jsonDatabase, 0, len(re.databases)),
+		Objects:      make([]jsonObject, 0, len(re.objects)),
+		Routines:     make([]jsonRoutine, 0, len(re.routines)),
 		Links:        make([]jsonLink, 0, len(re.links)),
 		SavedQueries: make([]jsonSavedQuery, 0, len(re.savedQueries)),
 		Permissions:  make([]jsonPermission, 0, len(re.permissions)),
 	}
 
+	optKey := func(k string) string {
+		if re.omitTargetKeys {
+			return ""
+		}
+		return re.scrubText(k)
+	}
+
 	for _, srv := range re.servers {
 		payload.Servers = append(payload.Servers, jsonServer{
-			ID:          srv.ID,
-			TargetKey:   re.scrubText(serverTargetKey(srv)),
-			Name:        re.scrubHost(srv.Name),
-			Engine:      string(srv.Engine),
-			Host:        re.scrubHost(srv.Host),
-			Annotations: toJSONAnnotations(re.anns.forServer(srv), re.scrubText),
+			ID:            srv.ID,
+			TargetKey:     optKey(serverTargetKey(srv)),
+			Name:          re.scrubHost(srv.Name),
+			Engine:        string(srv.Engine),
+			EngineVersion: re.scrubText(srv.EngineVersion),
+			EngineEdition: re.scrubText(srv.EngineEdition),
+			Host:          re.scrubHost(srv.Host),
+			Annotations:   toJSONAnnotations(re.anns.forServer(srv), re.scrubText),
 		})
 	}
 
@@ -169,10 +184,11 @@ func renderJSON(re *resolvedExport) (string, error) {
 		srv := re.serverByID[db.ServerID]
 		payload.Databases = append(payload.Databases, jsonDatabase{
 			ID:           db.ID,
-			TargetKey:    re.scrubText(databaseTargetKey(db, srv)),
+			TargetKey:    optKey(databaseTargetKey(db, srv)),
 			ServerName:   re.scrubHost(srv.Name),
 			Name:         db.Name,
 			State:        db.State,
+			Collation:    db.Collation,
 			Annotations:  toJSONAnnotations(re.anns.forDatabase(db, srv), re.scrubText),
 			Dependencies: re.deps.toJSONDependencies(re.deps.forDatabase(db, srv), re),
 		})
@@ -184,7 +200,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 		jCols := make([]jsonColumn, 0, len(re.colsByObj[obj.ID]))
 		for _, col := range re.colsByObj[obj.ID] {
 			jCols = append(jCols, jsonColumn{
-				TargetKey:         re.scrubText(columnTargetKey(col, obj, db, srv)),
+				TargetKey:         optKey(columnTargetKey(col, obj, db, srv)),
 				Name:              col.Name,
 				DataType:          col.DataType,
 				IsPK:              col.IsPK,
@@ -223,7 +239,7 @@ func renderJSON(re *resolvedExport) (string, error) {
 			})
 		}
 		payload.Objects = append(payload.Objects, jsonObject{
-			TargetKey:           re.scrubText(objectTargetKey(obj, db, srv)),
+			TargetKey:           optKey(objectTargetKey(obj, db, srv)),
 			Database:            db.Name,
 			SchemaName:          obj.SchemaName,
 			Name:                obj.Name,
@@ -262,18 +278,24 @@ func renderJSON(re *resolvedExport) (string, error) {
 	for _, rt := range re.routines {
 		db := re.dbByID[rt.DatabaseID]
 		srv := re.serverByID[db.ServerID]
-		payload.Routines = append(payload.Routines, jsonRoutine{
-			TargetKey:    re.scrubText(routineTargetKey(rt, db, srv)),
+		jRt := jsonRoutine{
+			TargetKey:    optKey(routineTargetKey(rt, db, srv)),
 			Database:     db.Name,
 			SchemaName:   rt.SchemaName,
 			Name:         rt.Name,
 			RoutineType:  rt.RoutineType,
 			Signature:    re.scrubText(rt.Signature),
 			Description:  re.scrubText(rt.Description),
-			Definition:   re.scrubText(rt.Definition),
 			Annotations:  toJSONAnnotations(re.anns.forRoutine(rt, db, srv), re.scrubText),
 			Dependencies: re.deps.toJSONDependencies(re.deps.forRoutine(rt, db, srv), re),
-		})
+		}
+		if re.routineMode == RoutineModeSummary {
+			sum := summarizeRoutine(srv.Engine, rt, re.scrubText)
+			jRt.Summary = &sum
+		} else {
+			jRt.Definition = re.scrubText(rt.Definition)
+		}
+		payload.Routines = append(payload.Routines, jRt)
 	}
 
 	for _, lnk := range re.links {

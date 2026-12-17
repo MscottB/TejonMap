@@ -870,3 +870,140 @@ func TestRenderIncomingFKsInferredRelationsJoinPatternsAndRedaction(t *testing.T
 		}
 	}
 }
+
+func TestRenderMSchemaRoutineSummaryOmitTargetKeysAndWeightsHealth(t *testing.T) {
+	bigDef := "CREATE PROCEDURE dbo.sp_BigSync AS\nBEGIN\n" +
+		"  INSERT INTO dbo.Marcas (id_persona, cod_casino)\n" +
+		"  SELECT p.id_persona, c.cod_casino FROM dbo.Personas p JOIN dbo.Casinos c ON p.cod_casino = c.cod_casino;\n" +
+		"  EXEC dbo.sp_AuditLog;\n" +
+		"  DECLARE @sql NVARCHAR(MAX) = 'SELECT 1'; EXEC sp_executesql @sql;\n" +
+		"  -- pwd=SuperSecret99 host=10.18.18.147\n" +
+		strings.Repeat("  SELECT 1 AS padding_line_for_compression_test;\n", 40) +
+		"END"
+
+	ds := ExportDataset{
+		Servers: []storage.ServerRecord{
+			{
+				ID:            "srv-1",
+				Name:          "srv-prod.corp.local",
+				Engine:        storage.EngineMSSQL,
+				EngineVersion: "Microsoft SQL Server 2019 (RTM)",
+				EngineEdition: "Enterprise Edition",
+				Host:          "10.18.18.147",
+			},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "PACS", State: "ONLINE", Collation: "Modern_Spanish_CI_AS"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "o-marcas", DatabaseID: "db-1", SchemaName: "dbo", Name: "Marcas", ObjectType: "table", RowEstimate: 5000, Description: "Registros de marcaje"},
+			{ID: "o-personas", DatabaseID: "db-1", SchemaName: "dbo", Name: "Personas", ObjectType: "table", RowEstimate: 1200},
+		},
+		Columns: []storage.ColumnRecord{
+			{ID: "c1", ObjectID: "o-marcas", OrdinalPos: 1, Name: "id_marca", DataType: "bigint", IsPK: true},
+			{ID: "c2", ObjectID: "o-marcas", OrdinalPos: 2, Name: "id_persona", DataType: "int", IsNullable: false},
+			{ID: "c3", ObjectID: "o-personas", OrdinalPos: 1, Name: "id_persona", DataType: "int", IsPK: true},
+		},
+		ForeignKeys: []storage.ForeignKeyRecord{
+			{ID: "fk-1", DatabaseID: "db-1", ConstraintName: "FK_Marcas_Personas", SrcObjectID: "o-marcas", SrcColumn: "id_persona", DstObjectID: "o-personas", DstColumn: "id_persona"},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-big", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_BigSync", RoutineType: "procedure", Definition: bigDef},
+		},
+		InferredRelations: []analyzer.InferredRelation{
+			{
+				Key:           "db-1:dbo.marcas.cod_casino->dbo.casinos.cod_casino",
+				DatabaseID:    "db-1",
+				SrcObjectID:   "o-marcas",
+				SrcObjectName: "dbo.Marcas",
+				SrcColumn:     "cod_casino",
+				DstObjectID:   "o-casinos",
+				DstObjectName: "dbo.Casinos",
+				DstColumn:     "cod_casino",
+				Source:        "routine_join",
+				Confidence:    "alta",
+				Evidence:      "JOIN en sp_BigSync",
+				JoinSnippet:   "p.cod_casino = c.cod_casino",
+			},
+		},
+	}
+
+	// 1. Markdown with OmitTargetKeys=true & RoutineMode=full vs M-Schema & RoutineMode=summary
+	mdFull, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas", "o-personas"},
+		RoutineIDs:               []string{"rt-big"},
+		Format:                   FormatMarkdown,
+		RedactHosts:              true,
+		IncludeInferredRelations: true,
+		OmitTargetKeys:           true,
+		RoutineMode:              RoutineModeFull,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render mdFull: %v", err)
+	}
+	if strings.Contains(mdFull.Content, "target_key:") || strings.Contains(mdFull.Content, "Target key:") {
+		t.Errorf("expected OmitTargetKeys=true to omit target keys in Markdown:\n%s", mdFull.Content)
+	}
+	for _, want := range []string{"## SQL Dialect & Environment", "T-SQL (SQL Server)", "Modern_Spanish_CI_AS", "Microsoft SQL Server 2019"} {
+		if !strings.Contains(mdFull.Content, want) {
+			t.Errorf("mdFull missing %q:\n%s", want, mdFull.Content)
+		}
+	}
+	if mdFull.Health.TotalTables != 2 || mdFull.Health.TablesWithNotes != 1 || mdFull.Health.DeclaredFKCount != 1 || mdFull.Health.InferredRelCount != 1 {
+		t.Errorf("unexpected health metrics: %+v", mdFull.Health)
+	}
+	if mdFull.Health.RoutineTokenPct < 50 {
+		t.Errorf("expected full routine to dominate token share, got %d%%", mdFull.Health.RoutineTokenPct)
+	}
+	if len(mdFull.ItemWeights) != 3 || mdFull.ItemWeights[0].ID != "rt-big" {
+		t.Errorf("expected rt-big as heaviest item, got %+v", mdFull.ItemWeights)
+	}
+
+	// 2. M-Schema with RoutineMode=summary should be dramatically smaller and scrub secrets/hosts
+	msSum, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas", "o-personas"},
+		RoutineIDs:               []string{"rt-big"},
+		Format:                   FormatMSchema,
+		RedactHosts:              true,
+		IncludeInferredRelations: true,
+		OmitTargetKeys:           true,
+		RoutineMode:              RoutineModeSummary,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render mschema summary: %v", err)
+	}
+	if msSum.EstimatedTokens >= mdFull.EstimatedTokens {
+		t.Errorf("expected M-Schema + summary (%d tok) < Markdown + full (%d tok)", msSum.EstimatedTokens, mdFull.EstimatedTokens)
+	}
+	for _, want := range []string{"【Dialect Rules】", "【DB_ID】 PACS", "Modern_Spanish_CI_AS", "【Schema】", "# Table: dbo.Marcas", "【Foreign Keys】", "dbo.Marcas.id_persona = dbo.Personas.id_persona", "【Inferred & Virtual Relationships】", "writes: dbo.Marcas", "calls: dbo.sp_AuditLog", "dynamic_sql"} {
+		if !strings.Contains(msSum.Content, want) {
+			t.Errorf("mschema missing %q:\n%s", want, msSum.Content)
+		}
+	}
+	for _, leak := range []string{"srv-prod.corp.local", "10.18.18.147", "SuperSecret99", "padding_line_for_compression_test"} {
+		if strings.Contains(msSum.Content, leak) {
+			t.Errorf("mschema leaked or did not compress %q", leak)
+		}
+	}
+
+	// 3. JSON with RoutineMode=summary & OmitTargetKeys=true
+	jsonSum, err := Render(ExportRequest{
+		ObjectIDs:                []string{"o-marcas"},
+		RoutineIDs:               []string{"rt-big"},
+		Format:                   FormatJSON,
+		RedactHosts:              true,
+		OmitTargetKeys:           true,
+		RoutineMode:              RoutineModeSummary,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render json summary: %v", err)
+	}
+	if strings.Contains(jsonSum.Content, `"target_key"`) {
+		t.Errorf("expected JSON with OmitTargetKeys=true to omit target_key:\n%s", jsonSum.Content)
+	}
+	for _, want := range []string{`"dialect_rules"`, `"collation": "Modern_Spanish_CI_AS"`, `"summary"`, `"tables_written"`} {
+		if !strings.Contains(jsonSum.Content, want) {
+			t.Errorf("jsonSum missing %s:\n%s", want, jsonSum.Content)
+		}
+	}
+}

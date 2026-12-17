@@ -1294,6 +1294,9 @@ export function createFallbackMockApi(): TejonApi {
     },
     async dismissInferredRelation(_relationKey: string): Promise<void> {},
     async resetDismissedRelations(): Promise<void> {},
+    async resolveCatalogLabels(_req) {
+      return {}
+    },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {
