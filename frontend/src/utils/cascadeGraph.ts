@@ -237,10 +237,15 @@ export function layoutCascadeWithDagre(
     }
   }
 
-  const incomingCountByNodeId = new Map<string, number>()
+  const incomingSourcesByNodeId = new Map<string, Set<string>>()
   for (const e of rawEdges) {
-    if (!e.is_cycle) {
-      incomingCountByNodeId.set(e.target, (incomingCountByNodeId.get(e.target) ?? 0) + 1)
+    if (!e.is_cycle && e.source && e.target) {
+      let set = incomingSourcesByNodeId.get(e.target)
+      if (!set) {
+        set = new Set<string>()
+        incomingSourcesByNodeId.set(e.target, set)
+      }
+      set.add(e.source)
     }
   }
 
@@ -264,7 +269,7 @@ export function layoutCascadeWithDagre(
       data: {
         node: n,
         isRoot: n.direction === 'root' || n.depth === 0,
-        sharedIncomingCount: incomingCountByNodeId.get(n.id) ?? 0,
+        sharedIncomingCount: incomingSourcesByNodeId.get(n.id)?.size ?? 0,
       } satisfies CascadeFlowNodeData,
     }
   })

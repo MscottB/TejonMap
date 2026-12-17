@@ -308,6 +308,7 @@ watch(
         v-if="visibleFolders.length > 1"
         type="button"
         data-testid="bookmarks-toggle-all-groups"
+        :aria-expanded="!allCollapsed"
         class="text-[11px] font-semibold text-slate-500 hover:text-tejon-navy"
         @click="toggleAllGroups"
       >
@@ -318,7 +319,7 @@ watch(
     <CatalogMarkerFilter v-model="markerFilter" :counts="markerCounts" test-id-prefix="bookmarks" />
 
     <!-- Group filter chips -->
-    <div v-if="hasNamedGroups" class="flex flex-wrap items-center gap-1" role="group">
+    <div v-if="hasNamedGroups" class="flex flex-wrap items-center gap-1" role="group" :aria-label="t('bookmarks.allGroups', { count: bookmarks.length })">
       <button
         type="button"
         data-testid="bookmarks-group-chip-all"
@@ -387,6 +388,7 @@ watch(
           <button
             type="button"
             :data-testid="`bookmark-group-toggle-${folder.key}`"
+            :aria-expanded="!collapsedGroups.has(folder.key)"
             class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-bold text-tejon-navy hover:text-tejon-emerald-dark"
             @click="toggleGroupCollapsed(folder.key)"
           >
@@ -423,6 +425,7 @@ watch(
             data-testid="bookmark-group-rename-input"
             type="text"
             :placeholder="t('bookmarks.renameGroupPlaceholder')"
+            :aria-label="t('bookmarks.renameGroupPlaceholder')"
             class="min-w-0 flex-1 rounded border border-indigo-300 bg-white px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:outline-none"
           />
           <button
@@ -436,10 +439,12 @@ watch(
           </button>
           <button
             type="button"
+            :aria-label="t('common.cancel')"
+            :title="t('common.cancel')"
             class="rounded border border-slate-300 bg-white p-0.5 text-slate-600 hover:bg-slate-100"
             @click="cancelRenameGroup"
           >
-            <X class="h-3 w-3" />
+            <X class="h-3 w-3" aria-hidden="true" />
           </button>
         </form>
 
@@ -510,10 +515,11 @@ watch(
                 <button
                   type="button"
                   :title="t('bookmarks.createQueryBtn')"
+                  :aria-label="t('bookmarks.createQueryBtn')"
                   class="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:border-tejon-emerald hover:text-tejon-emerald"
                   @click="emit('create-query', item)"
                 >
-                  <Play class="h-3 w-3" />
+                  <Play class="h-3 w-3" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -530,6 +536,7 @@ watch(
                 type="text"
                 list="explorer-bookmark-groups-datalist"
                 :placeholder="t('bookmarks.moveGroupPlaceholder')"
+                :aria-label="t('bookmarks.moveGroupPlaceholder')"
                 class="min-w-0 flex-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] focus:border-tejon-emerald focus:bg-white focus:outline-none"
               />
               <button
@@ -542,10 +549,12 @@ watch(
               </button>
               <button
                 type="button"
+                :aria-label="t('common.cancel')"
+                :title="t('common.cancel')"
                 class="rounded border border-slate-300 bg-white p-0.5 text-slate-600 hover:bg-slate-100"
                 @click="movingItemKey = null"
               >
-                <X class="h-3 w-3" />
+                <X class="h-3 w-3" aria-hidden="true" />
               </button>
             </form>
           </div>

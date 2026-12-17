@@ -240,6 +240,20 @@ describe('cascadeGraph utilities', () => {
     // e3 (from sp-sync) and e6 (from tr-orders) both target object:obj-audit -> sharedIncomingCount = 2
     expect((auditNode?.data as { sharedIncomingCount?: number })?.sharedIncomingCount).toBe(2)
 
+    // N13: two parallel edges (reads + writes) from the SAME source must count as 1 origin, not 2
+    const sameOrigin = makeCascadeResult()
+    sameOrigin.edges.push({
+      id: 'e3-read-dup',
+      source: 'routine:sp-sync',
+      target: 'object:obj-audit',
+      edge_kind: 'reads',
+      label: 'SELECT',
+      cross_db: true,
+    })
+    const laidSameOrigin = layoutCascadeWithDagre(sameOrigin)
+    const auditSameOrigin = laidSameOrigin.nodes.find((n) => n.id === 'object:obj-audit')
+    expect((auditSameOrigin?.data as { sharedIncomingCount?: number })?.sharedIncomingCount).toBe(1)
+
     // Dense graph (> 12 edges): regular labels hidden by default, cycle label stays visible
     const denseNodes: CascadeNode[] = [
       {

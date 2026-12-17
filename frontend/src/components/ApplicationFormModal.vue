@@ -2,6 +2,7 @@
 import { reactive, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
+import { useModalA11y } from '../composables/useModalA11y'
 import { api, type ApplicationRecord } from '../types/api'
 
 const props = defineProps<{
@@ -99,6 +100,14 @@ async function handleSubmit(): Promise<void> {
     saving.value = false
   }
 }
+
+const dialogRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => props.open,
+  containerRef: dialogRef,
+  dismissible: () => !saving.value,
+  onClose: () => emit('close'),
+})
 </script>
 
 <template>
@@ -107,11 +116,13 @@ async function handleSubmit(): Promise<void> {
     data-testid="app-form-modal"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="app-form-modal-title"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+    @click.self="!saving && emit('close')"
   >
-    <div class="w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-xl">
+    <div ref="dialogRef" tabindex="-1" class="w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-xl">
       <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-        <h2 class="text-sm font-bold text-slate-900">
+        <h2 id="app-form-modal-title" class="text-sm font-bold text-slate-900">
           {{ initial ? t('apps.form.editTitle') : t('apps.form.createTitle') }}
         </h2>
         <button

@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
+import { formatLocalDateTime } from '../utils/dateFormat'
 import { formatDependencyTargetLabel } from '../utils/logbook'
 import type {
   CatalogBookmarkRecord,
@@ -33,7 +34,8 @@ const emit = defineEmits<{
   (e: 'bookmark-deleted', targetKind: string, targetId: string): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const columnFilter = ref('')
 const columnLimit = ref(PAGE_SIZE)
 
@@ -135,29 +137,29 @@ watch(
       <template v-if="hasUsageData && detail.usage">
         <span>
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.lastWrite') }}:</strong>
-          {{ detail.usage.last_write_at || '—' }}
+          {{ fmtDate(detail.usage.last_write_at) || '—' }}
         </span>
         <span>
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.lastRead') }}:</strong>
-          {{ detail.usage.last_read_at || '—' }}
+          {{ fmtDate(detail.usage.last_read_at) || '—' }}
         </span>
         <span>
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.ddlModified') }}:</strong>
-          {{ detail.usage.ddl_modified_at || '—' }}
+          {{ fmtDate(detail.usage.ddl_modified_at) || '—' }}
         </span>
         <span v-if="detail.usage.created_at">
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.created') }}:</strong>
-          {{ detail.usage.created_at }}
+          {{ fmtDate(detail.usage.created_at) }}
         </span>
         <span v-if="detail.usage.read_ops > 0 || detail.usage.write_ops > 0" class="font-mono text-slate-500">
           ({{ t('explorer.usage.opsSummary', { reads: detail.usage.read_ops.toLocaleString(), writes: detail.usage.write_ops.toLocaleString() }) }})
         </span>
       </template>
       <span v-else class="text-slate-500">
-        {{ usageSince ? t('explorer.usage.noneSince', { since: usageSince }) : t('explorer.usage.none') }}
+        {{ usageSince ? t('explorer.usage.noneSince', { since: fmtDate(usageSince) }) : t('explorer.usage.none') }}
       </span>
       <span v-if="hasUsageData && usageSince" class="ml-auto text-[10px] text-slate-400">
-        {{ t('explorer.usage.since', { since: usageSince }) }}
+        {{ t('explorer.usage.since', { since: fmtDate(usageSince) }) }}
       </span>
     </div>
 

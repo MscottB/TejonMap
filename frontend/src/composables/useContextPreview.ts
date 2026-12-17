@@ -30,6 +30,7 @@ export function useContextPreview(
 
   const formattedPreviewContent = computed(() => {
     const base = formatContextWithTemplate(preview.value?.content ?? '', selectedTemplate.value, t)
+    if (basket.format !== 'markdown') return base
     const diffMd = basket.attachedDiffContext?.markdown?.trim()
     if (!diffMd) return base
     if (!base.trim()) return diffMd
@@ -124,7 +125,7 @@ export function useContextPreview(
   async function handleSaveFile(): Promise<void> {
     error.value = null
     try {
-      if (basket.attachedDiffContext) {
+      if (basket.attachedDiffContext && basket.format === 'markdown') {
         if (basket.totalCount > 0) {
           const fresh = await ensureFreshPreview()
           if (!fresh) return

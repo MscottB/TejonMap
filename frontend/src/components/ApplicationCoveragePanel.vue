@@ -120,7 +120,11 @@ function handleAssign(db: UnmappedDatabaseEntry): void {
                 <Layers class="h-3 w-3 text-tejon-emerald" />
                 {{ refApp.name }}
                 <span v-if="refApp.usage_role" class="text-[10px] font-normal text-slate-500">
-                  ({{ refApp.usage_role }})
+                  ({{
+                    ['uses', 'owner', 'read_write', 'read', 'write', 'execute', 'auth'].includes((refApp.usage_role || '').toLowerCase())
+                      ? t(`apps.role.${refApp.usage_role.toLowerCase()}` as never)
+                      : refApp.usage_role
+                  }})
                 </span>
               </button>
             </div>

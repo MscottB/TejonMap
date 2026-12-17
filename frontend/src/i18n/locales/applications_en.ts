@@ -160,4 +160,10 @@ export const applicationsEn: Record<keyof typeof applicationsEs, string> = {
   'apps.coverage.selectAppPlaceholder': 'Choose application...',
   'apps.coverage.assignBtn': 'Assign',
   'apps.coverage.allDatabasesCovered': 'All scanned user databases have at least one linked application.',
+  'apps.removeAssetConfirmTitle': 'Remove linked asset',
+  'apps.removeAssetConfirmMessage': 'Remove "{name}" from this application? Its usage role and notes will be lost.',
+  'apps.sendContextOnlyAccountsHint': 'This application only has linked accounts; link at least one server, database, table, or routine to send to AI Context Builder.',
+  'apps.filteredEmptyTitle': 'No applications match the active filters',
+  'apps.filteredEmptySubtitle': 'Adjust your search or clear filters to view registered applications.',
+  'apps.clearFiltersBtn': 'Clear filters',
 }

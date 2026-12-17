@@ -6,6 +6,7 @@ import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
 import { AI_PRESET_MAP, AI_PROVIDER_PRESETS, isLoopbackAIUrl, isRemoteAIPreset } from '../utils/aiPresets'
 import { api, type AIConnectionTestResult } from '../types/api'
+import ConfirmDialog from './ConfirmDialog.vue'
 import PolicyBanner from './PolicyBanner.vue'
 
 const props = defineProps<{
@@ -21,10 +22,12 @@ const enterprisePolicy = useEnterprisePolicy()
 const disableRemoteAI = computed(() => enterprisePolicy.value.disable_remote_ai)
 
 const modalRef = ref<HTMLElement | null>(null)
+const confirmDeleteKeyOpen = ref(false)
+const deleteKeyError = ref<string | null>(null)
 useModalA11y({
   open: () => props.open,
   containerRef: modalRef,
-  dismissible: () => !saving.value && !testing.value && !loadingModels.value && !deletingKey.value,
+  dismissible: () => !saving.value && !testing.value && !loadingModels.value && !deletingKey.value && !confirmDeleteKeyOpen.value,
   onClose: () => emit('close'),
 })
 
@@ -216,17 +219,26 @@ async function handleDetectModels(): Promise<void> {
   }
 }
 
+function requestDeleteSavedKey(): void {
+  deleteKeyError.value = null
+  confirmDeleteKeyOpen.value = true
+}
+
 async function handleDeleteSavedKey(): Promise<void> {
   deletingKey.value = true
   error.value = null
+  deleteKeyError.value = null
   notice.value = null
   try {
     await api.deleteAIAPIKey(form.provider_id)
     savedKeyProviders.value = savedKeyProviders.value.filter((p) => p !== form.provider_id)
     form.api_key = ''
+    confirmDeleteKeyOpen.value = false
     notice.value = t('ai.keyDeletedNotice')
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    const msg = err instanceof Error ? err.message : String(err)
+    deleteKeyError.value = msg
+    error.value = msg
   } finally {
     deletingKey.value = false
   }
@@ -461,7 +473,7 @@ async function handleSave(): Promise<void> {
               data-testid="ai-delete-key-btn"
               :disabled="deletingKey"
               class="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 hover:underline disabled:opacity-50"
-              @click="handleDeleteSavedKey"
+              @click="requestDeleteSavedKey"
             >
               <Trash2 class="h-3 w-3" />
               {{ t('ai.deleteKeyBtn') }}
@@ -615,5 +627,20 @@ async function handleSave(): Promise<void> {
         </div>
       </div>
     </form>
+
+    <ConfirmDialog
+      :open="confirmDeleteKeyOpen"
+      :title="t('ai.deleteKeyConfirmTitle')"
+      :message="t('ai.deleteKeyConfirmMessage', { provider: t(activePreset.labelKey) })"
+      :confirm-label="t('ai.deleteKeyBtn')"
+      :loading="deletingKey"
+      :error="deleteKeyError"
+      variant="danger"
+      test-id="confirm-delete-ai-key-dialog"
+      confirm-test-id="confirm-delete-ai-key-btn"
+      cancel-test-id="cancel-delete-ai-key-btn"
+      @confirm="handleDeleteSavedKey"
+      @cancel="confirmDeleteKeyOpen = false; deleteKeyError = null"
+    />
   </div>
 </template>

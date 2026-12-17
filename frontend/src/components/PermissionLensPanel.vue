@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { CheckCircle2, Eye, Lock, Search } from 'lucide-vue-next'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { isSystemPrincipalName } from '../utils/graphLayout'
@@ -102,6 +103,50 @@ const displayedSections = computed<Array<{ kind: 'accounts' | 'roles'; items: Pr
   }
   return out
 })
+
+const PAGE_SIZE = 200
+const sectionLimits = ref<Record<'accounts' | 'roles', number>>({
+  accounts: PAGE_SIZE,
+  roles: PAGE_SIZE,
+})
+
+function showMoreSection(kind: 'accounts' | 'roles'): void {
+  sectionLimits.value = {
+    ...sectionLimits.value,
+    [kind]: sectionLimits.value[kind] + PAGE_SIZE,
+  }
+}
+
+watch([principals, principalQuery, hideSystemPrincipals, kindFilter], () => {
+  sectionLimits.value = { accounts: PAGE_SIZE, roles: PAGE_SIZE }
+})
+
+interface PaginatedPrincipalRow {
+  principal: PrincipalRecord
+  typeLabel: string
+  serverName: string
+  roleMeaning: string | null
+}
+
+const paginatedSections = computed<
+  Array<{ kind: 'accounts' | 'roles'; total: number; limit: number; rows: PaginatedPrincipalRow[] }>
+>(() =>
+  displayedSections.value.map((sec) => {
+    const limit = sectionLimits.value[sec.kind]
+    const slice = sec.items.slice(0, limit)
+    return {
+      kind: sec.kind,
+      total: sec.items.length,
+      limit,
+      rows: slice.map((p) => ({
+        principal: p,
+        typeLabel: formatPrincipalType(p.principal_type, t),
+        serverName: serverNameById.value.get(p.server_id) ?? '',
+        roleMeaning: sec.kind === 'roles' ? roleMeaningFor(p) : null,
+      })),
+    }
+  })
+)
 
 const displayedPrincipalCount = computed(() =>
   displayedSections.value.reduce((sum, sec) => sum + sec.items.length, 0)
@@ -403,72 +448,79 @@ async function runTargetQuery(): Promise<void> {
         <p v-else-if="displayedPrincipalCount === 0" class="px-2 py-2 text-[11px] text-slate-500">
           {{ t('permissions.noPrincipals') }}
         </p>
-        <div v-else v-for="section in displayedSections" :key="section.kind" class="space-y-1">
+        <div v-else v-for="section in paginatedSections" :key="section.kind" class="space-y-1">
           <p
             v-if="kindFilter === 'all'"
             class="px-1.5 pt-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-400"
           >
             {{
               section.kind === 'roles'
-                ? t('permissions.sectionRoles', { count: section.items.length })
-                : t('permissions.sectionAccounts', { count: section.items.length })
+                ? t('permissions.sectionRoles', { count: section.total })
+                : t('permissions.sectionAccounts', { count: section.total })
             }}
           </p>
           <button
-            v-for="p in section.items"
-            :key="p.id"
+            v-for="row in section.rows"
+            :key="row.principal.id"
             type="button"
-            :data-testid="`principal-option-${p.id}`"
+            :data-testid="`principal-option-${row.principal.id}`"
             class="w-full rounded-lg border px-2.5 py-2 text-left transition"
             :class="
-              selectedPrincipalId === p.id
+              selectedPrincipalId === row.principal.id
                 ? 'border-tejon-emerald-dark bg-tejon-emerald-dark text-white'
                 : 'border-slate-200 bg-white text-slate-800 hover:border-tejon-emerald hover:bg-emerald-50/40'
             "
-            @click="selectPrincipal(p)"
+            @click="selectPrincipal(row.principal)"
           >
-            <span class="block truncate font-semibold" :title="p.name">{{ p.name }}</span>
+            <span class="block truncate font-semibold" :title="row.principal.name">{{ row.principal.name }}</span>
             <div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
               <span
                 class="rounded px-1.5 py-0.5 font-medium"
                 :class="
-                  selectedPrincipalId === p.id
+                  selectedPrincipalId === row.principal.id
                     ? 'bg-white/20 text-white'
                     : 'bg-slate-100 text-slate-700'
                 "
               >
-                {{ formatPrincipalType(p.principal_type, t) }}
+                {{ row.typeLabel }}
               </span>
               <span
-                v-if="p.is_superuser_or_sysadmin"
+                v-if="row.principal.is_superuser_or_sysadmin"
                 class="rounded px-1.5 py-0.5 font-semibold"
-                :class="selectedPrincipalId === p.id ? 'bg-amber-300/30 text-white' : 'bg-amber-100 text-amber-900'"
+                :class="selectedPrincipalId === row.principal.id ? 'bg-amber-300/30 text-white' : 'bg-amber-100 text-amber-900'"
               >
                 {{ t('explorer.adminBadge') }}
               </span>
               <span
-                v-if="p.is_disabled"
+                v-if="row.principal.is_disabled"
                 class="rounded px-1.5 py-0.5 font-medium"
-                :class="selectedPrincipalId === p.id ? 'bg-rose-300/30 text-white' : 'bg-rose-100 text-rose-800'"
+                :class="selectedPrincipalId === row.principal.id ? 'bg-rose-300/30 text-white' : 'bg-rose-100 text-rose-800'"
               >
                 {{ t('permissions.disabledBadge') }}
               </span>
               <span
-                v-if="!principalServerId && serverNameById.get(p.server_id)"
+                v-if="!principalServerId && row.serverName"
                 class="truncate"
-                :class="selectedPrincipalId === p.id ? 'text-white/80' : 'text-slate-500'"
+                :class="selectedPrincipalId === row.principal.id ? 'text-white/80' : 'text-slate-500'"
               >
-                · {{ serverNameById.get(p.server_id) }}
+                · {{ row.serverName }}
               </span>
             </div>
             <p
-              v-if="section.kind === 'roles' && roleMeaningFor(p)"
+              v-if="row.roleMeaning"
               class="mt-1 text-[10px] leading-snug"
-              :class="selectedPrincipalId === p.id ? 'text-white/85' : 'text-slate-500'"
+              :class="selectedPrincipalId === row.principal.id ? 'text-white/85' : 'text-slate-500'"
             >
-              {{ roleMeaningFor(p) }}
+              {{ row.roleMeaning }}
             </p>
           </button>
+          <ExplorerShowMoreButton
+            v-if="section.total > section.limit"
+            :shown="section.limit"
+            :total="section.total"
+            :test-id="`lens-more-${section.kind}`"
+            @more="showMoreSection(section.kind)"
+          />
         </div>
       </div>
 

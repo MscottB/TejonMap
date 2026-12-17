@@ -8,6 +8,7 @@ import { getApi } from '../types/api'
 import type { ActivityStat, ObjectUsageStat, ServerActivity, ServerView } from '../types/api'
 import type { MessageKey } from '../i18n'
 import { describeFrequency, parseActivityNotes, statusLabel } from '../utils/activity'
+import { formatLocalDateTime } from '../utils/dateFormat'
 import { useDiscardedDbs } from '../utils/discardedDbs'
 
 const PAGE_SIZE = 50
@@ -19,7 +20,8 @@ const props = withDefaults(
   { embedded: false }
 )
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const serversStore = useServersStore()
 const { isDiscarded, toggleDiscarded } = useDiscardedDbs()
 
@@ -312,7 +314,7 @@ function drillIntoDatabaseTables(dbName: string): void {
           data-testid="server-activity-started-at"
           class="mt-3 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-700"
         >
-          {{ t('activity.usage.serverStartedBanner', { since: activity.server_started_at }) }}
+          {{ t('activity.usage.serverStartedBanner', { since: fmtDate(activity.server_started_at) }) }}
         </p>
 
         <div
@@ -344,7 +346,7 @@ function drillIntoDatabaseTables(dbName: string): void {
 
         <template v-if="capturedAt && !isUsageTab">
           <p class="mt-3 text-slate-500">
-            {{ t(sourceNoteKey, { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
+            {{ t(sourceNoteKey, { at: fmtDate(capturedAt) }) }}
           </p>
           <p v-if="rows.length === 0" class="mt-2 text-slate-500">{{ t('activity.empty') }}</p>
           <div v-else class="mt-2 overflow-x-auto">
@@ -369,13 +371,13 @@ function drillIntoDatabaseTables(dbName: string): void {
                     {{ a.fail_count }} <template v-if="a.fail_count > 0">({{ failRate(a) }})</template>
                   </td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
-                    {{ a.last_run_at || '—' }}
+                    {{ fmtDate(a.last_run_at) || '—' }}
                     <span v-if="a.last_status" :class="a.last_status === 'failed' ? 'font-semibold text-red-700' : 'text-slate-500'">
                       · {{ statusLabel(a.last_status, t) }}
                     </span>
                   </td>
                   <td v-if="tab === 'job'" class="max-w-[22rem] break-words px-2 py-1.5 text-red-800">
-                    <template v-if="a.last_error">{{ a.last_failed_at }} {{ a.last_error }}</template>
+                    <template v-if="a.last_error">{{ fmtDate(a.last_failed_at) }} {{ a.last_error }}</template>
                   </td>
                 </tr>
               </tbody>
@@ -386,7 +388,7 @@ function drillIntoDatabaseTables(dbName: string): void {
 
         <template v-if="capturedAt && isUsageTab">
           <p class="mt-3 text-slate-500">
-            {{ t(sourceNoteKey, { at: capturedAt.slice(0, 16).replace('T', ' ') }) }}
+            {{ t(sourceNoteKey, { at: fmtDate(capturedAt) }) }}
           </p>
           <p v-if="usageRows.length === 0" class="mt-2 text-slate-500">{{ t('activity.empty') }}</p>
           <div v-else class="mt-2 overflow-x-auto">
@@ -448,10 +450,10 @@ function drillIntoDatabaseTables(dbName: string): void {
                       {{ t('activity.usage.unknownBadge') }}
                     </span>
                   </td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.last_write_at || '—' }}</td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.last_read_at || '—' }}</td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.ddl_modified_at || '—' }}</td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-500">{{ u.created_at || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.last_write_at) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.last_read_at) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.ddl_modified_at) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-500">{{ fmtDate(u.created_at) || '—' }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 font-mono text-[11px] text-slate-600">
                     {{ u.read_ops.toLocaleString() }} / {{ u.write_ops.toLocaleString() }}
                   </td>

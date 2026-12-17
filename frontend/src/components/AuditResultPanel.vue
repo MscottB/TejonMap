@@ -202,6 +202,8 @@ function onScriptToggle(event: Event): void {
         <button
           type="button"
           :data-testid="`copy-script-${serverId}`"
+          :aria-label="t('audit.copyScriptBtn')"
+          :title="t('audit.copyScriptBtn')"
           class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
           @click.stop.prevent="copyScript"
         >

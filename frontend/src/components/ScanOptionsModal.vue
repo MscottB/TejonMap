@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Database, Search, SlidersHorizontal, X } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
+import { useModalA11y } from '../composables/useModalA11y'
 import {
   getApi,
   type DatabaseRecord,
@@ -137,6 +138,13 @@ function handleSubmit(): void {
     force_full_scan: !incremental.value,
   })
 }
+
+const dialogRef = ref<HTMLElement | null>(null)
+useModalA11y({
+  open: () => Boolean(props.open && props.server),
+  containerRef: dialogRef,
+  onClose: () => emit('close'),
+})
 </script>
 
 <template>
@@ -144,16 +152,17 @@ function handleSubmit(): void {
     v-if="open && server"
     role="dialog"
     aria-modal="true"
+    aria-labelledby="scan-options-modal-title"
     data-testid="scan-options-modal"
     class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
     @click.self="emit('close')"
   >
-    <div class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div ref="dialogRef" tabindex="-1" class="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
       <header class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
         <div class="flex items-center gap-2">
           <SlidersHorizontal class="h-4 w-4 text-tejon-emerald-dark" />
           <div>
-            <h3 class="text-sm font-bold text-tejon-navy">{{ t('servers.scanOptsTitle') }}</h3>
+            <h3 id="scan-options-modal-title" class="text-sm font-bold text-tejon-navy">{{ t('servers.scanOptsTitle') }}</h3>
             <p class="text-[11px] text-slate-500">{{ server.name }} ({{ server.engine.toUpperCase() }})</p>
           </div>
         </div>

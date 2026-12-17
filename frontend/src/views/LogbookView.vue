@@ -1035,12 +1035,13 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
       :message="deleteDbTarget ? t('logbook.deleteMissingDbBody', { name: deleteDbTarget.name }) : ''"
       :confirm-label="t('logbook.deleteMissingDbConfirm')"
       :loading="deletingDb"
+      :error="error"
       variant="danger"
       test-id="logbook-delete-db-modal"
       confirm-test-id="confirm-delete-db-btn"
       cancel-test-id="cancel-delete-db-btn"
       @confirm="confirmDeleteMissingDatabase"
-      @cancel="deleteDbTarget = null"
+      @cancel="deleteDbTarget = null; error = null"
     />
 
     <ConfirmDialog
@@ -1049,12 +1050,13 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
       :message="deleteDepTarget ? t('logbook.deleteDepBody', { target: formatDependencyTargetLabel(deleteDepTarget, servers) }) : ''"
       :confirm-label="t('logbook.deleteDepConfirmBtn')"
       :loading="deletingDep"
+      :error="error"
       variant="danger"
       test-id="logbook-delete-dep-modal"
       confirm-test-id="confirm-delete-dep-btn"
       cancel-test-id="cancel-delete-dep-btn"
       @confirm="confirmDeleteDependency"
-      @cancel="deleteDepTarget = null"
+      @cancel="deleteDepTarget = null; error = null"
     />
   </section>
 </template>

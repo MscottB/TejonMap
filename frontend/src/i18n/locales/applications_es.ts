@@ -158,4 +158,10 @@ export const applicationsEs = {
   'apps.coverage.selectAppPlaceholder': 'Elegir aplicación...',
   'apps.coverage.assignBtn': 'Asignar',
   'apps.coverage.allDatabasesCovered': 'Todas las bases de datos de usuario escaneadas tienen al menos una aplicación asociada.',
+  'apps.removeAssetConfirmTitle': 'Quitar activo vinculado',
+  'apps.removeAssetConfirmMessage': '¿Quitar «{name}» de esta aplicación? Se perderán el rol de uso y las notas de este vínculo.',
+  'apps.sendContextOnlyAccountsHint': 'Esta aplicación solo tiene cuentas vinculadas; agrega al menos un servidor, base, tabla o rutina para enviar al Constructor de Contexto IA.',
+  'apps.filteredEmptyTitle': 'Sin coincidencias con los filtros activos',
+  'apps.filteredEmptySubtitle': 'Ajusta la búsqueda o limpia los filtros para ver tus aplicaciones registradas.',
+  'apps.clearFiltersBtn': 'Limpiar filtros',
 } as const

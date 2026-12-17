@@ -500,6 +500,15 @@ async function copyRoutineSql(): Promise<void> {
             </tbody>
           </table>
         </div>
+        <button
+          v-if="filteredPermissions.length > visibleLimit"
+          type="button"
+          data-testid="inspector-more-permissions"
+          class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          @click="visibleLimit += PAGE_SIZE"
+        >
+          {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredPermissions.length }) }}
+        </button>
       </div>
 
       <div
@@ -530,6 +539,15 @@ async function copyRoutineSql(): Promise<void> {
             </tbody>
           </table>
         </div>
+        <button
+          v-if="filteredMemberships.length > visibleLimit"
+          type="button"
+          data-testid="inspector-more-memberships"
+          class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          @click="visibleLimit += PAGE_SIZE"
+        >
+          {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredMemberships.length }) }}
+        </button>
       </div>
     </div>
 
@@ -570,6 +588,15 @@ async function copyRoutineSql(): Promise<void> {
             <p class="whitespace-pre-wrap leading-relaxed text-slate-800">{{ ann.notes }}</p>
           </article>
         </div>
+        <button
+          v-if="filteredAnnotations.length > visibleLimit"
+          type="button"
+          data-testid="inspector-more-annotations"
+          class="mt-2 w-full rounded-lg border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          @click="visibleLimit += PAGE_SIZE"
+        >
+          {{ t('history.showMoreBtn', { shown: visibleLimit, total: filteredAnnotations.length }) }}
+        </button>
       </div>
 
       <p

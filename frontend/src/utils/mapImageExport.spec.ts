@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Edge, Node } from '@vue-flow/core'
-import { buildDiagramSVG } from './mapImageExport'
+import { buildDiagramSVG, computePngExportScale } from './mapImageExport'
 
 describe('mapImageExport', () => {
   it('builds a standalone unclipped SVG with escaped XML, nodes, edges, and legend', () => {
@@ -68,5 +68,58 @@ describe('mapImageExport', () => {
     expect(svg).toContain('FK_Orders_Cust')
     expect(svg).toContain('TejonMap')
     expect(svg).toContain('<g id="legend">')
+  })
+
+  it('N14: preserves long names without 30-char clipping, renders warning banner & localized labels, and flags low-res PNGs', () => {
+    const longName = 'dbo.usp_VeryLongEnterpriseProcedureName_WithManySegments_ForBilling'
+    const nodes: Node[] = [
+      {
+        id: 'c1',
+        type: 'cascade',
+        position: { x: 0, y: 0 },
+        data: {
+          isRoot: true,
+          sharedIncomingCount: 0,
+          node: {
+            id: 'c1',
+            kind: 'routine',
+            entity_id: 'r1',
+            database_id: 'db1',
+            database_name: 'BillingDB',
+            schema_name: 'dbo',
+            name: 'usp_VeryLongEnterpriseProcedureName_WithManySegments_ForBilling',
+            sub_type: 'PROCEDURE',
+            depth: 0,
+            direction: 'root',
+            cross_db: true,
+          },
+        },
+      },
+    ]
+    const { svg } = buildDiagramSVG({
+      title: 'Cascade',
+      warningBanner: 'Cascade truncated at 120 nodes',
+      labels: { rootBadge: 'ROOT', dbPrefix: 'DB' },
+      nodes,
+      edges: [],
+      direction: 'LR',
+    })
+    expect(svg).toContain('id="warning-banner"')
+    expect(svg).toContain('Cascade truncated at 120 nodes')
+    expect(svg).toContain('>ROOT<')
+    expect(svg).toContain('DB: BillingDB')
+    expect(svg).not.toContain('…')
+    // All parts of the long name survive across wrapped lines
+    expect(svg).toContain('usp_VeryLong')
+    expect(svg).toContain('ForBilling')
+    expect(longName.length).toBeGreaterThan(50)
+
+    const okScale = computePngExportScale(3000, 1800)
+    expect(okScale.lowReadability).toBe(false)
+    expect(okScale.scale).toBeGreaterThanOrEqual(1)
+
+    const hugeScale = computePngExportScale(14000, 9000)
+    expect(hugeScale.lowReadability).toBe(true)
+    expect(hugeScale.pixelWidth).toBeLessThanOrEqual(8192)
   })
 })

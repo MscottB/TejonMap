@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n, type MessageKey } from '../i18n'
 import { useAppStore } from '../stores/app'
@@ -210,8 +211,13 @@ const headerShortLabel = computed(
 
 const linkAppQuery = ref('')
 const linkAppDropdownOpen = ref(false)
+const linkAppComboboxRef = ref<HTMLElement | null>(null)
+const linkAppActiveIndex = ref(-1)
+const linkAppLimit = ref(12)
 const linkingApp = ref(false)
 const linkAppError = ref<string | null>(null)
+const unlinkTarget = ref<AssetApplicationLink | null>(null)
+const unlinkError = ref<string | null>(null)
 
 const unlinkedMatchingApps = computed(() => {
   const linkedIds = new Set(linkedAppsForNode.value.map((l) => l.application_id))
@@ -222,6 +228,55 @@ const unlinkedMatchingApps = computed(() => {
     return a.name.toLowerCase().includes(needle)
   })
 })
+
+const visibleUnlinkedApps = computed(() => unlinkedMatchingApps.value.slice(0, linkAppLimit.value))
+
+watch([linkAppQuery, () => props.selected?.canonicalKey], () => {
+  linkAppLimit.value = 12
+  linkAppActiveIndex.value = -1
+})
+
+function handleLinkAppFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null
+  if (next && linkAppComboboxRef.value?.contains(next)) return
+  linkAppDropdownOpen.value = false
+  linkAppActiveIndex.value = -1
+}
+
+function handleLinkAppKeydown(event: KeyboardEvent): void {
+  const count = visibleUnlinkedApps.value.length + (canCreateAndLinkApp.value ? 1 : 0)
+  if (event.key === 'Escape') {
+    linkAppDropdownOpen.value = false
+    linkAppActiveIndex.value = -1
+    return
+  }
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    linkAppDropdownOpen.value = true
+    if (count > 0) {
+      linkAppActiveIndex.value = (linkAppActiveIndex.value + 1) % count
+    }
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    linkAppDropdownOpen.value = true
+    if (count > 0) {
+      linkAppActiveIndex.value = linkAppActiveIndex.value <= 0 ? count - 1 : linkAppActiveIndex.value - 1
+    }
+    return
+  }
+  if (event.key === 'Enter' && linkAppDropdownOpen.value && count > 0) {
+    event.preventDefault()
+    const idx = linkAppActiveIndex.value >= 0 ? linkAppActiveIndex.value : 0
+    if (idx < visibleUnlinkedApps.value.length) {
+      const target = visibleUnlinkedApps.value[idx]
+      if (target) void linkExistingApplication(target)
+    } else if (canCreateAndLinkApp.value) {
+      void createAndLinkApplication()
+    }
+  }
+}
 
 const selectedDatabaseRecord = computed<DatabaseRecord | null>(() => {
   const cur = props.selected
@@ -383,18 +438,28 @@ async function createAndLinkApplication(rawName?: string, targetNode?: LogbookNo
   }
 }
 
-async function unlinkApplication(link: AssetApplicationLink): Promise<void> {
+function requestUnlinkApplication(link: AssetApplicationLink): void {
+  unlinkError.value = null
+  unlinkTarget.value = link
+}
+
+async function confirmUnlinkApplication(): Promise<void> {
+  const link = unlinkTarget.value
   const cur = props.selected
   const client = getApi()
-  if (!cur || cur.kind === 'column' || linkingApp.value || typeof client.unlinkApplicationAsset !== 'function') return
+  if (!link || !cur || cur.kind === 'column' || linkingApp.value || typeof client.unlinkApplicationAsset !== 'function') return
   linkingApp.value = true
   linkAppError.value = null
+  unlinkError.value = null
   try {
     await client.unlinkApplicationAsset(link.application_id, cur.kind, cur.canonicalKey)
+    unlinkTarget.value = null
     emit('apps-changed')
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    unlinkError.value = msg
     if (isSameSelectedNode(cur)) {
-      linkAppError.value = err instanceof Error ? err.message : String(err)
+      linkAppError.value = msg
     }
   } finally {
     linkingApp.value = false
@@ -838,7 +903,7 @@ function openSavedQueryInQueries(): void {
                   :aria-label="t('logbook.unlinkAppAria', { name: link.application_name })"
                   :disabled="linkingApp"
                   class="rounded-full p-0.5 opacity-70 hover:bg-black/10 hover:opacity-100 disabled:opacity-40"
-                  @click="unlinkApplication(link)"
+                  @click="requestUnlinkApplication(link)"
                 >
                   <X class="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
@@ -846,40 +911,72 @@ function openSavedQueryInQueries(): void {
             </div>
             <p v-else class="text-[11px] italic text-slate-500">{{ t('logbook.linkedAppsEmpty') }}</p>
 
-            <div class="relative">
+            <div ref="linkAppComboboxRef" class="relative" @focusout="handleLinkAppFocusOut">
               <input
                 v-model="linkAppQuery"
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="logbook-link-app-listbox"
+                :aria-expanded="linkAppDropdownOpen && (unlinkedMatchingApps.length > 0 || canCreateAndLinkApp)"
+                :aria-activedescendant="linkAppActiveIndex >= 0 ? `logbook-link-app-option-${linkAppActiveIndex}` : undefined"
+                :aria-label="t('logbook.linkAppPlaceholder')"
                 data-testid="logbook-link-app-input"
                 :disabled="linkingApp"
                 :placeholder="t('logbook.linkAppPlaceholder')"
                 class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none disabled:opacity-50"
                 @focus="linkAppDropdownOpen = true"
-                @blur="linkAppDropdownOpen = false"
-                @keydown.esc="linkAppDropdownOpen = false"
+                @keydown="handleLinkAppKeydown"
               />
               <div
                 v-if="linkAppDropdownOpen && (unlinkedMatchingApps.length > 0 || canCreateAndLinkApp)"
+                id="logbook-link-app-listbox"
+                role="listbox"
                 data-testid="logbook-link-app-dropdown"
                 class="absolute left-0 right-0 top-full z-20 mt-1 max-h-44 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
               >
                 <button
-                  v-for="appRec in unlinkedMatchingApps.slice(0, 12)"
+                  v-for="(appRec, idx) in visibleUnlinkedApps"
+                  :id="`logbook-link-app-option-${idx}`"
                   :key="appRec.id"
                   type="button"
+                  role="option"
+                  :aria-selected="linkAppActiveIndex === idx"
                   :data-testid="`logbook-link-app-opt-${appRec.id}`"
-                  class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-indigo-50"
+                  class="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-indigo-50 focus:bg-indigo-50 focus:outline-none"
+                  :class="linkAppActiveIndex === idx ? 'bg-indigo-50 ring-1 ring-indigo-300' : ''"
                   @mousedown.prevent="linkExistingApplication(appRec)"
+                  @keydown.enter.prevent="linkExistingApplication(appRec)"
+                  @keydown.space.prevent="linkExistingApplication(appRec)"
+                  @mouseenter="linkAppActiveIndex = idx"
                 >
                   <span class="truncate font-semibold text-tejon-navy">{{ appRec.name }}</span>
                   <span class="shrink-0 text-[10px] uppercase text-slate-400">{{ appRec.kind }}</span>
                 </button>
                 <button
-                  v-if="canCreateAndLinkApp"
+                  v-if="unlinkedMatchingApps.length > linkAppLimit"
                   type="button"
+                  data-testid="logbook-link-app-more"
+                  class="w-full rounded border-t border-slate-100 px-2 py-1 text-center text-[11px] font-semibold text-slate-600 hover:bg-slate-50 focus:bg-slate-50 focus:outline-none"
+                  @mousedown.prevent="linkAppLimit += 20"
+                  @keydown.enter.prevent="linkAppLimit += 20"
+                  @keydown.space.prevent="linkAppLimit += 20"
+                >
+                  {{ t('logbook.linkAppShowMore', { count: unlinkedMatchingApps.length - linkAppLimit }) }}
+                </button>
+                <button
+                  v-if="canCreateAndLinkApp"
+                  :id="`logbook-link-app-option-${visibleUnlinkedApps.length}`"
+                  type="button"
+                  role="option"
+                  :aria-selected="linkAppActiveIndex === visibleUnlinkedApps.length"
                   data-testid="logbook-create-link-app-btn"
-                  class="flex w-full items-center gap-1.5 rounded border-t border-slate-100 px-2 py-1.5 text-left text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50"
+                  class="flex w-full items-center gap-1.5 rounded border-t border-slate-100 px-2 py-1.5 text-left text-[11px] font-semibold text-tejon-emerald-dark hover:bg-emerald-50 focus:bg-emerald-50 focus:outline-none"
+                  :class="linkAppActiveIndex === visibleUnlinkedApps.length ? 'bg-emerald-50 ring-1 ring-emerald-300' : ''"
                   @mousedown.prevent="createAndLinkApplication()"
+                  @keydown.enter.prevent="createAndLinkApplication()"
+                  @keydown.space.prevent="createAndLinkApplication()"
+                  @mouseenter="linkAppActiveIndex = visibleUnlinkedApps.length"
                 >
                   <Plus class="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{{ t('logbook.linkAppCreateOption', { name: linkAppQuery.trim() }) }}</span>
@@ -1281,5 +1378,20 @@ function openSavedQueryInQueries(): void {
       </div>
       <LogbookAskAIPanel :selected="selected" />
     </div>
+
+    <ConfirmDialog
+      :open="Boolean(unlinkTarget)"
+      :title="t('logbook.unlinkConfirmTitle')"
+      :message="unlinkTarget ? t('logbook.unlinkConfirmMessage', { name: unlinkTarget.application_name }) : ''"
+      :confirm-label="t('logbook.unlinkConfirmBtn')"
+      :loading="linkingApp"
+      :error="unlinkError"
+      variant="danger"
+      test-id="confirm-unlink-app-dialog"
+      confirm-test-id="confirm-unlink-app-btn"
+      cancel-test-id="cancel-unlink-app-btn"
+      @confirm="confirmUnlinkApplication"
+      @cancel="unlinkTarget = null; unlinkError = null"
+    />
   </aside>
 </template>

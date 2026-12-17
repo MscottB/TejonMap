@@ -781,9 +781,18 @@ async function runQuickSearch(): Promise<void> {
             data-testid="attached-diff-banner"
             class="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-950"
           >
-            <span class="font-semibold">
-              {{ t('history.attachedDiffBanner', { title: basket.attachedDiffContext.title }) }}
-            </span>
+            <div class="space-y-0.5">
+              <span class="block font-semibold">
+                {{ t('history.attachedDiffBanner', { title: basket.attachedDiffContext.title }) }}
+              </span>
+              <span
+                v-if="basket.format !== 'markdown'"
+                data-testid="attached-diff-markdown-only-hint"
+                class="block text-[11px] text-amber-800"
+              >
+                {{ t('context.diffMarkdownOnlyHint') }}
+              </span>
+            </div>
             <button
               type="button"
               data-testid="clear-attached-diff-btn"

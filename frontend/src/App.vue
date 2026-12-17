@@ -10,6 +10,7 @@ import SidebarNav from './components/SidebarNav.vue'
 import UnlockModal from './components/UnlockModal.vue'
 import UpdateModal from './components/UpdateModal.vue'
 import { useI18n } from './i18n'
+import { formatLocalDate } from './utils/dateFormat'
 import { useAppStore, type NavTab } from './stores/app'
 import { useContextBasketStore } from './stores/contextBasket'
 import { useServersStore } from './stores/servers'
@@ -300,7 +301,7 @@ async function handleBundleImported(switched = false): Promise<void> {
                 {{
                   t('workspace.bannerAuthor', {
                     author: appStore.activeWorkspace.source_author,
-                    date: (appStore.activeWorkspace.source_exported_at || '').slice(0, 10) || '—',
+                    date: formatLocalDate(appStore.activeWorkspace.source_exported_at, locale) || '—',
                   })
                 }}
               </span>

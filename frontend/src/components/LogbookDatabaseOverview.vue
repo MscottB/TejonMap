@@ -282,6 +282,14 @@ function routineBadge(routineType: string): string {
                   {{ appLink.application_name }}
                 </span>
                 <span
+                  v-if="dbLinkedApps(db.canonical_key).length > 2"
+                  :data-testid="`overview-db-apps-overflow-${db.database_id}`"
+                  :title="dbLinkedApps(db.canonical_key).map((a) => a.application_name).join(', ')"
+                  class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-700"
+                >
+                  +{{ dbLinkedApps(db.canonical_key).length - 2 }}
+                </span>
+                <span
                   v-if="db.database_state === 'NOT_VISIBLE_IN_LAST_SCAN'"
                   :data-testid="`overview-db-not-visible-badge-${db.database_id}`"
                   class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-900"

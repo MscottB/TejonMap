@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLocale } from '../i18n'
 import { resetApiOverride, setApiOverride } from '../types/api'
 import { createFallbackMockApi } from '../types/mockApi'
+import { formatLocalDateTime } from '../utils/dateFormat'
 import { useDiscardedDbs } from '../utils/discardedDbs'
 import ServerActivityCard from './ServerActivityCard.vue'
 
@@ -109,7 +110,9 @@ describe('ServerActivityCard usage tabs', () => {
     await wrapper.vm.$nextTick()
 
     await wrapper.find('[data-testid="server-activity-tab-database"]').trigger('click')
-    expect(wrapper.find('[data-testid="server-activity-started-at"]').text()).toContain('2026-10-01 08:00:00')
+    expect(wrapper.find('[data-testid="server-activity-started-at"]').text()).toContain(
+      formatLocalDateTime('2026-10-01 08:00:00', 'es')
+    )
     expect(wrapper.findAll('[data-testid="server-activity-usage-row"]')).toHaveLength(2)
 
     await wrapper.find('[data-testid="server-activity-only-unused"]').setValue(true)

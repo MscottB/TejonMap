@@ -1081,7 +1081,7 @@ describe('Task 11: ContextBuilderView', () => {
 
     const copyBtn = wrapper.find('[data-testid="copy-context-btn"]').element as HTMLButtonElement
     expect(copyBtn.disabled).toBe(true)
-    expect(wrapper.find('[data-testid="context-summary"]').text()).toContain('paso 1')
+    expect(wrapper.find('[data-testid="context-summary"]').text()).toContain('Sugerir IA')
 
     basket.addObject('obj-orders', 'dbo.Orders')
     await flushPromises()

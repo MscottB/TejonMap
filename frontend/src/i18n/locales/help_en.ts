@@ -13,7 +13,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tocTitle': 'Quick index',
   'helpCenter.tocStart': 'Getting started',
   'helpCenter.tocCapabilities': 'What it can do and what to consider',
-  'helpCenter.tocModules': 'Modules (10 guides)',
+  'helpCenter.tocModules': 'Modules (11 guides)',
   'helpCenter.tocProcesses': 'Step-by-step processes',
   'helpCenter.tocGlossary': 'A–Z Glossary',
   'helpCenter.tocShortcuts': 'Keyboard shortcuts',
@@ -145,6 +145,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.servers.b3':
     'Safe catalog scanning with live progress, instant cancellation, and a SHA-256 hash-chained security audit log.',
   'helpCenter.mod.servers.b4': 'Paging, filters, and sorting in Servers, Explorer, Access & Accounts, and the AI Context Builder so hundreds of servers, databases, and tables stay manageable.',
+  'helpCenter.mod.servers.b5': 'When to run a full scan: "Skip unchanged databases (incremental)" speeds up routine re-scans; uncheck it in Scan options after granting new privileges (such as VIEW SERVER STATE or msdb) or whenever you want to refresh the entire catalog and usage stats.',
   'helpCenter.mod.servers.caption':
     'Servers & Security view showing GREEN audited instances, traffic-light filters, and tejonmap_ro script access.',
 
@@ -159,6 +160,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.map.b3':
     'Export diagrams or send key nodes straight to the AI Context Builder.',
   'helpCenter.mod.map.b4': 'On Level 3 (Focused ER) you can see a whole database with "Show whole database" or only the tables you check, and switch between the "Diagram", "FK Relations", and "Impact" tabs. A status line says whether you see the whole database or a part.',
+  'helpCenter.mod.map.b5': 'Quick peek (pop-up): right-click any table, view, or routine in the Architecture Map or SQL Cascade to inspect columns, relationships, access, and SQL source without losing your zoom or viewport.',
+  'helpCenter.mod.map.b6': 'Export PNG & SVG: save the full diagram (Levels 1–3 and SQL Cascade) without clipping from the canvas toolbar; SVG is recommended for very large diagrams to keep text razor-sharp.',
   'helpCenter.mod.map.caption':
     'Interactive topology map displaying SQL Server, PostgreSQL, and cross-engine relationships.',
 
@@ -174,6 +177,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
   'helpCenter.mod.explorer.b4': 'Lineage & Multi-Hop Cascade: trace chained triggers, stored procedures, and table writes/reads (domino effect), open the graph in the Map, or send it to the AI Context Builder.',
   'helpCenter.mod.explorer.b5': 'Server activity & DB Matcher: inspect last-use (DML/DDL) by DB and table with cross-off tracking, or paste identifiers from source code to find the exact database and column data types.',
+  'helpCenter.mod.explorer.b6': 'Bookmark groups: organize favorites into named groups, filter by group, move items between folders, or rename entire groups straight from the bookmarks panel.',
+  'helpCenter.mod.explorer.b7': 'Grouped permissions: in the Permission Lens, switch between grouped categories (DENY blocks always visible, Admin, Write, Execute, Read-only, Basic) and the detailed table view.',
   'helpCenter.mod.explorer.caption':
     'Catalog Explorer showing column inspection, relationships, and effective permissions tab.',
 
@@ -190,6 +195,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.logbook.b4': 'Catalog ordered with favorites and marked items first (or alphabetically), plus a free-text application label shown in parentheses next to a server, database, or table name, e.g. ContabilidadDB (Facturación ERP).',
   'helpCenter.mod.logbook.b5': 'Faster descriptions: Ctrl+Enter saves, and one mode lets you describe all the columns of a table in one pass.',
   'helpCenter.mod.logbook.b6': 'The catalog tree lists "Tables" and "Views" separately (on PostgreSQL, materialized views carry the "MAT" badge) and every object or routine has a "Who has access" section.',
+  'helpCenter.mod.logbook.b7': 'Applications linked from Logbook: link existing applications or create new ones directly in the inspector panel as a single source of truth synced with Applications & Services.',
+  'helpCenter.mod.logbook.b8': 'Label conversion: promote a legacy short label into a formal application in one click, or use the "Unify now" banner to migrate older labels without losing roles or notes.',
   'helpCenter.mod.logbook.caption':
     'Catalog Logbook showing database documentation coverage, note editor, and importance markers.',
 
@@ -259,6 +266,8 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Encrypted custody and handover log (owner/team, area, ticket, grant date, purpose, and notes), shareable in .tejonmap team bundles with zero passwords.',
   'helpCenter.mod.access.b4':
     'Explicit visibility diagnostics with recommended least-privilege SQL whenever catalog permissions are missing, plus CSV and Markdown exports.',
+  'helpCenter.mod.access.b5':
+    'Dedicated "Accounts", "Roles", and "By object" tabs with total/filtered counters and a toggle to unify duplicate credentials while preserving the per-database breakdown.',
   'helpCenter.mod.access.caption':
     'Access & Accounts module showing account inventory, access levels, custody records, and permission details.',
 
@@ -276,7 +285,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'Baselines survive rescans and server deletions and can optionally be shared in .tejonmap bundles deduplicated by SHA-256.',
   'helpCenter.mod.history.caption':
     'History & Drift module with immutable baselines, read-only historical inspector, and change comparator.',
-  'helpCenter.mod.applications.title': 'Applications & Services',
+  'helpCenter.mod.applications.title': '11. Applications & Services',
   'helpCenter.mod.applications.badge': 'Portfolio · Multi-DB',
   'helpCenter.mod.applications.summary':
     'Group in one place every server, database, table, view, routine, account, and external system used by each application, platform, or service.',
@@ -343,7 +352,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.7.goal': 'Goal: spot scheduled jobs that fail and learn which routines are really in use.',
   'helpCenter.proc.7.s1': 'On SQL Server, the scan account needs VIEW SERVER STATE for procedure frequency, and SELECT on msdb.dbo.sysjobs, sysjobsteps, and sysjobhistory for SQL Server Agent jobs and their history.',
   'helpCenter.proc.7.s2': 'On PostgreSQL, function frequency needs track_functions set to pl or all and jobs come from pg_cron (last-run time for functions is not stored). On MySQL and MariaDB, frequency uses performance_schema (performance_schema=ON) and scheduled events come from information_schema.EVENTS.',
-  'helpCenter.proc.7.s3': 'Scan the server and open Explorer with nothing selected: you will see the "Server activity" card. Choose the server.',
+  'helpCenter.proc.7.s3': 'Scan the server, open Explorer, and switch to the "Activity & Last Use" tab. Choose the server.',
   'helpCenter.proc.7.s4': 'Review run counts, failure counts, last run, and last error text for each job, and how often each procedure or function runs.',
   'helpCenter.proc.7.s5': 'If a permission is missing, track_functions is off, or pg_cron is not installed, TejonMap does not show an empty list: it says exactly what is missing and shows the command to turn it on. The scan still completes.',
 
