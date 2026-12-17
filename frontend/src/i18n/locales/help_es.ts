@@ -168,9 +168,9 @@ export const helpEs = {
   'helpCenter.mod.explorer.summary':
     'Inspecciona tablas, columnas, tipos de datos, llaves primarias/foráneas, procedimientos almacenados y la matriz de permisos efectivos por usuario o por objeto.',
   'helpCenter.mod.explorer.b1':
-    'Búsqueda instantánea offline sobre nombres de objetos, columnas y definiciones SQL.',
+    'Búsqueda instantánea offline en modo «Contiene» o «Palabra exacta» sobre nombres de objetos, columnas, definiciones SQL y notas, además de lista rápida de bases de datos con estado operativo, aplicación vinculada e indicador de descripción.',
   'helpCenter.mod.explorer.b2':
-    'Análisis de impacto: descubre qué procedimientos almacenados o funciones leen o escriben una tabla o columna específica.',
+    'Análisis de impacto y rastreo de columnas: descubre qué procedimientos o funciones leen/escriben una tabla o usa «Rastrear» en cualquier columna (p. ej. un ID numérico) para encontrar su posible tabla catálogo (FK, PK coincidente, nombre similar o JOIN en SPs), otras tablas con esa columna y las rutinas que la usan.',
   'helpCenter.mod.explorer.b3':
     'Auditoría de privilegios: consulta «¿A qué accede este login?» o «¿Quién tiene acceso a esta tabla?» incluyendo herencia de roles.',
   'helpCenter.mod.explorer.b4': 'Linaje y Cascada multi-salto: traza qué triggers, procedimientos y funciones leen o escriben una tabla en cadena (efecto dominó) y ábrelo en el Mapa o envíalo al Constructor IA.',

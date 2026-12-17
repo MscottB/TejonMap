@@ -980,3 +980,133 @@ func compactSnippet(line string) string {
 	}
 	return trimmed
 }
+
+// FindRoutinesReferencingColumn scans routines not in excludeIDs for whole-word references to columnName.
+func FindRoutinesReferencingColumn(columnName string, routines []storage.RoutineRecord, excludeIDs map[string]bool) []RoutineHit {
+	bareCol := unquoteIdent(strings.TrimSpace(columnName))
+	if bareCol == "" {
+		return nil
+	}
+	colRe := buildWordMatchRegex(bareCol)
+	var hits []RoutineHit
+	for _, rt := range routines {
+		if excludeIDs[rt.ID] {
+			continue
+		}
+		cleaned := StripSQLComments(rt.Definition)
+		if !colRe.MatchString(cleaned) {
+			continue
+		}
+		hasConditional, snippets := extractSnippetsAndConditionals(cleaned, colRe, colRe)
+		hits = append(hits, RoutineHit{
+			RoutineID:           rt.ID,
+			SchemaName:          rt.SchemaName,
+			RoutineName:         rt.Name,
+			RoutineType:         rt.RoutineType,
+			AccessKind:          "READ",
+			HasConditionalLogic: hasConditional,
+			Snippets:            snippets,
+		})
+	}
+	return hits
+}
+
+// JoinLookupMatch represents a table joined to a target column in SQL routine code.
+type JoinLookupMatch struct {
+	SchemaName   string
+	TableName    string
+	JoinedColumn string
+}
+
+var (
+	joinClauseRe = regexp.MustCompile(`(?i)\bJOIN\s+((?:` + identPart + `\s*\.\s*)?` + identPart + `)(?:\s+(?:AS\s+)?(` + identPart + `))?\s+ON\b`)
+	onClauseStop = regexp.MustCompile(`(?i)\b(?:INNER\s+JOIN|LEFT\s+(?:OUTER\s+)?JOIN|RIGHT\s+(?:OUTER\s+)?JOIN|FULL\s+(?:OUTER\s+)?JOIN|CROSS\s+JOIN|JOIN|WHERE|GROUP\s+BY|ORDER\s+BY|HAVING|UNION|SET|VALUES|INTO)\b|;`)
+	joinStopWord = map[string]bool{
+		"ON": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true,
+		"CROSS": true, "OUTER": true, "JOIN": true, "WHERE": true, "WITH": true,
+	}
+)
+
+// ExtractJoinLookupPartners parses JOIN ... ON clauses in sqlText to find tables joined
+// directly against columnName (e.g. JOIN dbo.Aplicaciones a ON a.Id = t.IdAplicacion).
+func ExtractJoinLookupPartners(sqlText, columnName string) []JoinLookupMatch {
+	bareCol := unquoteIdent(strings.TrimSpace(columnName))
+	if bareCol == "" || strings.TrimSpace(sqlText) == "" {
+		return nil
+	}
+	cleaned := StripSQLComments(sqlText)
+	if cleaned == "" {
+		return nil
+	}
+	qc := regexp.QuoteMeta(bareCol)
+	colExpr := `(?:` + identPart + `\s*\.\s*)?(?:\[` + qc + `\]|` + "`" + qc + "`" + `|"` + qc + `"|` + qc + `)`
+
+	matches := joinClauseRe.FindAllStringSubmatchIndex(cleaned, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	var out []JoinLookupMatch
+	for _, m := range matches {
+		rawTable := strings.TrimSpace(cleaned[m[2]:m[3]])
+		alias := ""
+		if m[4] >= 0 && m[5] >= 0 {
+			cand := unquoteIdent(strings.TrimSpace(cleaned[m[4]:m[5]]))
+			if !joinStopWord[strings.ToUpper(cand)] {
+				alias = cand
+			}
+		}
+		schema, table := splitSchemaTable(rawTable)
+		if table == "" {
+			continue
+		}
+
+		onRest := cleaned[m[1]:]
+		if stopLoc := onClauseStop.FindStringIndex(onRest); stopLoc != nil {
+			onRest = onRest[:stopLoc[0]]
+		}
+		if len(onRest) > 600 {
+			onRest = onRest[:600]
+		}
+
+		// Candidate qualifiers for the joined table in the ON expression: alias (if any) or table name.
+		qualifiers := make([]string, 0, 2)
+		if alias != "" {
+			qualifiers = append(qualifiers, alias)
+		}
+		if !strings.EqualFold(alias, table) {
+			qualifiers = append(qualifiers, table)
+		}
+
+		for _, qual := range qualifiers {
+			qq := regexp.QuoteMeta(qual)
+			qualExpr := `(?:\[` + qq + `\]|` + "`" + qq + "`" + `|"` + qq + `"|` + qq + `)`
+			// Match either `qual.otherCol = [x.]col` or `[x.]col = qual.otherCol`
+			lhsRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + qualExpr + `\s*\.\s*(` + identPart + `)\s*=\s*` + colExpr + `(?:[^A-Za-z0-9_]|$)`)
+			rhsRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + colExpr + `\s*=\s*` + qualExpr + `\s*\.\s*(` + identPart + `)(?:[^A-Za-z0-9_]|$)`)
+
+			joinedCol := ""
+			if sm := lhsRe.FindStringSubmatch(onRest); len(sm) >= 2 {
+				joinedCol = unquoteIdent(sm[1])
+			} else if sm := rhsRe.FindStringSubmatch(onRest); len(sm) >= 2 {
+				joinedCol = unquoteIdent(sm[1])
+			}
+			if joinedCol == "" {
+				continue
+			}
+			key := strings.ToLower(schema + "|" + table + "|" + joinedCol)
+			if _, ok := seen[key]; ok {
+				break
+			}
+			seen[key] = struct{}{}
+			out = append(out, JoinLookupMatch{
+				SchemaName:   schema,
+				TableName:    table,
+				JoinedColumn: joinedCol,
+			})
+			break
+		}
+	}
+	return out
+}

@@ -526,7 +526,48 @@ export function createFallbackMockApi(): TejonApi {
     },
     async deleteManualLink() {},
     async searchCatalog(query) {
-      return { query, objects: [], columns: [], routines: [], annotations: [] }
+      return { query, match_mode: 'contains', objects: [], columns: [], routines: [], annotations: [] }
+    },
+    async searchCatalogWithOptions(req) {
+      return {
+        query: req.query,
+        match_mode: req.match_mode === 'exact' ? 'exact' : 'contains',
+        objects: [],
+        columns: [],
+        routines: [],
+        annotations: [],
+      }
+    },
+    async traceColumnUsage(objectID, columnName) {
+      return {
+        server_id: '',
+        server_name: '',
+        database_id: '',
+        database_name: '',
+        object_id: objectID,
+        schema_name: 'dbo',
+        object_name: objectID,
+        column: {
+          id: `col-${columnName}`,
+          object_id: objectID,
+          ordinal_pos: 1,
+          name: columnName,
+          data_type: 'int',
+          is_nullable: false,
+          is_pk: false,
+          default_expr: '',
+          description: '',
+          check_or_enum_values: '',
+        },
+        annotations: [],
+        outgoing_fks: [],
+        incoming_fks: [],
+        lookup_candidates: [],
+        shared_columns: [],
+        total_shared_columns: 0,
+        routine_hits: [],
+        total_routine_hits: 0,
+      }
     },
     async getObjectDetail(objectID) {
       throw new Error(`Object ${objectID} not found in mock mode`)

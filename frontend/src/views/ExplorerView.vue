@@ -4,6 +4,7 @@ import { Activity, ArrowLeft, Database, FileJson, Layers, Search, Shield, X } fr
 import DatabaseMatcherPanel from '../components/DatabaseMatcherPanel.vue'
 import ExplorerAnnotationHitCard from '../components/ExplorerAnnotationHitCard.vue'
 import ExplorerBookmarksPanel from '../components/ExplorerBookmarksPanel.vue'
+import ExplorerColumnTraceModal from '../components/ExplorerColumnTraceModal.vue'
 import ExplorerImportDraftsPanel from '../components/ExplorerImportDraftsPanel.vue'
 import ExplorerNotesCard from '../components/ExplorerNotesCard.vue'
 import ExplorerObjectDetailCard from '../components/ExplorerObjectDetailCard.vue'
@@ -36,12 +37,15 @@ import {
   getApi,
   type AnnotationRecord,
   type ApplicationRecord,
+  type AssetApplicationLink,
   type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
+  type ColumnUsageReport,
   type ObjectDetail,
   type PrincipalAccessView,
   type RoutineHit,
   type RoutineRecord,
+  type SearchMatchMode,
   type SearchResults,
   type TargetAccessView,
 } from '../types/api'
@@ -53,11 +57,20 @@ const { t } = useI18n()
 
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
+let loadedAppsVersion = -1
 
 const searchQuery = ref('')
+const searchMatchMode = ref<SearchMatchMode>('contains')
 const searching = ref(false)
 const searchResults = ref<SearchResults | null>(null)
 const searchError = ref<string | null>(null)
+
+const columnTraceOpen = ref(false)
+const columnTraceTarget = ref<{ objectId: string; columnName: string; qualifiedTableName: string } | null>(null)
+const columnTraceLoading = ref(false)
+const columnTraceError = ref<string | null>(null)
+const columnTraceReport = ref<ColumnUsageReport | null>(null)
+let columnTraceSeq = 0
 
 const detail = ref<ObjectDetail | null>(null)
 const detailLoading = ref(false)
@@ -106,6 +119,7 @@ const targetObjectName = ref('')
 
 const qualifiedObjectName = ref('')
 const bookmarks = ref<CatalogBookmarkRecord[]>([])
+const assetAppLinks = ref<AssetApplicationLink[]>([])
 const routineContext = ref({ serverId: '', databaseId: '', databaseName: '' })
 
 const bookmarkMap = computed(() => {
@@ -215,6 +229,17 @@ async function loadBookmarks(): Promise<void> {
   }
 }
 
+async function loadAssetAppLinks(): Promise<void> {
+  const client = getApi()
+  if (typeof client.listAllApplicationAssetLinks !== 'function') return
+  try {
+    assetAppLinks.value = (await client.listAllApplicationAssetLinks()) ?? []
+    loadedAppsVersion = appStore.applicationsVersion
+  } catch {
+    // Non-fatal in Explorer views
+  }
+}
+
 function handleBookmarkSaved(rec: CatalogBookmarkRecord): void {
   const idx = bookmarks.value.findIndex((b) => b.target_kind === rec.target_kind && b.target_id === rec.target_id)
   if (idx >= 0) {
@@ -230,6 +255,7 @@ function handleBookmarkDeleted(targetKind: string, targetId: string): void {
 
 function refreshExplorerData(): void {
   void loadBookmarks()
+  void loadAssetAppLinks()
   if (searchQuery.value.trim() || searchResults.value !== null) {
     void runSearch()
   }
@@ -255,11 +281,16 @@ function applyPendingExplorerTarget(): void {
 onMounted(() => {
   loadedCatalogVersion = serversStore.catalogVersion
   void loadBookmarks()
+  void loadAssetAppLinks()
   applyPendingExplorerTarget()
 })
 
 onActivated(() => {
   isViewActive.value = true
+  void loadBookmarks()
+  if (appStore.applicationsVersion !== loadedAppsVersion) {
+    void loadAssetAppLinks()
+  }
   if (serversStore.catalogVersion !== loadedCatalogVersion) {
     loadedCatalogVersion = serversStore.catalogVersion
     refreshExplorerData()
@@ -295,6 +326,15 @@ watch(
   }
 )
 
+watch(
+  () => appStore.applicationsVersion,
+  (ver) => {
+    if (isViewActive.value && ver !== loadedAppsVersion) {
+      void loadAssetAppLinks()
+    }
+  }
+)
+
 let searchSeq = 0
 let detailSeq = 0
 let routineHitsSeq = 0
@@ -304,8 +344,13 @@ async function runSearch(): Promise<void> {
   const seq = ++searchSeq
   searching.value = true
   searchError.value = null
+  const q = searchQuery.value.trim()
   try {
-    const res = await api.searchCatalog(searchQuery.value.trim())
+    const client = getApi()
+    const res =
+      searchMatchMode.value === 'exact' && typeof client.searchCatalogWithOptions === 'function'
+        ? await client.searchCatalogWithOptions({ query: q, match_mode: 'exact' })
+        : await api.searchCatalog(q)
     if (seq !== searchSeq) return
     searchResults.value = res
   } catch (err) {
@@ -316,6 +361,65 @@ async function runSearch(): Promise<void> {
       searching.value = false
     }
   }
+}
+
+function setSearchMatchMode(mode: SearchMatchMode): void {
+  if (searchMatchMode.value === mode) return
+  searchMatchMode.value = mode
+  if (searchQuery.value.trim() && searchResults.value !== null) {
+    void runSearch()
+  }
+}
+
+async function openColumnTrace(objectId: string, columnName: string, tableLabel = ''): Promise<void> {
+  const seq = ++columnTraceSeq
+  columnTraceTarget.value = { objectId, columnName, qualifiedTableName: tableLabel }
+  columnTraceOpen.value = true
+  columnTraceLoading.value = true
+  columnTraceError.value = null
+  columnTraceReport.value = null
+  try {
+    const res = await api.traceColumnUsage(objectId, columnName)
+    if (seq !== columnTraceSeq) return
+    columnTraceReport.value = res
+  } catch (err) {
+    if (seq !== columnTraceSeq) return
+    columnTraceError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (seq === columnTraceSeq) {
+      columnTraceLoading.value = false
+    }
+  }
+}
+
+function retryColumnTrace(): void {
+  if (!columnTraceTarget.value) return
+  void openColumnTrace(
+    columnTraceTarget.value.objectId,
+    columnTraceTarget.value.columnName,
+    columnTraceTarget.value.qualifiedTableName
+  )
+}
+
+function closeColumnTrace(): void {
+  columnTraceSeq++
+  columnTraceOpen.value = false
+  columnTraceLoading.value = false
+}
+
+function handleTraceOpenObject(objectId: string): void {
+  closeColumnTrace()
+  explorerMode.value = 'catalog'
+  void selectObject(objectId)
+}
+
+function handleTraceOpenRoutine(
+  routineId: string,
+  ctx: { serverId: string; databaseId: string; databaseName: string }
+): void {
+  closeColumnTrace()
+  explorerMode.value = 'catalog'
+  void openRoutine(routineId, ctx)
 }
 
 const objectAnnotations = computed<AnnotationRecord[]>(() =>
@@ -935,32 +1039,72 @@ async function handleImportDrafts(): Promise<void> {
       class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)]"
     >
       <div class="flex min-w-0 flex-col gap-3 lg:h-full lg:min-h-0 lg:col-span-5 xl:col-span-4 lg:overflow-y-auto lg:pr-1">
-        <div class="flex shrink-0 flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-          <input
-            v-model="searchQuery"
-            type="text"
-            data-testid="explorer-search-input"
-            :placeholder="t('explorer.searchPlaceholder')"
-            :title="t('explorer.searchPlaceholder')"
-            class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
-            @keyup.enter="runSearch"
-          />
-          <button
-            type="button"
-            data-testid="explorer-search-btn"
-            :disabled="searching"
-            class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-            @click="runSearch"
+        <div class="flex shrink-0 flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div class="flex flex-wrap gap-2">
+            <input
+              v-model="searchQuery"
+              type="text"
+              data-testid="explorer-search-input"
+              :placeholder="t('explorer.searchPlaceholder')"
+              :title="t('explorer.searchPlaceholder')"
+              class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-tejon-emerald focus:outline-none"
+              @keyup.enter="runSearch"
+            />
+            <button
+              type="button"
+              data-testid="explorer-search-btn"
+              :disabled="searching"
+              class="inline-flex shrink-0 items-center gap-1 rounded-lg bg-tejon-navy px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              @click="runSearch"
+            >
+              <Search class="h-3.5 w-3.5" />
+              {{ searching ? t('common.searching') : t('common.search') }}
+            </button>
+          </div>
+          <div
+            role="group"
+            :aria-label="t('explorer.searchModeAria')"
+            class="flex items-center gap-1 text-[11px]"
           >
-            <Search class="h-3.5 w-3.5" />
-            {{ searching ? t('common.searching') : t('common.search') }}
-          </button>
+            <span class="mr-1 text-slate-500">{{ t('explorer.searchModeLabel') }}:</span>
+            <button
+              type="button"
+              data-testid="explorer-search-mode-contains"
+              :aria-pressed="searchMatchMode === 'contains'"
+              :title="t('explorer.searchModeContainsHint')"
+              class="rounded-md px-2 py-0.5 font-semibold transition"
+              :class="
+                searchMatchMode === 'contains'
+                  ? 'bg-tejon-navy text-white'
+                  : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              "
+              @click="setSearchMatchMode('contains')"
+            >
+              {{ t('explorer.searchModeContains') }}
+            </button>
+            <button
+              type="button"
+              data-testid="explorer-search-mode-exact"
+              :aria-pressed="searchMatchMode === 'exact'"
+              :title="t('explorer.searchModeExactHint')"
+              class="rounded-md px-2 py-0.5 font-semibold transition"
+              :class="
+                searchMatchMode === 'exact'
+                  ? 'bg-tejon-navy text-white'
+                  : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              "
+              @click="setSearchMatchMode('exact')"
+            >
+              {{ t('explorer.searchModeExact') }}
+            </button>
+          </div>
         </div>
 
         <ExplorerSearchResultsCard
           v-if="searchResults !== null"
           :results="searchResults"
           @select-object="selectObject"
+          @trace-column="(objId, colName) => openColumnTrace(objId, colName)"
           @open-routine="openRoutine"
           @open-annotation="openAnnotationHit"
           @clear="clearSearch"
@@ -1085,6 +1229,7 @@ async function handleImportDrafts(): Promise<void> {
               @create-query="createQueryFromObject"
               @open-logbook="openDetailInLogbook"
               @add-to-basket="basket.addObject(detail.object.id, qualifiedObjectName)"
+              @trace-column="(colName) => detail && openColumnTrace(detail.object.id, colName, qualifiedObjectName)"
               @bookmark-saved="handleBookmarkSaved"
               @bookmark-deleted="handleBookmarkDeleted"
             />
@@ -1186,6 +1331,7 @@ async function handleImportDrafts(): Promise<void> {
           <ExplorerQuickCatalogCard
             v-if="!(detailLoading || detail || routineDetail || selectedAnnotationHit)"
             :bookmarks="bookmarks"
+            :asset-app-links="assetAppLinks"
             :focus-request="quickCatalogFocus"
             @select-object="selectObject"
             @open-routine="handleQuickOpenRoutine"
@@ -1288,5 +1434,18 @@ async function handleImportDrafts(): Promise<void> {
         />
       </div>
     </div>
+
+    <ExplorerColumnTraceModal
+      :open="columnTraceOpen"
+      :column-name="columnTraceTarget?.columnName ?? ''"
+      :qualified-table-name="columnTraceTarget?.qualifiedTableName ?? ''"
+      :loading="columnTraceLoading"
+      :error="columnTraceError"
+      :report="columnTraceReport"
+      @close="closeColumnTrace"
+      @retry="retryColumnTrace"
+      @open-object="handleTraceOpenObject"
+      @open-routine="handleTraceOpenRoutine"
+    />
   </section>
 </template>

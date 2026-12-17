@@ -5,6 +5,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"tejonmap/internal/ai"
+	"tejonmap/internal/analyzer"
 	"tejonmap/internal/bundle"
 	"tejonmap/internal/policy"
 	"tejonmap/internal/storage"
@@ -154,13 +155,99 @@ type SearchRoutineHit struct {
 	MatchSnippet string `json:"match_snippet,omitempty"`
 }
 
+// SearchCatalogRequest configures offline catalog search options.
+type SearchCatalogRequest struct {
+	Query     string `json:"query"`
+	MatchMode string `json:"match_mode"` // "contains" (default) | "exact"
+}
+
 // SearchResults groups offline catalog and decrypted text matches.
 type SearchResults struct {
 	Query       string                     `json:"query"`
+	MatchMode   string                     `json:"match_mode,omitempty"`
 	Objects     []SearchObjectHit          `json:"objects"`
 	Columns     []SearchColumnHit          `json:"columns"`
 	Routines    []SearchRoutineHit         `json:"routines"`
 	Annotations []storage.AnnotationRecord `json:"annotations"`
+}
+
+// ColumnFKRef describes a declared outgoing or incoming foreign key touching a traced column.
+type ColumnFKRef struct {
+	ConstraintName     string   `json:"constraint_name"`
+	Direction          string   `json:"direction"` // "outgoing" | "incoming"
+	ObjectID           string   `json:"object_id"`
+	SchemaName         string   `json:"schema_name"`
+	ObjectName         string   `json:"object_name"`
+	ObjectType         string   `json:"object_type"`
+	ColumnName         string   `json:"column_name"`
+	RowEstimate        int64    `json:"row_estimate"`
+	DescriptiveColumns []string `json:"descriptive_columns,omitempty"`
+}
+
+// ColumnLookupCandidate describes an inferred catalog/origin table for an ID or code column.
+type ColumnLookupCandidate struct {
+	ServerID           string   `json:"server_id"`
+	ServerName         string   `json:"server_name"`
+	DatabaseID         string   `json:"database_id"`
+	DatabaseName       string   `json:"database_name"`
+	ObjectID           string   `json:"object_id"`
+	SchemaName         string   `json:"schema_name"`
+	ObjectName         string   `json:"object_name"`
+	ObjectType         string   `json:"object_type"`
+	MatchedColumn      string   `json:"matched_column"`
+	MatchedColumnType  string   `json:"matched_column_type"`
+	MatchedColumnIsPK  bool     `json:"matched_column_is_pk"`
+	RowEstimate        int64    `json:"row_estimate"`
+	SameDatabase       bool     `json:"same_database"`
+	DescriptiveColumns []string `json:"descriptive_columns,omitempty"`
+	Reason             string   `json:"reason"`     // "routine_join" | "same_column_pk" | "table_name_match"
+	Confidence         string   `json:"confidence"` // "high" | "medium"
+	ViaRoutine         string   `json:"via_routine,omitempty"`
+}
+
+// ColumnSharedHit describes another table or view containing a column with the same name.
+type ColumnSharedHit struct {
+	ServerID     string `json:"server_id"`
+	ServerName   string `json:"server_name"`
+	DatabaseID   string `json:"database_id"`
+	DatabaseName string `json:"database_name"`
+	ObjectID     string `json:"object_id"`
+	SchemaName   string `json:"schema_name"`
+	ObjectName   string `json:"object_name"`
+	ObjectType   string `json:"object_type"`
+	ColumnName   string `json:"column_name"`
+	DataType     string `json:"data_type"`
+	IsPK         bool   `json:"is_pk"`
+	Description  string `json:"description"`
+	SameDatabase bool   `json:"same_database"`
+	SameServer   bool   `json:"same_server"`
+}
+
+// ColumnRoutineUsageHit extends analyzer.RoutineHit with whether the routine also references the source table.
+type ColumnRoutineUsageHit struct {
+	analyzer.RoutineHit
+	DirectTableMatch bool `json:"direct_table_match"`
+}
+
+// ColumnUsageReport summarizes offline FK references, inferred lookup/origin tables,
+// sibling tables sharing the column, and referencing routines for a single column.
+type ColumnUsageReport struct {
+	ServerID           string                     `json:"server_id"`
+	ServerName         string                     `json:"server_name"`
+	DatabaseID         string                     `json:"database_id"`
+	DatabaseName       string                     `json:"database_name"`
+	ObjectID           string                     `json:"object_id"`
+	SchemaName         string                     `json:"schema_name"`
+	ObjectName         string                     `json:"object_name"`
+	Column             storage.ColumnRecord       `json:"column"`
+	Annotations        []storage.AnnotationRecord `json:"annotations"`
+	OutgoingFKs        []ColumnFKRef              `json:"outgoing_fks"`
+	IncomingFKs        []ColumnFKRef              `json:"incoming_fks"`
+	LookupCandidates   []ColumnLookupCandidate    `json:"lookup_candidates"`
+	SharedColumns      []ColumnSharedHit          `json:"shared_columns"`
+	TotalSharedColumns int                        `json:"total_shared_columns"`
+	RoutineHits        []ColumnRoutineUsageHit    `json:"routine_hits"`
+	TotalRoutineHits   int                        `json:"total_routine_hits"`
 }
 
 // ObjectDetail returns full schema, FK, usage, and annotation context for a single object.

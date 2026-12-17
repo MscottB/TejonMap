@@ -710,8 +710,11 @@ describe('LogbookView', () => {
     await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
     await flushPromises()
 
-    // Clicking the database row auto-expands it and renders both objects and SPs.
+    // Clicking the database row selects it without auto-expanding; the chevron expands objects and SPs.
     await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="logbook-node-object-obj-orders"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="logbook-toggle-db-db-1"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="logbook-node-object-obj-orders"]').exists()).toBe(true)
     const routineBtn = wrapper.get('[data-testid="logbook-node-routine-rt-1"]')
@@ -805,7 +808,7 @@ describe('LogbookView', () => {
     await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
     await flushPromises()
 
-    await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await wrapper.get('[data-testid="logbook-toggle-db-db-1"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="logbook-node-object-obj-orders"]').trigger('click')
     await flushPromises()
@@ -1766,6 +1769,8 @@ describe('LogbookView', () => {
     )
     expect(wrapper.get('[data-testid="logbook-node-database-db-1"]').text()).toContain('CoreERP (Facturación)')
 
+    await wrapper.get('[data-testid="logbook-toggle-db-db-1"]').trigger('click')
+    await flushPromises()
     await wrapper.get('[data-testid="logbook-node-object-obj-orders"]').trigger('click')
     await flushPromises()
 

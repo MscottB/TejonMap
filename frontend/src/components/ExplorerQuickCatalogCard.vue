@@ -1,21 +1,32 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Code2, Database, History, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Code2, Database, FileText, History, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
+import { annotationKeyDatabase } from '../utils/annotations'
+import { assetLinkLookupKey, indexAppLinksByAsset, mergeAppAndShortLabels } from '../utils/assetAppLinks'
+import {
+  dbStatusBadgeClass,
+  dbStatusBilingualTerms,
+  extractDatabaseStatus,
+  type DatabaseStatus,
+} from '../utils/dbStatus'
 import {
   countMarkerFilters,
+  extractAppLabel,
   extractMarkerType,
   markerBadgeClass,
+  markerDotClass,
   matchesMarkerFilter,
   type MarkerFilter,
   type MarkerType,
 } from '../utils/markers'
 import {
   getApi,
+  type AssetApplicationLink,
   type CatalogBookmarkRecord,
   type DatabaseCatalogView,
   type DatabaseRecord,
@@ -45,6 +56,7 @@ const DB_FILTER_MIN = 12
 
 const props = defineProps<{
   bookmarks?: CatalogBookmarkRecord[]
+  assetAppLinks?: AssetApplicationLink[]
   focusRequest?: { serverId: string; databaseId?: string; databaseName?: string; nonce: number } | null
 }>()
 
@@ -80,13 +92,61 @@ const loadError = ref<string | null>(null)
 const bookmarkMap = computed(() => {
   const m = new Map<string, CatalogBookmarkRecord>()
   for (const b of props.bookmarks ?? []) {
-    m.set(`${b.target_kind}:${b.target_id}`, b)
+    m.set(`${b.target_kind.toLowerCase()}:${b.target_id.toLowerCase()}`, b)
   }
   return m
 })
 
+const appLinksByAsset = computed(() => indexAppLinksByAsset(props.assetAppLinks ?? []))
+
+const dbNotesLowerMap = computed(() => {
+  const m = new Map<string, string>()
+  for (const [k, v] of Object.entries(serversStore.databaseNotes ?? {})) {
+    if (v && v.trim()) m.set(k.toLowerCase(), v.trim())
+  }
+  return m
+})
+
+function dbBookmark(dbId: string): CatalogBookmarkRecord | undefined {
+  return bookmarkMap.value.get(`database:${dbId.toLowerCase()}`)
+}
+
+function dbStatus(dbId: string): DatabaseStatus | '' {
+  return extractDatabaseStatus(dbBookmark(dbId)?.tags)
+}
+
+function dbMarker(dbId: string): MarkerType | '' {
+  return extractMarkerType(dbBookmark(dbId)?.tags)
+}
+
+function dbLinkedAppSuffix(db: DatabaseRecord): string {
+  const canonicalKey = annotationKeyDatabase(selectedServerId.value, db.name)
+  const linked = (appLinksByAsset.value.get(assetLinkLookupKey('database', canonicalKey)) ?? []).map(
+    (l) => l.application_name
+  )
+  const shortLabel = extractAppLabel(dbBookmark(db.id)?.tags)
+  const { appNames, extraShortLabel } = mergeAppAndShortLabels(linked, shortLabel)
+  return [...appNames, ...(extraShortLabel ? [extraShortLabel] : [])].join(', ')
+}
+
+function dbNotePreview(db: DatabaseRecord): string {
+  const canonicalKey = annotationKeyDatabase(selectedServerId.value, db.name)
+  return dbNotesLowerMap.value.get(canonicalKey.toLowerCase()) ?? ''
+}
+
+function dbChipTooltip(db: DatabaseRecord): string {
+  const parts = [db.name]
+  const apps = dbLinkedAppSuffix(db)
+  if (apps) parts.push(`(${apps})`)
+  const st = dbStatus(db.id)
+  if (st) parts.push(`[${t(`logbook.dbStatus_${st}`)}]`)
+  const note = dbNotePreview(db)
+  if (note) parts.push(`— ${note}`)
+  return parts.join(' ')
+}
+
 function markerForItem(kind: 'object' | 'routine', id: string): MarkerType | '' {
-  return extractMarkerType(bookmarkMap.value.get(`${kind}:${id}`)?.tags)
+  return extractMarkerType(bookmarkMap.value.get(`${kind}:${id.toLowerCase()}`)?.tags)
 }
 
 function markerLabel(tier: MarkerType): string {
@@ -122,7 +182,18 @@ const visibleUserDatabases = computed(() => {
   const q = dbFilterText.value.trim().toLowerCase()
   if (!q) return userDatabases.value
   // The selected database stays visible so the user never loses track of what is loaded below.
-  return userDatabases.value.filter((d) => d.id === selectedDbId.value || d.name.toLowerCase().includes(q))
+  return userDatabases.value.filter((d) => {
+    if (d.id === selectedDbId.value) return true
+    if (d.name.toLowerCase().includes(q)) return true
+    if (dbLinkedAppSuffix(d).toLowerCase().includes(q)) return true
+    const st = dbStatus(d.id)
+    if (st) {
+      if (t(`logbook.dbStatus_${st}`).toLowerCase().includes(q)) return true
+      if (dbStatusBilingualTerms(st).toLowerCase().includes(q)) return true
+    }
+    if (dbNotePreview(d).toLowerCase().includes(q)) return true
+    return false
+  })
 })
 
 const selectedDb = computed(
@@ -460,13 +531,14 @@ watch(
           :aria-label="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
           class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
         />
-        <div v-if="userDatabases.length > 0" class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+        <div v-if="userDatabases.length > 0" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
           <button
             v-for="db in visibleUserDatabases"
             :key="db.id"
             type="button"
             :data-testid="`quick-catalog-db-${db.id}`"
-            class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
+            :title="dbChipTooltip(db)"
+            class="inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
             :class="
               selectedDbId === db.id
                 ? 'border-tejon-navy bg-tejon-navy text-white shadow-sm'
@@ -475,7 +547,34 @@ watch(
             @click="selectDatabase(db.id)"
           >
             <Database class="h-3 w-3 shrink-0" />
-            <span class="truncate">{{ db.name }}</span>
+            <span class="truncate">
+              {{ db.name }}<span
+                v-if="dbLinkedAppSuffix(db)"
+                :data-testid="`quick-catalog-db-apps-${db.id}`"
+                class="font-normal opacity-80"
+              >{{ ` (${dbLinkedAppSuffix(db)})` }}</span>
+            </span>
+            <span
+              v-if="dbStatus(db.id)"
+              :data-testid="`quick-catalog-db-status-${db.id}`"
+              class="shrink-0 rounded border px-1 py-0 text-[9px] font-bold"
+              :class="dbStatusBadgeClass(dbStatus(db.id) as DatabaseStatus)"
+            >
+              {{ t(`logbook.dbStatus_${dbStatus(db.id) as DatabaseStatus}`) }}
+            </span>
+            <span
+              v-if="dbMarker(db.id)"
+              class="h-2 w-2 shrink-0 rounded-full"
+              :class="markerDotClass(dbMarker(db.id) as MarkerType)"
+              :title="markerLabel(dbMarker(db.id) as MarkerType)"
+            />
+            <FileText
+              v-if="dbNotePreview(db)"
+              :data-testid="`quick-catalog-db-desc-${db.id}`"
+              class="h-3 w-3 shrink-0"
+              :class="selectedDbId === db.id ? 'text-emerald-300' : 'text-tejon-emerald'"
+              :title="dbNotePreview(db)"
+            />
           </button>
         </div>
 
@@ -496,7 +595,8 @@ watch(
               :key="db.id"
               type="button"
               :data-testid="`quick-catalog-db-${db.id}`"
-              class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+              :title="dbChipTooltip(db)"
+              class="inline-flex max-w-full items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition"
               :class="
                 selectedDbId === db.id
                   ? 'border-tejon-navy bg-tejon-navy text-white shadow-sm'
@@ -504,7 +604,28 @@ watch(
               "
               @click="selectDatabase(db.id)"
             >
-              <span class="truncate">{{ db.name }}</span>
+              <span class="truncate">
+                {{ db.name }}<span
+                  v-if="dbLinkedAppSuffix(db)"
+                  :data-testid="`quick-catalog-db-apps-${db.id}`"
+                  class="font-normal opacity-80"
+                >{{ ` (${dbLinkedAppSuffix(db)})` }}</span>
+              </span>
+              <span
+                v-if="dbStatus(db.id)"
+                :data-testid="`quick-catalog-db-status-${db.id}`"
+                class="shrink-0 rounded border px-1 py-0 text-[9px] font-bold"
+                :class="dbStatusBadgeClass(dbStatus(db.id) as DatabaseStatus)"
+              >
+                {{ t(`logbook.dbStatus_${dbStatus(db.id) as DatabaseStatus}`) }}
+              </span>
+              <FileText
+                v-if="dbNotePreview(db)"
+                :data-testid="`quick-catalog-db-desc-${db.id}`"
+                class="h-3 w-3 shrink-0"
+                :class="selectedDbId === db.id ? 'text-emerald-300' : 'text-tejon-emerald'"
+                :title="dbNotePreview(db)"
+              />
             </button>
           </div>
         </div>

@@ -521,6 +521,7 @@ function routineShortBadge(routineType: string): string {
             type="button"
             :data-testid="`logbook-toggle-srv-${srv.id}`"
             :aria-label="srv.name"
+            :aria-expanded="Boolean(expandedServers[srv.id])"
             class="rounded p-1 text-slate-500 hover:bg-slate-100"
             @click="emit('toggle-server', srv.id)"
           >
@@ -566,6 +567,7 @@ function routineShortBadge(routineType: string): string {
                 type="button"
                 :data-testid="`logbook-toggle-db-${db.id}`"
                 :aria-label="db.name"
+                :aria-expanded="Boolean(expandedDbs[db.id])"
                 class="rounded p-1 text-slate-500 hover:bg-slate-100"
                 @click="emit('toggle-db', db.id)"
               >
@@ -582,6 +584,7 @@ function routineShortBadge(routineType: string): string {
                     : 'hover:bg-slate-100 text-slate-700'
                 "
                 @click="emit('select', buildDatabaseNode(srv, db))"
+                @dblclick="emit('toggle-db', db.id)"
               >
                 <span class="flex min-w-0 items-center gap-1.5 font-medium">
                   <Database class="h-3.5 w-3.5 shrink-0 text-sky-600" />
@@ -650,6 +653,7 @@ function routineShortBadge(routineType: string): string {
                         type="button"
                         :data-testid="`logbook-toggle-obj-${row.obj.id}`"
                         :aria-label="row.obj.name"
+                        :aria-expanded="Boolean(expandedObjs[row.obj.id])"
                         class="rounded p-1 text-slate-500 hover:bg-slate-100"
                         @click="emit('toggle-object', row.obj.id)"
                       >
