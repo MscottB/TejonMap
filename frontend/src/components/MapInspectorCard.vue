@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BookOpen, ChevronRight, Database, FileCode2, GitBranch, GitFork, Link2, Search, Sparkles, Trash2 } from 'lucide-vue-next'
+import { BookOpen, ChevronRight, Database, FileCode2, FileText, GitBranch, GitFork, Link2, Search, Sparkles, Trash2 } from 'lucide-vue-next'
 import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
 import { provenanceBadgeClass } from '../utils/graphLayout'
+import { enrichAndSortMapDatabases } from '../utils/mapDbDisplay'
 import { buildSelectTableSQL } from '../utils/queryExport'
-import { api, type ColumnRecord, type DBObjectRecord, type GraphEdge, type GraphNode } from '../types/api'
+import {
+  api,
+  type AssetApplicationLink,
+  type CatalogBookmarkRecord,
+  type ColumnRecord,
+  type DBObjectRecord,
+  type GraphEdge,
+  type GraphNode,
+} from '../types/api'
 
 const SYSTEM_DB_NAMES = new Set([
   'master',
@@ -34,6 +43,8 @@ const props = defineProps<{
   nodeLabelsById: Record<string, string>
   dbCatalogObjects?: DBObjectRecord[]
   activeContext?: { id: string; name: string; serverLabel: string; serverId: string } | null
+  bookmarks?: CatalogBookmarkRecord[]
+  assetAppLinks?: AssetApplicationLink[]
 }>()
 
 const emit = defineEmits<{
@@ -78,18 +89,30 @@ function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
+function normalizeSearch(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
 const serverDatabasesAll = computed(() =>
-  props.selectedNode?.type === 'server' ? nodeDatabases(props.selectedNode) : []
+  props.selectedNode?.type === 'server'
+    ? enrichAndSortMapDatabases(
+        props.selectedNode.id,
+        nodeDatabases(props.selectedNode),
+        props.bookmarks ?? [],
+        props.assetAppLinks ?? [],
+        serversStore.databaseNotes,
+        t
+      )
+    : []
 )
 
 const filteredServerDatabases = computed(() => {
-  const q = dbFilter.value.trim().toLowerCase()
+  const q = normalizeSearch(dbFilter.value.trim())
   if (!q) return serverDatabasesAll.value
-  return serverDatabasesAll.value.filter((d) => {
-    if (d.name.toLowerCase().includes(q)) return true
-    const note = serverDbNote(d.name).toLowerCase()
-    return Boolean(note && note.includes(q))
-  })
+  return serverDatabasesAll.value.filter((d) => normalizeSearch(d.searchText).includes(q))
 })
 
 const userDatabases = computed(() =>
@@ -99,12 +122,6 @@ const userDatabases = computed(() =>
 const systemDatabases = computed(() =>
   filteredServerDatabases.value.filter((d) => SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
 )
-
-function serverDbNote(dbName: string): string {
-  const srvId = props.selectedNode?.id ?? ''
-  if (!srvId) return ''
-  return serversStore.databaseNotes[annotationKeyDatabase(srvId, dbName)] ?? ''
-}
 
 function nodeObjectId(node: GraphNode): string {
   const raw = node.data?.object_id
@@ -419,18 +436,46 @@ function querySelectedTable(): void {
               <button
                 type="button"
                 :data-testid="`drill-db-${db.id}`"
-                :title="serverDbNote(db.name) || db.name"
+                :title="db.tooltip"
                 class="group flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition hover:border-tejon-emerald hover:bg-emerald-50/50"
                 @click="emit('drill-db', db.id, db.name)"
               >
                 <Database class="h-3.5 w-3.5 shrink-0 text-sky-600" aria-hidden="true" />
                 <div class="min-w-0 flex-1">
-                  <div class="truncate font-semibold text-tejon-navy">{{ db.name }}</div>
-                  <div v-if="serverDbNote(db.name)" class="truncate text-[10px] text-slate-500">
-                    {{ serverDbNote(db.name) }}
+                  <div class="flex min-w-0 items-center gap-1">
+                    <span class="truncate font-semibold text-tejon-navy">{{ db.name }}</span>
+                    <span
+                      v-if="db.appSuffix"
+                      :data-testid="`inspector-db-app-${db.id}`"
+                      class="truncate text-[10px] font-normal text-slate-500"
+                    >({{ db.appSuffix }})</span>
+                  </div>
+                  <div v-if="db.notePreview" class="truncate text-[10px] text-slate-500">
+                    {{ db.notePreview }}
                   </div>
                 </div>
-                <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+                <div class="flex shrink-0 items-center gap-1">
+                  <span
+                    v-if="db.statusLabel"
+                    :data-testid="`inspector-db-status-${db.id}`"
+                    class="rounded border px-1 py-0 text-[9px] font-semibold leading-4"
+                    :class="db.statusBadgeClass"
+                  >{{ db.statusLabel }}</span>
+                  <span
+                    v-if="db.markerDotClass"
+                    :data-testid="`inspector-db-marker-${db.id}`"
+                    class="inline-block h-2 w-2 rounded-full"
+                    :class="db.markerDotClass"
+                    :title="db.markerLabel"
+                  />
+                  <FileText
+                    v-if="db.hasNote"
+                    :data-testid="`inspector-db-note-${db.id}`"
+                    class="h-3 w-3 text-tejon-emerald-dark"
+                    aria-hidden="true"
+                  />
+                  <ChevronRight class="h-3.5 w-3.5 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+                </div>
               </button>
               <button
                 type="button"
@@ -462,18 +507,46 @@ function querySelectedTable(): void {
                 <button
                   type="button"
                   :data-testid="`drill-db-${db.id}`"
-                  :title="serverDbNote(db.name) || db.name"
+                  :title="db.tooltip"
                   class="group flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left transition hover:border-tejon-emerald hover:bg-emerald-50/50"
                   @click="emit('drill-db', db.id, db.name)"
                 >
                   <Database class="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
                   <div class="min-w-0 flex-1">
-                    <div class="truncate font-medium text-slate-700">{{ db.name }}</div>
-                    <div v-if="serverDbNote(db.name)" class="truncate text-[10px] text-slate-500">
-                      {{ serverDbNote(db.name) }}
+                    <div class="flex min-w-0 items-center gap-1">
+                      <span class="truncate font-medium text-slate-700">{{ db.name }}</span>
+                      <span
+                        v-if="db.appSuffix"
+                        :data-testid="`inspector-db-app-${db.id}`"
+                        class="truncate text-[10px] font-normal text-slate-500"
+                      >({{ db.appSuffix }})</span>
+                    </div>
+                    <div v-if="db.notePreview" class="truncate text-[10px] text-slate-500">
+                      {{ db.notePreview }}
                     </div>
                   </div>
-                  <ChevronRight class="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+                  <div class="flex shrink-0 items-center gap-1">
+                    <span
+                      v-if="db.statusLabel"
+                      :data-testid="`inspector-db-status-${db.id}`"
+                      class="rounded border px-1 py-0 text-[9px] font-semibold leading-4"
+                      :class="db.statusBadgeClass"
+                    >{{ db.statusLabel }}</span>
+                    <span
+                      v-if="db.markerDotClass"
+                      :data-testid="`inspector-db-marker-${db.id}`"
+                      class="inline-block h-2 w-2 rounded-full"
+                      :class="db.markerDotClass"
+                      :title="db.markerLabel"
+                    />
+                    <FileText
+                      v-if="db.hasNote"
+                      :data-testid="`inspector-db-note-${db.id}`"
+                      class="h-3 w-3 text-tejon-emerald-dark"
+                      aria-hidden="true"
+                    />
+                    <ChevronRight class="h-3.5 w-3.5 text-slate-400 group-hover:text-tejon-emerald-dark" aria-hidden="true" />
+                  </div>
                 </button>
                 <button
                   type="button"

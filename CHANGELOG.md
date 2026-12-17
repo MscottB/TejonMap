@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.29.0
+
+### Español
+- **Estado operativo, marcadores y aplicaciones en las listas de bases del Mapa de Arquitectura:** tanto el menú contextual de cada servidor («Abrir base de datos») como el panel del Inspector de Grafo ahora muestran el estado operativo (`Activa`, `Pruebas`, `Respaldo`, `Sin uso`, `Obsoleta`, `Dada de baja`), el punto de color de marcador, las aplicaciones vinculadas y el indicador de descripción, igual que en la Bitácora. Las bases marcadas aparecen primero y el buscador también filtra por aplicación, estado o nota.
+- **Filtros opcionales del Mapa desactivados por defecto con indicador de disponibilidad:** las opciones **Nodos externos sin mapear**, **Puentes de sesión activos** y **Ocultar nodos sueltos** inician desactivadas para mostrar una vista limpia desde el principio. Cuando existe información disponible para activar en cualquiera de esas opciones, aparece una insignia de color con la cantidad exacta para que sepas al instante cuándo conviene activarla.
+
+### English
+- **Operational status, markers, and linked apps in Architecture Map database lists:** both the server context menu ("Open database") and the Graph Inspector sidebar now show each database's operational status (`Active`, `Testing`, `Backup`, `Unused`, `Deprecated`, `Decommissioned`), colored marker dot, linked applications, and description indicator, matching the Logbook tree. Marked databases are sorted first and the search box also matches application names, status labels, and notes.
+- **Map overlay and isolation toggles off by default with availability badges:** **Unmapped external nodes**, **Active session bridges**, and **Hide isolated nodes** now start unchecked for a cleaner initial view. Whenever there is data available to reveal or hide, a colored badge with the exact count appears next to the toggle so you can see at a glance which options have information to show.
+
 ## v2.28.0
 
 ### Español

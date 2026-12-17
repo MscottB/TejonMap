@@ -40,7 +40,10 @@ import {
 import { exportDiagramImage } from '../utils/mapImageExport'
 import {
   api,
+  getApi,
+  type AssetApplicationLink,
   type BindManualLinkRequest,
+  type CatalogBookmarkRecord,
   type DBObjectRecord,
   type EngineKind,
   type ForeignKeyRecord,
@@ -67,7 +70,7 @@ const filter = reactive<GraphFilter>({
   engines: [],
   provenances: [],
   show_session_bridges: false,
-  show_unmapped_nodes: true,
+  show_unmapped_nodes: false,
 })
 
 const payload = ref<GraphPayload>({ level: 1, nodes: [], edges: [] })
@@ -107,16 +110,20 @@ const deleteLinkTargetId = ref<string | null>(null)
 const deletingLink = ref(false)
 const deleteLinkError = ref<string | null>(null)
 const knownServers = ref<ServerOption[]>([])
+const bookmarks = ref<CatalogBookmarkRecord[]>([])
+const assetAppLinks = ref<AssetApplicationLink[]>([])
 const quickPeekOpen = ref(false)
 const quickPeekTarget = ref<QuickPeekTarget | null>(null)
 const exportingImage = ref(false)
 
 let loadSeq = 0
 let catalogSeq = 0
+let dbMetaSeq = 0
 let pendingFitView = false
 let fitTimer: ReturnType<typeof setTimeout> | null = null
 const isViewActive = ref(true)
 let loadedCatalogVersion = 0
+let loadedAppsVersion = 0
 
 function callViewport(fn: (() => Promise<boolean> | void) | undefined): void {
   try {
@@ -210,6 +217,14 @@ const filteredView = computed(() =>
     hideIsolatedNodes: hideIsolatedNodes.value,
   })
 )
+
+const availableUnmappedCount = computed(() =>
+  level.value === 1 ? (payload.value.available_unmapped_count ?? 0) : 0
+)
+const availableSessionBridgeCount = computed(() =>
+  level.value === 1 ? (payload.value.available_session_bridge_count ?? 0) : 0
+)
+const availableIsolatedCount = computed(() => filteredView.value.availableIsolatedCount)
 
 const level2TableNodes = computed(() =>
   filteredView.value.payload.nodes.filter((n) => {
@@ -438,9 +453,28 @@ function applyPendingMapCascade(): void {
   }
 }
 
+async function loadDbMetadata(): Promise<void> {
+  const seq = ++dbMetaSeq
+  const client = getApi()
+  const bmPromise =
+    typeof client.listCatalogBookmarks === 'function'
+      ? client.listCatalogBookmarks('', '', '', false, '').catch(() => [])
+      : Promise.resolve<CatalogBookmarkRecord[]>([])
+  const appPromise =
+    typeof client.listAllApplicationAssetLinks === 'function'
+      ? client.listAllApplicationAssetLinks().catch(() => [])
+      : Promise.resolve<AssetApplicationLink[]>([])
+  const [bms, links] = await Promise.all([bmPromise, appPromise])
+  if (seq !== dbMetaSeq) return
+  bookmarks.value = bms ?? []
+  assetAppLinks.value = links ?? []
+}
+
 onMounted(() => {
   loadedCatalogVersion = serversStore.catalogVersion
+  loadedAppsVersion = appStore.applicationsVersion
   void loadGraph()
+  void loadDbMetadata()
   applyPendingMapCascade()
 })
 
@@ -450,6 +484,8 @@ onActivated(() => {
     loadedCatalogVersion = serversStore.catalogVersion
     void reloadOnCatalogChange()
   }
+  loadedAppsVersion = appStore.applicationsVersion
+  void loadDbMetadata()
   applyPendingMapCascade()
 })
 
@@ -473,6 +509,17 @@ watch(
     if (isViewActive.value && ver !== loadedCatalogVersion) {
       loadedCatalogVersion = ver
       void reloadOnCatalogChange()
+      void loadDbMetadata()
+    }
+  }
+)
+
+watch(
+  () => appStore.applicationsVersion,
+  (ver) => {
+    if (isViewActive.value && ver !== loadedAppsVersion) {
+      loadedAppsVersion = ver
+      void loadDbMetadata()
     }
   }
 )
@@ -871,6 +918,8 @@ const {
   selectedNode,
   selectedObjectIds,
   knownServers,
+  bookmarks,
+  assetAppLinks,
   nodeLabelsById,
   findDbName,
   drillToDatabase,
@@ -1005,6 +1054,9 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
       :hide-system-principals="hideSystemPrincipals"
       :hide-isolated-nodes="hideIsolatedNodes"
       :hidden-principal-count="filteredView.hiddenPrincipalCount"
+      :available-unmapped-count="availableUnmappedCount"
+      :available-session-bridge-count="availableSessionBridgeCount"
+      :available-isolated-count="availableIsolatedCount"
       :has-payload-nodes="payload.nodes.length > 0"
       :er-search-query="erSearchQuery"
       :er-search-hits="erSearchHits"
@@ -1170,6 +1222,8 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
         :node-labels-by-id="nodeLabelsById"
         :db-catalog-objects="dbCatalogObjects"
         :active-context="activeDbMeta"
+        :bookmarks="bookmarks"
+        :asset-app-links="assetAppLinks"
         @open-manual-link="openManualLinkModal"
         @drill-db="drillToDatabase"
         @drill-er="drillToER"

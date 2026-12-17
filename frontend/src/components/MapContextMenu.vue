@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { FileText } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 
 export interface ContextMenuAction {
   id: string
   label: string
   sublabel?: string
+  appSuffix?: string
+  badgeLabel?: string
+  badgeClass?: string
+  markerDotClass?: string
+  markerTitle?: string
+  hasNote?: boolean
+  noteTitle?: string
+  searchText?: string
+  title?: string
   tone?: 'default' | 'primary' | 'danger'
   disabled?: boolean
   onSelect: () => void
@@ -32,7 +42,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
-const menuSize = ref<{ width: number; height: number }>({ width: 260, height: 300 })
+const menuSize = ref<{ width: number; height: number }>({ width: 320, height: 300 })
 const sectionQuery = ref('')
 let triggerElement: HTMLElement | null = null
 
@@ -51,7 +61,7 @@ function visibleItemsForSection(section: ContextMenuSection): ContextMenuAction[
   if (!sectionHasSearch(section)) return section.items
   const q = normalizeText(sectionQuery.value.trim())
   if (!q) return section.items
-  return section.items.filter((item) => normalizeText(item.label).includes(q))
+  return section.items.filter((item) => normalizeText(item.searchText || item.label).includes(q))
 }
 
 const clampedPosition = computed(() => {
@@ -190,7 +200,7 @@ function triggerAction(item: ContextMenuAction): void {
     data-testid="map-context-menu"
     :aria-label="t('mapMenu.ariaLabel')"
     :style="clampedPosition"
-    class="fixed isolate z-[100] max-h-[calc(100vh-2rem)] w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
+    class="fixed isolate z-[100] max-h-[calc(100vh-2rem)] w-80 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 text-xs shadow-xl ring-1 ring-slate-900/5 focus:outline-none"
     @keydown="handleKeydown"
     @contextmenu.prevent
   >
@@ -238,6 +248,7 @@ function triggerAction(item: ContextMenuAction): void {
             role="menuitem"
             tabindex="-1"
             :data-testid="`ctx-action-${item.id}`"
+            :title="item.title || item.label"
             :disabled="item.disabled"
             class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition focus:bg-slate-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
             :class="
@@ -249,8 +260,37 @@ function triggerAction(item: ContextMenuAction): void {
             "
             @click="triggerAction(item)"
           >
-            <span class="truncate">{{ item.label }}</span>
-            <span v-if="item.sublabel" class="shrink-0 text-[10px] text-slate-400">{{ item.sublabel }}</span>
+            <span class="min-w-0 flex-1 truncate">
+              <span>{{ item.label }}</span>
+              <span
+                v-if="item.appSuffix"
+                :data-testid="`ctx-app-${item.id}`"
+                class="ml-1 font-normal text-slate-500"
+              >({{ item.appSuffix }})</span>
+            </span>
+            <span class="flex shrink-0 items-center gap-1">
+              <span
+                v-if="item.badgeLabel"
+                :data-testid="`ctx-status-${item.id}`"
+                class="rounded border px-1 py-0 text-[9px] font-semibold leading-4"
+                :class="item.badgeClass"
+              >{{ item.badgeLabel }}</span>
+              <span
+                v-if="item.markerDotClass"
+                :data-testid="`ctx-marker-${item.id}`"
+                class="inline-block h-2 w-2 rounded-full"
+                :class="item.markerDotClass"
+                :title="item.markerTitle"
+              />
+              <FileText
+                v-if="item.hasNote"
+                :data-testid="`ctx-note-${item.id}`"
+                class="h-3 w-3 text-tejon-emerald-dark"
+                :aria-label="item.noteTitle"
+                :title="item.noteTitle"
+              />
+              <span v-if="item.sublabel" class="text-[10px] font-normal text-slate-400">{{ item.sublabel }}</span>
+            </span>
           </button>
         </div>
       </div>

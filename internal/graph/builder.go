@@ -34,9 +34,11 @@ type GraphEdge struct {
 
 // GraphPayload is the complete node/edge graph returned to the frontend for a given level.
 type GraphPayload struct {
-	Level int         `json:"level"`
-	Nodes []GraphNode `json:"nodes"`
-	Edges []GraphEdge `json:"edges"`
+	Level                       int         `json:"level"`
+	Nodes                       []GraphNode `json:"nodes"`
+	Edges                       []GraphEdge `json:"edges"`
+	AvailableUnmappedCount      int         `json:"available_unmapped_count,omitempty"`
+	AvailableSessionBridgeCount int         `json:"available_session_bridge_count,omitempty"`
 }
 
 // GraphFilter controls engine, provenance, and optional Level 1 overlay visibility.
@@ -208,6 +210,7 @@ func BuildLevel1(
 		})
 	}
 
+	availableUnmappedCount := 0
 	sortedLinks := append([]storage.ExternalLinkRecord(nil), links...)
 	sort.Slice(sortedLinks, func(i, j int) bool { return sortedLinks[i].ID < sortedLinks[j].ID })
 	for _, lnk := range sortedLinks {
@@ -242,6 +245,7 @@ func BuildLevel1(
 			continue
 		}
 
+		availableUnmappedCount++
 		if !filter.ShowUnmappedNodes {
 			continue
 		}
@@ -313,7 +317,9 @@ func BuildLevel1(
 		}
 	}
 
-	if filter.ShowSessionBridges && isProvenanceAllowed(provAllowed, "session") {
+	availableSessionBridgeCount := 0
+	if isProvenanceAllowed(provAllowed, "session") {
+		seenBridgeIDs := make(map[string]struct{}, len(bridges))
 		for _, b := range bridges {
 			activeServers := make([]string, 0, len(b.ServerIDs))
 			for _, srvID := range b.ServerIDs {
@@ -327,6 +333,13 @@ func BuildLevel1(
 			}
 			hash := shortDeterministicHash(b.ClientHost + "|" + b.ClientIP + "|" + b.AppName)
 			bridgeID := "bridge:" + hash
+			if _, dup := seenBridgeIDs[bridgeID]; !dup {
+				seenBridgeIDs[bridgeID] = struct{}{}
+				availableSessionBridgeCount++
+			}
+			if !filter.ShowSessionBridges {
+				continue
+			}
 			hostOrIP := fallbackString(b.ClientHost, b.ClientIP)
 			label := fallbackString(b.AppName, hostOrIP, bridgeID)
 			if b.AppName != "" && hostOrIP != "" {
@@ -363,7 +376,10 @@ func BuildLevel1(
 		}
 	}
 
-	return acc.payload()
+	out := acc.payload()
+	out.AvailableUnmappedCount = availableUnmappedCount
+	out.AvailableSessionBridgeCount = availableSessionBridgeCount
+	return out
 }
 
 // BuildLevel2 builds the database-level dependency and access graph showing

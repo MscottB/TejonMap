@@ -268,3 +268,42 @@ func TestBuildLevel2IncomingCrossDBReferenceNoFalseContains(t *testing.T) {
 		t.Fatalf("expected code reference edge from %s to obj-orders, got edges=%+v", extSrcID, l2.Edges)
 	}
 }
+
+func TestBuildLevel1ReportsAvailableOverlayCountsWhenDisabled(t *testing.T) {
+	servers := []storage.ServerRecord{
+		{ID: "srv-1", Name: "SQL01", Engine: storage.EngineMSSQL},
+		{ID: "srv-2", Name: "PG01", Engine: storage.EnginePostgres},
+	}
+	links := []storage.ExternalLinkRecord{
+		{ID: "lnk-unmapped-1", SourceServerID: "srv-1", Name: "EXT_A", LinkType: "linked_server", TargetRaw: "10.9.9.1"},
+		{ID: "lnk-unmapped-2", SourceServerID: "srv-2", Name: "EXT_B", LinkType: "fdw", TargetRaw: "10.9.9.2"},
+		{ID: "lnk-resolved", SourceServerID: "srv-1", Name: "TO_PG", LinkType: "linked_server", ResolvedServerID: "srv-2"},
+	}
+	bridges := []analyzer.SessionBridge{
+		{ClientHost: "app-host-1", ClientIP: "10.1.1.5", AppName: "Portal", ServerIDs: []string{"srv-1", "srv-2"}, TotalSessions: 4},
+	}
+
+	hidden := BuildLevel1(servers, nil, links, nil, nil, bridges, GraphFilter{
+		ShowUnmappedNodes:  false,
+		ShowSessionBridges: false,
+	})
+	if hidden.AvailableUnmappedCount != 2 || hidden.AvailableSessionBridgeCount != 1 {
+		t.Fatalf("expected available counts (2, 1) when disabled, got (%d, %d)", hidden.AvailableUnmappedCount, hidden.AvailableSessionBridgeCount)
+	}
+	for _, n := range hidden.Nodes {
+		if n.Type == "unmapped" || n.Type == "session_bridge" {
+			t.Fatalf("expected no unmapped/session_bridge nodes when toggles disabled, got %+v", n)
+		}
+	}
+
+	shown := BuildLevel1(servers, nil, links, nil, nil, bridges, GraphFilter{
+		ShowUnmappedNodes:  true,
+		ShowSessionBridges: true,
+	})
+	if shown.AvailableUnmappedCount != 2 || shown.AvailableSessionBridgeCount != 1 {
+		t.Fatalf("expected available counts (2, 1) when enabled, got (%d, %d)", shown.AvailableUnmappedCount, shown.AvailableSessionBridgeCount)
+	}
+	if len(shown.Nodes) != 5 {
+		t.Fatalf("expected 5 nodes (2 servers + 2 unmapped + 1 bridge), got %d", len(shown.Nodes))
+	}
+}
