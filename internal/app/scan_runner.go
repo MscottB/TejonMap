@@ -544,20 +544,34 @@ func (s *Service) runScan(
 		finishRun("failed", err.Error())
 		return
 	}
-	existingByName := make(map[string]storage.DatabaseRecord, len(existingDBs))
+	existingByExact := make(map[string]storage.DatabaseRecord, len(existingDBs))
+	existingByLower := make(map[string][]storage.DatabaseRecord, len(existingDBs))
 	existingMetaByDBID := make(map[string]string, len(existingDBs))
 	for _, db := range existingDBs {
-		existingByName[dbNameLookupKey(srv.Engine, db.Name)] = db
+		trimmed := strings.TrimSpace(db.Name)
+		existingByExact[trimmed] = db
+		low := strings.ToLower(trimmed)
+		existingByLower[low] = append(existingByLower[low], db)
 		existingMetaByDBID[db.ID] = db.MetadataJSON
 	}
 
-	targetSet := make(map[string]bool, len(req.TargetDatabases))
+	// D21: detect case-colliding database names returned by the server (e.g. App & app on MySQL Linux or MSSQL CS).
+	discoveredByLower := make(map[string]int, len(meta.Databases))
+	for _, info := range meta.Databases {
+		discoveredByLower[strings.ToLower(strings.TrimSpace(info.Name))]++
+	}
+	claimedExistingIDs := make(map[string]bool, len(existingDBs))
+	claimedStableIDs := make(map[string]bool, len(meta.Databases))
+
+	targetSetExact := make(map[string]bool, len(req.TargetDatabases))
+	targetSetLower := make(map[string]bool, len(req.TargetDatabases))
 	for _, rawName := range req.TargetDatabases {
-		if k := dbNameLookupKey(srv.Engine, rawName); k != "" {
-			targetSet[k] = true
+		if trimmed := strings.TrimSpace(rawName); trimmed != "" {
+			targetSetExact[trimmed] = true
+			targetSetLower[strings.ToLower(trimmed)] = true
 		}
 	}
-	isSelective := len(targetSet) > 0
+	isSelective := len(targetSetExact) > 0
 
 	scannedAt = s.currentTime().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
@@ -565,8 +579,25 @@ func (s *Service) runScan(
 	skippedSystemNames := make([]string, 0, 4)
 
 	for _, info := range meta.Databases {
-		lookupKey := dbNameLookupKey(srv.Engine, info.Name)
-		prevRec, hasPrev := existingByName[lookupKey]
+		trimmedName := strings.TrimSpace(info.Name)
+		lowerName := strings.ToLower(trimmedName)
+		collidesInScan := discoveredByLower[lowerName] > 1
+
+		var prevRec storage.DatabaseRecord
+		hasPrev := false
+		if exactRec, ok := existingByExact[trimmedName]; ok && !claimedExistingIDs[exactRec.ID] {
+			prevRec = exactRec
+			hasPrev = true
+		} else if srv.Engine != storage.EnginePostgres && !collidesInScan {
+			if cands := existingByLower[lowerName]; len(cands) == 1 && !claimedExistingIDs[cands[0].ID] {
+				prevRec = cands[0]
+				hasPrev = true
+			}
+		}
+		if hasPrev {
+			claimedExistingIDs[prevRec.ID] = true
+		}
+
 		if !isSelective && !req.IncludeSystemDBs && isSystemDatabaseName(srv.Engine, info.Name) {
 			skippedSystemNames = append(skippedSystemNames, info.Name)
 			if hasPrev {
@@ -578,8 +609,18 @@ func (s *Service) runScan(
 
 		dbID := prevRec.ID
 		if dbID == "" {
-			dbID = stableDBID(srv.Engine, srv.ID, info.Name)
+			if collidesInScan && srv.Engine != storage.EnginePostgres {
+				legacyID := stableDBID(srv.Engine, srv.ID, info.Name)
+				if trimmedName == lowerName && !claimedStableIDs[legacyID] {
+					dbID = legacyID
+				} else {
+					dbID = stableDBIDCaseSensitive(srv.ID, trimmedName)
+				}
+			} else {
+				dbID = stableDBID(srv.Engine, srv.ID, info.Name)
+			}
 		}
+		claimedStableIDs[dbID] = true
 		mergedMeta := info.MetadataJSON
 		if hasPrev {
 			prevFP := extractMetadataString(prevRec.MetadataJSON, "schema_fingerprint")
@@ -602,7 +643,8 @@ func (s *Service) runScan(
 			LastSeenAt:   scannedAt,
 		}
 		dbRecords = append(dbRecords, rec)
-		if rec.Accessible && (!isSelective || targetSet[lookupKey]) {
+		inTarget := !isSelective || targetSetExact[trimmedName] || (srv.Engine != storage.EnginePostgres && !collidesInScan && targetSetLower[lowerName])
+		if rec.Accessible && inTarget {
 			accessibleDBs = append(accessibleDBs, rec)
 		}
 	}
@@ -971,6 +1013,11 @@ func dbNameLookupKey(engine storage.EngineKind, dbName string) string {
 
 func stableDBID(engine storage.EngineKind, serverID, dbName string) string {
 	sum := sha256.Sum256([]byte(serverID + "|" + dbNameLookupKey(engine, dbName)))
+	return "db-" + hex.EncodeToString(sum[:8])
+}
+
+func stableDBIDCaseSensitive(serverID, dbName string) string {
+	sum := sha256.Sum256([]byte(serverID + "|cs|" + strings.TrimSpace(dbName)))
 	return "db-" + hex.EncodeToString(sum[:8])
 }
 

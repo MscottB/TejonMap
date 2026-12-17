@@ -305,16 +305,24 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro queryRunner, versionNum 
 		id := makeStableID("obj", serverKey, dbName, schemaName, name)
 		objIDs[objectMapKey(schemaName, name)] = id
 
+		metaJSON := ""
+		if objType == "view" || objType == "materialized_view" {
+			if vh := storage.ComputeViewDefinitionHash(viewDef); vh != "" {
+				metaJSON = storage.WithViewDefinitionHash("", vh)
+			}
+		}
+
 		idx := len(snap.Objects)
 		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
-			ID:          id,
-			SchemaName:  schemaName,
-			Name:        name,
-			ObjectType:  objType,
-			RowEstimate: rowEst,
-			Description: desc,
-			ContentHash: hashStrings(schemaName, name, objType, parentSchema, parentName, strconv.FormatInt(rowEst, 10), desc),
-			LastSeenAt:  seenAt,
+			ID:           id,
+			SchemaName:   schemaName,
+			Name:         name,
+			ObjectType:   objType,
+			RowEstimate:  rowEst,
+			Description:  desc,
+			MetadataJSON: metaJSON,
+			ContentHash:  hashStrings(schemaName, name, objType, parentSchema, parentName, strconv.FormatInt(rowEst, 10), desc, metaJSON),
+			LastSeenAt:   seenAt,
 		})
 		if parentSchema != "" && parentName != "" && !isSystemSchema(parentSchema) {
 			pendingParents = append(pendingParents, pendingParent{

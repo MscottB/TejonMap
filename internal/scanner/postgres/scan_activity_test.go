@@ -17,16 +17,18 @@ func has(sub string) func(string) bool {
 func scanActivityWith(t *testing.T, defaultDB string, exps ...queryExpectation) (scanner.ServerMeta, []string) {
 	t.Helper()
 	var opened []string
+	withDefault := append([]queryExpectation(nil), exps...)
+	withDefault = append(withDefault, queryExpectation{match: has("pg_stat_database"), rows: [][]any{}})
 	sc := newWithRunner(func(_ context.Context, _ scanner.ServerConfig, db string) (queryRunner, error) {
 		opened = append(opened, db)
 		if db == "locked" {
 			return nil, errors.New("permission denied for database")
 		}
-		return &mockRunner{expectations: exps}, nil
+		return &mockRunner{expectations: withDefault}, nil
 	})
 	cfg := scanner.ServerConfig{ID: "srv-pg", Host: "pg.internal", DefaultDB: defaultDB, Username: "tejonmap_ro"}
 	var meta scanner.ServerMeta
-	if err := sc.scanActivity(context.Background(), &mockRunner{expectations: exps}, cfg, effectiveServerKey(cfg), &meta); err != nil {
+	if err := sc.scanActivity(context.Background(), &mockRunner{expectations: withDefault}, cfg, effectiveServerKey(cfg), &meta); err != nil {
 		t.Fatalf("scanActivity: %v", err)
 	}
 	return meta, opened
@@ -118,5 +120,35 @@ func TestReadDBFunctionStats(t *testing.T) {
 	}
 	if _, ok := sc.readDBFunctionStats(context.Background(), &mockRunner{}, "srv-pg", "key", "x"); ok {
 		t.Fatal("a failed read must not count as captured (it would wipe the previous counters)")
+	}
+}
+
+func TestScanUsageStatsResetNullAndUnavailableB16(t *testing.T) {
+	// 1. NULL stats_reset (empty string) must keep StatsSince empty, NOT substitute serverStartedAt.
+	meta, _ := scanActivityWith(t, "app",
+		queryExpectation{match: has("track_functions"), rows: [][]any{{"none", "", true, false}}},
+		queryExpectation{match: has("pg_stat_database"), rows: [][]any{
+			{"app", "2026-01-01 00:00:00", "", int64(42), int64(7), 160004},
+		}},
+	)
+	if len(meta.UsageStats) != 1 {
+		t.Fatalf("expected 1 PG usage stat, got %d", len(meta.UsageStats))
+	}
+	if meta.UsageStats[0].StatsSince != "" {
+		t.Fatalf("B16 FAIL: NULL stats_reset must leave StatsSince empty, got %q", meta.UsageStats[0].StatsSince)
+	}
+
+	// 2. Query error on pg_stat_database must emit pg_usage_unavailable note and not mark usage captured.
+	metaErr, _ := scanActivityWith(t, "app",
+		queryExpectation{match: has("track_functions"), rows: [][]any{{"none", "", true, false}}},
+		queryExpectation{match: has("pg_stat_database"), err: errors.New("permission denied for view pg_stat_database")},
+	)
+	if !reflect.DeepEqual(metaErr.ActivityNotes["usage"], []string{"pg_usage_unavailable"}) {
+		t.Fatalf("B16 FAIL: expected pg_usage_unavailable note, got %v", metaErr.ActivityNotes)
+	}
+	for _, k := range metaErr.ActivityKinds {
+		if k == "usage" {
+			t.Fatalf("B16 FAIL: usage must not be in ActivityKinds on error")
+		}
 	}
 }

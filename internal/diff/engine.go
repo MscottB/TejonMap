@@ -48,6 +48,50 @@ func normLower(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+func identNorm(caseSensitive bool, s string) string {
+	if caseSensitive {
+		return strings.TrimSpace(s)
+	}
+	return normLower(s)
+}
+
+func normSignature(s string) string {
+	return normLower(strings.Join(strings.Fields(s), " "))
+}
+
+func isCaseSensitiveDiff(leftRef DiffSideRef, left storage.BaselinePayload, rightRef DiffSideRef, right storage.BaselinePayload) bool {
+	le := leftRef.Engine
+	if le == "" {
+		le = left.Engine
+	}
+	re := rightRef.Engine
+	if re == "" {
+		re = right.Engine
+	}
+	if le != "" && re != "" && le != re {
+		return false
+	}
+	return le == storage.EnginePostgres || re == storage.EnginePostgres
+}
+
+func isViewObjectType(objectType string) bool {
+	switch normLower(objectType) {
+	case "view", "materialized_view":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasViewWithoutDefinitionHash(objs []storage.BaselineObject) bool {
+	for _, o := range objs {
+		if isViewObjectType(o.ObjectType) && strings.TrimSpace(o.ViewDefinitionHash) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Compare computes a complete, deterministic DiffReport between two database metadata payloads.
 func Compare(
 	leftRef DiffSideRef,
@@ -72,36 +116,45 @@ func Compare(
 		Notes:           make([]string, 0),
 	}
 
+	caseSensitive := isCaseSensitiveDiff(leftRef, left, rightRef, right)
 	report.Summary.SameSchemaHash = leftRef.SchemaHash != "" && leftRef.SchemaHash == rightRef.SchemaHash
-	report.Summary.CrossDatabase = !strings.EqualFold(leftRef.DatabaseName, rightRef.DatabaseName) ||
-		!strings.EqualFold(leftRef.ServerName, rightRef.ServerName)
+	if caseSensitive {
+		report.Summary.CrossDatabase = strings.TrimSpace(leftRef.DatabaseName) != strings.TrimSpace(rightRef.DatabaseName) ||
+			!strings.EqualFold(leftRef.ServerName, rightRef.ServerName)
+	} else {
+		report.Summary.CrossDatabase = !strings.EqualFold(leftRef.DatabaseName, rightRef.DatabaseName) ||
+			!strings.EqualFold(leftRef.ServerName, rightRef.ServerName)
+	}
 	report.Summary.CrossEngine = leftRef.Engine != "" && rightRef.Engine != "" && leftRef.Engine != rightRef.Engine
 	if report.Summary.CrossEngine {
 		report.Notes = append(report.Notes, "cross_engine_comparison")
 	}
 
 	var schemaCollision bool
-	compareObjects(left.Objects, right.Objects, opts, &report, &schemaCollision)
-	compareForeignKeys(left.ForeignKeys, right.ForeignKeys, opts, &report)
-	compareRoutines(leftRef, left.Routines, rightRef, right.Routines, opts, &report, &schemaCollision)
+	compareObjects(left.Objects, right.Objects, opts, caseSensitive, &report, &schemaCollision)
+	compareForeignKeys(left.ForeignKeys, right.ForeignKeys, opts, caseSensitive, &report)
+	compareRoutines(leftRef, left.Routines, rightRef, right.Routines, opts, caseSensitive, &report, &schemaCollision)
 	if opts.IncludePermissions {
-		comparePermissions(left.Permissions, right.Permissions, &report)
-		compareRoleMemberships(left.RoleMemberships, right.RoleMemberships, &report)
+		comparePermissions(left.Permissions, right.Permissions, caseSensitive, &report)
+		compareRoleMemberships(left.RoleMemberships, right.RoleMemberships, caseSensitive, &report)
 	}
 	if schemaCollision {
 		report.Notes = append(report.Notes, "schema_name_collision_when_ignored")
 	}
+	if hasViewWithoutDefinitionHash(left.Objects) || hasViewWithoutDefinitionHash(right.Objects) {
+		report.Notes = append(report.Notes, "view_definitions_not_compared")
+	}
 
-	sortDiffReport(&report)
+	sortDiffReport(&report, caseSensitive)
 	tallySummary(&report)
 	return report
 }
 
-func buildObjectIndex(objs []storage.BaselineObject, ignoreSchema bool) (map[string]storage.BaselineObject, bool) {
+func buildObjectIndex(objs []storage.BaselineObject, ignoreSchema, caseSensitive bool) (map[string]storage.BaselineObject, bool) {
 	if !ignoreSchema {
 		m := make(map[string]storage.BaselineObject, len(objs))
 		for _, o := range objs {
-			key := normLower(o.SchemaName) + "|" + normLower(o.Name)
+			key := identNorm(caseSensitive, o.SchemaName) + "|" + identNorm(caseSensitive, o.Name)
 			m[key] = o
 		}
 		return m, false
@@ -109,15 +162,15 @@ func buildObjectIndex(objs []storage.BaselineObject, ignoreSchema bool) (map[str
 
 	counts := make(map[string]int, len(objs))
 	for _, o := range objs {
-		counts[normLower(o.Name)]++
+		counts[identNorm(caseSensitive, o.Name)]++
 	}
 	collision := false
 	m := make(map[string]storage.BaselineObject, len(objs))
 	for _, o := range objs {
-		base := normLower(o.Name)
+		base := identNorm(caseSensitive, o.Name)
 		if counts[base] > 1 {
 			collision = true
-			m[normLower(o.SchemaName)+"|"+base] = o
+			m[identNorm(caseSensitive, o.SchemaName)+"|"+base] = o
 		} else {
 			m["|"+base] = o
 		}
@@ -128,11 +181,12 @@ func buildObjectIndex(objs []storage.BaselineObject, ignoreSchema bool) (map[str
 func compareObjects(
 	leftObjs, rightObjs []storage.BaselineObject,
 	opts DiffOptions,
+	caseSensitive bool,
 	report *DiffReport,
 	collisionFlag *bool,
 ) {
-	leftMap, cL := buildObjectIndex(leftObjs, opts.IgnoreSchema)
-	rightMap, cR := buildObjectIndex(rightObjs, opts.IgnoreSchema)
+	leftMap, cL := buildObjectIndex(leftObjs, opts.IgnoreSchema, caseSensitive)
+	rightMap, cR := buildObjectIndex(rightObjs, opts.IgnoreSchema, caseSensitive)
 	if cL || cR {
 		*collisionFlag = true
 	}
@@ -156,7 +210,7 @@ func compareObjects(
 			continue
 		}
 
-		objDiff, changed := diffMatchedObject(lo, ro)
+		objDiff, changed := diffMatchedObject(lo, ro, caseSensitive)
 		if !changed {
 			report.Summary.ObjectsUnchanged++
 			continue
@@ -185,7 +239,7 @@ func compareObjects(
 	}
 }
 
-func diffMatchedObject(lo, ro storage.BaselineObject) (ObjectDiff, bool) {
+func diffMatchedObject(lo, ro storage.BaselineObject, caseSensitive bool) (ObjectDiff, bool) {
 	reasons := make([]string, 0)
 	sev := SeverityInfo
 
@@ -196,14 +250,22 @@ func diffMatchedObject(lo, ro storage.BaselineObject) (ObjectDiff, bool) {
 	if strings.TrimSpace(lo.Description) != strings.TrimSpace(ro.Description) {
 		reasons = append(reasons, "description_changed")
 	}
+	if isViewObjectType(lo.ObjectType) && isViewObjectType(ro.ObjectType) {
+		lh := strings.TrimSpace(lo.ViewDefinitionHash)
+		rh := strings.TrimSpace(ro.ViewDefinitionHash)
+		if lh != "" && rh != "" && lh != rh {
+			reasons = append(reasons, "view_definition_changed")
+			sev = maxSeverity(sev, SeverityWarning)
+		}
+	}
 
 	leftCols := make(map[string]storage.BaselineColumn, len(lo.Columns))
 	for _, c := range lo.Columns {
-		leftCols[normLower(c.Name)] = c
+		leftCols[identNorm(caseSensitive, c.Name)] = c
 	}
 	rightCols := make(map[string]storage.BaselineColumn, len(ro.Columns))
 	for _, c := range ro.Columns {
-		rightCols[normLower(c.Name)] = c
+		rightCols[identNorm(caseSensitive, c.Name)] = c
 	}
 
 	colDiffs := make([]ColumnDiff, 0)
@@ -297,7 +359,10 @@ func diffMatchedObject(lo, ro storage.BaselineObject) (ObjectDiff, bool) {
 		if changeRank(colDiffs[i].Change) != changeRank(colDiffs[j].Change) {
 			return changeRank(colDiffs[i].Change) < changeRank(colDiffs[j].Change)
 		}
-		return normLower(colDiffs[i].ColumnName) < normLower(colDiffs[j].ColumnName)
+		if normLower(colDiffs[i].ColumnName) != normLower(colDiffs[j].ColumnName) {
+			return normLower(colDiffs[i].ColumnName) < normLower(colDiffs[j].ColumnName)
+		}
+		return colDiffs[i].ColumnName < colDiffs[j].ColumnName
 	})
 
 	return ObjectDiff{
@@ -316,25 +381,25 @@ func diffMatchedObject(lo, ro storage.BaselineObject) (ObjectDiff, bool) {
 	}, true
 }
 
-func fkNaturalKey(fk storage.BaselineForeignKey, ignoreSchema bool) string {
-	srcSchema, dstSchema := normLower(fk.SrcSchema), normLower(fk.DstSchema)
+func fkNaturalKey(fk storage.BaselineForeignKey, ignoreSchema, caseSensitive bool) string {
+	srcSchema, dstSchema := identNorm(caseSensitive, fk.SrcSchema), identNorm(caseSensitive, fk.DstSchema)
 	if ignoreSchema {
 		srcSchema, dstSchema = "", ""
 	}
 	return strings.Join([]string{
-		srcSchema, normLower(fk.SrcTable), normLower(fk.SrcColumn),
-		dstSchema, normLower(fk.DstTable), normLower(fk.DstColumn),
+		srcSchema, identNorm(caseSensitive, fk.SrcTable), identNorm(caseSensitive, fk.SrcColumn),
+		dstSchema, identNorm(caseSensitive, fk.DstTable), identNorm(caseSensitive, fk.DstColumn),
 	}, "|")
 }
 
-func compareForeignKeys(leftFKs, rightFKs []storage.BaselineForeignKey, opts DiffOptions, report *DiffReport) {
+func compareForeignKeys(leftFKs, rightFKs []storage.BaselineForeignKey, opts DiffOptions, caseSensitive bool, report *DiffReport) {
 	leftMap := make(map[string]storage.BaselineForeignKey, len(leftFKs))
 	for _, fk := range leftFKs {
-		leftMap[fkNaturalKey(fk, opts.IgnoreSchema)] = fk
+		leftMap[fkNaturalKey(fk, opts.IgnoreSchema, caseSensitive)] = fk
 	}
 	rightMap := make(map[string]storage.BaselineForeignKey, len(rightFKs))
 	for _, fk := range rightFKs {
-		rightMap[fkNaturalKey(fk, opts.IgnoreSchema)] = fk
+		rightMap[fkNaturalKey(fk, opts.IgnoreSchema, caseSensitive)] = fk
 	}
 
 	for key, lfk := range leftMap {
@@ -376,42 +441,118 @@ func compareForeignKeys(leftFKs, rightFKs []storage.BaselineForeignKey, opts Dif
 	}
 }
 
-func buildRoutineIndex(routines []storage.BaselineRoutine, ignoreSchema bool) (map[string]storage.BaselineRoutine, bool) {
-	if !ignoreSchema {
-		m := make(map[string]storage.BaselineRoutine, len(routines))
-		for _, r := range routines {
-			m[normLower(r.SchemaName)+"|"+normLower(r.Name)+"|"+normLower(r.RoutineType)] = r
+func routineDisplayKey(r storage.BaselineRoutine, includeSignature bool) string {
+	base := qualified(r.SchemaName, r.Name)
+	if includeSignature && strings.TrimSpace(r.Signature) != "" {
+		return base + strings.TrimSpace(r.Signature)
+	}
+	return base
+}
+
+func detectOverloadedRoutines(
+	leftRoutines, rightRoutines []storage.BaselineRoutine,
+	ignoreSchema, caseSensitive bool,
+) (overloaded map[string]bool, schemaCollided map[string]bool) {
+	overloaded = make(map[string]bool)
+	schemaCollided = make(map[string]bool)
+
+	scanSide := func(list []storage.BaselineRoutine) {
+		if !ignoreSchema {
+			counts := make(map[string]int, len(list))
+			for _, r := range list {
+				k := identNorm(caseSensitive, r.SchemaName) + "|" + identNorm(caseSensitive, r.Name) + "|" + normLower(r.RoutineType)
+				counts[k]++
+				if counts[k] > 1 {
+					overloaded[k] = true
+				}
+			}
+			return
 		}
-		return m, false
+		schemasByBase := make(map[string]map[string]struct{}, len(list))
+		countsByBase := make(map[string]int, len(list))
+		countsBySchemaBase := make(map[string]int, len(list))
+		for _, r := range list {
+			sch := identNorm(caseSensitive, r.SchemaName)
+			base := identNorm(caseSensitive, r.Name) + "|" + normLower(r.RoutineType)
+			if schemasByBase[base] == nil {
+				schemasByBase[base] = make(map[string]struct{})
+			}
+			schemasByBase[base][sch] = struct{}{}
+			if len(schemasByBase[base]) > 1 {
+				schemaCollided[base] = true
+			}
+			countsByBase[base]++
+			sb := sch + "|" + base
+			countsBySchemaBase[sb]++
+			if countsBySchemaBase[sb] > 1 {
+				overloaded[base] = true
+				overloaded[sb] = true
+			}
+		}
 	}
 
-	counts := make(map[string]int, len(routines))
-	for _, r := range routines {
-		counts[normLower(r.Name)+"|"+normLower(r.RoutineType)]++
-	}
-	collision := false
+	scanSide(leftRoutines)
+	scanSide(rightRoutines)
+	return overloaded, schemaCollided
+}
+
+func buildRoutineIndex(
+	routines []storage.BaselineRoutine,
+	ignoreSchema, caseSensitive bool,
+	overloaded, schemaCollided map[string]bool,
+) (map[string]storage.BaselineRoutine, map[string]bool, bool) {
 	m := make(map[string]storage.BaselineRoutine, len(routines))
+	isOverloadedKey := make(map[string]bool)
+	collision := false
+
 	for _, r := range routines {
-		base := normLower(r.Name) + "|" + normLower(r.RoutineType)
-		if counts[base] > 1 {
-			collision = true
-			m[normLower(r.SchemaName)+"|"+base] = r
+		sch := identNorm(caseSensitive, r.SchemaName)
+		base := identNorm(caseSensitive, r.Name) + "|" + normLower(r.RoutineType)
+		sb := sch + "|" + base
+
+		var key string
+		var ov bool
+		if !ignoreSchema {
+			key = sb
+			if overloaded[sb] {
+				ov = true
+				key += "|" + normSignature(r.Signature)
+			}
 		} else {
-			m["|"+base] = r
+			if schemaCollided[base] {
+				collision = true
+				key = sb
+				if overloaded[sb] || overloaded[base] {
+					ov = true
+					key += "|" + normSignature(r.Signature)
+				}
+			} else {
+				key = "|" + base
+				if overloaded[base] || overloaded[sb] {
+					ov = true
+					key += "|" + normSignature(r.Signature)
+				}
+			}
+		}
+		m[key] = r
+		if ov {
+			isOverloadedKey[key] = true
 		}
 	}
-	return m, collision
+	return m, isOverloadedKey, collision
 }
 
 func compareRoutines(
 	leftRef DiffSideRef, leftRoutines []storage.BaselineRoutine,
 	rightRef DiffSideRef, rightRoutines []storage.BaselineRoutine,
 	opts DiffOptions,
+	caseSensitive bool,
 	report *DiffReport,
 	collisionFlag *bool,
 ) {
-	leftMap, cL := buildRoutineIndex(leftRoutines, opts.IgnoreSchema)
-	rightMap, cR := buildRoutineIndex(rightRoutines, opts.IgnoreSchema)
+	overloaded, schemaCollided := detectOverloadedRoutines(leftRoutines, rightRoutines, opts.IgnoreSchema, caseSensitive)
+	leftMap, leftOv, cL := buildRoutineIndex(leftRoutines, opts.IgnoreSchema, caseSensitive, overloaded, schemaCollided)
+	rightMap, rightOv, cR := buildRoutineIndex(rightRoutines, opts.IgnoreSchema, caseSensitive, overloaded, schemaCollided)
 	if cL || cR {
 		*collisionFlag = true
 	}
@@ -421,7 +562,7 @@ func compareRoutines(
 		if !ok {
 			hunks, added, removed, trunc := ComputeLineDiff(lr.Definition, "", defaultContextLines)
 			report.Routines = append(report.Routines, RoutineDiff{
-				Key:             qualified(lr.SchemaName, lr.Name),
+				Key:             routineDisplayKey(lr, leftOv[key]),
 				SchemaName:      lr.SchemaName,
 				Name:            lr.Name,
 				RoutineType:     lr.RoutineType,
@@ -481,7 +622,7 @@ func compareRoutines(
 			hunks = make([]DiffLine, 0)
 		}
 		report.Routines = append(report.Routines, RoutineDiff{
-			Key:             qualified(rr.SchemaName, rr.Name),
+			Key:             routineDisplayKey(rr, leftOv[key] || rightOv[key]),
 			SchemaName:      rr.SchemaName,
 			Name:            rr.Name,
 			RoutineType:     rr.RoutineType,
@@ -506,7 +647,7 @@ func compareRoutines(
 		}
 		hunks, added, removed, trunc := ComputeLineDiff("", rr.Definition, defaultContextLines)
 		report.Routines = append(report.Routines, RoutineDiff{
-			Key:            qualified(rr.SchemaName, rr.Name),
+			Key:            routineDisplayKey(rr, rightOv[key]),
 			SchemaName:     rr.SchemaName,
 			Name:           rr.Name,
 			RoutineType:    rr.RoutineType,
@@ -524,23 +665,28 @@ func compareRoutines(
 	}
 }
 
-func permKey(p storage.BaselinePermission) string {
+func permKey(p storage.BaselinePermission, caseSensitive bool) string {
+	scope := normLower(p.ScopeType)
+	objName := identNorm(caseSensitive, p.ObjectName)
+	if scope == "database" {
+		objName = ""
+	}
 	return strings.Join([]string{
-		normLower(p.PrincipalName),
-		normLower(p.ScopeType),
-		normLower(p.ObjectName),
+		identNorm(caseSensitive, p.PrincipalName),
+		scope,
+		objName,
 		normLower(p.PermissionName),
 	}, "|")
 }
 
-func comparePermissions(leftPerms, rightPerms []storage.BaselinePermission, report *DiffReport) {
+func comparePermissions(leftPerms, rightPerms []storage.BaselinePermission, caseSensitive bool, report *DiffReport) {
 	leftMap := make(map[string]storage.BaselinePermission, len(leftPerms))
 	for _, p := range leftPerms {
-		leftMap[permKey(p)] = p
+		leftMap[permKey(p, caseSensitive)] = p
 	}
 	rightMap := make(map[string]storage.BaselinePermission, len(rightPerms))
 	for _, p := range rightPerms {
-		rightMap[permKey(p)] = p
+		rightMap[permKey(p, caseSensitive)] = p
 	}
 
 	for key, lp := range leftMap {
@@ -605,18 +751,18 @@ func comparePermissions(leftPerms, rightPerms []storage.BaselinePermission, repo
 	}
 }
 
-func membershipKey(m storage.BaselineRoleMembership) string {
-	return normLower(m.Scope) + "|" + normLower(m.MemberName) + "|" + normLower(m.RoleName)
+func membershipKey(m storage.BaselineRoleMembership, caseSensitive bool) string {
+	return normLower(m.Scope) + "|" + identNorm(caseSensitive, m.MemberName) + "|" + identNorm(caseSensitive, m.RoleName)
 }
 
-func compareRoleMemberships(leftM, rightM []storage.BaselineRoleMembership, report *DiffReport) {
+func compareRoleMemberships(leftM, rightM []storage.BaselineRoleMembership, caseSensitive bool, report *DiffReport) {
 	leftMap := make(map[string]storage.BaselineRoleMembership, len(leftM))
 	for _, m := range leftM {
-		leftMap[membershipKey(m)] = m
+		leftMap[membershipKey(m, caseSensitive)] = m
 	}
 	rightMap := make(map[string]storage.BaselineRoleMembership, len(rightM))
 	for _, m := range rightM {
-		rightMap[membershipKey(m)] = m
+		rightMap[membershipKey(m, caseSensitive)] = m
 	}
 
 	for key, lm := range leftMap {
@@ -647,7 +793,7 @@ func compareRoleMemberships(leftM, rightM []storage.BaselineRoleMembership, repo
 	}
 }
 
-func sortDiffReport(r *DiffReport) {
+func sortDiffReport(r *DiffReport, caseSensitive bool) {
 	sort.Slice(r.Objects, func(i, j int) bool {
 		if severityRank(r.Objects[i].Severity) != severityRank(r.Objects[j].Severity) {
 			return severityRank(r.Objects[i].Severity) < severityRank(r.Objects[j].Severity)
@@ -655,7 +801,10 @@ func sortDiffReport(r *DiffReport) {
 		if changeRank(r.Objects[i].Change) != changeRank(r.Objects[j].Change) {
 			return changeRank(r.Objects[i].Change) < changeRank(r.Objects[j].Change)
 		}
-		return normLower(r.Objects[i].Key) < normLower(r.Objects[j].Key)
+		if normLower(r.Objects[i].Key) != normLower(r.Objects[j].Key) {
+			return normLower(r.Objects[i].Key) < normLower(r.Objects[j].Key)
+		}
+		return r.Objects[i].Key < r.Objects[j].Key
 	})
 
 	sort.Slice(r.ForeignKeys, func(i, j int) bool {
@@ -665,7 +814,10 @@ func sortDiffReport(r *DiffReport) {
 		if changeRank(r.ForeignKeys[i].Change) != changeRank(r.ForeignKeys[j].Change) {
 			return changeRank(r.ForeignKeys[i].Change) < changeRank(r.ForeignKeys[j].Change)
 		}
-		return normLower(r.ForeignKeys[i].Key) < normLower(r.ForeignKeys[j].Key)
+		if normLower(r.ForeignKeys[i].Key) != normLower(r.ForeignKeys[j].Key) {
+			return normLower(r.ForeignKeys[i].Key) < normLower(r.ForeignKeys[j].Key)
+		}
+		return r.ForeignKeys[i].Key < r.ForeignKeys[j].Key
 	})
 
 	sort.Slice(r.Routines, func(i, j int) bool {
@@ -675,7 +827,13 @@ func sortDiffReport(r *DiffReport) {
 		if changeRank(r.Routines[i].Change) != changeRank(r.Routines[j].Change) {
 			return changeRank(r.Routines[i].Change) < changeRank(r.Routines[j].Change)
 		}
-		return normLower(r.Routines[i].Key) < normLower(r.Routines[j].Key)
+		if normLower(r.Routines[i].Key) != normLower(r.Routines[j].Key) {
+			return normLower(r.Routines[i].Key) < normLower(r.Routines[j].Key)
+		}
+		if r.Routines[i].Key != r.Routines[j].Key {
+			return r.Routines[i].Key < r.Routines[j].Key
+		}
+		return r.Routines[i].RoutineType < r.Routines[j].RoutineType
 	})
 
 	sort.Slice(r.Permissions, func(i, j int) bool {
@@ -685,21 +843,30 @@ func sortDiffReport(r *DiffReport) {
 		if changeRank(r.Permissions[i].Change) != changeRank(r.Permissions[j].Change) {
 			return changeRank(r.Permissions[i].Change) < changeRank(r.Permissions[j].Change)
 		}
-		return permKey(storage.BaselinePermission{
+		ki := permKey(storage.BaselinePermission{
 			PrincipalName: r.Permissions[i].PrincipalName, ScopeType: r.Permissions[i].ScopeType,
 			ObjectName: r.Permissions[i].ObjectName, PermissionName: r.Permissions[i].PermissionName,
-		}) < permKey(storage.BaselinePermission{
+		}, caseSensitive)
+		kj := permKey(storage.BaselinePermission{
 			PrincipalName: r.Permissions[j].PrincipalName, ScopeType: r.Permissions[j].ScopeType,
 			ObjectName: r.Permissions[j].ObjectName, PermissionName: r.Permissions[j].PermissionName,
-		})
+		}, caseSensitive)
+		if ki != kj {
+			return ki < kj
+		}
+		return r.Permissions[i].PrincipalName < r.Permissions[j].PrincipalName
 	})
 
 	sort.Slice(r.RoleMemberships, func(i, j int) bool {
 		if changeRank(r.RoleMemberships[i].Change) != changeRank(r.RoleMemberships[j].Change) {
 			return changeRank(r.RoleMemberships[i].Change) < changeRank(r.RoleMemberships[j].Change)
 		}
-		return normLower(r.RoleMemberships[i].MemberName+"|"+r.RoleMemberships[i].RoleName) <
-			normLower(r.RoleMemberships[j].MemberName+"|"+r.RoleMemberships[j].RoleName)
+		li := r.RoleMemberships[i].MemberName + "|" + r.RoleMemberships[i].RoleName
+		lj := r.RoleMemberships[j].MemberName + "|" + r.RoleMemberships[j].RoleName
+		if normLower(li) != normLower(lj) {
+			return normLower(li) < normLower(lj)
+		}
+		return li < lj
 	})
 }
 

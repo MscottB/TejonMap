@@ -109,14 +109,22 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 		usageNotes = append(usageNotes, note)
 	}
 
+	usageUnavailable := false
+	for _, note := range usageNotes {
+		switch note {
+		case "mssql_usage_needs_view_server_state", "mssql_usage_unavailable", "mysql_usage_unavailable", "pg_usage_unavailable":
+			usageUnavailable = true
+		}
+	}
+
 	usageCapturedAt := caps["usage"].CapturedAt
-	if usageCapturedAt == "" && len(dbUsage) > 0 {
+	if usageCapturedAt == "" && !usageUnavailable && len(dbUsage) > 0 {
 		usageCapturedAt = dbUsage[0].CapturedAt
 	}
 
-	// Ensure every cataloged database appears in DatabaseUsage when usage capture ran,
+	// Ensure every cataloged database appears in DatabaseUsage when DML usage capture actually succeeded,
 	// so databases with zero recorded reads/writes are explicitly visible for discarding.
-	if usageCapturedAt != "" {
+	if usageCapturedAt != "" && !usageUnavailable {
 		dbs, dbErr := st.ListDatabases(ctx, id)
 		if dbErr == nil && len(dbs) > 0 {
 			seen := make(map[string]bool, len(dbUsage))

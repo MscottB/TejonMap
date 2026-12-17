@@ -123,6 +123,7 @@ export const logbookEn: Record<LogbookKey, string> = {
   'logbook.askAnswerTitle': 'AI Answer',
   'logbook.askOpenAsQueryBtn': 'Open as RO query',
   'logbook.askTruncatedNotice': 'Context payload was truncated to fit the configured maximum size limit.',
+  'logbook.askEditedWhileWaitingNotice': 'This answer corresponds to the question sent before you edited the input.',
   'logbook.askUsedTitle': 'Entities included in context ({count}):',
   'logbook.askPrivacyBar': 'Destination: {host} · 0 data rows · Hosts anonymized: {anon}',
   'logbook.askAdHocPolicyBanner':

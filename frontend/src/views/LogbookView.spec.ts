@@ -587,7 +587,7 @@ describe('LogbookView', () => {
     expect(executeReadOnlyQuery).not.toHaveBeenCalled()
   })
 
-  it('invalidates stale AskAI responses when question input changes mid-request', async () => {
+  it('preserves paid in-flight AskAI response when question input is edited mid-request (D23)', async () => {
     const server = makeServer()
     const db = makeDatabase()
     const base = createFallbackMockApi()
@@ -631,10 +631,10 @@ describe('LogbookView', () => {
 
     await input.setValue('Segunda pregunta editada')
     await flushPromises()
-    expect(submitBtn.element.disabled).toBe(false)
+    expect(submitBtn.element.disabled).toBe(true)
 
     resolvePending({
-      answer: 'Respuesta vieja obsoleta',
+      answer: 'Respuesta pagada preservada',
       used: [],
       target_host: 'api.openai.com',
       privacy_summary: {
@@ -646,7 +646,9 @@ describe('LogbookView', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="ask-ai-answer"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="ask-ai-answer"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ask-ai-answer"]').text()).toContain('Respuesta pagada preservada')
+    expect(wrapper.find('[data-testid="ask-ai-edited-hint"]').exists()).toBe(true)
   })
 
   it('auto-expands DB on click to list SPs, supports routine annotations/dependencies, and filters tree via unified search bar marker', async () => {

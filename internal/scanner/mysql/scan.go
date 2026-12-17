@@ -475,44 +475,80 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, ser
 	}
 	defer rows.Close()
 
-	objIDs := make(map[string]string)
+	type rawObj struct {
+		name, tableType, engine, comment, createOpts, viewDef string
+		rowEst                                                int64
+	}
+	var rawObjs []rawObj
+	lowerCount := make(map[string]int)
 	for rows.Next() {
-		var (
-			name, tableType, engine, comment, createOpts, viewDef string
-			rowEst                                                int64
-		)
-		if err := rows.Scan(&name, &tableType, &engine, &rowEst, &comment, &createOpts, &viewDef); err != nil {
+		var r rawObj
+		if err := rows.Scan(&r.name, &r.tableType, &r.engine, &r.rowEst, &r.comment, &r.createOpts, &r.viewDef); err != nil {
 			return nil, fmt.Errorf("scan mysql object row: %w", err)
 		}
-		objType := mapMySQLObjectType(tableType)
-		id := makeStableID("obj", serverKey, dbName, "", name)
-		objIDs[objectMapKey(name)] = id
-
-		cleanComment := scanner.SanitizeSecrets(strings.TrimSpace(comment))
-		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
-			ID:          id,
-			SchemaName:  "",
-			Name:        name,
-			ObjectType:  objType,
-			RowEstimate: rowEst,
-			Description: cleanComment,
-			ContentHash: hashStrings("", name, objType, engine, strconv.FormatInt(rowEst, 10), cleanComment),
-			LastSeenAt:  seenAt,
-		})
-
-		if cleanDef := scanner.SanitizeSecrets(strings.TrimSpace(viewDef)); cleanDef != "" {
-			refs := analyzer.ParseCodeReferencesForEngine(s.EngineType(), "", name, objType, cleanDef)
-			appendUniqueCodeRefs(snap, serverKey, dbName, objType, "", refs)
-		}
-
-		if extLink, ok := buildFederatedExternalLink(serverID, serverKey, dbName, name, engine, createOpts, comment); ok {
-			snap.ExternalLinks = append(snap.ExternalLinks, extLink)
-		}
+		rawObjs = append(rawObjs, r)
+		lowerCount[strings.ToLower(strings.TrimSpace(r.name))]++
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate mysql objects: %w", err)
 	}
+
+	objIDs := make(map[string]string, len(rawObjs)*2)
+	claimedLegacyID := make(map[string]bool)
+	for _, r := range rawObjs {
+		objType := mapMySQLObjectType(r.tableType)
+		trimmed := strings.TrimSpace(r.name)
+		low := strings.ToLower(trimmed)
+		id := makeStableID("obj", serverKey, dbName, "", r.name)
+		if lowerCount[low] > 1 {
+			if trimmed == low && !claimedLegacyID[id] {
+				claimedLegacyID[id] = true
+			} else {
+				id = makeStableIDExact("objcs", serverKey, dbName, "", r.name)
+			}
+		}
+		// Store exact-case key; also store lowercase key when unambiguous for CI lookups.
+		objIDs[trimmed] = id
+		if lowerCount[low] == 1 {
+			objIDs[objectMapKey(r.name)] = id
+		}
+
+		cleanComment := scanner.SanitizeSecrets(strings.TrimSpace(r.comment))
+		metaJSON := ""
+		if objType == "view" {
+			if vh := storage.ComputeViewDefinitionHash(r.viewDef); vh != "" {
+				metaJSON = storage.WithViewDefinitionHash("", vh)
+			}
+		}
+		snap.Objects = append(snap.Objects, storage.DBObjectRecord{
+			ID:           id,
+			SchemaName:   "",
+			Name:         r.name,
+			ObjectType:   objType,
+			RowEstimate:  r.rowEst,
+			Description:  cleanComment,
+			MetadataJSON: metaJSON,
+			ContentHash:  hashStrings("", r.name, objType, r.engine, strconv.FormatInt(r.rowEst, 10), cleanComment, metaJSON),
+			LastSeenAt:   seenAt,
+		})
+
+		if cleanDef := scanner.SanitizeSecrets(strings.TrimSpace(r.viewDef)); cleanDef != "" {
+			refs := analyzer.ParseCodeReferencesForEngine(s.EngineType(), "", r.name, objType, cleanDef)
+			appendUniqueCodeRefs(snap, serverKey, dbName, objType, "", refs)
+		}
+
+		if extLink, ok := buildFederatedExternalLink(serverID, serverKey, dbName, r.name, r.engine, r.createOpts, r.comment); ok {
+			snap.ExternalLinks = append(snap.ExternalLinks, extLink)
+		}
+	}
 	return objIDs, nil
+}
+
+func lookupObjectID(objIDs map[string]string, name string) string {
+	if id := objIDs[strings.TrimSpace(name)]; id != "" {
+		return id
+	}
+	return objIDs[objectMapKey(name)]
 }
 
 func mapMySQLObjectType(tableType string) string {
@@ -595,7 +631,7 @@ func (s *Scanner) scanDBPartitions(ctx context.Context, ro *scanner.ReadOnlyDB, 
 		if err := rows.Scan(&tableName, &partName, &rowEst, &comment); err != nil {
 			return err
 		}
-		parentID := objIDs[objectMapKey(tableName)]
+		parentID := lookupObjectID(objIDs, tableName)
 		if parentID == "" {
 			continue
 		}
@@ -634,7 +670,7 @@ func (s *Scanner) scanDBColumns(ctx context.Context, ro *scanner.ReadOnlyDB, ser
 		if err := rows.Scan(&tableName, &ordinalPos, &colName, &dataType, &isNullable, &isPK, &defaultExpr, &extra, &comment); err != nil {
 			return fmt.Errorf("scan mysql column row: %w", err)
 		}
-		objID := objIDs[objectMapKey(tableName)]
+		objID := lookupObjectID(objIDs, tableName)
 		if objID == "" {
 			continue
 		}
@@ -678,7 +714,7 @@ func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro *scanner.ReadOnlyDB,
 		if err := rows.Scan(&fkName, &srcTable, &srcCol, &refSchema, &refTable, &refCol, &deleteRule, &updateRule); err != nil {
 			return err
 		}
-		srcObjID := objIDs[objectMapKey(srcTable)]
+		srcObjID := lookupObjectID(objIDs, srcTable)
 		if srcObjID == "" {
 			continue
 		}
@@ -696,7 +732,7 @@ func (s *Scanner) scanDBForeignKeys(ctx context.Context, ro *scanner.ReadOnlyDB,
 			continue
 		}
 
-		tgtObjID := objIDs[objectMapKey(refTable)]
+		tgtObjID := lookupObjectID(objIDs, refTable)
 		if tgtObjID == "" {
 			continue
 		}

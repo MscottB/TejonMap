@@ -142,7 +142,39 @@ function usageTargetLabel(u: ObjectUsageStat): string {
   return [u.database_name, u.schema_name, u.object_name].filter(Boolean).join('.')
 }
 
+const usageNoteCodes = computed(() => new Set(notes.value.map((n) => n.code)))
+
+// B16: distinguish "no activity" from "unknown/unavailable" when DML metrics could not be read or hit the cap.
+const isUsageDMLUnknown = computed(() => {
+  if (!isUsageTab.value) return false
+  const c = usageNoteCodes.value
+  if (
+    c.has('mssql_usage_needs_view_server_state') ||
+    c.has('mssql_usage_unavailable') ||
+    c.has('mysql_usage_unavailable') ||
+    c.has('pg_usage_unavailable')
+  ) {
+    return true
+  }
+  if (tab.value === 'table') {
+    return (
+      c.has('mssql_usage_table_unavailable') ||
+      c.has('mssql_usage_table_cap_reached') ||
+      c.has('mysql_usage_perf_schema_off') ||
+      c.has('mysql_usage_table_io_unavailable') ||
+      c.has('mysql_usage_table_cap_reached')
+    )
+  }
+  return c.has('mysql_usage_perf_schema_off') || c.has('mysql_usage_table_io_unavailable')
+})
+
 function isUnusedStat(u: ObjectUsageStat): boolean {
+  if (isUsageDMLUnknown.value) return false
+  return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
+}
+
+function isUnknownStat(u: ObjectUsageStat): boolean {
+  if (!isUsageDMLUnknown.value) return false
   return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
 }
 
@@ -407,6 +439,13 @@ function drillIntoDatabaseTables(dbName: string): void {
                       class="ml-1.5 rounded bg-slate-100 px-1 py-0.5 font-sans text-[10px] text-slate-500"
                     >
                       {{ t('activity.usage.noActivityBadge') }}
+                    </span>
+                    <span
+                      v-else-if="isUnknownStat(u)"
+                      data-testid="server-activity-usage-unknown-badge"
+                      class="ml-1.5 rounded bg-amber-100 px-1 py-0.5 font-sans text-[10px] text-amber-900"
+                    >
+                      {{ t('activity.usage.unknownBadge') }}
                     </span>
                   </td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ u.last_write_at || '—' }}</td>

@@ -12,8 +12,6 @@ import (
 	"tejonmap/internal/storage"
 )
 
-const maxDefinitionRunes = 8000
-
 type depLinkInfo struct {
 	Record      storage.CatalogDependencyRecord
 	SourceKind  string

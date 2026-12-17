@@ -220,7 +220,8 @@ OPTION (MAXDOP 1)`
 	ISNULL(RTRIM(o.type), '') AS type_code,
 	ISNULL(p.row_estimate, 0) AS row_estimate,
 	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description,
-	CAST(CASE WHEN RTRIM(o.type) = 'V' AND sm.definition IS NULL THEN 1 ELSE 0 END AS BIT) AS is_encrypted
+	CAST(CASE WHEN RTRIM(o.type) = 'V' AND sm.definition IS NULL THEN 1 ELSE 0 END AS BIT) AS is_encrypted,
+	CASE WHEN RTRIM(o.type) = 'V' THEN ISNULL(sm.definition, '') ELSE '' END AS view_def
 FROM sys.objects o
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 LEFT JOIN (
@@ -303,10 +304,28 @@ OPTION (MAXDOP 1)`
 	ISNULL(o.name, '') AS name,
 	ISNULL(RTRIM(o.type), '') AS type_code,
 	sm.definition,
-	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description
+	ISNULL(CAST(ep.value AS NVARCHAR(MAX)), '') AS description,
+	ISNULL(ps.name, '') AS parent_schema,
+	ISNULL(po.name, '') AS parent_table,
+	CAST(ISNULL(tr.is_instead_of_trigger, 0) AS BIT) AS is_instead_of,
+	ISNULL(tev.has_ins, 0) AS has_ins,
+	ISNULL(tev.has_upd, 0) AS has_upd,
+	ISNULL(tev.has_del, 0) AS has_del
 FROM sys.sql_modules sm
 INNER JOIN sys.objects o ON o.object_id = sm.object_id
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+LEFT JOIN sys.objects po ON po.object_id = o.parent_object_id AND o.type = 'TR'
+LEFT JOIN sys.schemas ps ON ps.schema_id = po.schema_id
+LEFT JOIN sys.triggers tr ON tr.object_id = o.object_id
+LEFT JOIN (
+	SELECT
+		object_id,
+		MAX(CASE WHEN type_desc = 'INSERT' THEN 1 ELSE 0 END) AS has_ins,
+		MAX(CASE WHEN type_desc = 'UPDATE' THEN 1 ELSE 0 END) AS has_upd,
+		MAX(CASE WHEN type_desc = 'DELETE' THEN 1 ELSE 0 END) AS has_del
+	FROM sys.trigger_events
+	GROUP BY object_id
+) tev ON tev.object_id = o.object_id
 LEFT JOIN sys.extended_properties ep ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
 WHERE o.type IN ('P', 'FN', 'IF', 'TF', 'TR') AND o.is_ms_shipped = 0
 ORDER BY s.name, o.name
@@ -412,7 +431,7 @@ WHERE u.database_id > 4 AND u.database_id < 32767
 GROUP BY u.database_id
 OPTION (MAXDOP 1)`
 
-	queryIndexUsageByTable = sessionGuardrailsPrefix + `SELECT TOP (8000)
+	queryIndexUsageByTable = sessionGuardrailsPrefix + `SELECT TOP (8001)
 	ISNULL(DB_NAME(u.database_id), '') AS database_name,
 	ISNULL(OBJECT_SCHEMA_NAME(u.object_id, u.database_id), '') AS schema_name,
 	ISNULL(OBJECT_NAME(u.object_id, u.database_id), '') AS object_name,

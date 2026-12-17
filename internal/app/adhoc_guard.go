@@ -102,7 +102,7 @@ func buildAdHocCacheKey(
 		workspaceID:     workspaceID,
 		serverID:        serverID,
 		engine:          engine,
-		targetDB:        dbNameLookupKey(engine, effectiveDB),
+		targetDB:        strings.TrimSpace(effectiveDB),
 		host:            strings.ToLower(host),
 		port:            port,
 		instanceName:    strings.ToLower(instanceName),

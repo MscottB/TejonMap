@@ -152,6 +152,31 @@ function openMatch(cand: DatabaseMatchCandidate, m: DatabaseMatchCandidate['matc
         </span>
       </div>
 
+      <div
+        v-if="result.terms_truncated || result.candidates_truncated"
+        data-testid="matcher-truncated-warning"
+        class="space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950"
+      >
+        <p v-if="result.terms_truncated">
+          {{
+            t('matcher.termsTruncatedWarn', {
+              shown: result.terms.length,
+              total: result.total_terms_input ?? result.terms.length,
+              max: result.max_terms ?? 80,
+            })
+          }}
+        </p>
+        <p v-if="result.candidates_truncated">
+          {{
+            t('matcher.candidatesTruncatedWarn', {
+              shown: result.candidates.length,
+              total: result.total_candidates ?? result.candidates.length,
+              max: result.max_candidates ?? 60,
+            })
+          }}
+        </p>
+      </div>
+
       <p
         v-if="visibleCandidates.length === 0"
         data-testid="db-matcher-empty"

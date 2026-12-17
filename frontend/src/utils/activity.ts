@@ -53,9 +53,17 @@ const NOTE_FIX: Record<string, string> = {
   mysql_events_denied: '',
   mysql_events_no_error_history: '',
   mssql_usage_needs_view_server_state: 'GRANT VIEW SERVER STATE TO [{role}];',
+  mssql_usage_unavailable: '',
+  mssql_usage_table_unavailable: '',
+  mssql_usage_table_cap_reached: '',
   pg_usage_no_ddl_dates: '',
   pg_usage_pre16_no_scan_dates: '',
+  pg_usage_unavailable: '',
   mysql_usage_update_time_caveat: '',
+  mysql_usage_perf_schema_off: '# En my.cnf / my.ini ([mysqld]):\nperformance_schema = ON',
+  mysql_usage_table_io_unavailable: "GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO '{mysql_role}'@'%';",
+  mysql_usage_table_cap_reached: '',
+  mysql_usage_unavailable: '',
 }
 
 const quoteIdent = (s: string) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`)

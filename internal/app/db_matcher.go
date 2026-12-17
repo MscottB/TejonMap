@@ -54,8 +54,14 @@ type DatabaseMatchCandidate struct {
 
 // MatchDatabasesResult returns the parsed terms and ranked candidate databases.
 type MatchDatabasesResult struct {
-	Terms      []string                 `json:"terms"`
-	Candidates []DatabaseMatchCandidate `json:"candidates"`
+	Terms               []string                 `json:"terms"`
+	Candidates          []DatabaseMatchCandidate `json:"candidates"`
+	TermsTruncated      bool                     `json:"terms_truncated,omitempty"`
+	TotalTermsInput     int                      `json:"total_terms_input,omitempty"`
+	MaxTerms            int                      `json:"max_terms,omitempty"`
+	CandidatesTruncated bool                     `json:"candidates_truncated,omitempty"`
+	TotalCandidates     int                      `json:"total_candidates,omitempty"`
+	MaxCandidates       int                      `json:"max_candidates,omitempty"`
 }
 
 // MatchDatabasesByIdentifiers matches pasted table, column, and routine names against the
@@ -64,7 +70,7 @@ func (s *Service) MatchDatabasesByIdentifiers(req MatchDatabasesRequest) (MatchD
 	if err := s.requireUnlocked(); err != nil {
 		return MatchDatabasesResult{}, err
 	}
-	terms := parseIdentifierTerms(req.RawTerms)
+	terms, totalUniqueTerms := parseIdentifierTerms(req.RawTerms)
 	if len(terms) == 0 {
 		return MatchDatabasesResult{
 			Terms:      []string{},
@@ -167,7 +173,7 @@ func (s *Service) MatchDatabasesByIdentifiers(req MatchDatabasesRequest) (MatchD
 			score      int
 		)
 		for _, term := range terms {
-			best, bestPts, matched := matchTermInBucket(term, b.objects, b.columns, b.routines)
+			best, bestPts, matched := matchTermInBucket(term, b.dbName, b.engine, b.objects, b.columns, b.routines)
 			if !matched {
 				missing = append(missing, term)
 				continue
@@ -228,13 +234,22 @@ func (s *Service) MatchDatabasesByIdentifiers(req MatchDatabasesRequest) (MatchD
 		return strings.ToLower(a.DatabaseName) < strings.ToLower(b.DatabaseName)
 	})
 
+	totalCandidates := len(candidates)
+	candidatesTruncated := false
 	if len(candidates) > maxMatcherCandidates {
 		candidates = candidates[:maxMatcherCandidates]
+		candidatesTruncated = true
 	}
 
 	return MatchDatabasesResult{
-		Terms:      terms,
-		Candidates: candidates,
+		Terms:               terms,
+		Candidates:          candidates,
+		TermsTruncated:      totalUniqueTerms > len(terms),
+		TotalTermsInput:     totalUniqueTerms,
+		MaxTerms:            maxMatcherTerms,
+		CandidatesTruncated: candidatesTruncated,
+		TotalCandidates:     totalCandidates,
+		MaxCandidates:       maxMatcherCandidates,
 	}, nil
 }
 
@@ -256,12 +271,11 @@ func maxUsageTimestamp(u *storage.ObjectUsageStatRecord) string {
 	return best
 }
 
-func parseIdentifierTerms(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
-	})
+func parseIdentifierTerms(raw string) ([]string, int) {
+	parts := splitQuoteAwareTerms(raw)
 	seen := make(map[string]struct{}, len(parts))
-	out := make([]string, 0, len(parts))
+	out := make([]string, 0, min(len(parts), maxMatcherTerms))
+	totalUnique := 0
 	for _, p := range parts {
 		cleaned := cleanIdentifierToken(p)
 		if cleaned == "" {
@@ -272,11 +286,47 @@ func parseIdentifierTerms(raw string) []string {
 			continue
 		}
 		seen[low] = struct{}{}
-		out = append(out, cleaned)
-		if len(out) >= maxMatcherTerms {
-			break
+		totalUnique++
+		if len(out) < maxMatcherTerms {
+			out = append(out, cleaned)
 		}
 	}
+	return out, totalUnique
+}
+
+// splitQuoteAwareTerms splits pasted identifier lists on commas, semicolons, and whitespace
+// OUTSIDE of bracketed ([Order Details]), backticked (`order details`), or double-quoted
+// ("Order Details") identifiers so spaces inside quoted names are preserved.
+func splitQuoteAwareTerms(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if quote != 0 {
+			cur.WriteByte(ch)
+			if (quote == '[' && ch == ']') || (quote != '[' && ch == quote) {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '[', '`', '"':
+			quote = ch
+			cur.WriteByte(ch)
+		case ',', ';', '\n', '\r', '\t', ' ':
+			flush()
+		default:
+			cur.WriteByte(ch)
+		}
+	}
+	flush()
 	return out
 }
 
@@ -285,32 +335,64 @@ func cleanIdentifierToken(raw string) string {
 	if s == "" {
 		return ""
 	}
-	// Strip surrounding punctuation/quotes while preserving inner dots (schema.table or table.column).
-	segs := strings.Split(s, ".")
-	cleanSegs := make([]string, 0, len(segs))
-	for _, seg := range segs {
+	// Split on dots outside quotes while stripping surrounding quote delimiters per segment.
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	flushSeg := func() {
+		seg := strings.TrimSpace(cur.String())
 		seg = strings.Trim(seg, " []`\"'(),;:")
 		if seg != "" {
-			cleanSegs = append(cleanSegs, seg)
+			segs = append(segs, seg)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if (quote == '[' && ch == ']') || (quote != '[' && ch == quote) {
+				quote = 0
+			} else {
+				cur.WriteByte(ch)
+			}
+			continue
+		}
+		switch ch {
+		case '[', '`', '"':
+			quote = ch
+		case '.':
+			flushSeg()
+		default:
+			cur.WriteByte(ch)
 		}
 	}
-	return strings.Join(cleanSegs, ".")
+	flushSeg()
+	return strings.Join(segs, ".")
 }
 
 func matchTermInBucket(
 	term string,
+	dbName string,
+	engine string,
 	objects []storage.MatcherObjectRow,
 	columns []storage.MatcherColumnRow,
 	routines []storage.MatcherRoutineRow,
 ) (DatabaseTermMatch, int, bool) {
 	low := strings.ToLower(term)
+	dbLow := strings.ToLower(strings.TrimSpace(dbName))
+	isMySQL := strings.EqualFold(engine, string(storage.EngineMySQL)) || strings.EqualFold(engine, string(storage.EngineMariaDB))
 	parts := strings.Split(low, ".")
 	hasDot := len(parts) >= 2
+	hasThree := len(parts) >= 3
+	dbPart := ""
 	leftPart := ""
 	rightPart := low
 	if hasDot {
 		leftPart = parts[len(parts)-2]
 		rightPart = parts[len(parts)-1]
+	}
+	if hasThree {
+		dbPart = parts[len(parts)-3]
 	}
 
 	var (
@@ -328,8 +410,22 @@ func matchTermInBucket(
 		oName := strings.ToLower(o.Name)
 		oSchema := strings.ToLower(o.SchemaName)
 		kind := normalizeObjectKind(o.ObjectType)
+		if hasThree {
+			if dbLow == dbPart && (oSchema == leftPart || (oSchema == "" && isMySQL && leftPart == dbPart)) && oName == rightPart {
+				consider(DatabaseTermMatch{
+					Term:       term,
+					Kind:       kind,
+					MatchType:  "exact",
+					ObjectID:   o.ID,
+					SchemaName: o.SchemaName,
+					ObjectName: o.Name,
+				}, 105)
+			}
+			continue
+		}
 		if hasDot {
-			if oSchema == leftPart && oName == rightPart {
+			if (oSchema == leftPart && oName == rightPart) ||
+				((oSchema == "" || isMySQL) && dbLow == leftPart && oName == rightPart) {
 				consider(DatabaseTermMatch{
 					Term:       term,
 					Kind:       kind,
@@ -365,8 +461,22 @@ func matchTermInBucket(
 	for _, r := range routines {
 		rName := strings.ToLower(r.Name)
 		rSchema := strings.ToLower(r.SchemaName)
+		if hasThree {
+			if dbLow == dbPart && (rSchema == leftPart || (rSchema == "" && isMySQL && leftPart == dbPart)) && rName == rightPart {
+				consider(DatabaseTermMatch{
+					Term:       term,
+					Kind:       "routine",
+					MatchType:  "exact",
+					RoutineID:  r.ID,
+					SchemaName: r.SchemaName,
+					ObjectName: r.Name,
+				}, 105)
+			}
+			continue
+		}
 		if hasDot {
-			if rSchema == leftPart && rName == rightPart {
+			if (rSchema == leftPart && rName == rightPart) ||
+				((rSchema == "" || isMySQL) && dbLow == leftPart && rName == rightPart) {
 				consider(DatabaseTermMatch{
 					Term:       term,
 					Kind:       "routine",
@@ -402,6 +512,26 @@ func matchTermInBucket(
 	for _, c := range columns {
 		cName := strings.ToLower(c.Name)
 		tName := strings.ToLower(c.ObjectName)
+		cSchema := strings.ToLower(c.SchemaName)
+		if hasThree {
+			if (cSchema == dbPart || ((cSchema == "" || isMySQL) && dbLow == dbPart)) && tName == leftPart && cName == rightPart {
+				consider(DatabaseTermMatch{
+					Term:              term,
+					Kind:              "column",
+					MatchType:         "exact",
+					ObjectID:          c.ObjectID,
+					SchemaName:        c.SchemaName,
+					ObjectName:        c.ObjectName,
+					ColumnName:        c.Name,
+					DataType:          c.DataType,
+					IsNullable:        c.IsNullable,
+					IsPK:              c.IsPK,
+					DefaultExpr:       c.DefaultExpr,
+					CheckOrEnumValues: c.CheckOrEnumValues,
+				}, 105)
+			}
+			continue
+		}
 		if hasDot {
 			if tName == leftPart && cName == rightPart {
 				consider(DatabaseTermMatch{

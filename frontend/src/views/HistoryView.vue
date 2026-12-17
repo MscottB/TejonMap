@@ -25,6 +25,7 @@ import {
   baselineCategoryKey,
   formatBaselineBytes,
   formatBaselineDate,
+  localDateBoundToRFC3339,
   shortHash,
 } from '../utils/baselines'
 
@@ -107,12 +108,21 @@ function toggleDatePreset(days: 7 | 30): void {
   filterDateTo.value = range.to
 }
 
+let serversLoadPromise: Promise<void> | null = null
+let compareSeq = 0
+
 async function loadServers(): Promise<void> {
-  try {
-    servers.value = (await api.listServers()) ?? []
-  } catch {
-    servers.value = []
-  }
+  if (serversLoadPromise) return serversLoadPromise
+  serversLoadPromise = (async () => {
+    try {
+      servers.value = (await api.listServers()) ?? []
+    } catch {
+      servers.value = []
+    } finally {
+      serversLoadPromise = null
+    }
+  })()
+  return serversLoadPromise
 }
 
 async function loadBaselines(): Promise<void> {
@@ -124,8 +134,8 @@ async function loadBaselines(): Promise<void> {
         server_id: filterServerId.value || undefined,
         category: filterCategory.value || undefined,
         search: searchQuery.value.trim() || undefined,
-        created_from: filterDateFrom.value || undefined,
-        created_to: filterDateTo.value || undefined,
+        created_from: filterDateFrom.value ? localDateBoundToRFC3339(filterDateFrom.value, false) : undefined,
+        created_to: filterDateTo.value ? localDateBoundToRFC3339(filterDateTo.value, true) : undefined,
       })) ?? []
     baselines.value = filtered
     if (!hasFilters.value) {
@@ -176,16 +186,23 @@ function compareBaselineWithCurrent(rec: BaselineRecord): void {
 }
 
 async function handleRunCompare(req: CompareBaselinesRequest): Promise<void> {
+  const seq = ++compareSeq
   comparing.value = true
   error.value = null
   notice.value = null
-  lastCompareReq.value = { ...req, options: { ...req.options } }
+  const reqCopy: CompareBaselinesRequest = { ...req, options: { ...req.options } }
   try {
-    diffReport.value = await api.compareDatabaseStates(req)
+    const report = await api.compareDatabaseStates(reqCopy)
+    if (seq !== compareSeq) return
+    lastCompareReq.value = reqCopy
+    diffReport.value = report
   } catch (err) {
+    if (seq !== compareSeq) return
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    comparing.value = false
+    if (seq === compareSeq) {
+      comparing.value = false
+    }
   }
 }
 
@@ -282,6 +299,13 @@ async function confirmDelete(): Promise<void> {
     if (activeDetail.value?.baseline.id === id) {
       activeDetail.value = null
     }
+    if (comparePreset.value?.leftId === id || comparePreset.value?.rightId === id) {
+      comparePreset.value = null
+    }
+    if (lastCompareReq.value?.left_id === id || lastCompareReq.value?.right_id === id) {
+      lastCompareReq.value = null
+      diffReport.value = null
+    }
     deleteTarget.value = null
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -304,8 +328,8 @@ onMounted(async () => {
   consumeCaptureIntent()
 })
 
-onActivated(() => {
-  void loadServers()
+onActivated(async () => {
+  await loadServers()
   void loadBaselines()
   consumeCaptureIntent()
 })
@@ -326,8 +350,11 @@ watch(
 watch(
   () => [appStore.activeWorkspaceId, serversStore.catalogVersion],
   () => {
+    compareSeq++
     activeDetail.value = null
     diffReport.value = null
+    comparePreset.value = null
+    lastCompareReq.value = null
     void loadServers()
     void loadBaselines()
   }
@@ -402,6 +429,7 @@ watch(
         :loading="comparing"
         :preset="comparePreset"
         @run="handleRunCompare"
+        @preset-consumed="comparePreset = null"
       />
       <BaselineDiffReport
         v-if="diffReport"

@@ -150,6 +150,9 @@ const filteredMemberships = computed(() =>
 const hasCollisionNote = computed(() =>
   props.report.notes?.includes('schema_name_collision_when_ignored')
 )
+const hasViewDefNotComparedNote = computed(() =>
+  props.report.notes?.includes('view_definitions_not_compared')
+)
 
 async function copyHunk(rt: RoutineDiff): Promise<void> {
   const text = rt.hunks
@@ -221,8 +224,11 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
       </button>
     </div>
 
-    <!-- Cross-DB / Cross-engine / Collision notices -->
-    <div v-if="report.summary.cross_database || report.summary.cross_engine || hasCollisionNote" class="space-y-2 text-xs">
+    <!-- Cross-DB / Cross-engine / Collision / View-definition notices -->
+    <div
+      v-if="report.summary.cross_database || report.summary.cross_engine || hasCollisionNote || hasViewDefNotComparedNote"
+      class="space-y-2 text-xs"
+    >
       <div
         v-if="report.summary.cross_database"
         data-testid="diff-cross-db-badge"
@@ -254,6 +260,13 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
         class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950"
       >
         {{ t('history.diffCollisionNotice') }}
+      </p>
+      <p
+        v-if="hasViewDefNotComparedNote"
+        data-testid="diff-view-def-notice"
+        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950"
+      >
+        {{ t('history.diffViewDefNotComparedNotice') }}
       </p>
     </div>
 

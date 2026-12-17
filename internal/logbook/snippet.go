@@ -591,18 +591,6 @@ func sliceWindowSegments(origRunes []rune, spans []runeSpan, maxRunes int) []Hig
 	return segments
 }
 
-func truncateRunes(s string, maxRunes int) string {
-	trimmed := strings.TrimSpace(s)
-	if maxRunes <= 0 || trimmed == "" {
-		return ""
-	}
-	runes := []rune(trimmed)
-	if len(runes) <= maxRunes {
-		return trimmed
-	}
-	return string(runes[:maxRunes])
-}
-
 func previewRunes(s string, maxRunes int) string {
 	trimmed := strings.TrimSpace(s)
 	if maxRunes <= 0 || trimmed == "" {

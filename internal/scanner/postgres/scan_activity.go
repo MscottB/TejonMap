@@ -237,6 +237,7 @@ func (s *Scanner) scanUsageServer(ctx context.Context, ro queryRunner, serverID,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		meta.AddActivityNote("usage", "pg_usage_unavailable")
 		return nil
 	}
 	defer rows.Close()
@@ -270,9 +271,8 @@ func (s *Scanner) scanUsageServer(ctx context.Context, ro queryRunner, serverID,
 			versionNum = ver
 		}
 		since := strings.TrimSpace(statsSince)
-		if since == "" {
-			since = serverStartedAt
-		}
+		// B16: in PostgreSQL, NULL stats_reset means reset date is unknown (stats survive clean restarts),
+		// NOT pg_postmaster_start_time(). Keep StatsSince empty when stats_reset is NULL.
 		meta.UsageStats = append(meta.UsageStats, storage.ObjectUsageStatRecord{
 			ID:           makeStableID("usgdb", serverKey, dbName),
 			ServerID:     serverID,
@@ -285,14 +285,18 @@ func (s *Scanner) scanUsageServer(ctx context.Context, ro queryRunner, serverID,
 		})
 		count++
 	}
+	if err := rows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.AddActivityNote("usage", "pg_usage_unavailable")
+		return nil
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if count == 0 {
 		return nil
-	}
-	if serverStartedAt != "" {
-		meta.AddActivityNote("usage", "server_started_at|"+serverStartedAt)
 	}
 	meta.AddActivityNote("usage", "pg_usage_no_ddl_dates")
 	if versionNum > 0 && versionNum < 160000 {

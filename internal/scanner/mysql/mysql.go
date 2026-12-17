@@ -338,6 +338,15 @@ func makeStableID(prefix string, parts ...string) string {
 	return prefix + "-" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+func makeStableIDExact(prefix string, parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(strings.TrimSpace(p)))
+		h.Write([]byte{0})
+	}
+	return prefix + "-" + hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 func hashStrings(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {

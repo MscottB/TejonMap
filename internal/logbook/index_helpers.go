@@ -325,7 +325,7 @@ func (b *indexBuilder) buildRoutineDocs(routines []storage.RoutineRecord) {
 			MarkerText:        markerText,
 			NameText:          qName,
 			ColumnMetaText:    joinNonEmptySpace(rt.RoutineType, rt.Signature),
-			Definition:        truncateRunes(rt.Definition, maxDefinitionRunes),
+			Definition:        rt.Definition,
 			UpdatedAt:         maxTimestamp(rt.LastSeenAt, annUpdated, bmUpdated),
 			HasHumanNote:      humanNote != "",
 			HasAIDraft:        aiDraftText != "",
@@ -390,7 +390,7 @@ func (b *indexBuilder) buildSavedQueryDocs() {
 			MarkerText:        strings.Join(markerParts, " "),
 			NameText:          title,
 			ColumnMetaText:    joinNonEmptySpace(dbName, sq.RecommendedAccount),
-			Definition:        truncateRunes(sq.SQLText, maxDefinitionRunes),
+			Definition:        sq.SQLText,
 			UpdatedAt:         maxTimestamp(sq.UpdatedAt, sq.CreatedAt),
 		})
 	}
