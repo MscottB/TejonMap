@@ -720,3 +720,147 @@ func TestValidateReadOnlyQueryPR1A1A2D1D2(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateReadOnlyQueryPR1F1F2F4(t *testing.T) {
+	// F1: Control bytes before '(' (e.g. ABS\x01(-5), fn_get_audit_file\x01(...)) and sys.fn_dump_dblog.
+	f1Blocked := []struct {
+		name   string
+		engine storage.EngineKind
+		sql    string
+	}{
+		{"mssql_ctrl_abs", storage.EngineMSSQL, "SELECT ABS\x01(-5)"},
+		{"mssql_ctrl_fn_get_audit_file", storage.EngineMSSQL, "SELECT * FROM sys.fn_get_audit_file\x01('C:\\a.sqlaudit', DEFAULT, DEFAULT)"},
+		{"mssql_ctrl_fn_xe", storage.EngineMSSQL, "SELECT * FROM sys.fn_xe_file_target_read_file\x02('*.xel', NULL, NULL, NULL)"},
+		{"mssql_ctrl_del", storage.EngineMSSQL, "SELECT ABS\x7f(-5)"},
+		{"pg_ctrl_sleep", storage.EnginePostgres, "SELECT pg_sleep\x01(1)"},
+		{"mysql_ctrl_sleep", storage.EngineMySQL, "SELECT SLEEP\x01(1)"},
+		{"mssql_fn_dump_dblog", storage.EngineMSSQL, "SELECT * FROM sys.fn_dump_dblog(NULL, NULL, 'DISK', 1, NULL)"},
+		{"mssql_fn_dump_dblog_bracket", storage.EngineMSSQL, "SELECT * FROM sys.[fn_dump_dblog](NULL)"},
+		{"mssql_fn_dump_dblog_bare", storage.EngineMSSQL, "SELECT fn_dump_dblog(NULL)"},
+	}
+	for _, tc := range f1Blocked {
+		t.Run("f1_blocked_"+tc.name, func(t *testing.T) {
+			if err := ValidateReadOnlyQueryForEngine(tc.engine, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("F1 expected ErrWriteQueryBlocked for (%s, %q), got %v", tc.engine, tc.sql, err)
+			}
+		})
+	}
+
+	// F2: Additional MySQL/MariaDB side-effect function prefixes (only when followed by '(').
+	f2Blocked := []struct{ name, sql string }{
+		{"version_token_lock_exclusive", "SELECT version_token_lock_exclusive('a',10)"},
+		{"version_token_lock_shared", "SELECT version_token_lock_shared('a',10)"},
+		{"version_token_backtick", "SELECT `version_token_lock_exclusive`('a',10)"},
+		{"service_get_read_locks", "SELECT service_get_read_locks('ns','a',10)"},
+		{"service_release_locks", "SELECT service_release_locks('ns')"},
+		{"set_firewall_mode", "SELECT set_firewall_mode('u@%','OFF')"},
+		{"mysql_firewall_flush", "SELECT mysql_firewall_flush_status()"},
+		{"sp_set_firewall", "SELECT sp_set_firewall_mode('u@%','OFF')"},
+		{"masking_dictionary", "SELECT masking_dictionary_remove('d')"},
+		{"gen_dictionary", "SELECT gen_dictionary_drop('d')"},
+		{"gen_blocklist", "SELECT gen_blocklist('x','a','b')"},
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, tc := range f2Blocked {
+			t.Run("f2_"+string(eng)+"_blocked_"+tc.name, func(t *testing.T) {
+				if err := ValidateReadOnlyQueryForEngine(eng, tc.sql); !errors.Is(err, ErrWriteQueryBlocked) {
+					t.Fatalf("F2 expected ErrWriteQueryBlocked for (%s, %q), got %v", eng, tc.sql, err)
+				}
+			})
+		}
+		if err := ValidateReadOnlyQueryForEngine(eng, "SELECT version_token, set_firewall, gen_blocklist FROM t"); err != nil {
+			t.Fatalf("F2 expected non-call columns allowed on %s, got %v", eng, err)
+		}
+	}
+
+	// F4.1: Unicode letters and digits in bare identifiers across all engines; reject weird spaces/format chars.
+	f4UnicodeAllowed := []string{
+		"SELECT año FROM t",
+		"SELECT descripción FROM tabla",
+		"SELECT código_2, ñandú FROM catálogo WHERE año = 2026",
+	}
+	for _, eng := range []storage.EngineKind{"", storage.EngineMSSQL, storage.EnginePostgres, storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, q := range f4UnicodeAllowed {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); err != nil {
+				t.Fatalf("F4.1 expected Unicode ident allowed for (%q, %q), got %v", eng, q, err)
+			}
+		}
+		for _, bad := range []string{
+			"SELECT 1\u00a0FROM t",
+			"SELECT\u200b1 FROM t",
+			"SELECT 1 \u202e FROM t",
+			"SELECT \ufeff1 FROM t",
+			"SELECT 1；DELETE FROM t",
+			"SELECT 100€ FROM t",
+		} {
+			if err := ValidateReadOnlyQueryForEngine(eng, bad); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("F4.1 expected weird Unicode char blocked for (%q, %q), got %v", eng, bad, err)
+			}
+		}
+	}
+
+	// F4.2: MSSQL 4-part names allowed in column/XML-method position, blocked in table position (FROM/JOIN/APPLY/comma).
+	f4MSSQLAllowed := []string{
+		"SELECT mydb.dbo.tbl.col FROM mydb.dbo.tbl",
+		"SELECT dbo.t.doc.value('x','int') FROM dbo.t",
+		"SELECT mydb.dbo.tbl.col AS c FROM mydb.dbo.tbl WHERE mydb.dbo.tbl.col = 1 ORDER BY mydb.dbo.tbl.col",
+		"SELECT (SELECT TOP 1 mydb.dbo.tbl.col FROM mydb.dbo.tbl) AS x",
+	}
+	for _, q := range f4MSSQLAllowed {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); err != nil {
+			t.Fatalf("F4.2 expected MSSQL 4-part column/XML allowed for %q, got %v", q, err)
+		}
+	}
+	f4MSSQLBlocked := []string{
+		"SELECT * FROM [OTRO].master.sys.databases",
+		"SELECT * FROM dbo.t, [OTRO].master.sys.databases",
+		"SELECT * FROM dbo.t a, [OTRO].master.sys.databases b",
+		"SELECT * FROM dbo.t WITH (NOLOCK), [OTRO].master.sys.databases",
+		"SELECT * FROM dbo.t JOIN [OTRO].master.sys.databases d ON d.name = t.name",
+		"SELECT * FROM dbo.t CROSS APPLY [OTRO].master.dbo.tvf(1)",
+		"SELECT * FROM ([OTRO].master.sys.databases JOIN dbo.t ON 1=1)",
+		"SELECT [OTRO].master.sys.databases.*",
+	}
+	for _, q := range f4MSSQLBlocked {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("F4.2 expected MSSQL 4-part table ref blocked for %q, got %v", q, err)
+		}
+	}
+
+	// F4.3 & F4.4: MySQL CTE/JOIN with prefix names, USE INDEX/KEY, and unquoted columns start/begin/reset/change/flush.
+	f4MySQLAllowed := []string{
+		"WITH master_cte (id) AS (SELECT 1) SELECT * FROM master_cte",
+		"WITH RECURSIVE master_cte (id) AS (SELECT 1) SELECT * FROM master_cte",
+		"WITH c1 AS (SELECT 1), master_cte (id) AS (SELECT 2) SELECT * FROM master_cte",
+		"SELECT * FROM a JOIN master_x (y)",
+		"SELECT * FROM (SELECT 1) AS master_x (y)",
+		"SELECT * FROM t USE INDEX (i)",
+		"SELECT * FROM t USE KEY (i)",
+		"SELECT start, begin, reset, change, flush FROM t WHERE start > 0 AND begin < 10 ORDER BY change, flush",
+		"SELECT t.start, t.begin, t.reset, t.change, t.flush FROM t",
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, q := range f4MySQLAllowed {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); err != nil {
+				t.Fatalf("F4.3/4 expected allowed on %s for %q, got %v", eng, q, err)
+			}
+		}
+		f4MySQLStillBlocked := []string{
+			"SELECT 1, master_gtid_wait('0-1-1')",
+			"SELECT 1, version_token_lock_exclusive('a',10)",
+			"SELECT * FROM a JOIN b ON master_gtid_wait('0-1-1') = 0",
+			"USE other_db",
+			"SELECT 1; USE other_db",
+			"SELECT 1 USE other_db",
+			"FLUSH TABLES",
+			"SELECT 1 FLUSH TABLES",
+			"START TRANSACTION",
+			"BEGIN",
+		}
+		for _, q := range f4MySQLStillBlocked {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("F4.3/4 attack must stay blocked on %s for %q, got %v", eng, q, err)
+			}
+		}
+	}
+}

@@ -60,6 +60,7 @@ func (s *Scanner) listDatabasesWithRO(ctx context.Context, ro *scanner.ReadOnlyD
 			Accessible:   true,
 			Collation:    collation,
 			SizeMB:       sizeMB,
+			SizeUnknown:  true,
 			MetadataJSON: string(metaBytes),
 		})
 	}
@@ -83,6 +84,7 @@ func (s *Scanner) loadDatabaseSizesWithRO(ctx context.Context, ro *scanner.ReadO
 	for i := range dbs {
 		byName[strings.ToLower(strings.TrimSpace(dbs[i].Name))] = i
 	}
+	sizes := make(map[int]float64, len(dbs))
 	for rows.Next() {
 		var (
 			schema string
@@ -92,10 +94,20 @@ func (s *Scanner) loadDatabaseSizesWithRO(ctx context.Context, ro *scanner.ReadO
 			return err
 		}
 		if idx, ok := byName[strings.ToLower(strings.TrimSpace(schema))]; ok {
-			dbs[idx].SizeMB = sizeMB
+			sizes[idx] = sizeMB
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range dbs {
+		if isMySQLSystemDB(dbs[i].Name) {
+			continue
+		}
+		dbs[i].SizeMB = sizes[i]
+		dbs[i].SizeUnknown = false
+	}
+	return nil
 }
 
 // ScanServerMeta extracts visible databases and active client sessions from PROCESSLIST.

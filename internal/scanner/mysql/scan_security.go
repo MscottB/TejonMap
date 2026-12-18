@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -43,8 +44,12 @@ type mysqlUserRow struct {
 	replSlavePriv    string
 	replClientPriv   string
 	createViewPriv   string
-	createUserPriv   string
-	showDBPriv       string
+	createUserPriv       string
+	showDBPriv           string
+	createTablespacePriv string
+	createRolePriv       string
+	dropRolePriv         string
+	deleteHistoryPriv    string
 }
 
 // isMySQLAccessDeniedErr returns true ONLY for genuine MySQL/MariaDB permission-denied errors
@@ -89,10 +94,11 @@ func isYes(flag string) bool {
 }
 
 func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
-	users, err := s.fetchMySQLUsers(ctx, ro)
+	users, detectedMariaDB, err := s.fetchMySQLUsers(ctx, ro)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	isMariaDB := detectedMariaDB || s.EngineType() == storage.EngineMariaDB
 	if err != nil {
 		if !isMySQLAccessDeniedErr(err) {
 			meta.PrincipalsFailed = true
@@ -113,6 +119,7 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 	}
 
 	prinIndex := make(map[string]int, len(users))
+	seenServerPerm := make(map[string]bool)
 	for _, u := range users {
 		name := formatMySQLPrincipal(u.user, u.host)
 		if name == "" {
@@ -166,11 +173,17 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 			{u.createViewPriv, "CREATE VIEW"},
 			{u.createUserPriv, "CREATE USER"},
 			{u.showDBPriv, "SHOW DATABASES"},
+			{u.createTablespacePriv, "CREATE TABLESPACE"},
+			{u.createRolePriv, "CREATE ROLE"},
+			{u.dropRolePriv, "DROP ROLE"},
+			{u.deleteHistoryPriv, "DELETE HISTORY"},
 		}
 		for _, gp := range globalPrivs {
 			if !isYes(gp.flag) {
 				continue
 			}
+			permKey := pid + "|" + gp.name
+			seenServerPerm[permKey] = true
 			meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
 				ID:             makeStableID("perm", serverKey, "", pid, "SERVER", "*", gp.name),
 				ServerID:       serverID,
@@ -184,7 +197,7 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 		}
 	}
 
-	if err := s.scanMySQLRoleMemberships(ctx, ro, serverID, serverKey, meta, prinIndex); err != nil {
+	if err := s.scanMySQLRoleMemberships(ctx, ro, serverID, serverKey, isMariaDB, meta, prinIndex); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -192,7 +205,7 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql role memberships skipped: %v", err))
 	}
 
-	if err := s.scanMySQLGlobalGrants(ctx, ro, serverID, serverKey, meta, prinIndex); err != nil {
+	if err := s.scanMySQLGlobalGrants(ctx, ro, serverID, serverKey, isMariaDB, meta, prinIndex, seenServerPerm); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -219,26 +232,41 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 	return nil
 }
 
-func (s *Scanner) fetchMySQLUsers(ctx context.Context, ro *scanner.ReadOnlyDB) ([]mysqlUserRow, error) {
-	queries := []string{
-		queryMySQLUsers8,
-		queryMySQLUsersMariaDB,
-		queryMySQLUsersLegacy,
+func (s *Scanner) fetchMySQLUsers(ctx context.Context, ro *scanner.ReadOnlyDB) ([]mysqlUserRow, bool, error) {
+	type userQuerySpec struct {
+		sql       string
+		isMariaDB bool
+	}
+	var queries []userQuerySpec
+	if s.EngineType() == storage.EngineMariaDB {
+		queries = []userQuerySpec{
+			{queryMySQLUsersMariaDB, true},
+			{queryMySQLUsers8, false},
+			{queryMySQLUsersLegacy, false},
+			{queryMySQLUsersMinimal, false},
+		}
+	} else {
+		queries = []userQuerySpec{
+			{queryMySQLUsers8, false},
+			{queryMySQLUsersMariaDB, true},
+			{queryMySQLUsersLegacy, false},
+			{queryMySQLUsersMinimal, false},
+		}
 	}
 	var lastErr error
-	for _, q := range queries {
+	for _, spec := range queries {
 		qCtx, cancel := withQueryTimeout(ctx)
-		rows, err := ro.QueryContext(qCtx, q)
+		rows, err := ro.QueryContext(qCtx, spec.sql)
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, false, ctx.Err()
 			}
 			lastErr = err
 			if isMySQLMissingColumnOrTable(err) {
 				continue
 			}
-			return nil, err
+			return nil, false, err
 		}
 		var out []mysqlUserRow
 		for rows.Next() {
@@ -253,10 +281,11 @@ func (s *Scanner) fetchMySQLUsers(ctx context.Context, ro *scanner.ReadOnlyDB) (
 				&r.indexPriv, &r.createTmpTblPriv, &r.lockTablesPriv,
 				&r.replSlavePriv, &r.replClientPriv, &r.createViewPriv,
 				&r.createUserPriv, &r.showDBPriv,
+				&r.createTablespacePriv, &r.createRolePriv, &r.dropRolePriv, &r.deleteHistoryPriv,
 			); scanErr != nil {
 				rows.Close()
 				cancel()
-				return nil, scanErr
+				return nil, false, scanErr
 			}
 			out = append(out, r)
 		}
@@ -264,11 +293,11 @@ func (s *Scanner) fetchMySQLUsers(ctx context.Context, ro *scanner.ReadOnlyDB) (
 		rows.Close()
 		cancel()
 		if rowsErr != nil {
-			return nil, rowsErr
+			return nil, false, rowsErr
 		}
-		return out, nil
+		return out, spec.isMariaDB, nil
 	}
-	return nil, lastErr
+	return nil, false, lastErr
 }
 
 func isMySQLMissingColumnOrTable(err error) bool {
@@ -286,10 +315,14 @@ func (s *Scanner) scanMySQLRoleMemberships(
 	ctx context.Context,
 	ro *scanner.ReadOnlyDB,
 	serverID, serverKey string,
+	isMariaDB bool,
 	meta *scanner.ServerMeta,
 	prinIndex map[string]int,
 ) error {
 	roleQueries := []string{queryMySQLRoleEdges, queryMariaDBRolesMapping}
+	if isMariaDB {
+		roleQueries = []string{queryMariaDBRolesMapping, queryMySQLRoleEdges}
+	}
 	var lastErr error
 	for _, q := range roleQueries {
 		qCtx, cancel := withQueryTimeout(ctx)
@@ -300,7 +333,7 @@ func (s *Scanner) scanMySQLRoleMemberships(
 				return ctx.Err()
 			}
 			lastErr = err
-			if isMySQLMissingColumnOrTable(err) {
+			if isMySQLMissingColumnOrTable(err) || isMySQLAccessDeniedErr(err) {
 				continue
 			}
 			return err
@@ -351,16 +384,24 @@ func (s *Scanner) scanMySQLGlobalGrants(
 	ctx context.Context,
 	ro *scanner.ReadOnlyDB,
 	serverID, serverKey string,
+	isMariaDB bool,
 	meta *scanner.ServerMeta,
 	prinIndex map[string]int,
+	seenServerPerm map[string]bool,
 ) error {
+	if isMariaDB {
+		// MariaDB stores granular 10.5+ global privileges (BINLOG ADMIN, CONNECTION ADMIN,
+		// READ_ONLY ADMIN, SET USER, etc.) in mysql.global_priv / information_schema.USER_PRIVILEGES
+		// and does not have MySQL 8's mysql.global_grants table.
+		return s.scanMariaDBUserPrivilegesSupplement(ctx, ro, serverID, serverKey, meta, prinIndex, seenServerPerm)
+	}
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.QueryContext(qCtx, queryMySQLGlobalGrants)
 	if err != nil {
 		if isMySQLMissingColumnOrTable(err) {
-			return nil // MySQL 5.7 / MariaDB do not have mysql.global_grants.
+			return s.scanMariaDBUserPrivilegesSupplement(ctx, ro, serverID, serverKey, meta, prinIndex, seenServerPerm)
 		}
 		return err
 	}
@@ -379,6 +420,11 @@ func (s *Scanner) scanMySQLGlobalGrants(
 		if pUpper == "" {
 			continue
 		}
+		permKey := pid + "|" + pUpper
+		if seenServerPerm[permKey] {
+			continue
+		}
+		seenServerPerm[permKey] = true
 		state := "GRANT"
 		if isYes(withGrant) {
 			state = "GRANT_WITH_GRANT_OPTION"
@@ -395,6 +441,130 @@ func (s *Scanner) scanMySQLGlobalGrants(
 		})
 	}
 	return rows.Err()
+}
+
+// MariaDB 10.5+ granular global privileges stored in bits 30..39 of mysql.global_priv.Priv $.access
+// (bits 0..29 are already exposed by the mysql.user compatibility view).
+var mariaDBExtendedAccessBits = []struct {
+	bit  uint64
+	name string
+}{
+	{1 << 30, "SET USER"},
+	{1 << 31, "FEDERATED ADMIN"},
+	{1 << 32, "CONNECTION ADMIN"},
+	{1 << 33, "READ_ONLY ADMIN"},
+	{1 << 34, "REPLICATION SLAVE ADMIN"},
+	{1 << 35, "REPLICATION MASTER ADMIN"},
+	{1 << 36, "BINLOG ADMIN"},
+	{1 << 37, "BINLOG REPLAY"},
+	{1 << 38, "SLAVE MONITOR"},
+	{1 << 39, "SHOW CREATE ROUTINE"},
+}
+
+func (s *Scanner) scanMariaDBUserPrivilegesSupplement(
+	ctx context.Context,
+	ro *scanner.ReadOnlyDB,
+	serverID, serverKey string,
+	meta *scanner.ServerMeta,
+	prinIndex map[string]int,
+	seenServerPerm map[string]bool,
+) error {
+	// 1. Read MariaDB 10.5+ extended access bits (30..39) from mysql.global_priv when permitted.
+	gpCtx, gpCancel := withQueryTimeout(ctx)
+	gpRows, gpErr := ro.QueryContext(gpCtx, queryMariaDBGlobalPriv)
+	if gpErr == nil {
+		for gpRows.Next() {
+			var user, host, accessRaw string
+			if err := gpRows.Scan(&user, &host, &accessRaw); err != nil {
+				continue
+			}
+			pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+			if _, ok := prinIndex[pid]; !ok {
+				continue
+			}
+			mask, err := strconv.ParseUint(strings.TrimSpace(accessRaw), 10, 64)
+			if err != nil || mask == 0 {
+				continue
+			}
+			for _, entry := range mariaDBExtendedAccessBits {
+				if mask&entry.bit == 0 {
+					continue
+				}
+				permKey := pid + "|" + entry.name
+				if seenServerPerm[permKey] {
+					continue
+				}
+				seenServerPerm[permKey] = true
+				meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+					ID:             makeStableID("perm", serverKey, "", pid, "SERVER", "*", entry.name),
+					ServerID:       serverID,
+					DatabaseID:     "",
+					PrincipalID:    pid,
+					ScopeType:      "SERVER",
+					ObjectName:     "*",
+					PermissionName: entry.name,
+					State:          "GRANT",
+				})
+			}
+		}
+		gpRows.Close()
+	}
+	gpCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	// 2. Also merge information_schema.USER_PRIVILEGES (best-effort supplement for future privileges).
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryInfoSchemaUserPrivsWithGrant)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var grantee, priv, isGrantable string
+		if err := rows.Scan(&grantee, &priv, &isGrantable); err != nil {
+			return nil
+		}
+		name := parseInfoSchemaGrantee(grantee)
+		if name == "" {
+			continue
+		}
+		pid := makeStableID("prin", serverKey, name)
+		if _, ok := prinIndex[pid]; !ok {
+			continue
+		}
+		pUpper := strings.ToUpper(strings.Join(strings.Fields(priv), " "))
+		if pUpper == "" || pUpper == "USAGE" {
+			continue
+		}
+		permKey := pid + "|" + pUpper
+		if seenServerPerm[permKey] {
+			continue
+		}
+		seenServerPerm[permKey] = true
+		state := "GRANT"
+		if isYes(isGrantable) {
+			state = "GRANT_WITH_GRANT_OPTION"
+		}
+		meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+			ID:             makeStableID("perm", serverKey, "", pid, "SERVER", "*", pUpper, state),
+			ServerID:       serverID,
+			DatabaseID:     "",
+			PrincipalID:    pid,
+			ScopeType:      "SERVER",
+			ObjectName:     "*",
+			PermissionName: pUpper,
+			State:          state,
+		})
+	}
+	return nil
 }
 
 func (s *Scanner) scanMySQLProxiesPriv(

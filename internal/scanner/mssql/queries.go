@@ -51,7 +51,6 @@ const (
 	CAST(CASE
 		WHEN d.state_desc <> 'ONLINE' THEN 0
 		WHEN ISNULL(d.user_access_desc, '') = 'SINGLE_USER' THEN 0
-		WHEN ISNULL(d.is_auto_close_on, 0) = 1 THEN 0
 		WHEN ISNULL(HAS_DBACCESS(d.name), 0) = 1 THEN 1
 		ELSE 0
 	END AS BIT) AS accessible,

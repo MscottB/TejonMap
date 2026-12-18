@@ -22,7 +22,7 @@ func (s *Scanner) scanActivity(ctx context.Context, ro *scanner.ReadOnlyDB, cfg 
 	if err := s.scanScheduledEvents(ctx, ro, cfg.ID, serverKey, meta); err != nil {
 		return err
 	}
-	if err := s.scanUsageActivity(ctx, ro, cfg.ID, serverKey, meta); err != nil {
+	if err := s.scanUsageActivity(ctx, ro, cfg.ID, serverKey, cfg.LowImpact, meta); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -206,7 +206,7 @@ func formatEventSchedule(eventType, intervalVal, intervalField string) string {
 
 // scanUsageActivity reads database-level CREATE_TIME/UPDATE_TIME/LAST_ALTERED from information_schema
 // and optional table read/write counts from performance_schema.table_io_waits_summary_by_table.
-func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
+func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, lowImpact bool, meta *scanner.ServerMeta) error {
 	now := s.utcNow()
 	capturedAt := now.Format(time.RFC3339)
 
@@ -225,41 +225,43 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 
 	dbUsageOK := false
 	dbMap := make(map[string]storage.ObjectUsageStatRecord)
-	tCtx, tCancel := withQueryTimeout(ctx)
-	rows, err := ro.QueryContext(tCtx, queryMySQLDBUsage)
-	if err == nil {
-		for rows.Next() {
-			var dbName, createdAt, lastWriteAt, ddlMod string
-			if scanErr := rows.Scan(&dbName, &createdAt, &lastWriteAt, &ddlMod); scanErr != nil {
-				continue
+	if !lowImpact {
+		tCtx, tCancel := withQueryTimeout(ctx)
+		rows, err := ro.QueryContext(tCtx, queryMySQLDBUsage)
+		if err == nil {
+			for rows.Next() {
+				var dbName, createdAt, lastWriteAt, ddlMod string
+				if scanErr := rows.Scan(&dbName, &createdAt, &lastWriteAt, &ddlMod); scanErr != nil {
+					continue
+				}
+				dbName = strings.TrimSpace(dbName)
+				if dbName == "" || isMySQLSystemDB(dbName) {
+					continue
+				}
+				dbMap[strings.ToLower(dbName)] = storage.ObjectUsageStatRecord{
+					ID:            makeStableID("usgdb", serverKey, strings.ToLower(dbName)),
+					ServerID:      serverID,
+					Scope:         "database",
+					DatabaseName:  dbName,
+					LastWriteAt:   normalizeMySQLTimestamp(lastWriteAt),
+					DDLModifiedAt: normalizeMySQLTimestamp(ddlMod),
+					CreatedAt:     normalizeMySQLTimestamp(createdAt),
+					StatsSince:    serverStartedAt,
+					CapturedAt:    capturedAt,
+				}
 			}
-			dbName = strings.TrimSpace(dbName)
-			if dbName == "" || isMySQLSystemDB(dbName) {
-				continue
+			if rIterErr := rows.Err(); rIterErr == nil {
+				dbUsageOK = true
 			}
-			dbMap[strings.ToLower(dbName)] = storage.ObjectUsageStatRecord{
-				ID:            makeStableID("usgdb", serverKey, strings.ToLower(dbName)),
-				ServerID:      serverID,
-				Scope:         "database",
-				DatabaseName:  dbName,
-				LastWriteAt:   normalizeMySQLTimestamp(lastWriteAt),
-				DDLModifiedAt: normalizeMySQLTimestamp(ddlMod),
-				CreatedAt:     normalizeMySQLTimestamp(createdAt),
-				StatsSince:    serverStartedAt,
-				CapturedAt:    capturedAt,
-			}
+			rows.Close()
 		}
-		if rIterErr := rows.Err(); rIterErr == nil {
-			dbUsageOK = true
+		tCancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		rows.Close()
-	}
-	tCancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if !dbUsageOK && err != nil {
-		meta.AddActivityNote("usage", "mysql_usage_unavailable")
+		if !dbUsageOK && err != nil {
+			meta.AddActivityNote("usage", "mysql_usage_unavailable")
+		}
 	}
 
 	rCtx, rCancel := withQueryTimeout(ctx)

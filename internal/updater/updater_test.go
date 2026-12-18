@@ -807,3 +807,95 @@ func TestDownloadAndVerifyEnforcesEd25519Signature(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdaterRejectsVersionReplayAndSuffixFallbackF42(t *testing.T) {
+	oldBytes := []byte("MZ-signed-old-2.30.0-installer")
+	sum := sha256.Sum256(oldBytes)
+	oldHex := hex.EncodeToString(sum[:])
+	oldSums := oldHex + "  TejonMap-2.30.0-windows-amd64-setup.exe\n"
+
+	t.Run("check_latest_rejects_mismatched_version_setup_asset", func(t *testing.T) {
+		client, sign := newSignedTestClient(t)
+		oldSig := sign(oldSums)
+		const replayJSON = `{
+			"tag_name": "v99.0.0",
+			"body": "### Español\n- Fake replay.\n\n### English\n- Fake replay.",
+			"html_url": "https://github.com/MscottB/TejonMap/releases/tag/v99.0.0",
+			"draft": false,
+			"prerelease": false,
+			"published_at": "2026-12-17T10:00:00Z",
+			"assets": [
+				{
+					"name": "TejonMap-2.30.0-windows-amd64-setup.exe",
+					"size": 30,
+					"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/TejonMap-2.30.0-windows-amd64-setup.exe"
+				},
+				{
+					"name": "SHA256SUMS.txt",
+					"size": 100,
+					"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt"
+				},
+				{
+					"name": "SHA256SUMS.txt.sig",
+					"size": 89,
+					"browser_download_url": "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt.sig"
+				}
+			]
+		}`
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case "https://api.github.com/repos/MscottB/TejonMap/releases/latest":
+					return makeResponse(http.StatusOK, replayJSON, nil), nil
+				case "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt":
+					return makeResponse(http.StatusOK, oldSums, nil), nil
+				case "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt.sig":
+					return makeResponse(http.StatusOK, oldSig, nil), nil
+				default:
+					return makeResponse(http.StatusOK, string(oldBytes), nil), nil
+				}
+			}),
+		}
+
+		rel, err := client.CheckLatest(context.Background(), "2.33.1", "es")
+		if err != nil {
+			t.Fatalf("CheckLatest: %v", err)
+		}
+		if rel.InstallerName != "" || rel.InstallerURL != "" {
+			t.Fatalf("F42: CheckLatest must NOT accept older version installer %q for v99.0.0", rel.InstallerName)
+		}
+	})
+
+	t.Run("download_and_verify_rejects_installer_version_mismatch", func(t *testing.T) {
+		client, sign := newSignedTestClient(t)
+		oldSig := sign(oldSums)
+		fetchedInstaller := false
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt") {
+					return makeResponse(http.StatusOK, oldSums, nil), nil
+				}
+				if strings.HasSuffix(req.URL.Path, "SHA256SUMS.txt.sig") {
+					return makeResponse(http.StatusOK, oldSig, nil), nil
+				}
+				fetchedInstaller = true
+				return makeResponse(http.StatusOK, string(oldBytes), nil), nil
+			}),
+		}
+
+		_, err := client.DownloadAndVerify(context.Background(), ReleaseInfo{
+			CurrentVersion:  "2.33.1",
+			LatestVersion:   "99.0.0",
+			InstallerName:   "TejonMap-2.30.0-windows-amd64-setup.exe",
+			InstallerURL:    "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/TejonMap-2.30.0-windows-amd64-setup.exe",
+			ChecksumsURL:    "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt",
+			ChecksumsSigURL: "https://github.com/MscottB/TejonMap/releases/download/v99.0.0/SHA256SUMS.txt.sig",
+		}, nil)
+		if !errors.Is(err, ErrInstallerMissing) {
+			t.Fatalf("F42: expected ErrInstallerMissing for mismatched installer version, got %v", err)
+		}
+		if fetchedInstaller {
+			t.Fatalf("F42: installer must not be downloaded when its name does not match LatestVersion")
+		}
+	})
+}

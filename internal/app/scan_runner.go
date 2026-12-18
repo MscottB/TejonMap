@@ -528,10 +528,12 @@ func (s *Service) runScan(
 
 	for _, w := range meta.Warnings {
 		lw := strings.ToLower(w)
-		// Execution statistics, Agent job data, and optional DB sizes are extras: missing them does not make the catalog partial.
+		// Execution statistics, Agent job data, optional DB sizes, and expected MySQL own-account
+		// fallback are informational notes: they do not make the catalog scan partial.
 		countsPartial := !(meta.JobStepsFailed && strings.Contains(lw, "msdb sql agent job steps skipped")) &&
 			!strings.Contains(lw, "routine execution stats skipped") && !strings.Contains(lw, "msdb sql agent job history skipped") &&
-			!strings.Contains(lw, "mysql database sizes skipped:")
+			!strings.Contains(lw, "mysql database sizes skipped:") &&
+			!(meta.PrincipalsFallbackOnly && strings.Contains(lw, "account lacks select on mysql.user"))
 		recordWarning("", localizeScannerWarning(loc, w), countsPartial)
 	}
 
@@ -630,6 +632,10 @@ func (s *Service) runScan(
 				})
 			}
 		}
+		sizeMB := info.SizeMB
+		if info.SizeUnknown && hasPrev && prevRec.SizeMB > 0 {
+			sizeMB = prevRec.SizeMB
+		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
 			ServerID:     srv.ID,
@@ -638,7 +644,7 @@ func (s *Service) runScan(
 			Accessible:   info.Accessible,
 			Owner:        info.Owner,
 			Collation:    info.Collation,
-			SizeMB:       info.SizeMB,
+			SizeMB:       sizeMB,
 			MetadataJSON: mergedMeta,
 			LastSeenAt:   scannedAt,
 		}
@@ -853,7 +859,8 @@ func (s *Service) runScan(
 
 		if hasSingleSession && snap.Unchanged {
 			for _, w := range snap.Warnings {
-				addWarning(db.Name, localizeScannerWarning(loc, w))
+				isFallbackNote := snap.SecurityFallbackOnly && strings.Contains(strings.ToLower(w), "account lacks select on mysql.tables_priv")
+				recordWarning(db.Name, localizeScannerWarning(loc, w), !isFallbackNote)
 			}
 			// D16: always refresh DB users, roles, and permissions even when schema structure is unchanged.
 			if err := targetStore.ReplaceDatabaseSecurity(
@@ -870,7 +877,7 @@ func (s *Service) runScan(
 			} else {
 				catalogMutated = true
 			}
-			if snap.SecurityFailed || snap.SecurityFallbackOnly {
+			if snap.SecurityFailed {
 				anyDBPartialFailed = true
 			}
 			stats.DatabasesUnchanged++
@@ -891,7 +898,8 @@ func (s *Service) runScan(
 		}
 
 		for _, w := range snap.Warnings {
-			addWarning(db.Name, localizeScannerWarning(loc, w))
+			isFallbackNote := snap.SecurityFallbackOnly && strings.Contains(strings.ToLower(w), "account lacks select on mysql.tables_priv")
+			recordWarning(db.Name, localizeScannerWarning(loc, w), !isFallbackNote)
 		}
 
 		nextDBMeta := ""
@@ -934,7 +942,7 @@ func (s *Service) runScan(
 		}
 		catalogMutated = true
 
-		if snap.RoutinesFailed || snap.SecurityFailed || snap.SecurityFallbackOnly || snap.LinksFailed || snap.ConstraintsFailed {
+		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed || snap.ConstraintsFailed {
 			anyDBPartialFailed = true
 		}
 		stats.DatabasesScanned++
@@ -983,7 +991,6 @@ func (s *Service) runScan(
 	if stats.DatabasesSkipped > 0 ||
 		hasPartialWarning ||
 		meta.PrincipalsFailed ||
-		meta.PrincipalsFallbackOnly ||
 		meta.MembershipsFailed ||
 		meta.PermissionsFailed ||
 		meta.LinksFailed ||

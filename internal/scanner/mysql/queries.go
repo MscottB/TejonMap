@@ -154,7 +154,8 @@ SELECT
 	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
 	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
 	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
-	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N'),
+	COALESCE(Create_tablespace_priv, 'N'), COALESCE(Create_role_priv, 'N'), COALESCE(Drop_role_priv, 'N'), 'N'
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -169,7 +170,8 @@ SELECT
 	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
 	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
 	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
-	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N'),
+	COALESCE(Create_tablespace_priv, 'N'), 'N', 'N', COALESCE(Delete_history_priv, 'N')
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -184,7 +186,24 @@ SELECT
 	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
 	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
 	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
-	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N')
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N'),
+	COALESCE(Create_tablespace_priv, 'N'), 'N', 'N', 'N'
+FROM mysql.user
+ORDER BY User, Host`
+
+	queryMySQLUsersMinimal = `
+SELECT
+	User, Host,
+	COALESCE(Super_priv, 'N'), COALESCE(Grant_priv, 'N'), 'N', 'N',
+	COALESCE(Select_priv, 'N'), COALESCE(Insert_priv, 'N'), COALESCE(Update_priv, 'N'), COALESCE(Delete_priv, 'N'),
+	COALESCE(Create_priv, 'N'), COALESCE(Drop_priv, 'N'), COALESCE(Alter_priv, 'N'), COALESCE(Execute_priv, 'N'),
+	COALESCE(Process_priv, 'N'), COALESCE(Show_view_priv, 'N'), COALESCE(Trigger_priv, 'N'), COALESCE(Event_priv, 'N'),
+	COALESCE(Create_routine_priv, 'N'), COALESCE(Alter_routine_priv, 'N'),
+	COALESCE(File_priv, 'N'), COALESCE(Reload_priv, 'N'), COALESCE(Shutdown_priv, 'N'), COALESCE(References_priv, 'N'),
+	COALESCE(Index_priv, 'N'), COALESCE(Create_tmp_table_priv, 'N'), COALESCE(Lock_tables_priv, 'N'),
+	COALESCE(Repl_slave_priv, 'N'), COALESCE(Repl_client_priv, 'N'), COALESCE(Create_view_priv, 'N'),
+	COALESCE(Create_user_priv, 'N'), COALESCE(Show_db_priv, 'N'),
+	'N', 'N', 'N', 'N'
 FROM mysql.user
 ORDER BY User, Host`
 
@@ -193,6 +212,8 @@ ORDER BY User, Host`
 	queryMariaDBRolesMapping = `SELECT Role, '', User, Host FROM mysql.roles_mapping`
 
 	queryMySQLGlobalGrants = `SELECT USER, HOST, PRIV, COALESCE(WITH_GRANT_OPTION, 'N') FROM mysql.global_grants`
+
+	queryMariaDBGlobalPriv = `SELECT User, Host, COALESCE(JSON_VALUE(Priv, '$.access'), '0') FROM mysql.global_priv`
 
 	queryMySQLProxiesPriv = `SELECT Host, User, Proxied_host, Proxied_user, With_grant FROM mysql.proxies_priv`
 
@@ -225,6 +246,8 @@ INNER JOIN mysql.user u ON u.User = cp.User AND u.Host = cp.Host
 WHERE cp.Db = ?`
 
 	queryInfoSchemaUserPrivs = `SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES`
+
+	queryInfoSchemaUserPrivsWithGrant = `SELECT GRANTEE, PRIVILEGE_TYPE, COALESCE(IS_GRANTABLE, 'NO') FROM information_schema.USER_PRIVILEGES`
 
 	queryInfoSchemaSchemaPrivs = `SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES`
 

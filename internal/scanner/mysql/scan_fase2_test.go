@@ -40,12 +40,13 @@ func TestScanServerSecurityFullWithRolesAndWildcards(t *testing.T) {
 		"Proc", "ShowV", "Trg", "Evt", "CreR", "AltR",
 		"File", "Reload", "Shut", "Ref", "Idx", "Tmp", "Lock",
 		"RepS", "RepC", "CreV", "CreU", "ShowDB",
+		"CreTS", "CreRole", "DrpRole", "DelHist",
 	}
 	mock.ExpectQuery(`FROM mysql\.user`).
 		WillReturnRows(sqlmock.NewRows(userCols).
-			AddRow("root", "localhost", "Y", "Y", "N", "N", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y").
-			AddRow("role_readers", "%", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
-			AddRow("analyst", "10.0.%", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
+			AddRow("root", "localhost", "Y", "Y", "N", "N", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "Y", "N").
+			AddRow("role_readers", "%", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
+			AddRow("analyst", "10.0.%", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
 
 	mock.ExpectQuery(`FROM mysql\.role_edges`).
 		WillReturnRows(sqlmock.NewRows([]string{"fu", "fh", "tu", "th"}).

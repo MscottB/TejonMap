@@ -1967,3 +1967,55 @@ func TestTxRowsFreeConnectionWhenExhausted(t *testing.T) {
 	}
 	rows.Close() // deferred Close after exhaustion must stay a no-op
 }
+
+func TestPostgresSequencePermissionsIncludedF6(t *testing.T) {
+	if strings.Contains(queryDBTablePermissions, "'S'") {
+		t.Fatalf("F6 regression: queryDBTablePermissions must NOT exclude relkind 'S' (sequences):\n%s", queryDBTablePermissions)
+	}
+	if got := mapPGObjectType("S"); got != "sequence" {
+		t.Fatalf("F6: mapPGObjectType(\"S\") = %q, want \"sequence\"", got)
+	}
+
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_roles") },
+				rows:  [][]any{{uint32(101), "app_ro", "LOGIN", false, false, false, false, false, false, true}},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				rows: [][]any{
+					{"public", "orders_id_seq", "S", uint32(101), "USAGE", false},
+					{"public", "orders_id_seq", "S", uint32(101), "UPDATE", false},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_proc") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_namespace") && strings.Contains(s, "aclexplode") },
+				rows:  [][]any{},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "FROM pg_catalog.pg_attribute") && strings.Contains(s, "attacl") },
+				rows:  [][]any{},
+			},
+		},
+	}
+
+	sc := New()
+	var snap scanner.DatabaseSnapshot
+	if err := sc.scanDBSecurity(context.Background(), runner, "srv-pg", "srv-pg", "erp", &snap); err != nil {
+		t.Fatalf("scanDBSecurity: %v", err)
+	}
+	gotPerms := map[string]string{}
+	for _, p := range snap.Permissions {
+		if p.ObjectName == "public.orders_id_seq" {
+			gotPerms[p.PermissionName] = p.ScopeType
+		}
+	}
+	if gotPerms["USAGE"] != "SEQUENCE" || gotPerms["UPDATE"] != "SEQUENCE" {
+		t.Fatalf("F6 expected USAGE and UPDATE with ScopeType=SEQUENCE on public.orders_id_seq, got %+v (all=%+v)", gotPerms, snap.Permissions)
+	}
+}

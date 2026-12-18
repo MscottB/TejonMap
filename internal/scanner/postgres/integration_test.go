@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -176,5 +177,77 @@ func TestLivePostgresDocker(t *testing.T) {
 	}
 	if !foundCondWrite {
 		t.Fatalf("expected conditional WRITE hit on orders.status, got %+v", hits)
+	}
+}
+
+func TestLivePostgresPR1SequencesAndUnicodeF4F6(t *testing.T) {
+	portStr := strings.TrimSpace(os.Getenv("TEJONMAP_TEST_PG_PR1_PORT"))
+	if portStr == "" {
+		t.Skip("TEJONMAP_TEST_PG_PR1_PORT not set; skipping live PostgreSQL PR1 test")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 {
+		t.Fatalf("invalid TEJONMAP_TEST_PG_PR1_PORT=%q: %v", portStr, err)
+	}
+	pass := os.Getenv("TEJONMAP_TEST_PG_PR1_PASSWORD")
+	if pass == "" {
+		t.Fatal("TEJONMAP_TEST_PG_PR1_PASSWORD must be set")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:%s@127.0.0.1:%d/postgres?sslmode=disable", pass, port))
+	if err != nil {
+		t.Fatalf("pgx.Connect admin: %v", err)
+	}
+	defer adminConn.Close(context.Background())
+
+	for _, st := range []string{
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'seq_reader') THEN CREATE ROLE seq_reader LOGIN PASSWORD 'SeqPass_1!'; END IF; END $$`,
+		`CREATE SEQUENCE IF NOT EXISTS public.facturas_id_seq`,
+		`CREATE TABLE IF NOT EXISTS public.facturas (id INT PRIMARY KEY, año INT NOT NULL)`,
+		`INSERT INTO public.facturas (id, año) VALUES (1, 2026) ON CONFLICT (id) DO NOTHING`,
+		`GRANT USAGE, UPDATE ON SEQUENCE public.facturas_id_seq TO seq_reader`,
+	} {
+		if _, err := adminConn.Exec(ctx, st); err != nil {
+			t.Fatalf("setup PG stmt failed (%s): %v", st, err)
+		}
+	}
+
+	s := New()
+	cfg := scanner.ServerConfig{
+		ID:        "tmp-pg16",
+		Host:      "127.0.0.1",
+		Port:      port,
+		DefaultDB: "postgres",
+		AuthMode:  storage.AuthPGPassword,
+		Username:  "postgres",
+		Password:  pass,
+		TLSMode:   storage.TLSDisable,
+		Timeout:   15 * time.Second,
+	}
+
+	snap, err := s.ScanDatabase(ctx, cfg, "postgres")
+	if err != nil {
+		t.Fatalf("ScanDatabase(postgres): %v", err)
+	}
+	seqPerms := map[string]string{}
+	for _, p := range snap.Permissions {
+		if p.ObjectName == "public.facturas_id_seq" {
+			seqPerms[p.PermissionName] = p.ScopeType
+		}
+	}
+	if seqPerms["USAGE"] != "SEQUENCE" || seqPerms["UPDATE"] != "SEQUENCE" {
+		t.Fatalf("F6.2 expected USAGE & UPDATE with ScopeType=SEQUENCE on public.facturas_id_seq, got %+v", seqPerms)
+	}
+
+	// F4.1: Unicode bare identifier SELECT año FROM public.facturas.
+	res, err := s.ExecuteReadOnlyQuery(ctx, cfg, "postgres", "SELECT año FROM public.facturas", 10)
+	if err != nil {
+		t.Fatalf("F4.1 ExecuteReadOnlyQuery(año): %v", err)
+	}
+	if res.RowCount != 1 {
+		t.Fatalf("F4.1 expected 1 row, got %d", res.RowCount)
 	}
 }

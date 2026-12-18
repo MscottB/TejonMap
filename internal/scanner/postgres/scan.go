@@ -656,6 +656,8 @@ func mapPGObjectType(relkind string) string {
 		return "materialized_view"
 	case "f":
 		return "foreign_table"
+	case "s":
+		return "sequence"
 	default:
 		return "table"
 	}

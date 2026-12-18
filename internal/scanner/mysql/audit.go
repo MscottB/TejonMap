@@ -20,6 +20,7 @@ type serverVersionInfo struct {
 	minor     int
 	patch     int
 	isMariaDB bool
+	isAurora  bool
 	edition   string
 	userName  string
 }
@@ -195,23 +196,23 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 	if isMySQL8020Plus(verInfo, isMariaDB) {
 		b.WriteString("GRANT SHOW_ROUTINE ON *.* TO 'tejonmap_ro'@'%';\n")
 		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
-		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv", "mysql.role_edges"} {
+		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.columns_priv", "mysql.procs_priv", "mysql.role_edges", "mysql.global_grants", "mysql.proxies_priv"} {
 			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
 		}
 	} else if !isMariaDB && verInfo.major == 8 {
 		b.WriteString("-- Note: MySQL 8.0.0-8.0.19 has neither mysql.proc nor SHOW_ROUTINE.\n")
 		b.WriteString("-- Reading stored routine definitions requires global SELECT on *.* (or upgrading to MySQL 8.0.20+).\n")
 		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
-		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv", "mysql.role_edges"} {
+		for _, tbl := range []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.columns_priv", "mysql.procs_priv", "mysql.role_edges", "mysql.global_grants", "mysql.proxies_priv"} {
 			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
 		}
 	} else {
 		b.WriteString("-- Needed on MySQL 5.7 / MariaDB to read stored routine definitions:\n")
 		b.WriteString("GRANT SELECT ON mysql.proc TO 'tejonmap_ro'@'%';\n")
 		b.WriteString("\n-- Optional (for full Access & Accounts visibility across all accounts and roles):\n")
-		optTables := []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.procs_priv"}
+		optTables := []string{"mysql.user", "mysql.db", "mysql.tables_priv", "mysql.columns_priv", "mysql.procs_priv", "mysql.proxies_priv"}
 		if isMariaDB {
-			optTables = append(optTables, "mysql.roles_mapping")
+			optTables = append(optTables, "mysql.global_priv", "mysql.roles_mapping")
 		}
 		for _, tbl := range optTables {
 			fmt.Fprintf(&b, "-- GRANT SELECT ON %s TO 'tejonmap_ro'@'%%';\n", tbl)
@@ -502,6 +503,7 @@ func parseServerVersion(verStr, comment string) serverVersionInfo {
 	lowV := strings.ToLower(v)
 	lowC := strings.ToLower(c)
 	isMariaDB := strings.Contains(lowV, "mariadb") || strings.Contains(lowC, "mariadb")
+	isAurora := !isMariaDB && (strings.Contains(lowV, "mysql_aurora") || strings.Contains(lowC, "aurora"))
 
 	var major, minor, patch int
 	if m := versionTripleRe.FindStringSubmatch(v); len(m) >= 3 {
@@ -516,6 +518,8 @@ func parseServerVersion(verStr, comment string) serverVersionInfo {
 	if edition == "" {
 		if isMariaDB {
 			edition = "MariaDB"
+		} else if isAurora {
+			edition = "Aurora MySQL"
 		} else {
 			edition = "MySQL"
 		}
@@ -527,6 +531,7 @@ func parseServerVersion(verStr, comment string) serverVersionInfo {
 		minor:     minor,
 		patch:     patch,
 		isMariaDB: isMariaDB,
+		isAurora:  isAurora,
 		edition:   edition,
 	}
 }
@@ -542,7 +547,8 @@ func isMySQL8020Plus(ver serverVersionInfo, isMariaDB bool) bool {
 		return true
 	}
 	if ver.major == 8 {
-		return ver.minor > 0 || ver.patch >= 20
+		// Aurora MySQL 3.x (8.0.mysql_aurora.3.x) is based on MySQL 8.0.23+ and supports SHOW_ROUTINE.
+		return ver.isAurora || ver.minor > 0 || ver.patch >= 20
 	}
 	return false
 }
@@ -560,16 +566,48 @@ func engineMismatchWarning(configured storage.EngineKind, ver serverVersionInfo)
 	return ""
 }
 
+// maskQuotedContentPreserveLen replaces every byte inside backtick (`...`) and single-quoted ('...')
+// sections with '_' while keeping exact byte length so regex SubmatchIndex offsets slice the original line safely.
+func maskQuotedContentPreserveLen(s string) string {
+	buf := []byte(s)
+	n := len(buf)
+	for i := 0; i < n; {
+		q := buf[i]
+		if q != '`' && q != '\'' {
+			i++
+			continue
+		}
+		i++
+		for i < n {
+			if buf[i] == q {
+				if i+1 < n && buf[i+1] == q {
+					buf[i] = '_'
+					buf[i+1] = '_'
+					i += 2
+					continue
+				}
+				i++
+				break
+			}
+			buf[i] = '_'
+			i++
+		}
+	}
+	return string(buf)
+}
+
 func parseGrantLine(line string) parsedGrant {
-	if m := grantLineRe.FindStringSubmatch(line); len(m) >= 3 {
-		privRaw := strings.TrimSpace(m[1])
-		targetRaw := strings.TrimSpace(m[2])
+	masked := maskQuotedContentPreserveLen(line)
+	if idx := grantLineRe.FindStringSubmatchIndex(masked); len(idx) >= 6 {
+		privRaw := strings.TrimSpace(line[idx[2]:idx[3]])
+		targetRaw := strings.TrimSpace(line[idx[4]:idx[5]])
+		tailMasked := masked[idx[1]:]
 
 		privs := make([]string, 0, 4)
 		for _, part := range splitCommaOutsideParens(privRaw) {
 			p := strings.TrimSpace(part)
-			if idx := strings.IndexByte(p, '('); idx >= 0 {
-				p = strings.TrimSpace(p[:idx])
+			if parenIdx := strings.IndexByte(p, '('); parenIdx >= 0 {
+				p = strings.TrimSpace(p[:parenIdx])
 			}
 			p = strings.ToUpper(strings.Join(strings.Fields(p), " "))
 			if p == "" || p == "USAGE" {
@@ -579,7 +617,7 @@ func parseGrantLine(line string) parsedGrant {
 		}
 
 		targetDB, targetObj := splitGrantTarget(targetRaw)
-		hasGrantOpt := strings.Contains(strings.ToUpper(line), "WITH GRANT OPTION")
+		hasGrantOpt := strings.Contains(strings.ToUpper(tailMasked), "WITH GRANT OPTION")
 
 		return parsedGrant{
 			privileges:  privs,
@@ -591,13 +629,13 @@ func parseGrantLine(line string) parsedGrant {
 		}
 	}
 
-	if m := roleGrantLineRe.FindStringSubmatch(line); len(m) >= 3 {
-		roles := splitRoleList(m[1])
+	if idx := roleGrantLineRe.FindStringSubmatchIndex(masked); len(idx) >= 6 {
+		roles := splitRoleList(line[idx[2]:idx[3]])
 		if len(roles) > 0 {
 			return parsedGrant{
 				isRoleGrant:  true,
 				grantedRoles: roles,
-				grantOption:  strings.Contains(strings.ToUpper(line), "WITH ADMIN OPTION"),
+				grantOption:  strings.Contains(strings.ToUpper(masked), "WITH ADMIN OPTION"),
 				isGlobal:     true,
 				valid:        true,
 			}
@@ -618,8 +656,20 @@ func parseGrantLine(line string) parsedGrant {
 func splitCommaOutsideParens(s string) []string {
 	var parts []string
 	depth := 0
+	inTick := false
 	start := 0
 	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			if inTick && i+1 < len(s) && s[i+1] == '`' {
+				i++
+				continue
+			}
+			inTick = !inTick
+			continue
+		}
+		if inTick {
+			continue
+		}
 		switch s[i] {
 		case '(':
 			depth++

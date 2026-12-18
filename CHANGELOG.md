@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.33.2
+
+### Español
+- **Protección de solo lectura más precisa y sin falsos bloqueos:** ahora bloquea intentos de evasión con caracteres de control antes de funciones, `sys.fn_dump_dblog` en SQL Server y funciones administrativas adicionales de MySQL/MariaDB (`version_token_*`, `service_get_*`, `service_release_*`, firewall y enmascaramiento), al tiempo que permite consultas legítimas con nombres con tildes o eñe (`año`, `descripción`), columnas calificadas en 4 partes y métodos XML en SQL Server, CTEs o `JOIN` con prefijos en MySQL, `USE INDEX` y columnas sin comillas llamadas `start`, `begin`, `reset`, `change` o `flush`.
+- **Escaneo de bases con `AUTO_CLOSE` en SQL Server Express:** las bases de datos con `AUTO_CLOSE` activado vuelven a escanearse por defecto sin marcar el escaneo como parcial, mientras se siguen omitiendo con aviso las bases en modo `SINGLE_USER`.
+- **Escaneo y auditoría de MySQL, MariaDB, Aurora MySQL y PostgreSQL corregidos:** tolera servidores que rechazan límites de tiempo de sesión opcionales manteniendo el modo solo lectura estricto, detecta correctamente versiones de Aurora MySQL (`8.0` y `5.7`), corrige el análisis de `GRANT` cuando una columna entre comillas invertidas contiene `ON`, completa los permisos opcionales en el script recomendado, evita marcar como parcial el modo esperado de permisos propios, conserva el tamaño previo de cada base cuando no se recalcula, evita recorrer todas las tablas en perfil de carga mínima y vuelve a capturar los permisos sobre secuencias en PostgreSQL junto con permisos administrativos globales de MySQL 8 y MariaDB 10.5+.
+- **Actualizador protegido contra reenvío de versiones anteriores:** exige que el nombre del instalador coincida exactamente con la versión anunciada antes de descargarlo y verificar su firma digital Ed25519.
+
+### English
+- **Tighter read-only protection with fewer false positives:** blocks control-character smuggling before function calls, `sys.fn_dump_dblog` on SQL Server, and additional MySQL/MariaDB side-effect functions (`version_token_*`, `service_get_*`, `service_release_*`, firewall, and masking), while allowing valid queries with accented Unicode identifiers, 4-part column references and XML methods on SQL Server, MySQL CTEs/`JOIN`s with reserved prefixes, `USE INDEX`, and unquoted columns named `start`, `begin`, `reset`, `change`, or `flush`.
+- **SQL Server Express `AUTO_CLOSE` databases scanned by default:** databases with `AUTO_CLOSE` enabled are now scanned by default without flagging the scan as partial, while `SINGLE_USER` databases continue to be skipped safely with a warning.
+- **Improved MySQL, MariaDB, Aurora MySQL, and PostgreSQL scanning & auditing:** tolerates servers rejecting optional session query timeouts while keeping read-only mode strict, recognizes Aurora MySQL versions (`8.0` and `5.7`), fixes `GRANT` auditing when backticked column names contain `ON`, completes optional security grants in the recommended setup script, reports expected own-account fallback as a note instead of partial status, preserves previous database sizes when skipped, avoids server-wide table scans under low-impact mode, and restores PostgreSQL sequence privilege capture plus global admin privileges on MySQL 8 and MariaDB 10.5+.
+- **Updater replay protection:** requires the exact version-matched Windows installer filename for the announced release before downloading and verifying its Ed25519 signature.
+
 ## v2.33.1
 
 ### Español

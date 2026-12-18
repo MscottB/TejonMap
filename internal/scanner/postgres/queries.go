@@ -441,7 +441,7 @@ FROM pg_catalog.pg_class c
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
 WHERE c.relacl IS NOT NULL
-  AND c.relkind NOT IN ('S', 'i', 't', 'c')
+  AND c.relkind NOT IN ('i', 't', 'c')
   AND n.nspname <> 'pg_catalog'
   AND n.nspname <> 'information_schema'
   AND n.nspname NOT LIKE 'pg_toast%'
