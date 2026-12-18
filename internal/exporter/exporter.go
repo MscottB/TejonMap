@@ -27,9 +27,10 @@ const (
 
 // PrivacySummary documents the privacy guarantees applied to an export.
 type PrivacySummary struct {
-	RowDataIncluded bool `json:"row_data_included"`
-	SecretsRedacted bool `json:"secrets_redacted"`
-	HostsAnonymized bool `json:"hosts_anonymized"`
+	RowDataIncluded       bool   `json:"row_data_included"`
+	SecretsRedacted       bool   `json:"secrets_redacted"`
+	SecretsRedactionScope string `json:"secrets_redaction_scope,omitempty"`
+	HostsAnonymized       bool   `json:"hosts_anonymized"`
 }
 
 // ExportRequest selects catalog items and formatting/redaction options for export.
@@ -293,9 +294,10 @@ func Render(req ExportRequest, data ExportDataset) (ExportResult, error) {
 		CharCount:       len(content),
 		EstimatedTokens: totalTokens,
 		PrivacySummary: PrivacySummary{
-			RowDataIncluded: false,
-			SecretsRedacted: true,
-			HostsAnonymized: req.RedactHosts,
+			RowDataIncluded:       false,
+			SecretsRedacted:       true,
+			SecretsRedactionScope: "known_patterns",
+			HostsAnonymized:       req.RedactHosts,
 		},
 		ItemWeights: weights,
 		Health:      health,
@@ -566,7 +568,7 @@ func prepareExport(req ExportRequest, data ExportDataset) *resolvedExport {
 func renderMarkdown(re *resolvedExport) string {
 	var b strings.Builder
 	b.WriteString("# TejonMap AI Context\n\n")
-	b.WriteString(fmt.Sprintf("Privacy: 0 row data | secrets redacted | hosts anonymized: %t\n", re.redactHosts))
+	b.WriteString(fmt.Sprintf("Privacy: 0 row data | known secret patterns redacted | hosts anonymized: %t\n", re.redactHosts))
 
 	if rules := collectDialectRules(re.servers); len(rules) > 0 {
 		b.WriteString("\n## SQL Dialect & Environment\n")
@@ -874,8 +876,8 @@ func computeWeightsAndHealth(re *resolvedExport, format ExportFormat, totalToken
 		}
 		if re.routineMode == RoutineModeSummary {
 			sum := summarizeRoutine(srv.Engine, rt, re.scrubText)
-			if format == FormatMSchema {
-				chars += len(formatRoutineSummaryCompact(sum)) + 16
+			if format == FormatMSchema || format == FormatMermaid {
+				chars += len(formatRoutineSummaryCompact(sum)) + 20
 			} else {
 				chars += len(formatRoutineSummaryMarkdown(sum))
 			}

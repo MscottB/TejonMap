@@ -148,9 +148,10 @@ type jsonExportPayload struct {
 func renderJSON(re *resolvedExport) (string, error) {
 	payload := jsonExportPayload{
 		PrivacySummary: PrivacySummary{
-			RowDataIncluded: false,
-			SecretsRedacted: true,
-			HostsAnonymized: re.redactHosts,
+			RowDataIncluded:       false,
+			SecretsRedacted:       true,
+			SecretsRedactionScope: "known_patterns",
+			HostsAnonymized:       re.redactHosts,
 		},
 		DialectRules: collectDialectRules(re.servers),
 		DomainRules:  re.scrubText(re.domainRules),

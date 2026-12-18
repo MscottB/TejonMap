@@ -67,6 +67,14 @@ func sanitizeReportForExport(rep DiffReport, opts RenderOptions) DiffReport {
 				red.RegisterLogin(l)
 			}
 		}
+		// Pre-register linked servers / embedded remote targets from routine SQL hunks (covers deleted servers).
+		for _, rt := range rep.Routines {
+			red.PreRegisterFromSQL(rt.SignatureBefore)
+			red.PreRegisterFromSQL(rt.SignatureAfter)
+			for _, dl := range rt.Hunks {
+				red.PreRegisterFromSQL(dl.Text)
+			}
+		}
 	}
 
 	scrubText := func(s string) string {

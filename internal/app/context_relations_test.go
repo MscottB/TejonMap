@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"tejonmap/internal/ai"
 	"tejonmap/internal/exporter"
 	"tejonmap/internal/storage"
 )
@@ -225,9 +226,10 @@ func TestDiscoverContextRelationsZeroFKConfirmAndDismiss(t *testing.T) {
 		t.Fatalf("ResetDismissedRelations: %v", err)
 	}
 
-	// 5. PreviewAIContext with IncludeInferredRelations=true renders inferred & join sections.
+	// 5. PreviewAIContext with IncludeInferredRelations=true renders inferred & join sections for selected items.
 	expRes, err := h.svc.PreviewAIContext(exporter.ExportRequest{
 		ObjectIDs:                []string{ids["marcas"], ids["personas"], ids["turnos"]},
+		RoutineIDs:               []string{ids["rtGen"]},
 		Format:                   exporter.FormatMarkdown,
 		IncludeInferredRelations: true,
 	})
@@ -263,5 +265,152 @@ func TestDiscoverContextRelationsNormalFKDirection(t *testing.T) {
 	}
 	if groupByTable[ids["detalle"]] != "fk_child" {
 		t.Fatalf("expected detalle as fk_child, got %q", groupByTable[ids["detalle"]])
+	}
+}
+
+func TestPreviewAndInferAIContextNoUnselectedRoutineLeakF10(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv := storage.ServerRecord{
+		ID:     "srv-hr",
+		Name:   "srv-hr-01",
+		Engine: storage.EngineMSSQL,
+		Host:   "10.40.1.10",
+		Port:   1433,
+	}
+	if err := h.store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	db := storage.DatabaseRecord{
+		ID:         "db-hr",
+		ServerID:   srv.ID,
+		Name:       "HR",
+		State:      "ONLINE",
+		Accessible: true,
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{db},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	objs := []storage.DBObjectRecord{
+		{ID: "o-emp", DatabaseID: db.ID, SchemaName: "dbo", Name: "Employees", ObjectType: "table"},
+		{ID: "o-sal", DatabaseID: db.ID, SchemaName: "dbo", Name: "Salaries", ObjectType: "table"},
+	}
+	cols := []storage.ColumnRecord{
+		{ID: "c-e1", ObjectID: "o-emp", OrdinalPos: 1, Name: "emp_id", DataType: "int", IsPK: true},
+		{ID: "c-e2", ObjectID: "o-emp", OrdinalPos: 2, Name: "login", DataType: "varchar(60)"},
+		{ID: "c-s1", ObjectID: "o-sal", OrdinalPos: 1, Name: "sal_id", DataType: "int", IsPK: true},
+		{ID: "c-s2", ObjectID: "o-sal", OrdinalPos: 2, Name: "emp_ref", DataType: "int"},
+		{ID: "c-s3", ObjectID: "o-sal", OrdinalPos: 3, Name: "amount", DataType: "int"},
+		{ID: "c-s4", ObjectID: "o-sal", OrdinalPos: 4, Name: "note", DataType: "varchar(100)"},
+	}
+	routines := []storage.RoutineRecord{
+		{
+			ID:          "rt-secret",
+			DatabaseID:  db.ID,
+			SchemaName:  "dbo",
+			Name:        "proc_hr_salary_secret",
+			RoutineType: "procedure",
+			Definition:  "CREATE PROC dbo.proc_hr_salary_secret AS SELECT * FROM dbo.Employees e JOIN dbo.Salaries s ON e.emp_id = s.emp_ref AND e.login = 'ceo-ana-garcia' AND s.note = 'salary 250000' AND s.amount >= 250000",
+		},
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, db.ID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects:  objs,
+		Columns:  cols,
+		Routines: routines,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+	if _, err := h.store.SaveSavedQuery(ctx, storage.SavedQueryRecord{
+		ID:           "sq-secret",
+		ServerID:     srv.ID,
+		DatabaseID:   db.ID,
+		DatabaseName: db.Name,
+		Title:        "Secret Exec Audit",
+		SQLText:      "SELECT * FROM dbo.Employees e JOIN dbo.Salaries s ON e.emp_id = s.emp_ref AND e.login = 'secret-query-lit'",
+	}); err != nil {
+		t.Fatalf("SaveSavedQuery: %v", err)
+	}
+
+	// 1. With unselected routine & saved query, NO format (full or summary) may leak name or literals.
+	leaks := []string{"proc_hr_salary_secret", "ceo-ana-garcia", "salary 250000", "250000", "Secret Exec Audit", "secret-query-lit"}
+	formats := []exporter.ExportFormat{
+		exporter.FormatMarkdown,
+		exporter.FormatMSchema,
+		exporter.FormatJSON,
+		exporter.FormatMermaid,
+	}
+	for _, fmtKind := range formats {
+		for _, mode := range []string{exporter.RoutineModeFull, exporter.RoutineModeSummary} {
+			res, err := h.svc.PreviewAIContext(exporter.ExportRequest{
+				ObjectIDs:                []string{"o-emp", "o-sal"},
+				Format:                   fmtKind,
+				RoutineMode:              mode,
+				IncludeInferredRelations: true,
+				RedactHosts:              true,
+			})
+			if err != nil {
+				t.Fatalf("PreviewAIContext(%s/%s): %v", fmtKind, mode, err)
+			}
+			for _, bad := range leaks {
+				if strings.Contains(res.Content, bad) {
+					t.Fatalf("F10 %s/%s leaked %q from unselected routine/query:\n%s", fmtKind, mode, bad, res.Content)
+				}
+			}
+		}
+	}
+
+	// 2. InferDescriptionsWithAI must also never receive unselected routine name or literals.
+	if err := h.svc.SaveAIConfig(ai.ProviderConfig{
+		Enabled:    true,
+		ProviderID: "custom",
+		BaseURL:    "http://127.0.0.1:11434/v1",
+		Model:      "local-model",
+	}, "test-key"); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+	var inferPayload string
+	h.svc.setAIInferFunc(func(_ context.Context, _ ai.ProviderConfig, _ string, contextPayload string) ([]ai.AnnotationDraft, error) {
+		inferPayload = contextPayload
+		return nil, nil
+	})
+	if _, err := h.svc.InferDescriptionsWithAI(exporter.ExportRequest{
+		ObjectIDs:                []string{"o-emp", "o-sal"},
+		Format:                   exporter.FormatMarkdown,
+		RoutineMode:              exporter.RoutineModeSummary,
+		IncludeInferredRelations: true,
+		RedactHosts:              true,
+	}); err != nil {
+		t.Fatalf("InferDescriptionsWithAI: %v", err)
+	}
+	for _, bad := range leaks {
+		if strings.Contains(inferPayload, bad) {
+			t.Fatalf("F10 InferDescriptionsWithAI leaked %q:\n%s", bad, inferPayload)
+		}
+	}
+
+	// 3. When the routine IS explicitly selected in summary mode, its JOIN snippet must neutralize literals to '?'.
+	selRes, err := h.svc.PreviewAIContext(exporter.ExportRequest{
+		ObjectIDs:                []string{"o-emp", "o-sal"},
+		RoutineIDs:               []string{"rt-secret"},
+		Format:                   exporter.FormatMarkdown,
+		RoutineMode:              exporter.RoutineModeSummary,
+		IncludeInferredRelations: true,
+		RedactHosts:              true,
+	})
+	if err != nil {
+		t.Fatalf("PreviewAIContext(selected summary): %v", err)
+	}
+	for _, bad := range []string{"ceo-ana-garcia", "salary 250000", "250000"} {
+		if strings.Contains(selRes.Content, bad) {
+			t.Fatalf("F10 selected summary mode leaked literal %q:\n%s", bad, selRes.Content)
+		}
+	}
+	if !strings.Contains(selRes.Content, "JOIN dbo.Salaries") || !strings.Contains(selRes.Content, "= ?") {
+		t.Fatalf("F10 expected neutralized JOIN pattern when routine is selected, got:\n%s", selRes.Content)
 	}
 }

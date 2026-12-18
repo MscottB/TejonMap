@@ -22,6 +22,13 @@ var (
 	emailRe      = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
 	executeAsRe  = regexp.MustCompile(`(?i)\bEXECUTE\s+AS\s+(?:(?:USER|LOGIN)\s*=\s*)?(?:[Nn]?'([^']+)'|"([^"]+)")`)
 	domainUserRe = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9._-]{1,63})\\([A-Za-z][A-Za-z0-9._$-]{1,63})\b`)
+	openQueryRe  = regexp.MustCompile(`(?i)\bOPENQUERY\s*\(\s*(?:\[([^\]]+)\]|"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_$-]*))\s*,`)
+	fourPartBrRe = regexp.MustCompile(`(?i)\[([A-Za-z0-9._\\,-]{2,128})\]\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)(\s*\()?`)
+	fourPartUnRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|EXEC|EXECUTE|INTO|UPDATE)\s+([A-Za-z_][A-Za-z0-9_$-]{1,63})\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)(\s*\()?`)
+	cliSrvFlagRe = regexp.MustCompile(`(?i)\b(?:sqlcmd|bcp|osql|isql)\b[^\r\n;]*?\s-S\s+(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
+	cliHostFlgRe = regexp.MustCompile(`(?i)\b(?:mysql|mysqldump|mariadb|psql|pg_dump)\b[^\r\n;]*?\s(?:-h\s+|--host=|--host\s+)(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
+	uriAuthRe    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.:-]*)://([^/\s'"` + "`" + `;)>]+)`)
+	aliasTokRe   = regexp.MustCompile(`^(?:HOST|IP|LOGIN|EMAIL)_\d+$`)
 )
 
 // Redactor deterministically anonymizes server names, hostnames, IP addresses, emails, and logins
@@ -58,13 +65,17 @@ func NewRedactor(servers []storage.ServerRecord, snapshots []storage.SessionSnap
 	for _, srv := range servers {
 		addCandidate(hostSet, srv.Host)
 		addCandidate(hostSet, bareHostPart(srv.Host))
+		addCandidate(hostSet, fqdnFirstLabel(srv.Host))
 		addCandidate(hostSet, srv.Name)
+		addCandidate(hostSet, fqdnFirstLabel(srv.Name))
+		addCandidate(hostSet, srv.InstanceName)
 		addCandidate(loginSet, srv.Username)
 	}
 	for _, snap := range snapshots {
 		addCandidate(hostSet, snap.ClientIP)
 		addCandidate(hostSet, snap.ClientHost)
 		addCandidate(hostSet, bareHostPart(snap.ClientHost))
+		addCandidate(hostSet, fqdnFirstLabel(snap.ClientHost))
 		addCandidate(loginSet, snap.LoginName)
 	}
 
@@ -153,15 +164,18 @@ func extractHostFromTargetString(raw string) string {
 	return ""
 }
 
-// RegisterHost registers raw (and its bare host part if distinct) as a host/IP alias
+// RegisterHost registers raw (and its bare host part and short FQDN label if distinct) as a host/IP alias
 // so subsequent RedactText calls deterministically scrub external/linked hosts.
 func (r *Redactor) RegisterHost(raw string) {
 	if r == nil {
 		return
 	}
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || isPlaceholderAlias(trimmed) {
 		return
+	}
+	if short := fqdnFirstLabel(trimmed); short != "" && !strings.EqualFold(short, trimmed) {
+		r.registerHost(short)
 	}
 	if bare := bareHostPart(trimmed); bare != "" && !strings.EqualFold(bare, trimmed) {
 		r.registerHost(bare)
@@ -265,15 +279,19 @@ func (r *Redactor) AnonymizeLogin(login string) string {
 	return r.registerLogin(trimmed)
 }
 
-// RedactText scrubs secrets (passwords/tokens) and deterministically replaces known hosts,
-// server names, logins, IPv4/IPv6 addresses, UNC hosts, and connection-string targets.
-func (r *Redactor) RedactText(text string) string {
-	if text == "" {
-		return ""
+// PreRegisterFromSQL extracts and pre-registers embedded linked servers, 4-part remote hosts,
+// CLI -S/-h hosts, URI authorities (host + user), UNC hosts, and connection-string hosts from SQL text
+// so earlier comments/labels referencing the same host are anonymized consistently.
+func (r *Redactor) PreRegisterFromSQL(text string) {
+	if r == nil || text == "" {
+		return
 	}
 	cleaned := scanner.SanitizeSecrets(text)
+	r.extractAndRegisterEmbedded(cleaned, false)
+}
 
-	// Ensure embedded IPv4, IPv6, UNC hosts, and connection-string hosts are deterministically registered.
+func (r *Redactor) extractAndRegisterEmbedded(cleaned string, rewriteSingleCharURIUsers bool) string {
+	// Ensure embedded IPv4, IPv6, UNC hosts, connection-string hosts, linked servers, CLI flags, and URI authorities are registered.
 	for _, match := range ipv4Re.FindAllString(cleaned, -1) {
 		if isValidIPv4(match) {
 			r.AnonymizeHost(match)
@@ -303,6 +321,86 @@ func (r *Redactor) RedactText(text string) string {
 			r.RegisterHost(m[1])
 		}
 	}
+	for _, m := range openQueryRe.FindAllStringSubmatch(cleaned, -1) {
+		host := firstNonEmptyGroup(m[1:])
+		if host != "" && !IsBuiltInSQLRole(host) {
+			r.RegisterHost(host)
+		}
+	}
+	for _, m := range fourPartBrRe.FindAllStringSubmatch(cleaned, -1) {
+		if len(m) >= 3 && strings.TrimSpace(m[2]) != "" {
+			continue // XML/CLR method call like [dbo].t.doc.value(...)
+		}
+		host := strings.TrimSpace(m[1])
+		if host != "" && !IsBuiltInSQLRole(host) {
+			r.RegisterHost(host)
+		}
+	}
+	for _, m := range fourPartUnRe.FindAllStringSubmatch(cleaned, -1) {
+		if len(m) >= 3 && strings.TrimSpace(m[2]) != "" {
+			continue // method call
+		}
+		host := strings.TrimSpace(m[1])
+		if host != "" && !IsBuiltInSQLRole(host) {
+			r.RegisterHost(host)
+		}
+	}
+	for _, m := range cliSrvFlagRe.FindAllStringSubmatch(cleaned, -1) {
+		host := stripCLIHostProtoPrefix(firstNonEmptyGroup(m[1:]))
+		if host != "" {
+			r.RegisterHost(host)
+		}
+	}
+	for _, m := range cliHostFlgRe.FindAllStringSubmatch(cleaned, -1) {
+		host := stripCLIHostProtoPrefix(firstNonEmptyGroup(m[1:]))
+		if host != "" {
+			r.RegisterHost(host)
+		}
+	}
+
+	cleaned = uriAuthRe.ReplaceAllStringFunc(cleaned, func(full string) string {
+		m := uriAuthRe.FindStringSubmatch(full)
+		if len(m) < 3 {
+			return full
+		}
+		scheme, auth := m[1], m[2]
+		userPart := ""
+		hostPort := auth
+		hasUserinfo := false
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			hasUserinfo = true
+			userPart = auth[:at]
+			hostPort = auth[at+1:]
+		}
+		host := extractHostFromAuthority(hostPort)
+		if host != "" && !isPlaceholderAlias(host) {
+			if ip := net.ParseIP(host); ip != nil {
+				r.AnonymizeHost(host)
+			} else {
+				r.RegisterHost(host)
+			}
+		}
+		if hasUserinfo && userPart != "" {
+			user := userPart
+			restPass := ""
+			if colon := strings.IndexByte(userPart, ':'); colon >= 0 {
+				user = userPart[:colon]
+				restPass = userPart[colon:]
+			}
+			user = strings.TrimSpace(user)
+			if user != "" && !isPlaceholderAlias(user) && !IsBuiltInSQLRole(user) {
+				if len(user) >= 2 {
+					r.RegisterLogin(user)
+				} else if rewriteSingleCharURIUsers {
+					// 1-char URI username (e.g. mysql://u@my-host/db): rewrite inside URI without adding a 1-char global pattern.
+					alias := r.anonymizeLoginNoGlobalPattern(user)
+					return scheme + "://" + alias + restPass + "@" + hostPort
+				}
+			}
+		}
+		return full
+	})
+
 	for _, match := range emailRe.FindAllString(cleaned, -1) {
 		r.registerEmail(match)
 	}
@@ -327,6 +425,17 @@ func (r *Redactor) RedactText(text string) string {
 		}
 		r.RegisterLogin(cleaned[start:end])
 	}
+	return cleaned
+}
+
+// RedactText scrubs secrets (passwords/tokens) and deterministically replaces known hosts,
+// server names, logins, IPv4/IPv6 addresses, UNC hosts, linked servers, CLI targets, URIs, and connection-string targets.
+func (r *Redactor) RedactText(text string) string {
+	if text == "" {
+		return ""
+	}
+	cleaned := scanner.SanitizeSecrets(text)
+	cleaned = r.extractAndRegisterEmbedded(cleaned, true)
 
 	// Left-side FQDN label expansion: if a registered FQDN (containing '.') appears preceded by
 	// DNS labels (e.g., mail.srv.corp.local), register the full left-extended FQDN as its own alias.
@@ -375,8 +484,8 @@ func (r *Redactor) RedactText(text string) string {
 
 func (r *Redactor) registerHost(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
+	if trimmed == "" || isPlaceholderAlias(trimmed) {
+		return trimmed
 	}
 	lower := strings.ToLower(trimmed)
 	asciiLower := asciiLowerString(trimmed)
@@ -412,8 +521,8 @@ func (r *Redactor) registerHost(raw string) string {
 
 func (r *Redactor) registerLogin(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
+	if trimmed == "" || isPlaceholderAlias(trimmed) {
+		return trimmed
 	}
 	lower := strings.ToLower(trimmed)
 	if alias, ok := r.logins[lower]; ok {
@@ -424,6 +533,21 @@ func (r *Redactor) registerLogin(raw string) string {
 	r.logins[lower] = alias
 	r.patterns = append(r.patterns, redactEntry{asciiLowerRaw: asciiLowerString(trimmed), alias: alias, isIP: false})
 	r.dirtyOrder = true
+	return alias
+}
+
+func (r *Redactor) anonymizeLoginNoGlobalPattern(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || isPlaceholderAlias(trimmed) {
+		return trimmed
+	}
+	lower := strings.ToLower(trimmed)
+	if alias, ok := r.logins[lower]; ok {
+		return alias
+	}
+	r.loginSeq++
+	alias := fmt.Sprintf("LOGIN_%02d", r.loginSeq)
+	r.logins[lower] = alias
 	return alias
 }
 
@@ -571,6 +695,74 @@ func bareHostPart(raw string) string {
 		s = s[:idx]
 	}
 	return strings.TrimSpace(s)
+}
+
+var genericNonHostLabels = map[string]bool{
+	"www": true, "localhost": true, "mail": true, "smtp": true, "ftp": true,
+	"http": true, "https": true, "jdbc": true, "select": true, "from": true,
+	"where": true, "table": true, "index": true, "order": true, "group": true,
+	"user": true, "role": true, "data": true, "type": true, "name": true,
+	"code": true, "status": true, "value": true, "date": true, "time": true,
+	"count": true, "total": true, "email": true,
+}
+
+func isPlaceholderAlias(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "***REDACTED***" || aliasTokRe.MatchString(trimmed)
+}
+
+func fqdnFirstLabel(raw string) string {
+	bare := bareHostPart(raw)
+	if bare == "" || strings.ContainsRune(bare, '@') || net.ParseIP(bare) != nil {
+		return ""
+	}
+	dot := strings.IndexByte(bare, '.')
+	if dot <= 0 {
+		return ""
+	}
+	label := strings.TrimSpace(bare[:dot])
+	if len(label) < 2 || IsBuiltInSQLRole(label) || isPlaceholderAlias(label) || genericNonHostLabels[strings.ToLower(label)] {
+		return ""
+	}
+	return label
+}
+
+func firstNonEmptyGroup(groups []string) string {
+	for _, g := range groups {
+		if t := strings.TrimSpace(g); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func stripCLIHostProtoPrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	for _, pfx := range []string{"tcp:", "np:", "lpc:"} {
+		if strings.HasPrefix(lower, pfx) {
+			return strings.TrimSpace(trimmed[len(pfx):])
+		}
+	}
+	return trimmed
+}
+
+func extractHostFromAuthority(hostPort string) string {
+	s := strings.TrimSpace(hostPort)
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if strings.HasPrefix(s, "[") {
+		if end := strings.IndexByte(s, ']'); end > 1 {
+			return strings.TrimSpace(s[1:end])
+		}
+	}
+	if strings.Count(s, ":") == 1 {
+		if colon := strings.IndexByte(s, ':'); colon > 0 {
+			s = s[:colon]
+		}
+	}
+	return strings.TrimSpace(strings.Trim(s, "[]"))
 }
 
 func isValidIPv4(s string) bool {

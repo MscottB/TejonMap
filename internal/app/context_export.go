@@ -312,11 +312,23 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		Dependencies: deps,
 	}
 	if len(req.SavedQueryIDs) > 0 {
+		selSQSet := make(map[string]struct{}, len(req.SavedQueryIDs))
+		for _, id := range req.SavedQueryIDs {
+			if id != "" {
+				selSQSet[id] = struct{}{}
+			}
+		}
 		savedQueries, err := st.ListSavedQueries(ctx)
 		if err != nil {
 			return exporter.ExportDataset{}, err
 		}
-		ds.SavedQueries = savedQueries
+		filtered := make([]storage.SavedQueryRecord, 0, len(selSQSet))
+		for _, sq := range savedQueries {
+			if _, ok := selSQSet[sq.ID]; ok {
+				filtered = append(filtered, sq)
+			}
+		}
+		ds.SavedQueries = filtered
 	}
 
 	relevantDBSet := make(map[string]struct{}, len(req.DatabaseIDs)+len(req.ObjectIDs)+len(req.RoutineIDs))
@@ -329,6 +341,19 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 	for _, id := range req.ServerIDs {
 		if id != "" {
 			relevantSrvSet[id] = struct{}{}
+		}
+	}
+
+	if len(req.RoutineIDs) > 0 {
+		rts, err := st.ListRoutinesByIDs(ctx, req.RoutineIDs)
+		if err != nil {
+			return exporter.ExportDataset{}, err
+		}
+		ds.Routines = rts
+		for _, rt := range rts {
+			if rt.DatabaseID != "" {
+				relevantDBSet[rt.DatabaseID] = struct{}{}
+			}
 		}
 	}
 
@@ -396,11 +421,9 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 
 		if req.IncludeInferredRelations && len(objDBIDs) > 0 {
 			dismissed := s.loadDismissedRelationKeys(ctx)
-			allSavedQueries := ds.SavedQueries
-			if len(allSavedQueries) == 0 {
-				if sqs, sqErr := st.ListSavedQueries(ctx); sqErr == nil {
-					allSavedQueries = sqs
-				}
+			selectedRtsByDB := make(map[string][]storage.RoutineRecord)
+			for _, rt := range ds.Routines {
+				selectedRtsByDB[rt.DatabaseID] = append(selectedRtsByDB[rt.DatabaseID], rt)
 			}
 			focusSet := make(map[string]bool, len(selObjSet))
 			for id := range selObjSet {
@@ -425,15 +448,25 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 				if cErr != nil {
 					continue
 				}
-				dbRts, rErr := st.ListRoutines(ctx, dbID)
-				if rErr != nil {
-					continue
-				}
 				var dbFKs []storage.ForeignKeyRecord
 				for _, fk := range fks {
 					if fk.DatabaseID == dbID {
 						dbFKs = append(dbFKs, fk)
 					}
+				}
+				var dbSelectedQueries []storage.SavedQueryRecord
+				for _, sq := range ds.SavedQueries {
+					if sq.ServerID != "" && dbRec.ServerID != "" && sq.ServerID != dbRec.ServerID {
+						continue
+					}
+					if sq.DatabaseID != "" {
+						if sq.DatabaseID != dbID {
+							continue
+						}
+					} else if sq.DatabaseName != "" && !strings.EqualFold(sq.DatabaseName, dbRec.Name) {
+						continue
+					}
+					dbSelectedQueries = append(dbSelectedQueries, sq)
 				}
 				inferred := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
 					ServerID:       dbRec.ServerID,
@@ -441,26 +474,13 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 					Objects:        dbObjs,
 					Columns:        dbCols,
 					ForeignKeys:    dbFKs,
-					Routines:       dbRts,
-					SavedQueries:   allSavedQueries,
+					Routines:       selectedRtsByDB[dbID],
+					SavedQueries:   dbSelectedQueries,
 					Dependencies:   deps,
 					DismissedKeys:  dismissed,
 					FocusObjectIDs: focusSet,
 				})
 				ds.InferredRelations = append(ds.InferredRelations, inferred...)
-			}
-		}
-	}
-
-	if len(req.RoutineIDs) > 0 {
-		rts, err := st.ListRoutinesByIDs(ctx, req.RoutineIDs)
-		if err != nil {
-			return exporter.ExportDataset{}, err
-		}
-		ds.Routines = rts
-		for _, rt := range rts {
-			if rt.DatabaseID != "" {
-				relevantDBSet[rt.DatabaseID] = struct{}{}
 			}
 		}
 	}

@@ -51,7 +51,7 @@ func TestSanitizeSecrets(t *testing.T) {
 		},
 		{
 			name:     "extended_secret_keys",
-			input:    "EXEC sp_addlinkedsrvlogin @rmtsrvname='LS', @rmtpassword=N'LinkPass!', @rmtuser='sa'; passwd=pw1 pass=pw2 apikey=ak1 api_key=ak2 access_key=ack3 bypass=ok",
+			input:    "EXEC sp_addlinkedsrvlogin @rmtsrvname='LS', @rmtpassword=N'LinkPass!', @rmtuser='sa'; passwd=pw1 pass=pw2 apikey='ak1' api_key='ak2' access_key=ack3 bypass=ok",
 			absent:   []string{"LinkPass!", "pw1", "pw2", "ak1", "ak2", "ack3"},
 			contains: "@rmtpassword=N'***REDACTED***'",
 		},
@@ -207,7 +207,7 @@ func TestSanitizeSecretsD5ExtendedPatterns(t *testing.T) {
 		},
 		{
 			name:     "azure_account_key_sig_secret_private_passphrase",
-			input:    "AccountKey=AzKey999; sig=SasSig888 secret_key='SecKey777' private_key='PrivKey666' passphrase='Phrase555'",
+			input:    "AccountKey=AzKey999; https://acct.blob.core.windows.net/c?sv=2022&sig=SasSig888 secret_key='SecKey777' private_key='PrivKey666' passphrase='Phrase555'",
 			absent:   []string{"AzKey999", "SasSig888", "SecKey777", "PrivKey666", "Phrase555"},
 			contains: "AccountKey=***REDACTED***;",
 		},
@@ -243,6 +243,168 @@ func TestSanitizeSecretsD5ExtendedPatterns(t *testing.T) {
 	for _, raw := range unchangedCases {
 		if got := SanitizeSecrets(raw); got != raw {
 			t.Fatalf("normal text was altered:\n in: %s\nout: %s", raw, got)
+		}
+	}
+}
+
+func TestSanitizeSecretsPR2F11(t *testing.T) {
+	secretCases := []struct {
+		name     string
+		input    string
+		absent   []string
+		contains string
+	}{
+		{
+			name:     "declare_pwd_varchar",
+			input:    "DECLARE @pwd varchar(20) = 'DeclPwd01'",
+			absent:   []string{"DeclPwd01"},
+			contains: "DECLARE @pwd varchar(20) = '***REDACTED***'",
+		},
+		{
+			name:     "declare_password_nvarchar_n",
+			input:    "DECLARE @password nvarchar(50) = N'DeclNPwd02'",
+			absent:   []string{"DeclNPwd02"},
+			contains: "DECLARE @password nvarchar(50) = N'***REDACTED***'",
+		},
+		{
+			name:     "insert_into_password_column",
+			input:    "INSERT INTO t(password) VALUES ('InsPass03')",
+			absent:   []string{"InsPass03"},
+			contains: "INSERT INTO t(password) VALUES ('***REDACTED***')",
+		},
+		{
+			name:     "insert_into_multi_columns_password",
+			input:    "INSERT INTO dbo.users (username, smtp_password, role) VALUES ('alice', N'InsMulti04', 'admin')",
+			absent:   []string{"InsMulti04"},
+			contains: "VALUES ('alice', N'***REDACTED***', 'admin')",
+		},
+		{
+			name:     "update_cfg_where_smtp_password",
+			input:    "UPDATE cfg SET value='UpdSmtp05' WHERE name='smtp_password'",
+			absent:   []string{"UpdSmtp05"},
+			contains: "SET value='***REDACTED***' WHERE name='smtp_password'",
+		},
+		{
+			name:     "set_password_for_user",
+			input:    "SET PASSWORD FOR u = 'SetPwd06'",
+			absent:   []string{"SetPwd06"},
+			contains: "SET PASSWORD FOR u = '***REDACTED***'",
+		},
+		{
+			name:     "set_password_func",
+			input:    "SET PASSWORD = PASSWORD('SetPwdFn07')",
+			absent:   []string{"SetPwdFn07"},
+			contains: "SET PASSWORD = PASSWORD('***REDACTED***')",
+		},
+		{
+			name:     "identified_via_using",
+			input:    "CREATE USER u IDENTIFIED VIA mysql_native_password USING 'ViaPass08'",
+			absent:   []string{"ViaPass08"},
+			contains: "IDENTIFIED VIA mysql_native_password USING '***REDACTED***'",
+		},
+		{
+			name:     "identified_with_as",
+			input:    "CREATE USER u IDENTIFIED WITH caching_sha2_password AS 'WithAsPass09'",
+			absent:   []string{"WithAsPass09"},
+			contains: "IDENTIFIED WITH caching_sha2_password AS '***REDACTED***'",
+		},
+		{
+			name:     "exec_sp_addlogin",
+			input:    "EXEC sp_addlogin 'u','AddLoginPass10'",
+			absent:   []string{"AddLoginPass10"},
+			contains: "sp_addlogin 'u','***REDACTED***'",
+		},
+		{
+			name:     "exec_sp_password",
+			input:    "EXEC sp_password NULL,'SpPass11','u'",
+			absent:   []string{"SpPass11"},
+			contains: "sp_password NULL,'***REDACTED***','u'",
+		},
+		{
+			name:     "exec_sp_password_old_and_new",
+			input:    "EXEC sp_password 'OldPass11a','NewPass11b','u'",
+			absent:   []string{"OldPass11a", "NewPass11b"},
+			contains: "sp_password '***REDACTED***','***REDACTED***','u'",
+		},
+		{
+			name:     "pgpassword_env",
+			input:    "PGPASSWORD=PgEnvPass12 psql -h 10.0.0.5 -U ro",
+			absent:   []string{"PgEnvPass12"},
+			contains: "PGPASSWORD=***REDACTED*** psql",
+		},
+		{
+			name:     "net_use_unc_password",
+			input:    `EXEC xp_cmdshell 'net use \\filesrv\share NetUsePass13 /user:CORP\svc'`,
+			absent:   []string{"NetUsePass13"},
+			contains: `net use \\filesrv\share ***REDACTED*** /user:CORP\svc`,
+		},
+		{
+			name:     "x_api_key_header",
+			input:    "X-Api-Key: HeaderApiKey14\nAccept: application/json",
+			absent:   []string{"HeaderApiKey14"},
+			contains: "X-Api-Key: ***REDACTED***",
+		},
+		{
+			name:     "cookie_session_header",
+			input:    "Cookie: session=CookieSecret15; theme=dark",
+			absent:   []string{"CookieSecret15"},
+			contains: "Cookie: session=***REDACTED***",
+		},
+		{
+			name:     "known_prefix_tokens",
+			input:    "a='sk-proj-TestSecretKey123456' b='ghp_1234567890abcdef123456' c='xoxb-1234567890-abcdef12' d='AKIAIOSFODNN7EXAMPLE' e='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'",
+			absent:   []string{"sk-proj-TestSecretKey123456", "ghp_1234567890abcdef123456", "xoxb-1234567890-abcdef12", "AKIAIOSFODNN7EXAMPLE", "eyJhbGciOiJIUzI1NiJ9"},
+			contains: "***REDACTED***",
+		},
+		{
+			name:     "plpgsql_colon_equals_password",
+			input:    "v_password := 'PlPgSqlPass16';",
+			absent:   []string{"PlPgSqlPass16"},
+			contains: "v_password := '***REDACTED***';",
+		},
+		{
+			name:     "spanish_contrasena_and_clave",
+			input:    "contraseña = 'EspPass17a' AND clave = 'EspClave17b'",
+			absent:   []string{"EspPass17a", "EspClave17b"},
+			contains: "contraseña = '***REDACTED***' AND clave = '***REDACTED***'",
+		},
+		{
+			name:     "strict_literal_keys_with_literals_redacted",
+			input:    "WHERE token = 'TokLit18' AND sig = 998877 AND secret_key = 'SecLit18' AND api_key = 'ApiLit18' AND url = 'https://blob.local/x?sv=2022&sig=SasSig18'",
+			absent:   []string{"TokLit18", "998877", "SecLit18", "ApiLit18", "SasSig18"},
+			contains: "token = '***REDACTED***' AND sig = ***REDACTED***",
+		},
+	}
+
+	for _, tc := range secretCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeSecrets(tc.input)
+			for _, bad := range tc.absent {
+				if strings.Contains(got, bad) {
+					t.Fatalf("F11 leaked %q in:\n  in:  %s\n  out: %s", bad, tc.input, got)
+				}
+			}
+			if !strings.Contains(got, tc.contains) {
+				t.Fatalf("F11 expected %q in:\n  in:  %s\n  out: %s", tc.contains, tc.input, got)
+			}
+		})
+	}
+
+	// Normal SQL that MUST stay byte-for-byte intact (no ContentHash drift).
+	normalSQL := []string{
+		"SELECT * FROM dbo.A a JOIN dbo.B b ON a.token = b.token WHERE a.sig = b.sig AND secret_key = k.secret_key",
+		"SELECT * FROM dbo.Users u JOIN dbo.Keys k ON u.api_key = k.api_key AND u.clave = k.clave",
+		"SELECT * FROM dbo.Auth WHERE token = prev_token AND token=prev_token AND sig = expected_sig AND secret_key = stored_key AND api_key = app_key AND clave = otra_clave",
+		"SELECT * FROM dbo.Users a JOIN dbo.History b ON a.password = b.password WHERE a.secret = b.secret",
+		"SELECT clave_producto, clave_primaria, password_policy, password_hash, token_type FROM dbo.cfg WHERE password_policy = 'strict'",
+		"INSERT INTO dbo.cfg (password_policy, clave_producto) VALUES ('strict', 'PRD-01')",
+		"UPDATE dbo.cfg SET value = 'strict' WHERE name = 'password_policy'",
+		`EXEC xp_cmdshell 'net use \\filesrv\share /delete'`,
+		"SELECT 'SK-01' AS sku_code, 'normal text' AS msg",
+	}
+	for _, raw := range normalSQL {
+		if got := SanitizeSecrets(raw); got != raw {
+			t.Fatalf("F11 normal SQL was altered:\n  in:  %s\n  out: %s", raw, got)
 		}
 	}
 }

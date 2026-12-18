@@ -68,7 +68,8 @@ export function useContextPreview(
     const diffMd = basket.attachedDiffContext?.markdown?.trim()
     if (!diffMd) return base
     if (!base.trim()) return diffMd
-    return `${base}\n\n---\n\n${diffMd}`
+    const aliasNote = t('context.attachedDiffAliasScopeNote')
+    return `${base}\n\n---\n\n> ${aliasNote}\n\n${diffMd}`
   })
 
   // Measured on what Copy actually sends (prompt template included), not on the backend's raw export.

@@ -381,11 +381,190 @@ func ExtractAllTableJoinPairs(sqlText string) []TableJoinPair {
 }
 
 func collapseSnippet(raw string, maxLen int) string {
-	compact := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	neutralized := neutralizeJoinLiterals(raw)
+	compact := strings.Join(strings.Fields(strings.TrimSpace(neutralized)), " ")
 	if maxLen > 3 && len(compact) > maxLen {
 		return compact[:maxLen-3] + "..."
 	}
 	return compact
+}
+
+// neutralizeJoinLiterals replaces SQL string, dollar-quoted, hex, and standalone numeric literals
+// with '?' so JOIN snippets never leak business/secret values while preserving SQL identifiers.
+func neutralizeJoinLiterals(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	n := len(raw)
+
+	isIdentChar := func(ch byte) bool {
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '$'
+	}
+	isPrevComparisonOp := func(out string) bool {
+		t := strings.TrimRight(out, " \t\r\n")
+		if t == "" {
+			return false
+		}
+		last := t[len(t)-1]
+		if last == '=' || last == '<' || last == '>' || last == ',' || last == '(' {
+			return true
+		}
+		up := strings.ToUpper(t)
+		for _, kw := range []string{"LIKE", "ILIKE", "IN", "IS"} {
+			if strings.HasSuffix(up, kw) {
+				if len(up) == len(kw) || !isIdentChar(up[len(up)-len(kw)-1]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	i := 0
+	for i < n {
+		ch := raw[i]
+
+		// Typed single-quoted string literals: N'...', E'...', X'...', B'...'
+		if (ch == 'N' || ch == 'n' || ch == 'E' || ch == 'e' || ch == 'X' || ch == 'x' || ch == 'B' || ch == 'b') &&
+			i+1 < n && raw[i+1] == '\'' && (i == 0 || !isIdentChar(raw[i-1])) {
+			i++
+			ch = raw[i]
+		}
+
+		// Single-quoted string literal
+		if ch == '\'' {
+			i++
+			for i < n {
+				if raw[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if raw[i] == '\'' {
+					if i+1 < n && raw[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			b.WriteByte('?')
+			continue
+		}
+
+		// PostgreSQL dollar-quoted literal: $$...$$ or $tag$...$tag$
+		if ch == '$' {
+			if tag, ok := parseJoinDollarTag(raw[i:]); ok {
+				bodyStart := i + len(tag)
+				if endIdx := strings.Index(raw[bodyStart:], tag); endIdx >= 0 {
+					i = bodyStart + endIdx + len(tag)
+				} else {
+					i = n
+				}
+				b.WriteByte('?')
+				continue
+			}
+		}
+
+		// Double-quoted literal in comparison position (not adjacent to '.' like "schema"."table")
+		if ch == '"' {
+			prevNonSpace := byte(0)
+			for p := i - 1; p >= 0; p-- {
+				if raw[p] != ' ' && raw[p] != '\t' && raw[p] != '\r' && raw[p] != '\n' {
+					prevNonSpace = raw[p]
+					break
+				}
+			}
+			j := i + 1
+			for j < n {
+				if raw[j] == '\\' && j+1 < n {
+					j += 2
+					continue
+				}
+				if raw[j] == '"' {
+					if j+1 < n && raw[j+1] == '"' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			nextNonSpace := byte(0)
+			for q := j; q < n; q++ {
+				if raw[q] != ' ' && raw[q] != '\t' && raw[q] != '\r' && raw[q] != '\n' {
+					nextNonSpace = raw[q]
+					break
+				}
+			}
+			if prevNonSpace != '.' && nextNonSpace != '.' && isPrevComparisonOp(b.String()) {
+				b.WriteByte('?')
+			} else {
+				b.WriteString(raw[i:j])
+			}
+			i = j
+			continue
+		}
+
+		// Standalone hex (0x...) or numeric literal (not attached to an identifier char)
+		if ch >= '0' && ch <= '9' && (i == 0 || !isIdentChar(raw[i-1])) {
+			j := i
+			if ch == '0' && i+2 < n && (raw[i+1] == 'x' || raw[i+1] == 'X') {
+				j += 2
+				for j < n && ((raw[j] >= '0' && raw[j] <= '9') || (raw[j] >= 'a' && raw[j] <= 'f') || (raw[j] >= 'A' && raw[j] <= 'F')) {
+					j++
+				}
+			} else {
+				for j < n && raw[j] >= '0' && raw[j] <= '9' {
+					j++
+				}
+				if j+1 < n && raw[j] == '.' && raw[j+1] >= '0' && raw[j+1] <= '9' {
+					j++
+					for j < n && raw[j] >= '0' && raw[j] <= '9' {
+						j++
+					}
+				}
+			}
+			if j < n && isIdentChar(raw[j]) {
+				// Part of an identifier starting with digits (e.g., 2024_ventas): keep intact.
+				for j < n && isIdentChar(raw[j]) {
+					j++
+				}
+				b.WriteString(raw[i:j])
+			} else {
+				b.WriteByte('?')
+			}
+			i = j
+			continue
+		}
+
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
+func parseJoinDollarTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	for i := 1; i < len(s); i++ {
+		ch := s[i]
+		if ch == '$' {
+			return s[:i+1], true
+		}
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+			return "", false
+		}
+		if i > 32 {
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // ExtractSQLCodeIdentifiers extracts deduplicated table/routine/column identifiers from pasted SQL or source code.

@@ -1113,6 +1113,13 @@ async function runQuickSearch(): Promise<void> {
               >
                 {{ t('context.diffMarkdownOnlyHint') }}
               </span>
+              <span
+                v-else-if="basket.totalCount > 0"
+                data-testid="attached-diff-alias-scope-hint"
+                class="block text-[11px] text-indigo-800"
+              >
+                {{ t('context.attachedDiffAliasScopeHint') }}
+              </span>
             </div>
             <button
               type="button"

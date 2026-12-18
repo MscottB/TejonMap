@@ -106,7 +106,7 @@ describe('Task 11: ContextBuilderView', () => {
     resetApiOverride()
   })
 
-  it('displays estimated token counter labeled as approximation and privacy summary "0 filas de datos · 0 contraseñas"', async () => {
+  it('displays estimated token counter labeled as approximation and privacy summary "0 filas de datos · patrones de secretos conocidos ocultos"', async () => {
     setApiOverride(createMockApi())
     const basket = useContextBasketStore()
     basket.addObject('obj-orders', 'dbo.Orders')
@@ -114,7 +114,7 @@ describe('Task 11: ContextBuilderView', () => {
     const wrapper = mount(ContextBuilderView)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('0 filas de datos · 0 contraseñas')
+    expect(wrapper.text()).toContain('0 filas de datos · patrones de secretos conocidos ocultos')
     const tokenEl = wrapper.find('[data-testid="token-estimate"]')
     expect(tokenEl.exists()).toBe(true)
     expect(tokenEl.text().toLowerCase()).toContain('aprox')

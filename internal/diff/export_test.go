@@ -118,6 +118,7 @@ func TestDiffExportFourFormatsZeroLeaksA6(t *testing.T) {
 			SignatureBefore: "(@srv NVARCHAR(50) = 'SQL-DELETED-01')",
 			SignatureAfter:  "(@srv NVARCHAR(50) = 'SQL-LIVE-02')",
 			Hunks: []DiffLine{
+				{Kind: "context", Text: "-- Migrando consulta desde servidor vinculado HRSRV"},
 				{Kind: "remove", Text: "SELECT * FROM OPENQUERY(HRSRV, 'SELECT 1') -- 10.66.77.88"},
 				{Kind: "add", Text: "EXECUTE AS USER = 'CORP\\jperez'; -- jperez@empresa.cl"},
 			},
@@ -145,7 +146,7 @@ func TestDiffExportFourFormatsZeroLeaksA6(t *testing.T) {
 	}
 
 	leaks := []string{
-		"SQL-DELETED-01", "SQL-LIVE-02", "10.66.77.88",
+		"SQL-DELETED-01", "SQL-LIVE-02", "10.66.77.88", "HRSRV",
 		"CORP\\jperez", "jperez@empresa.cl", "svc_erp_old", "rol_erp_priv",
 	}
 	for name, out := range map[string]string{

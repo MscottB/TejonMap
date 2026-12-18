@@ -727,11 +727,11 @@ export const es = {
   'context.tab.presets': 'Presets ({count})',
   'context.subtitle':
     'Prepara contexto de esquema y reglas SQL listo para pegar en cualquier asistente IA sin exponer datos ni credenciales.',
-  'context.privacyBar': '0 filas de datos · 0 contraseñas · Anonimización: {state}',
+  'context.privacyBar': '0 filas de datos · patrones de secretos conocidos ocultos · Anonimización: {state}',
   'context.privacyBarLive': '{rows} · {secrets} · Anonimización: {state}',
   'context.privacyZeroRows': '0 filas de datos',
   'context.privacyRowsWarn': 'Incluye filas (alerta)',
-  'context.privacySecretsRedacted': '0 contraseñas',
+  'context.privacySecretsRedacted': 'patrones de secretos conocidos ocultos',
   'context.privacySecretsWarn': 'Secretos sin redactar',
   'context.privacyBarUnknown': 'Privacidad: desconocido (vista previa pendiente o con error)',
   'context.basketTitle': 'Cesta de selección ({count})',
@@ -1092,6 +1092,10 @@ export const es = {
   'context.listShowMore': 'Mostrar más',
   'context.basketEmpty': 'La canasta está vacía. Agrega tablas o rutinas desde Sugerir IA o Catálogo, o búscalas aquí por nombre.',
   'context.diffMarkdownOnlyHint': 'El resumen de cambios solo se incluye en formato Markdown (omitido en JSON y Mermaid).',
+  'context.attachedDiffAliasScopeNote':
+    'Nota de anonimización: los alias (HOST_XX, IP_XX, LOGIN_XX) de esta sección de cambios se numeran de forma independiente respecto a la sección anterior.',
+  'context.attachedDiffAliasScopeHint':
+    'Los alias HOST_XX/IP_XX/LOGIN_XX del resumen de cambios se numeran por sección de forma independiente al contexto principal.',
   'context.basketFilterPlaceholder': 'Filtrar la cesta...',
   'context.clearGroup': 'Quitar todos',
   'context.clearGroupAria': 'Quitar todos: {label}',
