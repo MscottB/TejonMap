@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.33.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.33.1</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -167,7 +167,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.33.0</code>
+                <code id="site-version-badge">2.33.1</code>
               </span>
             </div>
 
@@ -182,7 +182,7 @@
               </div>
               <div>
                 <dt data-i18n="hero.spec3Title">Bóveda local cifrada</dt>
-                <dd data-i18n="hero.spec3Sub">AES-256-GCM · DPAPI · Argon2id</dd>
+                <dd data-i18n="hero.spec3Sub">AES-256-GCM · Ed25519 · Argon2id</dd>
               </div>
             </dl>
           </div>
@@ -333,9 +333,9 @@
               </p>
             </article>
             <article class="vault-step reveal">
-              <h3 data-i18n="security.l4Title">04 · Bóveda y Cadena SHA-256</h3>
+              <h3 data-i18n="security.l4Title">04 · Bóveda, Firma Ed25519 y SHA-256</h3>
               <p data-i18n="security.l4Body">
-                Catálogo SQLite cifrado localmente en %APPDATA%\TejonMap con registro de auditoría verificable.
+                Catálogo SQLite cifrado localmente en %APPDATA%\TejonMap (con contraseñas y claves IA cifradas dentro de la bóveda al activar Frase Maestra) y registro de auditoría SHA-256 verificable.
               </p>
             </article>
           </div>
@@ -447,14 +447,14 @@
             <article class="spotlight-row reveal" data-spotlight-group>
               <div class="spotlight-copy">
                 <span class="spotlight-tag" data-i18n="tour.s3Tag">CONSULTAS SQL &amp; CONTEXTO IA</span>
-                <h3 data-i18n="tour.s3Title">Ejecuta consultas seguras y arma contexto limpio con Graph-RAG</h3>
+                <h3 data-i18n="tour.s3Title">Ejecuta consultas seguras y arma contexto limpio con M-Schema y relaciones inferidas</h3>
                 <p data-i18n="tour.s3Body">
-                  Guarda tu biblioteca SELECT/WITH con exportación en streaming y prepara paquetes Markdown, JSON o Mermaid con hosts anonimizados (&lt;SERVER_01&gt;) y 0 filas de datos.
+                  Guarda tu biblioteca SELECT/WITH con exportación en streaming y prepara contexto en M-Schema compacto, Markdown, JSON o Mermaid con relaciones inferidas/virtuales (aun sin FKs), compresión de SPs, hosts anonimizados (&lt;SERVER_01&gt;) y 0 filas de datos.
                 </p>
                 <ul class="spotlight-bullets">
-                  <li data-i18n="tour.s3B1">Graph-RAG local sugiere tablas + vecinos FK (1 salto) + SPs dentro de tu presupuesto de tokens.</li>
+                  <li data-i18n="tour.s3B1">Sugerir IA (por descripción o pegando SQL/código) con checkboxes selectivos, relaciones inferidas desde JOINs/PKs, recetas 1-clic, reglas de negocio, Barra de salud y copia dividida 1/N.</li>
                   <li data-i18n="tour.s3B2">Exportación de consultas a CSV, TSV, JSON o Markdown sin guardar filas en SQLite.</li>
-                  <li data-i18n="tour.s3B3">Proveedor IA opcional (BYOK): OpenAI, Gemini, Anthropic u Ollama local, más envío directo de resúmenes de cambios desde Historial &amp; Cambios.</li>
+                  <li data-i18n="tour.s3B3">Formato M-Schema compacto con reglas del dialecto SQL automáticas, compresión de SPs a resumen, pestaña Apps en Catálogo y proveedor IA opcional (BYOK).</li>
                   <li data-i18n="tour.s3B4">En SQL Server acepta variables locales (DECLARE @x …; SET @x = …) antes del SELECT; todo lo que escribe o ejecuta SQL dinámico sigue bloqueado.</li>
                   <li data-i18n="tour.s3B5">Límite de filas seleccionable hasta 10.000 y, si una consulta se rechaza, el mensaje dice si la bloqueó el Escudo de Solo Lectura (y por qué) o si fue un error del servidor.</li>
                 </ul>
@@ -907,7 +907,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.33.0</code>
+              <code id="footer-version-meta">2.33.1</code>
             </p>
           </div>
           <div class="footer-brand">

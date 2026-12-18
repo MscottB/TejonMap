@@ -1,5 +1,13 @@
 # Novedades / Release Notes
 
+## v2.33.1
+
+### Español
+- **Centro de Ayuda integrado y sitio web actualizados (ES/EN):** se actualizaron las guías de módulos, el Proceso 4 y el glosario A–Z (en la aplicación y en el sitio web) para documentar las mejoras recientes del Constructor de Contexto IA (relaciones inferidas/virtuales, modo «Pegar SQL o código», M-Schema compacto, compresión de SPs, Barra de salud, recetas 1-clic, reglas de negocio, pestaña Apps y copia dividida `1/N`), el Mapa de Arquitectura, el cifrado de credenciales en bóveda con frase maestra y la verificación de actualizaciones con firma digital Ed25519.
+
+### English
+- **Updated in-app Help Center and website documentation (ES/EN):** refreshed module guides, Process 4, and the A–Z glossary (both inside the app and on the website) to cover the recent AI Context Builder upgrades (inferred/virtual relationships, "Paste SQL or code" mode, Compact M-Schema, SP compression, Context Health Strip, 1-click recipes, domain business rules, Catalog Apps tab, and `1/N` split copy), Architecture Map enhancements, master-passphrase credential encryption in the vault, and Ed25519 digital signature update verification.
+
 ## v2.33.0
 
 ### Español

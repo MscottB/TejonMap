@@ -17,8 +17,10 @@ describe('HelpView', () => {
     expect(wrapper.find('[data-testid="help-view"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(11)
     expect(wrapper.find('[data-testid="help-shot-applications"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(20)
+    expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(23)
     expect(wrapper.text()).toContain('tejonmap_ro')
+    expect(wrapper.text()).toContain('M-Schema')
+    expect(wrapper.text()).toContain('Ed25519')
     wrapper.unmount()
   })
 
