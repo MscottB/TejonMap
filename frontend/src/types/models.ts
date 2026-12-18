@@ -912,6 +912,7 @@ export interface SmartContextResult {
 export interface PrivacySummary {
   row_data_included: boolean
   secrets_redacted: boolean
+  secrets_redaction_scope?: string
   hosts_anonymized: boolean
 }
 

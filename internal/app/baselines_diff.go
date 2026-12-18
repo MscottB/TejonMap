@@ -113,11 +113,16 @@ func (s *Service) resolveDiffSide(
 // CompareDatabaseStates performs a 100% local, read-only comparison between any combination of
 // saved baselines and currently cataloged databases (including cross-DB DESA vs. PROD comparisons).
 func (s *Service) CompareDatabaseStates(req CompareBaselinesRequest) (diff.DiffReport, error) {
+	rep, _, _, err := s.compareDatabaseStatesWithPayloads(req)
+	return rep, err
+}
+
+func (s *Service) compareDatabaseStatesWithPayloads(req CompareBaselinesRequest) (diff.DiffReport, storage.BaselinePayload, storage.BaselinePayload, error) {
 	if err := s.requireUnlocked(); err != nil {
-		return diff.DiffReport{}, err
+		return diff.DiffReport{}, storage.BaselinePayload{}, storage.BaselinePayload{}, err
 	}
 	if strings.TrimSpace(req.LeftID) == "" || strings.TrimSpace(req.RightID) == "" {
-		return diff.DiffReport{}, errors.New("left_id and right_id are required")
+		return diff.DiffReport{}, storage.BaselinePayload{}, storage.BaselinePayload{}, errors.New("left_id and right_id are required")
 	}
 
 	ctx := s.baseContext()
@@ -125,18 +130,18 @@ func (s *Service) CompareDatabaseStates(req CompareBaselinesRequest) (diff.DiffR
 
 	leftRef, leftPayload, leftServerID, err := s.resolveDiffSide(ctx, st, req.LeftKind, req.LeftID)
 	if err != nil {
-		return diff.DiffReport{}, fmt.Errorf("resolve left side: %w", err)
+		return diff.DiffReport{}, storage.BaselinePayload{}, storage.BaselinePayload{}, fmt.Errorf("resolve left side: %w", err)
 	}
 	rightRef, rightPayload, rightServerID, err := s.resolveDiffSide(ctx, st, req.RightKind, req.RightID)
 	if err != nil {
-		return diff.DiffReport{}, fmt.Errorf("resolve right side: %w", err)
+		return diff.DiffReport{}, storage.BaselinePayload{}, storage.BaselinePayload{}, fmt.Errorf("resolve right side: %w", err)
 	}
 
 	rep := diff.Compare(leftRef, leftPayload, rightRef, rightPayload, req.Options)
 	if rep.Summary.TotalChanges > 0 {
 		rep.ImpactedApps = resolveDiffImpactedApps(ctx, st, rep, leftServerID, rightServerID)
 	}
-	return rep, nil
+	return rep, leftPayload, rightPayload, nil
 }
 
 // FormatDiffReportRequest selects two database states and an output format (markdown, json, html, ai_markdown).
@@ -153,7 +158,7 @@ type FormatDiffReportRequest struct {
 // FormatDiffReport computes a diff report and formats it as Markdown, JSON, standalone HTML,
 // or an anonymized AI context brief, enforcing enterprise host-redaction policy when active.
 func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) {
-	rep, err := s.CompareDatabaseStates(CompareBaselinesRequest{
+	rep, leftPayload, rightPayload, err := s.compareDatabaseStatesWithPayloads(CompareBaselinesRequest{
 		LeftKind:  req.LeftKind,
 		LeftID:    req.LeftID,
 		RightKind: req.RightKind,
@@ -170,7 +175,17 @@ func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) 
 		RedactHosts: redactHosts,
 	}
 	if redactHosts {
-		renderOpts.Redactor = s.buildCatalogRedactor(s.baseContext())
+		red := s.buildCatalogRedactor(s.baseContext())
+		// Pre-register linked servers / remote hosts from all baseline routines (covers deleted servers).
+		for _, rt := range leftPayload.Routines {
+			red.PreRegisterFromSQL(rt.Signature)
+			red.PreRegisterFromSQL(rt.Definition)
+		}
+		for _, rt := range rightPayload.Routines {
+			red.PreRegisterFromSQL(rt.Signature)
+			red.PreRegisterFromSQL(rt.Definition)
+		}
+		renderOpts.Redactor = red
 	}
 
 	switch strings.ToLower(strings.TrimSpace(req.Format)) {

@@ -970,7 +970,7 @@ func TestAnonymizedBundleHasZeroLeaksAndConsistentKeysA5(t *testing.T) {
 		BundleID:   "bnd-a5",
 		ExportedAt: "2026-12-16T10:00:00Z",
 		Servers: []storage.ServerRecord{{
-			ID: "srv-1", Name: "SQL-CORP-PROD", Engine: storage.EngineMSSQL, Host: "sqlcorp.empresa.local", Port: 1433, Username: "tejon_ro_acct",
+			ID: "srv-1", Name: "SQL-CORP-PROD", Engine: storage.EngineMSSQL, Host: "sqlcorp.empresa.local", InstanceName: "INST_FINANZAS_PROD", Port: 1433, Username: "tejon_ro_acct",
 		}},
 		Databases: []storage.DatabaseRecord{{
 			ID: "db-1", ServerID: "srv-1", Name: "Ventas", Owner: "CORP\\dba_owner",
@@ -1055,6 +1055,7 @@ func TestAnonymizedBundleHasZeroLeaksAndConsistentKeysA5(t *testing.T) {
 		"SQL-CORP-PROD",
 		"sql-corp-prod",
 		"sqlcorp.empresa.local",
+		"INST_FINANZAS_PROD",
 		"10.77.88.99",
 		"HRSRV",
 		"tejon_ro_acct",

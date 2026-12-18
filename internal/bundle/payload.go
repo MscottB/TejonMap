@@ -93,7 +93,9 @@ func buildSanitizedPayload(ds BundleDataset, anonymizeHosts bool) BundlePayload 
 		s.LastAuditJSON = scrubText(s.LastAuditJSON)
 		if redactor != nil {
 			s.Name = redactor.AnonymizeHost(s.Name)
-			s.InstanceName = scrubText(s.InstanceName)
+			if strings.TrimSpace(s.InstanceName) != "" {
+				s.InstanceName = scrubHost(s.InstanceName)
+			}
 		}
 		if scanTS[s.ID] == "" && s.LastScannedAt != "" {
 			scanTS[s.ID] = s.LastScannedAt
@@ -508,6 +510,9 @@ func preRegisterBundleEntities(redactor *exporter.Redactor, ds BundleDataset) {
 		}
 	}
 
+	for _, srv := range ds.Servers {
+		addHost(srv.InstanceName)
+	}
 	for _, db := range ds.Databases {
 		addLogin(db.Owner)
 	}
