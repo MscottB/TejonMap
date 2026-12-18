@@ -60,6 +60,7 @@ func (s *Scanner) listDatabasesWithRunner(ctx context.Context, ro queryRunner, l
 			Owner:        owner,
 			Collation:    collation,
 			SizeMB:       sizeMB,
+			SizeUnknown:  lowImpact,
 			MetadataJSON: string(metaBytes),
 		})
 	}

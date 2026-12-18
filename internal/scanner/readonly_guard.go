@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"tejonmap/internal/storage"
 )
@@ -206,19 +207,43 @@ var mysqlForbiddenFunctionPrefixes = []string{
 	"ASYNCHRONOUS_CONNECTION_FAILOVER_",
 	"KEYRING_",
 	"AUDIT_LOG_",
-	"VERSION_TOKENS_",
+	"VERSION_TOKEN",
+	"SERVICE_GET_",
+	"SERVICE_RELEASE_",
+	"SET_FIREWALL",
+	"MYSQL_FIREWALL",
+	"SP_SET_FIREWALL",
+	"MASKING_DICTIONARY",
+	"GEN_DICTIONARY",
+	"GEN_BLOCKLIST",
 	"MASTER_",
 	"WAIT_",
 	"SPIDER_",
 }
 
-// MSSQL-only server filesystem / audit-file reading functions (checked only when followed by '(').
+// MySQL/MariaDB statement keywords allowed as unquoted column/alias names inside SELECT/WITH/SHOW
+// unless followed by a command target keyword (standalone statements remain blocked by allowedStartTokens).
+var mysqlConditionalStatementTargets = map[string]map[string]struct{}{
+	"START":  {"TRANSACTION": {}, "REPLICA": {}, "SLAVE": {}, "GROUP_REPLICATION": {}},
+	"BEGIN":  {"WORK": {}},
+	"RESET":  {"MASTER": {}, "REPLICA": {}, "SLAVE": {}, "PERSIST": {}, "QUERY": {}, "BINARY": {}},
+	"CHANGE": {"MASTER": {}, "REPLICATION": {}},
+	"FLUSH": {
+		"TABLES": {}, "TABLE": {}, "PRIVILEGES": {}, "LOGS": {}, "HOSTS": {}, "STATUS": {},
+		"BINARY": {}, "ENGINE": {}, "ERROR": {}, "GENERAL": {}, "OPTIMIZER_COSTS": {},
+		"RELAY": {}, "SLOW": {}, "USER_RESOURCES": {}, "DES_KEY_FILE": {}, "QUERY": {},
+		"LOCAL": {}, "NO_WRITE_TO_BINLOG": {},
+	},
+}
+
+// MSSQL-only server filesystem / audit-file / log-reading functions (checked only when followed by '(').
 var mssqlForbiddenFunctions = map[string]struct{}{
 	"FN_XE_FILE_TARGET_READ_FILE": {},
 	"FN_GET_AUDIT_FILE":           {},
 	"FN_TRACE_GETTABLE":           {},
 	"DM_OS_FILE_EXISTS":           {},
 	"DM_OS_ENUMERATE_FILESYSTEM":  {},
+	"FN_DUMP_DBLOG":               {},
 }
 
 func isForbiddenFunction(upperTok string) bool {
@@ -263,8 +288,6 @@ func shouldPreserveQuotedFunction(engine storage.EngineKind, upperIdent string) 
 // PostgreSQL system functions are default-deny: many act outside the READ ONLY
 // transaction (replication slots, WAL, stats resets, server files), so a deny
 // list can never be complete. Only known read-only helpers may be called.
-var pgSystemFunctionCall = regexp.MustCompile(`\b(PG_[A-Z0-9_$]*)\s*\(`)
-
 var allowedPGSystemFunctions = map[string]struct{}{
 	"PG_HAS_ROLE": {}, "PG_ENCODING_TO_CHAR": {}, "PG_CHAR_TO_ENCODING": {}, "PG_BACKEND_PID": {},
 	"PG_DATABASE_SIZE": {}, "PG_TABLE_SIZE": {}, "PG_INDEXES_SIZE": {}, "PG_RELATION_SIZE": {},
@@ -450,7 +473,7 @@ func ValidateReadOnlyQuery(sqlText string) error {
 // other DECLARE/SET (cursors, session options) keeps its keyword and stays blocked.
 const localVarToken = "TEJONLOCALVAR"
 
-var mssqlLocalVarStmt = regexp.MustCompile(`(?i)\b(?:DECLARE|SET)(\s+@[A-Za-z_#])`)
+var mssqlLocalVarStmt = regexp.MustCompile(`(?i)\b(?:DECLARE|SET)(\s+@[A-Za-z_#\p{L}])`)
 
 func ValidateReadOnlyQueryForEngine(engine storage.EngineKind, sqlText string) error {
 	neutralized, err := stripCommentsAndNeutralizeLiterals(sqlText, engine)
@@ -559,7 +582,7 @@ var backupAllowedPrevWords = map[string]struct{}{
 func isBackupInColumnPosition(stmt string, tokens []sqlWordToken, idx int) bool {
 	// Check the non-whitespace character immediately preceding the BACKUP token.
 	p := tokens[idx].start - 1
-	for p >= 0 && isASCIIWhitespace(stmt[p]) {
+	for p >= 0 && stmt[p] <= 0x20 {
 		p--
 	}
 	if p < 0 {
@@ -576,25 +599,144 @@ func isBackupInColumnPosition(stmt string, tokens []sqlWordToken, idx int) bool 
 	return false
 }
 
-// hasMSSQLFourPartName reports whether stmt contains a 4-part dotted identifier chain
-// (e.g. [SRV].master.sys.databases, SRV.master..sysobjects, SRV...t) which queries a linked server.
-// 3-part names (db.dbo.t) and 3-part wildcards (db.dbo.t.*) remain allowed.
-func hasMSSQLFourPartName(stmt string) bool {
+// isMySQLNonCallPrefixContext returns true when a MySQL/MariaDB identifier matching a
+// side-effect function prefix is in a CTE column-list or table/alias context rather than a call:
+// e.g. "WITH master_cte (id) AS (...)", ", master_cte (id) AS (...)", "JOIN master_x (y)", ") AS master_x (y)".
+func isMySQLNonCallPrefixContext(stmt string, tokens []sqlWordToken, idx int) bool {
+	tok := tokens[idx]
 	n := len(stmt)
+
+	// 1. CTE with column list: ident ( ... ) AS (
+	j := tok.end
+	for j < n && stmt[j] <= 0x20 {
+		j++
+	}
+	if j < n && stmt[j] == '(' {
+		depth := 0
+		k := j
+		for k < n {
+			if stmt[k] == '(' {
+				depth++
+			} else if stmt[k] == ')' {
+				depth--
+				if depth == 0 {
+					k++
+					break
+				}
+			}
+			k++
+		}
+		if depth == 0 {
+			for k < n && stmt[k] <= 0x20 {
+				k++
+			}
+			if k+2 <= n && strings.EqualFold(stmt[k:k+2], "AS") {
+				afterAS := k + 2
+				if afterAS < n {
+					r, _ := utf8.DecodeRuneInString(stmt[afterAS:])
+					if !isIdentContinueRune(r) {
+						for afterAS < n && stmt[afterAS] <= 0x20 {
+							afterAS++
+						}
+						if afterAS < n && stmt[afterAS] == '(' {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Directly preceded by WITH, RECURSIVE, JOIN, FROM, AS, or closing paren ')' (derived table alias).
+	p := tok.start - 1
+	for p >= 0 && stmt[p] <= 0x20 {
+		p--
+	}
+	if p >= 0 && stmt[p] == ')' {
+		return true
+	}
+	if idx > 0 && tokens[idx-1].end == p+1 {
+		switch tokens[idx-1].word {
+		case "WITH", "RECURSIVE", "JOIN", "FROM", "AS":
+			return true
+		}
+	}
+	return false
+}
+
+type tableScanFrame struct {
+	inFrom      bool
+	expectTable bool
+}
+
+// hasMSSQLFourPartTableRef reports whether stmt contains a 4-part dotted linked-server object
+// reference in table position (after FROM, JOIN, APPLY, or a FROM-clause comma, including
+// parenthesized joins) or a 4-part wildcard (a.b.c.d.*). 4-part column references
+// (db.schema.table.col) and XML/CLR method calls (dbo.t.doc.value(...)) remain allowed.
+func hasMSSQLFourPartTableRef(stmt string) bool {
+	n := len(stmt)
+	stack := []tableScanFrame{{}}
+
 	for i := 0; i < n; {
-		if !isTagStart(stmt[i]) {
+		if stmt[i] <= 0x20 {
 			i++
 			continue
 		}
-		// Read initial identifier.
-		i++
-		for i < n && (isIdentChar(stmt[i]) || stmt[i] == '$') {
+		switch stmt[i] {
+		case '(':
+			top := &stack[len(stack)-1]
+			childExpect := top.expectTable
+			top.expectTable = false
+			stack = append(stack, tableScanFrame{inFrom: childExpect, expectTable: childExpect})
 			i++
+			continue
+		case ')':
+			if len(stack) > 1 {
+				stack = stack[:len(stack)-1]
+			}
+			i++
+			continue
+		case ',':
+			top := &stack[len(stack)-1]
+			if top.inFrom {
+				top.expectTable = true
+			}
+			i++
+			continue
+		case '\'':
+			i++
+			for i < n && stmt[i] != '\'' {
+				i++
+			}
+			if i < n {
+				i++
+			}
+			continue
 		}
+
+		r, sz := utf8.DecodeRuneInString(stmt[i:])
+		if !isIdentStartRune(r) {
+			i += sz
+			continue
+		}
+
+		wordStart := i
+		i += sz
+		for i < n {
+			cr, csz := utf8.DecodeRuneInString(stmt[i:])
+			if !isIdentContinueRune(cr) {
+				break
+			}
+			i += csz
+		}
+		firstWord := strings.ToUpper(stmt[wordStart:i])
+
 		dots := 0
+		lastSegIdent := false
+		trailingStar := false
 		for {
 			j := i
-			for j < n && isASCIIWhitespace(stmt[j]) {
+			for j < n && stmt[j] <= 0x20 {
 				j++
 			}
 			if j >= n || stmt[j] != '.' {
@@ -602,22 +744,77 @@ func hasMSSQLFourPartName(stmt string) bool {
 			}
 			dots++
 			j++
-			for j < n && isASCIIWhitespace(stmt[j]) {
+			for j < n && stmt[j] <= 0x20 {
 				j++
 			}
-			if j < n && isTagStart(stmt[j]) {
-				j++
-				for j < n && (isIdentChar(stmt[j]) || stmt[j] == '$') {
-					j++
-				}
-				if dots >= 3 {
-					return true
-				}
-				i = j
-				continue
+			if j < n && stmt[j] == '*' {
+				trailingStar = true
+				lastSegIdent = false
+				i = j + 1
+				break
 			}
-			// Empty segment (e.g. ".." in SRV.master..sysobjects) or non-ident (e.g. "*").
+			if j < n {
+				nr, nsz := utf8.DecodeRuneInString(stmt[j:])
+				if isIdentStartRune(nr) {
+					j += nsz
+					for j < n {
+						cr, csz := utf8.DecodeRuneInString(stmt[j:])
+						if !isIdentContinueRune(cr) {
+							break
+						}
+						j += csz
+					}
+					lastSegIdent = true
+					trailingStar = false
+					i = j
+					continue
+				}
+			}
+			// Empty segment (e.g. ".." in SRV.master..sysobjects).
+			lastSegIdent = false
 			i = j
+		}
+
+		top := &stack[len(stack)-1]
+		if dots >= 4 && trailingStar {
+			return true
+		}
+		if dots >= 3 && lastSegIdent && top.expectTable {
+			return true
+		}
+
+		if dots == 0 {
+			switch firstWord {
+			case "FROM", "JOIN", "APPLY":
+				top.inFrom = true
+				top.expectTable = true
+			case "WHERE", "GROUP", "HAVING", "ORDER", "UNION", "EXCEPT", "INTERSECT",
+				"OPTION", "SELECT", "INTO", "SET", "VALUES", "OFFSET", "FETCH", "WINDOW":
+				top.inFrom = false
+				top.expectTable = false
+			case "FOR":
+				// Keep inFrom active for temporal "FOR SYSTEM_TIME ..." table clauses.
+				k := i
+				for k < n && stmt[k] <= 0x20 {
+					k++
+				}
+				nextStart := k
+				for k < n {
+					cr, csz := utf8.DecodeRuneInString(stmt[k:])
+					if !isIdentContinueRune(cr) {
+						break
+					}
+					k += csz
+				}
+				if !strings.EqualFold(stmt[nextStart:k], "SYSTEM_TIME") {
+					top.inFrom = false
+					top.expectTable = false
+				}
+			default:
+				top.expectTable = false
+			}
+		} else {
+			top.expectTable = false
 		}
 	}
 	return false
@@ -628,18 +825,14 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 	enforceMSSQL := engine == storage.EngineMSSQL || engine == ""
 	enforcePG := engine == storage.EnginePostgres || engine == ""
 	enforceMySQL := isMySQLFamily(engine) || engine == ""
-	if enforceMSSQL && hasMSSQLFourPartName(stmt) {
+	if enforceMSSQL && hasMSSQLFourPartTableRef(stmt) {
 		return fmt.Errorf("%w: 4-part linked-server object references are not allowed", ErrWriteQueryBlocked)
-	}
-	if enforcePG {
-		for _, m := range pgSystemFunctionCall.FindAllStringSubmatch(strings.ToUpper(stmt), -1) {
-			if !isAllowedPGSystemFunction(m[1]) {
-				return fmt.Errorf("%w: system function %s is not on the read-only allow list", ErrWriteQueryBlocked, m[1])
-			}
-		}
 	}
 	for i, tok := range tokens {
 		word := tok.word
+		if enforcePG && tok.isCall && strings.HasPrefix(word, "PG_") && !isAllowedPGSystemFunction(word) {
+			return fmt.Errorf("%w: system function %s is not on the read-only allow list", ErrWriteQueryBlocked, word)
+		}
 		// Row-locking clauses; FOR UPDATE variants are already caught by the UPDATE keyword.
 		if (enforcePG || enforceMySQL) && word == "FOR" && i+1 < len(tokens) && (tokens[i+1].word == "SHARE" || tokens[i+1].word == "KEY") {
 			return fmt.Errorf("%w: row-locking clause FOR %s", ErrWriteQueryBlocked, tokens[i+1].word)
@@ -671,13 +864,27 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 			return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
 		}
 		if enforceMySQL {
-			if tok.isCall && isMySQLForbiddenFunction(word) {
+			if tok.isCall && isMySQLForbiddenFunction(word) && !isMySQLNonCallPrefixContext(stmt, tokens, i) {
 				return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
 			}
 			if _, bad := mysqlForbiddenStatements[word]; bad {
+				if isMySQLFamily(engine) {
+					if word == "USE" && i+1 < len(tokens) && (tokens[i+1].word == "INDEX" || tokens[i+1].word == "KEY") {
+						goto afterMySQLKeywordCheck
+					}
+					if targets, isCond := mysqlConditionalStatementTargets[word]; isCond {
+						if i+1 < len(tokens) {
+							if _, isTarget := targets[tokens[i+1].word]; isTarget {
+								return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, word)
+							}
+						}
+						goto afterMySQLKeywordCheck
+					}
+				}
 				return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, word)
 			}
 		}
+	afterMySQLKeywordCheck:
 		if enforceMSSQL {
 			if tok.isCall && isMSSQLForbiddenFunction(word) {
 				return fmt.Errorf("%w: forbidden function %s", ErrWriteQueryBlocked, word)
@@ -806,7 +1013,7 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 
 		// Single-quoted literal '...'
 		if ch == '\'' {
-			escapeBackslash := allowEBackslash && i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isIdentChar(s[i-2]))
+			escapeBackslash := allowEBackslash && i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && !endsWithIdentRune(s[:i-1])
 			i++
 			closed := false
 			for i < n {
@@ -844,12 +1051,12 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 		}
 
 		// Reject PostgreSQL U&"..." / U&'...' unicode-escaped identifiers and literals directly.
-		if rejectUnicodeEscape && (ch == 'u' || ch == 'U') && (i == 0 || !isIdentChar(s[i-1])) && i+2 < n && s[i+1] == '&' && (s[i+2] == '"' || s[i+2] == '\'') {
+		if rejectUnicodeEscape && (ch == 'u' || ch == 'U') && !endsWithIdentRune(s[:i]) && i+2 < n && s[i+1] == '&' && (s[i+2] == '"' || s[i+2] == '\'') {
 			return "", errors.New("unicode-escaped literals/identifiers (U&\" / U&') are not allowed")
 		}
 
 		// PostgreSQL dollar-quoted literal $tag$...$tag$ (only when '$' is not continuing an identifier or another '$')
-		prevIsIdentOrDollar := i > 0 && (isIdentChar(s[i-1]) || s[i-1] == '$')
+		prevIsIdentOrDollar := (i > 0 && s[i-1] == '$') || endsWithIdentRune(s[:i])
 		if ch == '$' && allowDollarQuote && !prevIsIdentOrDollar {
 			if tag, ok := parseDollarTag(s[i:]); ok {
 				bodyStart := i + len(tag)
@@ -985,10 +1192,23 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			continue
 		}
 
-		// Servers accept non-ASCII letters in bare identifiers and dollar-quote tags, which this
-		// byte scanner cannot delimit; outside quotes they would let code hide from the checks.
+		// Reject ASCII control characters outside literals, quoted identifiers, and comments
+		// (e.g. SQL Server treats 0x01..0x1f like whitespace in ABS\x01(-5)).
+		if (ch < 0x20 && !isASCIIWhitespace(ch)) || ch == 0x7f {
+			return "", errors.New("control characters are not allowed outside string literals, quoted identifiers and comments")
+		}
+
+		// Allow Unicode letters and digits in bare identifiers (e.g. año, descripción),
+		// while rejecting non-ASCII spaces, format/invisible controls, halfwidth/fullwidth
+		// lookalike forms (U+FF00..U+FFEF), punctuation, and invalid UTF-8.
 		if ch >= 0x80 {
-			return "", errors.New("non-ASCII characters are only allowed inside string literals, quoted identifiers and comments")
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if (r == utf8.RuneError && sz == 1) || !(unicode.IsLetter(r) || unicode.IsDigit(r)) || (r >= 0xFF00 && r <= 0xFFEF) {
+				return "", errors.New("non-ASCII characters outside string literals, quoted identifiers and comments must be Unicode letters or digits")
+			}
+			b.WriteString(s[i : i+sz])
+			i += sz
+			continue
 		}
 		b.WriteByte(ch)
 		i++
@@ -1004,26 +1224,37 @@ func parseDollarTag(s string) (string, bool) {
 	if s[1] == '$' {
 		return "$$", true
 	}
-	if !isTagStart(s[1]) {
+	r, sz := utf8.DecodeRuneInString(s[1:])
+	if (r == utf8.RuneError && sz == 1) || !isIdentStartRune(r) {
 		return "", false
 	}
-	for i := 2; i < len(s); i++ {
+	for i := 1 + sz; i < len(s); {
 		if s[i] == '$' {
 			return s[:i+1], true
 		}
-		if !isIdentChar(s[i]) {
+		cr, csz := utf8.DecodeRuneInString(s[i:])
+		if (cr == utf8.RuneError && csz == 1) || !isIdentContinueRune(cr) || cr == '$' {
 			return "", false
 		}
+		i += csz
 	}
 	return "", false
 }
 
-func isTagStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+func isIdentStartRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (r >= 0x80 && unicode.IsLetter(r))
 }
 
-func isIdentChar(c byte) bool {
-	return isTagStart(c) || (c >= '0' && c <= '9')
+func isIdentContinueRune(r rune) bool {
+	return isIdentStartRune(r) || (r >= '0' && r <= '9') || r == '$' || (r >= 0x80 && unicode.IsDigit(r))
+}
+
+func endsWithIdentRune(s string) bool {
+	if s == "" {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return isIdentContinueRune(r) && r != '$'
 }
 
 func normalizeSQLWhitespace(s string) string {
@@ -1036,7 +1267,7 @@ func startsWithWord(s string) bool {
 		if unicode.IsSpace(r) {
 			continue
 		}
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+		return isIdentStartRune(r)
 	}
 	return false
 }
@@ -1056,15 +1287,20 @@ func tokenizeSQLWordTokens(s string) []sqlWordToken {
 	var tokens []sqlWordToken
 	n := len(s)
 	for i := 0; i < n; {
-		if isTagStart(s[i]) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if isIdentStartRune(r) {
 			start := i
-			i++
-			for i < n && (isIdentChar(s[i]) || s[i] == '$') {
-				i++
+			i += sz
+			for i < n {
+				cr, csz := utf8.DecodeRuneInString(s[i:])
+				if !isIdentContinueRune(cr) {
+					break
+				}
+				i += csz
 			}
 			end := i
 			j := end
-			for j < n && isASCIIWhitespace(s[j]) {
+			for j < n && s[j] <= 0x20 {
 				j++
 			}
 			tokens = append(tokens, sqlWordToken{
@@ -1075,7 +1311,7 @@ func tokenizeSQLWordTokens(s string) []sqlWordToken {
 			})
 			continue
 		}
-		i++
+		i += sz
 	}
 	return tokens
 }

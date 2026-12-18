@@ -1738,13 +1738,16 @@ func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
 	}
 }
 
-func TestScanServerMetaSkipsSingleUserAndAutoCloseD3(t *testing.T) {
-	// Verify queryDatabases checks SINGLE_USER and is_auto_close_on BEFORE calling HAS_DBACCESS.
+func TestScanServerMetaSkipsSingleUserAndAllowsAutoCloseF3(t *testing.T) {
+	// F3: Verify queryDatabases checks SINGLE_USER BEFORE calling HAS_DBACCESS,
+	// and does NOT skip AUTO_CLOSE databases by default (SQL Server Express default).
 	idxSingle := strings.Index(queryDatabases, "SINGLE_USER")
-	idxAuto := strings.Index(queryDatabases, "is_auto_close_on")
 	idxHas := strings.Index(queryDatabases, "HAS_DBACCESS")
-	if idxSingle < 0 || idxAuto < 0 || idxHas < 0 || idxSingle > idxHas || idxAuto > idxHas {
-		t.Fatalf("queryDatabases must check SINGLE_USER and is_auto_close_on before HAS_DBACCESS:\n%s", queryDatabases)
+	if idxSingle < 0 || idxHas < 0 || idxSingle > idxHas {
+		t.Fatalf("queryDatabases must check SINGLE_USER before HAS_DBACCESS:\n%s", queryDatabases)
+	}
+	if strings.Contains(queryDatabases, "WHEN ISNULL(d.is_auto_close_on, 0) = 1 THEN 0") {
+		t.Fatalf("queryDatabases must not mark AUTO_CLOSE databases inaccessible by default:\n%s", queryDatabases)
 	}
 
 	db, mock, err := sqlmock.New()
@@ -1757,7 +1760,7 @@ func TestScanServerMetaSkipsSingleUserAndAutoCloseD3(t *testing.T) {
 		sqlmock.NewRows([]string{"name", "state_desc", "accessible", "owner", "collation", "size_mb", "compatibility_level", "recovery_model_desc", "user_access_desc", "is_auto_close_on"}).
 			AddRow("ERP", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 100.0, 150, "FULL", "MULTI_USER", false).
 			AddRow("Maint_Single", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 20.0, 150, "SIMPLE", "SINGLE_USER", false).
-			AddRow("Legacy_AutoClose", "ONLINE", false, "sa", "SQL_Latin1_General_CP1_CI_AS", 15.0, 110, "SIMPLE", "MULTI_USER", true),
+			AddRow("Express_AutoClose", "ONLINE", true, "sa", "SQL_Latin1_General_CP1_CI_AS", 15.0, 160, "SIMPLE", "MULTI_USER", true),
 	)
 	mock.ExpectQuery(`FROM sys\.server_principals`).WillReturnRows(sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "is_disabled", "is_sysadmin", "sid_hex"}))
 	mock.ExpectQuery(`FROM sys\.server_role_members`).WillReturnRows(sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}))
@@ -1774,14 +1777,17 @@ func TestScanServerMetaSkipsSingleUserAndAutoCloseD3(t *testing.T) {
 	if len(meta.Databases) != 3 {
 		t.Fatalf("expected 3 databases, got %d", len(meta.Databases))
 	}
-	if !meta.Databases[0].Accessible || meta.Databases[1].Accessible || meta.Databases[2].Accessible {
-		t.Fatalf("expected ERP accessible and SINGLE_USER/AUTO_CLOSE inaccessible: %+v", meta.Databases)
+	if !meta.Databases[0].Accessible || meta.Databases[1].Accessible || !meta.Databases[2].Accessible {
+		t.Fatalf("expected ERP and Express_AutoClose accessible, SINGLE_USER inaccessible: %+v", meta.Databases)
+	}
+	if !strings.Contains(meta.Databases[2].MetadataJSON, `"auto_close":true`) || strings.Contains(meta.Databases[2].MetadataJSON, "skip_reason") {
+		t.Fatalf("unexpected AUTO_CLOSE MetadataJSON: %s", meta.Databases[2].MetadataJSON)
 	}
 	joined := strings.Join(meta.Warnings, "\n")
 	if !strings.Contains(joined, "Maint_Single") || !strings.Contains(joined, "single_user") {
 		t.Fatalf("expected SINGLE_USER skip warning, got %v", meta.Warnings)
 	}
-	if !strings.Contains(joined, "Legacy_AutoClose") || !strings.Contains(joined, "auto_close") {
-		t.Fatalf("expected AUTO_CLOSE skip warning, got %v", meta.Warnings)
+	if strings.Contains(joined, "Express_AutoClose") || strings.Contains(joined, "auto_close") {
+		t.Fatalf("must NOT emit AUTO_CLOSE skip warning by default, got %v", meta.Warnings)
 	}
 }

@@ -76,6 +76,7 @@ type DatabaseInfo struct {
 	Owner        string  `json:"owner"`
 	Collation    string  `json:"collation"`
 	SizeMB       float64 `json:"size_mb"`
+	SizeUnknown  bool    `json:"-"`
 	MetadataJSON string  `json:"metadata_json"`
 }
 

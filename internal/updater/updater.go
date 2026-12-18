@@ -158,6 +158,16 @@ func (c *Client) RepoReleasesURL() string {
 	return fmt.Sprintf("https://github.com/%s/%s/releases", c.repoOwner(), c.repoName())
 }
 
+// ExpectedInstallerName returns the canonical Windows NSIS installer filename
+// bound to a normalized release version (e.g. "TejonMap-2.33.2-windows-amd64-setup.exe").
+func ExpectedInstallerName(version string) string {
+	norm := NormalizeVersion(version)
+	if norm == "" {
+		return ""
+	}
+	return fmt.Sprintf("TejonMap-%s%s", norm, ExpectedInstallerSuffix)
+}
+
 // ValidateAllowedURL enforces HTTPS and an allowlisted official GitHub host without userinfo.
 func ValidateAllowedURL(rawURL string) error {
 	trimmed := strings.TrimSpace(rawURL)
@@ -352,7 +362,7 @@ func (c *Client) checkLatestViaAPI(ctx context.Context, currentVersion, locale s
 	info.ReleaseNotes = ExtractLocaleReleaseNotes(dto.Body, locale)
 	info.UpdateAvailable = IsNewerVersion(currentVersion, dto.TagName)
 
-	exactSetupName := fmt.Sprintf("TejonMap-%s%s", info.LatestVersion, ExpectedInstallerSuffix)
+	exactSetupName := ExpectedInstallerName(info.LatestVersion)
 	for _, asset := range dto.Assets {
 		name := strings.TrimSpace(asset.Name)
 		dlURL := strings.TrimSpace(asset.BrowserDownloadURL)
@@ -364,13 +374,7 @@ func (c *Client) checkLatestViaAPI(ctx context.Context, currentVersion, locale s
 			info.ChecksumsSigURL = dlURL
 			continue
 		}
-		if strings.EqualFold(name, exactSetupName) && dlURL != "" {
-			info.InstallerName = name
-			info.InstallerURL = dlURL
-			info.InstallerSize = asset.Size
-			continue
-		}
-		if info.InstallerURL == "" && strings.HasSuffix(strings.ToLower(name), ExpectedInstallerSuffix) && dlURL != "" {
+		if exactSetupName != "" && strings.EqualFold(name, exactSetupName) && dlURL != "" {
 			info.InstallerName = name
 			info.InstallerURL = dlURL
 			info.InstallerSize = asset.Size
@@ -500,6 +504,10 @@ func (c *Client) DownloadAndVerify(
 ) (DownloadedInstaller, error) {
 	if strings.TrimSpace(rel.InstallerURL) == "" || strings.TrimSpace(rel.InstallerName) == "" {
 		return DownloadedInstaller{}, ErrInstallerMissing
+	}
+	expectedName := ExpectedInstallerName(rel.LatestVersion)
+	if expectedName == "" || !strings.EqualFold(strings.TrimSpace(rel.InstallerName), expectedName) {
+		return DownloadedInstaller{}, fmt.Errorf("%w: installer %q does not match announced version %q", ErrInstallerMissing, rel.InstallerName, rel.LatestVersion)
 	}
 	if strings.TrimSpace(rel.ChecksumsURL) == "" {
 		return DownloadedInstaller{}, ErrChecksumsMissing

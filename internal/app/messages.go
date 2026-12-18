@@ -360,6 +360,18 @@ func localizeScannerWarning(locale, raw string) string {
 		}
 		return "Opcional: se omitieron los tamaños de bases de datos en MySQL/MariaDB (" + detail + ")."
 	}
+	if strings.Contains(lower, "account lacks select on mysql.user") {
+		if isEN {
+			return "Note: the scan account lacks SELECT on mysql.user; showing only its own privileges via information_schema (run the optional GRANTs in the recommended script to audit all accounts)."
+		}
+		return "Nota: la cuenta de escaneo no tiene SELECT en mysql.user; se muestran solo sus propios permisos vía information_schema (aplica los GRANT opcionales del script recomendado para auditar todas las cuentas)."
+	}
+	if strings.Contains(lower, "account lacks select on mysql.tables_priv") {
+		if isEN {
+			return "Note: the scan account lacks SELECT on mysql.tables_priv/procs_priv; showing only its own table/column permissions via information_schema."
+		}
+		return "Nota: la cuenta de escaneo no tiene SELECT en mysql.tables_priv/procs_priv; se muestran solo sus propios permisos de tablas y columnas vía information_schema."
+	}
 	if isEN {
 		return trimmed
 	}

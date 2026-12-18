@@ -37,7 +37,6 @@ func (s *Scanner) listDatabasesWithWarnings(ctx context.Context, ro *scanner.Rea
 	var (
 		out           []scanner.DatabaseInfo
 		singleUserDBs []string
-		autoCloseDBs  []string
 	)
 	for rows.Next() {
 		var (
@@ -50,7 +49,7 @@ func (s *Scanner) listDatabasesWithWarnings(ctx context.Context, ro *scanner.Rea
 			return nil, nil, fmt.Errorf("scan mssql database row: %w", err)
 		}
 		isSingleUser := strings.EqualFold(strings.TrimSpace(userAccess), "SINGLE_USER")
-		if isSingleUser || isAutoClose {
+		if isSingleUser {
 			accessible = false
 		}
 		metaMap := map[string]any{
@@ -59,14 +58,9 @@ func (s *Scanner) listDatabasesWithWarnings(ctx context.Context, ro *scanner.Rea
 			"user_access":         userAccess,
 			"auto_close":          isAutoClose,
 		}
-		if strings.EqualFold(strings.TrimSpace(state), "ONLINE") {
-			if isSingleUser {
-				metaMap["skip_reason"] = "SINGLE_USER"
-				singleUserDBs = append(singleUserDBs, name)
-			} else if isAutoClose {
-				metaMap["skip_reason"] = "AUTO_CLOSE"
-				autoCloseDBs = append(autoCloseDBs, name)
-			}
+		if strings.EqualFold(strings.TrimSpace(state), "ONLINE") && isSingleUser {
+			metaMap["skip_reason"] = "SINGLE_USER"
+			singleUserDBs = append(singleUserDBs, name)
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		out = append(out, scanner.DatabaseInfo{
@@ -85,9 +79,6 @@ func (s *Scanner) listDatabasesWithWarnings(ctx context.Context, ro *scanner.Rea
 	var warnings []string
 	if len(singleUserDBs) > 0 {
 		warnings = append(warnings, fmt.Sprintf("mssql single_user databases skipped (%d): %s", len(singleUserDBs), strings.Join(singleUserDBs, ", ")))
-	}
-	if len(autoCloseDBs) > 0 {
-		warnings = append(warnings, fmt.Sprintf("mssql auto_close databases skipped (%d): %s", len(autoCloseDBs), strings.Join(autoCloseDBs, ", ")))
 	}
 	return out, warnings, nil
 }

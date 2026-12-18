@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -206,9 +207,11 @@ func (c *sessionGuardConnector) Connect(ctx context.Context) (driver.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	if err := configureReadOnlySession(ctx, conn, c.timeout); err != nil {
+	if warn, err := configureReadOnlySessionWithWarning(ctx, conn, c.timeout); err != nil {
 		_ = conn.Close()
 		return nil, err
+	} else if warn != "" {
+		log.Printf("mysql: %s", scanner.SanitizeSecrets(warn))
 	}
 	return conn, nil
 }
@@ -232,37 +235,73 @@ func isMySQLErrorCode(err error, code uint16) bool {
 	return errors.As(err, &myErr) && myErr.Number == code
 }
 
+func supportsMySQLMaxExecutionTime(ver serverVersionInfo) bool {
+	if ver.isMariaDB {
+		return false
+	}
+	if isVersionAtLeast(ver, 5, 7, 8) {
+		return true
+	}
+	// Aurora MySQL 2.x (5.7.mysql_aurora.2.x) is MySQL 5.7.12+ and Aurora 3.x (8.0.mysql_aurora.3.x) is 8.0.23+.
+	return ver.isAurora && (ver.major > 5 || (ver.major == 5 && ver.minor >= 7))
+}
+
 // configureReadOnlySession sets server-side statement timeout and session read-only mode
 // after connecting (without Config.Params, which fails on unknown variables in older servers).
 func configureReadOnlySession(ctx context.Context, conn driver.Conn, timeout time.Duration) error {
+	warn, err := configureReadOnlySessionWithWarning(ctx, conn, timeout)
+	if warn != "" {
+		log.Printf("mysql: %s", scanner.SanitizeSecrets(warn))
+	}
+	return err
+}
+
+func configureReadOnlySessionWithWarning(ctx context.Context, conn driver.Conn, timeout time.Duration) (string, error) {
 	queryer, okQ := conn.(driver.QueryerContext)
 	execer, okE := conn.(driver.ExecerContext)
 	if !okQ || !okE {
-		return nil
+		return "", nil
 	}
 
 	verStr, err := queryConnSingleString(ctx, queryer, "SELECT @@version")
 	if err != nil {
-		return fmt.Errorf("query mysql session version: %w", err)
+		return "", fmt.Errorf("query mysql session version: %w", err)
 	}
 	ver := parseServerVersion(verStr, "")
 
+	var warning string
 	if timeout > 0 {
-		if !ver.isMariaDB && isVersionAtLeast(ver, 5, 7, 8) {
+		if supportsMySQLMaxExecutionTime(ver) {
 			ms := timeout.Milliseconds()
 			if ms < 1 {
 				ms = 1
 			}
-			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_execution_time = %d", ms), nil); err != nil && !isMySQLErrorCode(err, 1193) {
-				return fmt.Errorf("set mysql max_execution_time: %w", err)
+			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_execution_time = %d", ms), nil); err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) {
+					return "", fmt.Errorf("set mysql max_execution_time: %w", err)
+				}
+				if !isMySQLErrorCode(err, 1193) {
+					warning = fmt.Sprintf("optional SET SESSION max_execution_time = %d skipped: %v", ms, err)
+				}
 			}
 		} else if ver.isMariaDB && isVersionAtLeast(ver, 10, 1, 1) {
 			sec := timeout.Seconds()
 			if sec < 0.001 {
 				sec = 0.001
 			}
-			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_statement_time = %.3f", sec), nil); err != nil && !isMySQLErrorCode(err, 1193) {
-				return fmt.Errorf("set mariadb max_statement_time: %w", err)
+			if _, err := execer.ExecContext(ctx, fmt.Sprintf("SET SESSION max_statement_time = %.3f", sec), nil); err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) {
+					return "", fmt.Errorf("set mariadb max_statement_time: %w", err)
+				}
+				if !isMySQLErrorCode(err, 1193) {
+					warning = fmt.Sprintf("optional SET SESSION max_statement_time = %.3f skipped: %v", sec, err)
+				}
 			}
 		}
 	}
@@ -270,13 +309,13 @@ func configureReadOnlySession(ctx context.Context, conn driver.Conn, timeout tim
 	if _, err := execer.ExecContext(ctx, "SET SESSION transaction_read_only = 1", nil); err != nil {
 		if isMySQLErrorCode(err, 1193) {
 			if _, fbErr := execer.ExecContext(ctx, "SET SESSION tx_read_only = 1", nil); fbErr != nil && !isMySQLErrorCode(fbErr, 1193) {
-				return fmt.Errorf("set mysql tx_read_only: %w", fbErr)
+				return warning, fmt.Errorf("set mysql tx_read_only: %w", fbErr)
 			}
 		} else {
-			return fmt.Errorf("set mysql transaction_read_only: %w", err)
+			return warning, fmt.Errorf("set mysql transaction_read_only: %w", err)
 		}
 	}
-	return nil
+	return warning, nil
 }
 
 func queryConnSingleString(ctx context.Context, queryer driver.QueryerContext, query string) (string, error) {

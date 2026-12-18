@@ -88,14 +88,15 @@ func runLiveMySQLFamilySuite(t *testing.T, engine storage.EngineKind, host strin
 		"CREATE DATABASE IF NOT EXISTS `lab_sales`",
 		"CREATE DATABASE IF NOT EXISTS `labXsales`",
 		"DROP TABLE IF EXISTS `lab_sales`.`t_cols`",
-		"CREATE TABLE `lab_sales`.`t_cols` (id INT PRIMARY KEY, `lock` INT, backup VARCHAR(20), dblink_conn VARCHAR(20), master_id INT, wait_time INT)",
-		"INSERT INTO `lab_sales`.`t_cols` VALUES (1, 7, 'ok', 'none', 42, 99)",
+		"CREATE TABLE `lab_sales`.`t_cols` (id INT PRIMARY KEY, `lock` INT, backup VARCHAR(20), dblink_conn VARCHAR(20), master_id INT, wait_time INT, año INT, start INT, `begin` INT, reset INT, `change` INT, flush INT, INDEX idx_year (año))",
+		"INSERT INTO `lab_sales`.`t_cols` VALUES (1, 7, 'ok', 'none', 42, 99, 2026, 1, 2, 3, 4, 5)",
 		"DROP PROCEDURE IF EXISTS `lab_sales`.`sp_ping`",
 		"CREATE PROCEDURE `lab_sales`.`sp_ping`() SELECT 1 AS ok",
 		"DROP USER IF EXISTS 'tejonmap_ro'@'%'",
 		"DROP USER IF EXISTS 'u_write_role'@'%'",
 		"DROP USER IF EXISTS 'u_admin_priv'@'%'",
 		"DROP USER IF EXISTS 'u_global_sel'@'%'",
+		"DROP USER IF EXISTS 'u_f6_priv'@'%'",
 		"DROP ROLE IF EXISTS 'rol_writer'",
 		"CREATE ROLE 'rol_writer'",
 		"GRANT INSERT ON `lab_sales`.* TO 'rol_writer'",
@@ -105,13 +106,18 @@ func runLiveMySQLFamilySuite(t *testing.T, engine storage.EngineKind, host strin
 		"CREATE USER 'u_admin_priv'@'%' IDENTIFIED BY 'TempAdminPass_1!'",
 		"CREATE USER 'u_global_sel'@'%' IDENTIFIED BY 'TempGlobalPass_1!'",
 		"GRANT SELECT, PROCESS, SHOW VIEW ON *.* TO 'u_global_sel'@'%'",
+		"CREATE USER 'u_f6_priv'@'%' IDENTIFIED BY 'TempF6Pass_1!'",
 	}
 	if isMaria {
-		setupStmts = append(setupStmts, "GRANT SELECT, PROCESS, SHOW VIEW, BINLOG ADMIN ON *.* TO 'u_admin_priv'@'%'")
+		setupStmts = append(setupStmts,
+			"GRANT SELECT, PROCESS, SHOW VIEW, BINLOG ADMIN ON *.* TO 'u_admin_priv'@'%'",
+			"GRANT BINLOG ADMIN, CONNECTION ADMIN, READ_ONLY ADMIN, SET USER, DELETE HISTORY ON *.* TO 'u_f6_priv'@'%'",
+		)
 	} else {
 		setupStmts = append(setupStmts,
 			"GRANT SELECT, PROCESS, SHOW VIEW, SHOW_ROUTINE, CONNECTION_ADMIN ON *.* TO 'u_admin_priv'@'%'",
 			"GRANT SHOW_ROUTINE ON *.* TO 'u_write_role'@'%'",
+			"GRANT CREATE ROLE, DROP ROLE, CREATE TABLESPACE ON *.* TO 'u_f6_priv'@'%'",
 		)
 	}
 	for _, stmt := range setupStmts {
@@ -145,6 +151,9 @@ func runLiveMySQLFamilySuite(t *testing.T, engine storage.EngineKind, host strin
 		"SELECT MASTER_GTID_WAIT('0-1-1')",
 		"SELECT WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS('0-1-1')",
 		"SELECT NEXT VALUE FOR s",
+		"SELECT version_token_lock_exclusive('a',10)",
+		"SELECT service_get_read_locks('ns','a',10)",
+		"SELECT SLEEP\x01(1)",
 	}
 	for _, q := range blockedPayloads {
 		if _, err := sc.ExecuteReadOnlyQuery(ctx, rootCfg, "lab_sales", q, 10); !errors.Is(err, scanner.ErrWriteQueryBlocked) {
@@ -152,13 +161,20 @@ func runLiveMySQLFamilySuite(t *testing.T, engine storage.EngineKind, host strin
 		}
 	}
 
-	// 2. Normal SELECTs (including D2 column names) MUST succeed.
-	res, err := sc.ExecuteReadOnlyQuery(ctx, rootCfg, "lab_sales", "SELECT id, `lock`, backup, dblink_conn, master_id, wait_time FROM t_cols", 10)
-	if err != nil {
-		t.Fatalf("normal SELECT failed on %s: %v", engine, err)
+	// 2. Normal SELECTs (including D2 & F4 column names, Unicode año, USE INDEX, CTE with master_ prefix) MUST succeed.
+	validQueries := []string{
+		"SELECT id, `lock`, backup, dblink_conn, master_id, wait_time FROM t_cols",
+		"SELECT año, start, reset, flush FROM t_cols USE INDEX (idx_year)",
+		"WITH master_cte (id) AS (SELECT id FROM t_cols) SELECT * FROM master_cte",
 	}
-	if res.RowCount != 1 {
-		t.Fatalf("expected 1 row from t_cols on %s, got %d", engine, res.RowCount)
+	for _, q := range validQueries {
+		res, err := sc.ExecuteReadOnlyQuery(ctx, rootCfg, "lab_sales", q, 10)
+		if err != nil {
+			t.Fatalf("valid SELECT failed on %s (%q): %v", engine, q, err)
+		}
+		if res.RowCount != 1 {
+			t.Fatalf("expected 1 row from %q on %s, got %d", q, engine, res.RowCount)
+		}
 	}
 
 	// 3. A4: Session must have transaction_read_only = 1 and server-side timeout must abort slow query on the server.
@@ -291,12 +307,42 @@ func runLiveMySQLFamilySuite(t *testing.T, engine storage.EngineKind, host strin
 		t.Fatalf("expected lab_sales=true and labXsales=false for escaped GRANT on %s, got lab_sales=%v labXsales=%v", engine, sawLabSales, sawLabXSales)
 	}
 
-	// 7. D4: ScanServerMeta succeeds and populates databases cleanly.
+	// 7. D4 / F5.3 / F6.1: ScanServerMeta with recommended RO script (including optional grants)
+	// must NOT fail permissions and must capture MySQL 8 / MariaDB 10.5+ global privileges for u_f6_priv.
 	meta, err := sc.ScanServerMeta(ctx, roCfg)
 	if err != nil {
 		t.Fatalf("ScanServerMeta(tejonmap_ro) on %s: %v", engine, err)
 	}
 	if len(meta.Databases) == 0 {
 		t.Fatalf("expected non-empty databases from ScanServerMeta on %s", engine)
+	}
+	if meta.PrincipalsFailed || meta.PermissionsFailed || meta.MembershipsFailed {
+		t.Fatalf("F5.3 expected clean security scan with recommended RO script on %s, got failed flags (prin=%v perm=%v mem=%v warnings=%v)",
+			engine, meta.PrincipalsFailed, meta.PermissionsFailed, meta.MembershipsFailed, meta.Warnings)
+	}
+	var f6PID string
+	for _, p := range meta.Principals {
+		if p.Name == "u_f6_priv@%" {
+			f6PID = p.ID
+			break
+		}
+	}
+	if f6PID == "" {
+		t.Fatalf("F6.1 expected u_f6_priv@%% principal on %s, got %+v", engine, meta.Principals)
+	}
+	f6Perms := map[string]bool{}
+	for _, pm := range meta.Permissions {
+		if pm.PrincipalID == f6PID {
+			f6Perms[pm.PermissionName] = true
+		}
+	}
+	wantF6 := []string{"CREATE ROLE", "DROP ROLE", "CREATE TABLESPACE"}
+	if isMaria {
+		wantF6 = []string{"BINLOG ADMIN", "CONNECTION ADMIN", "READ_ONLY ADMIN", "SET USER", "DELETE HISTORY"}
+	}
+	for _, wp := range wantF6 {
+		if !f6Perms[wp] {
+			t.Fatalf("F6.1 expected %q permission for u_f6_priv@%% on %s (scanned by tejonmap_ro), got %+v", wp, engine, f6Perms)
+		}
 	}
 }
