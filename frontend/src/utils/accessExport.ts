@@ -138,6 +138,7 @@ export function buildAccessGovernanceCSV(
     'InheritedRoles',
     'RoutineCount',
     'ObjectCount',
+    'DenyCount',
     'ActiveSessions',
     'Purpose',
     'Notes',
@@ -160,6 +161,7 @@ export function buildAccessGovernanceCSV(
       clean(acc.inherited_roles.join('; ')),
       String(acc.routine_count),
       String(acc.object_count),
+      String(acc.deny_count ?? 0),
       String(acc.active_session_count),
       clean(acc.custody?.purpose ?? ''),
       clean(acc.custody?.notes ?? ''),
@@ -180,6 +182,7 @@ export function buildAccessGovernanceMarkdown(
   const clean = (v: string) => (red ? red.redactText(v) : sanitizeSecretsText(v))
   const serverLabel = red ? red.registerHost(report.server_name) || 'HOST_01' : report.server_name
 
+  const totalDeny = accounts.reduce((sum, acc) => sum + (acc.deny_count ?? 0), 0)
   const lines: string[] = [
     `# Access & Accounts Report — ${serverLabel} (${report.engine.toUpperCase()})`,
     '',
@@ -187,6 +190,7 @@ export function buildAccessGovernanceMarkdown(
     `- **Last scan:** ${report.visibility.last_scanned_at || 'N/A'}`,
     `- **Database filter:** ${clean(dbFilter) || 'All databases'}`,
     `- **Accounts shown:** ${accounts.length}`,
+    `- **Total DENY:** ${totalDeny}`,
   ]
   if (redact) {
     lines.push('- **Hosts anonymized:** true')
@@ -205,14 +209,14 @@ export function buildAccessGovernanceMarkdown(
   }
 
   lines.push(
-    '| Account | Type | Level | Delivered To | Area / Ticket | Databases | SPs | Objects | Roles |',
-    '|---|---|---|---|---|---|---:|---:|---|'
+    '| Account | Type | Level | Delivered To | Area / Ticket | Databases | SPs | Objects | DENY | Roles |',
+    '|---|---|---|---|---|---|---:|---:|---:|---|'
   )
   for (const acc of accounts) {
     const areaTicket = [clean(acc.custody?.owner_area ?? ''), clean(acc.custody?.ticket_ref ?? '')].filter(Boolean).join(' · ')
     const acctName = red ? red.registerLogin(acc.principal.name) : acc.principal.name
     lines.push(
-      `| ${escapeMdCell(acctName)} | ${escapeMdCell(acc.principal.principal_type)} | ${escapeMdCell(acc.access_level)} | ${escapeMdCell(clean(acc.custody?.assigned_to ?? '') || '—')} | ${escapeMdCell(areaTicket || '—')} | ${escapeMdCell(clean(acc.databases.join(', ') || acc.database_name) || '—')} | ${acc.routine_count} | ${acc.object_count} | ${escapeMdCell(clean(acc.inherited_roles.join(', ')) || '—')} |`
+      `| ${escapeMdCell(acctName)} | ${escapeMdCell(acc.principal.principal_type)} | ${escapeMdCell(acc.access_level)} | ${escapeMdCell(clean(acc.custody?.assigned_to ?? '') || '—')} | ${escapeMdCell(areaTicket || '—')} | ${escapeMdCell(clean(acc.databases.join(', ') || acc.database_name) || '—')} | ${acc.routine_count} | ${acc.object_count} | ${acc.deny_count ?? 0} | ${escapeMdCell(clean(acc.inherited_roles.join(', ')) || '—')} |`
     )
   }
   lines.push('')

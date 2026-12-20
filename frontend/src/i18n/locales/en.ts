@@ -638,6 +638,7 @@ export const en: Record<MessageKey, string> = {
   'permissions.targetHint': 'Pick a server, database, or object to see which accounts have access.',
   'permissions.principalServerAria': 'Principal server',
   'permissions.allServers': 'All servers',
+  'permissions.principalsCappedWarning': 'Showing the first 100 accounts/roles; use the search box to narrow the list.',
   'permissions.searchPlaceholder': 'Search user, login, or role...',
   'permissions.hideSystemPrincipals': 'Hide system accounts ({count})',
   'permissions.onlySystemPrincipalsHint': 'Only {count} system account(s) were detected in this filter.',

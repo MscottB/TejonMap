@@ -2,6 +2,7 @@
 import { BookOpen, Check, Copy, Play, ShieldCheck, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
 import { formatPrincipalType } from '../utils/principals'
 import { groupTargetAccessByCategory, permissionCategoryStyle } from '../utils/permissionGroups'
 import {
@@ -22,6 +23,7 @@ const props = defineProps<{
   serverId?: string
   databaseId?: string
   databaseName?: string
+  engine?: string
   bookmark?: CatalogBookmarkRecord | null
   existingGroups?: string[]
 }>()
@@ -35,13 +37,17 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 const accessEntries = ref<TargetAccessEntry[]>([])
 const accessLoading = ref(false)
 const accessError = ref<string | null>(null)
 let accessSeq = 0
 
-const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t))
+const effectiveEngine = computed(
+  () => props.engine || serversStore.servers.find((s) => s.id === props.serverId)?.engine || ''
+)
+const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t, effectiveEngine.value))
 const uniqueAccessPrincipalCount = computed(() => {
   const ids = new Set<string>()
   for (const e of accessEntries.value) ids.add(e.principal.id || e.principal.name)

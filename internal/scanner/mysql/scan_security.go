@@ -77,6 +77,14 @@ func formatMySQLPrincipal(user, host string) string {
 	return u + "@" + h
 }
 
+func mysqlPrincipalID(serverKey, name string) string {
+	trimmed := strings.TrimSpace(name)
+	if user, host, ok := strings.Cut(trimmed, "@"); ok {
+		trimmed = strings.TrimSpace(user) + "@" + strings.ToLower(strings.TrimSpace(host))
+	}
+	return makeStableIDExact("prin", strings.ToLower(strings.TrimSpace(serverKey)), trimmed)
+}
+
 // parseInfoSchemaGrantee normalizes "'app_ro'@'10.0.%'" -> "app_ro@10.0.%".
 func parseInfoSchemaGrantee(grantee string) string {
 	s := strings.TrimSpace(grantee)
@@ -125,7 +133,7 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 		if name == "" {
 			continue
 		}
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		pType := "MYSQL_USER"
 		if isYes(u.isRole) {
 			pType = "MYSQL_ROLE"
@@ -350,8 +358,8 @@ func (s *Scanner) scanMySQLRoleMemberships(
 			if roleName == "" || memberName == "" {
 				continue
 			}
-			roleID := makeStableID("prin", serverKey, roleName)
-			memberID := makeStableID("prin", serverKey, memberName)
+			roleID := mysqlPrincipalID(serverKey, roleName)
+			memberID := mysqlPrincipalID(serverKey, memberName)
 			if idx, ok := prinIndex[roleID]; ok {
 				meta.Principals[idx].PrincipalType = "MYSQL_ROLE"
 			} else {
@@ -412,7 +420,7 @@ func (s *Scanner) scanMySQLGlobalGrants(
 		if err := rows.Scan(&user, &host, &priv, &withGrant); err != nil {
 			return err
 		}
-		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 		if _, ok := prinIndex[pid]; !ok {
 			continue
 		}
@@ -478,7 +486,7 @@ func (s *Scanner) scanMariaDBUserPrivilegesSupplement(
 			if err := gpRows.Scan(&user, &host, &accessRaw); err != nil {
 				continue
 			}
-			pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+			pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 			if _, ok := prinIndex[pid]; !ok {
 				continue
 			}
@@ -536,7 +544,7 @@ func (s *Scanner) scanMariaDBUserPrivilegesSupplement(
 		if name == "" {
 			continue
 		}
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		if _, ok := prinIndex[pid]; !ok {
 			continue
 		}
@@ -592,7 +600,7 @@ func (s *Scanner) scanMySQLProxiesPriv(
 		if err := rows.Scan(&host, &user, &proxiedHost, &proxiedUser, &withGrant); err != nil {
 			return err
 		}
-		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 		if _, ok := prinIndex[pid]; !ok {
 			continue
 		}
@@ -654,7 +662,7 @@ func (s *Scanner) scanMySQLDatabaseGrants(
 			return err
 		}
 		name := formatMySQLPrincipal(user, host)
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		if _, ok := prinIndex[pid]; !ok {
 			continue
 		}
@@ -742,7 +750,7 @@ func matchGrantPatternToDatabases(pattern string, dbs []scanner.DatabaseInfo) []
 func (s *Scanner) scanInfoSchemaSecurityFallback(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, meta *scanner.ServerMeta) error {
 	seenPrin := make(map[string]bool)
 	ensurePrin := func(name string) string {
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		if !seenPrin[pid] {
 			seenPrin[pid] = true
 			meta.Principals = append(meta.Principals, storage.PrincipalRecord{
@@ -872,7 +880,7 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, se
 			cancel()
 			return scanErr
 		}
-		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 		for _, priv := range splitMySQLPrivSet(privSet) {
 			snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
 				ID:             makeStableID("perm", serverKey, dbName, pid, "TABLE", tableName, priv),
@@ -909,7 +917,7 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, se
 				cancel2()
 				return scanErr
 			}
-			pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+			pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 			for _, priv := range splitMySQLPrivSet(privSet) {
 				snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
 					ID:             makeStableID("perm", serverKey, dbName, pid, "ROUTINE", routineName, priv),
@@ -954,7 +962,7 @@ func (s *Scanner) scanDBSecurity(ctx context.Context, ro *scanner.ReadOnlyDB, se
 			cancel3()
 			return scanErr
 		}
-		pid := makeStableID("prin", serverKey, formatMySQLPrincipal(user, host))
+		pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
 		objName := tableName + "." + colName
 		for _, priv := range splitMySQLPrivSet(privSet) {
 			snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
@@ -993,7 +1001,7 @@ func (s *Scanner) scanInfoSchemaColumnPrivsFallback(ctx context.Context, ro *sca
 		if name == "" {
 			continue
 		}
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		pUpper := strings.ToUpper(strings.TrimSpace(priv))
 		if pUpper == "" || pUpper == "USAGE" {
 			continue
@@ -1031,7 +1039,7 @@ func (s *Scanner) scanInfoSchemaTablePrivsFallback(ctx context.Context, ro *scan
 		if name == "" {
 			continue
 		}
-		pid := makeStableID("prin", serverKey, name)
+		pid := mysqlPrincipalID(serverKey, name)
 		pUpper := strings.ToUpper(strings.TrimSpace(priv))
 		if pUpper == "" || pUpper == "USAGE" {
 			continue

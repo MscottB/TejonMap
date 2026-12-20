@@ -151,6 +151,7 @@ const paginatedSections = computed<
 const displayedPrincipalCount = computed(() =>
   displayedSections.value.reduce((sum, sec) => sum + sec.items.length, 0)
 )
+const principalsCapped = computed(() => principals.value.length >= 100)
 
 const targetServerOptions = computed<Array<{ id: string; name: string }>>(() => {
   const opts = servers.value.map((s) => ({ id: s.id, name: s.name }))
@@ -231,6 +232,12 @@ watch(
     void loadPrincipals()
     if (targetServerId.value) {
       void loadServerDatabases(targetServerId.value)
+    }
+    if (selectedPrincipalId.value && principalAccess.value) {
+      void runPrincipalQuery(selectedPrincipalId.value)
+    }
+    if (targetAccess.value) {
+      void runTargetQuery()
     }
   }
 )
@@ -419,6 +426,14 @@ async function runTargetQuery(): Promise<void> {
         />
         <span>{{ t('permissions.hideSystemPrincipals', { count: systemPrincipalsCount }) }}</span>
       </label>
+
+      <p
+        v-if="principalsCapped"
+        data-testid="lens-principals-capped-banner"
+        class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900"
+      >
+        {{ t('permissions.principalsCappedWarning') }}
+      </p>
 
       <div
         data-testid="principal-picker-list"

@@ -630,9 +630,15 @@ async function handleSaveCustody(clearAll = false): Promise<void> {
   showClearCustodyConfirm.value = false
   try {
     const isUnifiedMulti = targetMergedIds.length > 1
+    let custodyDBName = activeAcc.database_name
+    if (isUnifiedMulti) {
+      const parts = targetCustodyKey.split('/')
+      const dbPart = parts.length >= 3 ? (parts[1] ?? '') : activeAcc.database_name
+      custodyDBName = dbPart === '_server' ? '' : dbPart
+    }
     const saved = await api.savePrincipalCustody({
       server_id: targetServerId,
-      database_name: isUnifiedMulti ? '' : activeAcc.database_name,
+      database_name: custodyDBName,
       principal_name: activeAcc.principal.name,
       assigned_to: clearAll ? '' : custodyForm.assigned_to,
       owner_area: clearAll ? '' : custodyForm.owner_area,
@@ -653,13 +659,18 @@ async function handleSaveCustody(clearAll = false): Promise<void> {
       detailSeq === targetDetailSeq
 
     if (report.value?.server_id === targetServerId) {
+      const caseInsensitive = report.value.engine.toLowerCase() === 'mssql'
+      const keyEq = (a: string | undefined, b: string | undefined) => {
+        const av = (a ?? '').trim()
+        const bv = (b ?? '').trim()
+        return caseInsensitive ? av.toLowerCase() === bv.toLowerCase() : av === bv
+      }
       const mergedSet = new Set(targetMergedIds)
       const updatedAccounts = report.value.accounts.map((acc) => {
-        const matchesDirect = acc.custody_key === targetCustodyKey || mergedSet.has(acc.principal.id)
+        const matchesDirect = keyEq(acc.custody_key, targetCustodyKey) || mergedSet.has(acc.principal.id)
         const matchesClearedSource = Boolean(
           clearSourceKey &&
-            (acc.custody_key.toLowerCase() === clearSourceKey.toLowerCase() ||
-              acc.custody_source_key?.toLowerCase() === clearSourceKey.toLowerCase())
+            (keyEq(acc.custody_key, clearSourceKey) || keyEq(acc.custody_source_key, clearSourceKey))
         )
         if (!matchesDirect && !matchesClearedSource) return acc
         return {
