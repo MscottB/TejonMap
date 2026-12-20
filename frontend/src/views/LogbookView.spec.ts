@@ -1885,4 +1885,126 @@ describe('LogbookView', () => {
     expect(migrateBookmarkAppLabelsToApplications).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="logbook-legacy-app-migrate-banner"]').exists()).toBe(false)
   })
+
+  it('F19 preserves custom bookmark label when toggling database status', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const upsertCatalogBookmark = vi.fn(async (rec) => ({
+      ...rec,
+      id: rec.id || 'bm-custom',
+      created_at: rec.created_at || '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+      listCatalogBookmarks: vi.fn(async () => [
+        {
+          id: 'bm-custom',
+          target_kind: 'database',
+          target_id: 'db-1',
+          server_id: 'srv-1',
+          database_id: 'db-1',
+          label: 'Mi Alias Personalizado',
+          group_name: 'ERP',
+          tags: [],
+          is_favorite: true,
+          recommended_account: '',
+          notes: '',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ]),
+      upsertCatalogBookmark,
+    } as TejonApi)
+
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="db-status-btn-active"]').trigger('click')
+    await flushPromises()
+
+    expect(upsertCatalogBookmark).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target_kind: 'database',
+        target_id: 'db-1',
+        label: 'Mi Alias Personalizado',
+      })
+    )
+  })
+
+  it('F18 protects unsaved draft on same-item reclick, openInLogbook intent, and beforeunload', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    const upsertAnnotation = vi.fn(async (req: { target_kind: string; target_key: string; notes: string; source: string }) => ({
+      id: 'ann-saved',
+      target_kind: req.target_kind,
+      target_key: req.target_key,
+      notes: req.notes,
+      source: req.source,
+      revision: 1,
+      updated_at: '2026-12-03T00:00:00Z',
+    }))
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listCatalogBookmarks: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+      upsertAnnotation,
+    } as TejonApi)
+
+    const appStore = useAppStore()
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    const descInput = wrapper.get<HTMLTextAreaElement>('[data-testid="logbook-desc-input"]')
+    await descInput.setValue('Borrador sin guardar')
+
+    // 1. Re-clicking the currently selected DB in tree mode must keep the draft and NOT open modal.
+    await wrapper.get('[data-testid="logbook-mode-tree"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-node-database-db-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="logbook-unsaved-modal"]').exists()).toBe(false)
+    expect(descInput.element.value).toBe('Borrador sin guardar')
+
+    // 2. beforeunload cancels while dirty.
+    const unloadEvt = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unloadEvt)
+    expect(unloadEvt.defaultPrevented).toBe(true)
+
+    // 3. openInLogbook targeting a different node prompts unsaved modal; Cancel keeps draft.
+    appStore.openInLogbook({ kind: 'object', serverId: 'srv-1', databaseId: 'db-1', objectId: 'obj-orders' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="logbook-unsaved-modal"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="logbook-unsaved-cancel-btn"]').trigger('click')
+    await flushPromises()
+    expect(descInput.element.value).toBe('Borrador sin guardar')
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('srv-1/CoreERP')
+
+    // 4. Re-open intent and click Save & continue -> saves then navigates to dbo.Orders.
+    appStore.openInLogbook({ kind: 'object', serverId: 'srv-1', databaseId: 'db-1', objectId: 'obj-orders' })
+    await flushPromises()
+    await wrapper.get('[data-testid="logbook-unsaved-save-btn"]').trigger('click')
+    await flushPromises()
+    expect(upsertAnnotation).toHaveBeenCalledWith(
+      expect.objectContaining({ target_kind: 'database', notes: 'Borrador sin guardar' })
+    )
+    expect(wrapper.get('[data-testid="inspector-panel-edit"]').text()).toContain('dbo.Orders')
+
+    wrapper.unmount()
+  })
 })

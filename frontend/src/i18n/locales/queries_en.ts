@@ -183,6 +183,10 @@ export const queriesEn: Record<QueriesKey, string> = {
   'vault.managePassphraseBtn': 'Master passphrase',
   'vault.changeTitle': 'Change master passphrase',
   'vault.disableTitle': 'Remove master passphrase',
+  'vault.disableSubtitle': 'Confirm your current master passphrase to revert to automatic OS protection.',
+  'vault.disableWarningTitle': 'What happens to your saved credentials',
+  'vault.disableWarningBody':
+    'Removing the master passphrase restores saved server passwords and AI API keys to Windows Credential Manager and reverts the vault key to Windows DPAPI only (TejonMap will no longer prompt for a master passphrase on startup).',
   'vault.currentPassLabel': 'Current passphrase',
   'vault.newPassLabel': 'New master passphrase',
   'vault.changeBtn': 'Update passphrase',

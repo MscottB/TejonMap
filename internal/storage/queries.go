@@ -765,6 +765,43 @@ func scanForeignKey(row rowScanner) (ForeignKeyRecord, error) {
 	return f, nil
 }
 
+// ListHistoricalServerIDs returns distinct non-empty server IDs referenced by current servers
+// or historical records so orphaned keyring credentials can be migrated and purged safely.
+func (s *Store) ListHistoricalServerIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.exec().QueryContext(ctx, `
+		SELECT DISTINCT id FROM (
+			SELECT id FROM servers
+			UNION
+			SELECT server_id AS id FROM db_baselines WHERE server_id IS NOT NULL
+			UNION
+			SELECT server_id AS id FROM security_audit_log
+			UNION
+			SELECT server_id AS id FROM catalog_bookmarks
+			UNION
+			SELECT source_server_id AS id FROM manual_links
+			UNION
+			SELECT target_server_id AS id FROM manual_links
+			UNION
+			SELECT asset_key AS id FROM application_assets WHERE asset_kind = 'server'
+		)
+		WHERE TRIM(id) != ''
+		ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list historical server ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan historical server id: %w", err)
+		}
+		out = append(out, strings.TrimSpace(id))
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) scanRoutine(row rowScanner) (RoutineRecord, error) {
 	var r RoutineRecord
 	var enc int

@@ -269,6 +269,13 @@ func (s *Store) SaveApplication(ctx context.Context, rec ApplicationRecord) (App
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("check application slug: %w", err)
 		}
+		err = tx.QueryRowContext(ctx, `SELECT id FROM applications WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1`, rec.Name).Scan(&clashID)
+		if err == nil && clashID != rec.ID {
+			return fmt.Errorf("application %q already exists", rec.Name)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check application name: %w", err)
+		}
 
 		if strings.TrimSpace(rec.ID) == "" {
 			rec.ID = uuid.NewString()
@@ -383,6 +390,27 @@ func (s *Store) GetApplicationBySlug(ctx context.Context, slug string) (Applicat
 	}
 	if err != nil {
 		return ApplicationRecord{}, false, fmt.Errorf("get application by slug: %w", err)
+	}
+	return rec, true, nil
+}
+
+// FindApplicationMatch matches by normalized slug first, then case-insensitive trimmed name
+// so pre-N7 legacy slugs (e.g. "C#" stored as "c") merge without duplicating or colliding with "C++".
+func (s *Store) FindApplicationMatch(ctx context.Context, name, slug string) (ApplicationRecord, bool, error) {
+	if rec, found, err := s.GetApplicationBySlug(ctx, slug); err != nil || found {
+		return rec, found, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ApplicationRecord{}, false, nil
+	}
+	row := s.exec().QueryRowContext(ctx, selectApplicationWithCountSQL+` WHERE LOWER(TRIM(a.name)) = LOWER(TRIM(?)) LIMIT 1`, trimmed)
+	rec, err := s.scanApplicationRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApplicationRecord{}, false, nil
+	}
+	if err != nil {
+		return ApplicationRecord{}, false, fmt.Errorf("find application by name: %w", err)
 	}
 	return rec, true, nil
 }

@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.33.4
+
+### Español
+- **Importación de paquetes `.tejonmap` sin vaciar ni perder metadatos locales:** ahora conserva propietario, intercalación, tamaño, metadatos y fecha de última vista de tus bases locales, evita reemplazar tablas o procedimientos locales cuando un paquete solo trae procedimientos, claves foráneas o vínculos externos, y muestra advertencias en la vista previa si el paquete contiene menos información que tu catálogo local.
+- **Bóveda y Frase Maestra más seguras:** al desactivar la frase maestra, si falla la restauración de una credencial se revierten las ya restauradas y la frase sigue activa; si falla el borrado del archivo de credenciales, se vacía para que no queden secretos obsoletos; al activarla se migran igualmente las contraseñas guardadas (incluidas referencias históricas de servidores eliminados) e informa si algún espacio de trabajo o credencial no pudo migrarse; además, guardar un servidor persiste primero los datos antes de actualizar la contraseña.
+- **Protección de notas sin guardar en Bitácora:** evita perder cambios al volver a hacer clic en el mismo elemento, al abrir otro elemento desde otra pantalla, al cambiar o eliminar un espacio de trabajo o al intentar cerrar la aplicación con notas pendientes.
+- **Conservación de datos y compatibilidad con registros antiguos:** confirmar una relación virtual preserva notas y origen existentes; un error al leer relaciones descartadas ya no borra las anteriores; al cambiar de proveedor de IA se vincula correctamente una clave antigua a su dirección actual; cambiar el estado o etiquetas de una base en Bitácora conserva el nombre personalizado del marcador; y las aplicaciones creadas con identificadores antiguos (como `C#`) se reconocen sin duplicarse al unificar o importar.
+- **Diálogo claro al quitar la frase maestra:** muestra un texto y advertencia específicos explicando que las contraseñas de servidores y claves de IA vuelven al Administrador de Credenciales de Windows y Windows DPAPI, y unifica la terminología a «Frase maestra» en toda la aplicación.
+
+### English
+- **Safer `.tejonmap` bundle imports that preserve local data:** keeps local database owner, collation, size, metadata, and last-seen timestamps intact, prevents partial bundles containing only routines, foreign keys, or external links from wiping local tables or routines, and displays preview warnings whenever the incoming copy has less content than your local catalog.
+- **Hardened vault and Master Passphrase lifecycle:** disabling the passphrase rolls back any restored credentials if a later restore fails and scrubs the encrypted credentials file if deletion fails so stale secrets never remain; enabling it still migrates saved passwords (including historical references from deleted servers) and reports any unreadable workspace or unmigrated credential; saving a server now writes the server record before mutating the stored password.
+- **Unsaved Logbook notes protection:** prevents losing drafts when re-selecting the same item, jumping in from another module, switching or deleting workspaces, or closing the app with unsaved changes.
+- **Preserved metadata and legacy app compatibility:** confirming a virtual relation keeps existing notes and source; read errors on dismissed relations no longer wipe prior entries; switching to another AI provider binds legacy unbound keys to its current URL; updating database status or tags preserves custom bookmark labels; and apps created with legacy slugs (such as `C#`) match without duplicating during unification or import.
+- **Clearer passphrase removal dialog:** displays a dedicated subtitle and warning explaining that saved server passwords and AI keys return to Windows Credential Manager and Windows DPAPI, and unifies Spanish UI wording to "Frase maestra".
+
 ## v2.33.3
 
 ### Español

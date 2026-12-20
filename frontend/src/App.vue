@@ -165,12 +165,15 @@ async function refreshWorkspaceCatalog(): Promise<void> {
 }
 
 async function handleSwitchWorkspace(workspaceID: string): Promise<void> {
-  try {
-    await appStore.switchWorkspace(workspaceID)
-    await refreshWorkspaceCatalog()
-  } catch {
-    // Error captured in appStore.error
-  }
+  if (!workspaceID || workspaceID === appStore.activeWorkspaceId) return
+  appStore.runWithUnsavedGuard(async () => {
+    try {
+      await appStore.switchWorkspace(workspaceID)
+      await refreshWorkspaceCatalog()
+    } catch {
+      // Error captured in appStore.error
+    }
+  })
 }
 
 async function handleRenameWorkspace(workspaceID: string, newName: string): Promise<void> {
@@ -182,12 +185,14 @@ async function handleRenameWorkspace(workspaceID: string, newName: string): Prom
 }
 
 async function handleDeleteWorkspace(workspaceID: string): Promise<void> {
-  try {
-    await appStore.deleteWorkspace(workspaceID)
-    await refreshWorkspaceCatalog()
-  } catch {
-    // Error captured in appStore.error
-  }
+  appStore.runWithUnsavedGuard(async () => {
+    try {
+      await appStore.deleteWorkspace(workspaceID)
+      await refreshWorkspaceCatalog()
+    } catch {
+      // Error captured in appStore.error
+    }
+  })
 }
 
 async function handleBundleImported(switched = false): Promise<void> {

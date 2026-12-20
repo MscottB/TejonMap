@@ -139,79 +139,10 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			}
 		}
 
-		for _, srv := range p.Servers {
-			if skippedServers[srv.ID] {
-				continue
-			}
-			bundleScanTS := srv.LastScannedAt
-			if ts := p.ScanTimestamps[srv.ID]; ts != "" {
-				bundleScanTS = ts
-			}
-
-			existingSrv, err := txStore.GetServer(ctx, srv.ID)
-			switch {
-			case err == nil:
-				merged := existingSrv
-				if merged.Name == "" && srv.Name != "" {
-					merged.Name = srv.Name
-				}
-				if srv.EngineVersion != "" {
-					merged.EngineVersion = srv.EngineVersion
-				}
-				if srv.EngineMajorVersion != 0 {
-					merged.EngineMajorVersion = srv.EngineMajorVersion
-				}
-				if srv.EngineEdition != "" {
-					merged.EngineEdition = srv.EngineEdition
-				}
-				if bundleScanTS != "" && !(anonymizedPreserveLocal && serverHasLocalScan[srv.ID]) {
-					merged.LastScannedAt = bundleScanTS
-				}
-				srv = merged
-			case errors.Is(err, sql.ErrNoRows):
-				srv.SavePassword = false
-				clearServerOverrideFields(&srv)
-				srv.LastAuditStatus = storage.AuditNone
-				srv.LastAuditJSON = ""
-				if bundleScanTS != "" {
-					srv.LastScannedAt = bundleScanTS
-				}
-			default:
-				return fmt.Errorf("lookup server %s: %w", srv.ID, err)
-			}
-
-			if err := txStore.UpsertServer(ctx, srv); err != nil {
-				return fmt.Errorf("apply server %s: %w", srv.ID, err)
-			}
-			serverDBs := make([]storage.DatabaseRecord, 0, len(dbsByServer[srv.ID]))
-			for _, db := range dbsByServer[srv.ID] {
-				if !db.Accessible {
-					if hasLocal, checkErr := txStore.HasDatabaseCatalog(ctx, db.ID); checkErr == nil && hasLocal {
-						for _, prevDB := range localInTx.ExistingDatabases[srv.ID] {
-							if prevDB.ID == db.ID {
-								db.State = prevDB.State
-								db.Accessible = prevDB.Accessible
-								break
-							}
-						}
-					}
-				}
-				serverDBs = append(serverDBs, db)
-			}
-			serverLinks := serverLinksByServer[srv.ID]
-			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
-			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
-				if err := txStore.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
-					Databases:             serverDBs,
-					ExternalLinks:         serverLinks,
-					ScannedAt:             srv.LastScannedAt,
-					LinksFailed:           linksFailed,
-					SessionsFailed:        true,
-					PreserveSecurity:      true,
-					PruneMissingDatabases: false,
-				}); err != nil {
-					return fmt.Errorf("apply server meta %s: %w", srv.ID, err)
-				}
+		prevDBByID := make(map[string]storage.DatabaseRecord)
+		for _, list := range localInTx.ExistingDatabases {
+			for _, prevDB := range list {
+				prevDBByID[prevDB.ID] = prevDB
 			}
 		}
 
@@ -259,6 +190,106 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			dbIDSet[dbID] = true
 		}
 
+		for _, srv := range p.Servers {
+			if skippedServers[srv.ID] {
+				continue
+			}
+			bundleScanTS := srv.LastScannedAt
+			if ts := p.ScanTimestamps[srv.ID]; ts != "" {
+				bundleScanTS = ts
+			}
+
+			existingSrv, err := txStore.GetServer(ctx, srv.ID)
+			switch {
+			case err == nil:
+				merged := existingSrv
+				if merged.Name == "" && srv.Name != "" {
+					merged.Name = srv.Name
+				}
+				if srv.EngineVersion != "" {
+					merged.EngineVersion = srv.EngineVersion
+				}
+				if srv.EngineMajorVersion != 0 {
+					merged.EngineMajorVersion = srv.EngineMajorVersion
+				}
+				if srv.EngineEdition != "" {
+					merged.EngineEdition = srv.EngineEdition
+				}
+				if bundleScanTS != "" && !(anonymizedPreserveLocal && serverHasLocalScan[srv.ID]) {
+					merged.LastScannedAt = bundleScanTS
+				}
+				srv = merged
+			case errors.Is(err, sql.ErrNoRows):
+				srv.SavePassword = false
+				clearServerOverrideFields(&srv)
+				srv.LastAuditStatus = storage.AuditNone
+				srv.LastAuditJSON = ""
+				if bundleScanTS != "" {
+					srv.LastScannedAt = bundleScanTS
+				}
+			default:
+				return fmt.Errorf("lookup server %s: %w", srv.ID, err)
+			}
+
+			if err := txStore.UpsertServer(ctx, srv); err != nil {
+				return fmt.Errorf("apply server %s: %w", srv.ID, err)
+			}
+			serverDBs := make([]storage.DatabaseRecord, 0, len(dbsByServer[srv.ID]))
+			for _, db := range dbsByServer[srv.ID] {
+				prevDB, hasPrev := prevDBByID[db.ID]
+				if hasPrev {
+					localObjCount := len(localInTx.ExistingObjectsByDB[db.ID])
+					localRtCount := len(localInTx.ExistingRoutinesByDB[db.ID])
+					hasLocal := localObjCount > 0 || localRtCount > 0
+					preserveLocalCatalog := hasLocal && ((anonymizedPreserveLocal && localDBHasScan[db.ID]) || !db.Accessible || (len(objsByDB[db.ID]) == 0 && len(rtsByDB[db.ID]) == 0))
+					if preserveLocalCatalog {
+						db.State = prevDB.State
+						db.Accessible = prevDB.Accessible
+						db.Owner = prevDB.Owner
+						db.Collation = prevDB.Collation
+						db.SizeMB = prevDB.SizeMB
+						db.MetadataJSON = prevDB.MetadataJSON
+						db.LastSeenAt = prevDB.LastSeenAt
+					} else {
+						if db.State == "" {
+							db.State = prevDB.State
+						}
+						if db.Owner == "" {
+							db.Owner = prevDB.Owner
+						}
+						if db.Collation == "" {
+							db.Collation = prevDB.Collation
+						}
+						if db.SizeMB <= 0 {
+							db.SizeMB = prevDB.SizeMB
+						}
+						if db.MetadataJSON == "" {
+							db.MetadataJSON = prevDB.MetadataJSON
+						}
+						if db.LastSeenAt == "" {
+							db.LastSeenAt = prevDB.LastSeenAt
+						}
+					}
+				}
+				serverDBs = append(serverDBs, db)
+			}
+			serverLinks := serverLinksByServer[srv.ID]
+			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
+			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
+				if err := txStore.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+					Databases:             serverDBs,
+					ExternalLinks:         serverLinks,
+					ScannedAt:             srv.LastScannedAt,
+					LinksFailed:           linksFailed,
+					SessionsFailed:        true,
+					PreserveSecurity:      true,
+					PruneMissingDatabases: false,
+				}); err != nil {
+					return fmt.Errorf("apply server meta %s: %w", srv.ID, err)
+				}
+			}
+		}
+
 		dbIDs := make([]string, 0, len(dbIDSet))
 		for dbID := range dbIDSet {
 			if dbID != "" {
@@ -284,20 +315,24 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 					continue
 				}
 			}
-			incomingHasContent := len(objsByDB[dbID]) > 0 ||
-				len(rtsByDB[dbID]) > 0 ||
-				len(fksByDB[dbID]) > 0 ||
-				len(refsByDB[dbID]) > 0 ||
-				len(dbLinksByDB[dbID]) > 0
+			localObjCount := len(localInTx.ExistingObjectsByDB[dbID])
+			localRtCount := len(localInTx.ExistingRoutinesByDB[dbID])
+			hasLocalCatalog := localObjCount > 0 || localRtCount > 0
 			incomingAccessible, hasDBRecord := dbAccessibleMap[dbID]
-			if !incomingHasContent || (hasDBRecord && !incomingAccessible) {
-				hasLocal, checkErr := txStore.HasDatabaseCatalog(ctx, dbID)
-				if checkErr != nil {
-					return checkErr
-				}
-				if hasLocal {
-					continue
-				}
+			if hasDBRecord && !incomingAccessible && hasLocalCatalog {
+				continue
+			}
+			incomingHasObjs := len(objsByDB[dbID]) > 0
+			incomingHasRts := len(rtsByDB[dbID]) > 0
+			incomingHasLinks := len(dbLinksByDB[dbID]) > 0
+			if !incomingHasObjs && !incomingHasRts && !incomingHasLinks && hasLocalCatalog {
+				continue
+			}
+			preserveObjects := !incomingHasObjs && localObjCount > 0
+			routinesFailed := !incomingHasRts && localRtCount > 0
+			linksFailed := !incomingHasLinks
+			if preserveObjects && routinesFailed && linksFailed {
+				continue
 			}
 			snap := storage.DatabaseSnapshot{
 				ServerID:         srvID,
@@ -307,6 +342,9 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 				Routines:         rtsByDB[dbID],
 				ExternalLinks:    dbLinksByDB[dbID],
 				CodeReferences:   refsByDB[dbID],
+				PreserveObjects:  preserveObjects,
+				RoutinesFailed:   routinesFailed,
+				LinksFailed:      linksFailed,
 				PreserveSecurity: true,
 			}
 			if err := txStore.ReplaceDatabaseSnapshot(ctx, dbID, snap); err != nil {
@@ -488,7 +526,7 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 				continue
 			}
 			inApp.Slug = slug
-			existingApp, found, err := txStore.GetApplicationBySlug(ctx, slug)
+			existingApp, found, err := txStore.FindApplicationMatch(ctx, inApp.Name, slug)
 			if err != nil {
 				return fmt.Errorf("lookup application %q: %w", inApp.Name, err)
 			}
@@ -499,6 +537,11 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 					targetApp.CreatedAt = existingApp.CreatedAt
 				} else {
 					targetApp = existingApp
+					if targetApp.Slug != slug {
+						if _, slugTaken, sErr := txStore.GetApplicationBySlug(ctx, slug); sErr == nil && !slugTaken {
+							targetApp.Slug = slug
+						}
+					}
 					if strings.TrimSpace(targetApp.Owner) == "" {
 						targetApp.Owner = inApp.Owner
 					}

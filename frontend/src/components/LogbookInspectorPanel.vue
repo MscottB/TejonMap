@@ -512,7 +512,7 @@ async function saveBookmarkTagsForSnapshot(snapshot: BookmarkMutationSnapshot, t
     target_id: target.targetId,
     server_id: node.serverId ?? bm?.server_id ?? '',
     database_id: node.databaseId ?? bm?.database_id ?? '',
-    label: node.label,
+    label: bm?.label?.trim() ? bm.label : node.label,
     group_name: bm?.group_name ?? '',
     tags,
     is_favorite: Boolean(bm?.is_favorite),

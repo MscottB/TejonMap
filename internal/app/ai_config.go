@@ -116,6 +116,10 @@ func (s *Service) SaveAIConfig(cfg ai.ProviderConfig, apiKey string) error {
 		if _, hasBinding := bindings[cfg.ProviderID]; !hasBinding {
 			if prevErr == nil && strings.EqualFold(strings.TrimSpace(prevCfg.ProviderID), cfg.ProviderID) {
 				bindings[cfg.ProviderID] = normalizeURLForKeyMatch(prevCfg.BaseURL)
+			} else if strings.TrimSpace(cfg.BaseURL) != "" {
+				// Bind legacy unbound keys for a newly selected provider to its current URL
+				// instead of "" (which would make the key permanently unusable).
+				bindings[cfg.ProviderID] = normalizeURLForKeyMatch(cfg.BaseURL)
 			} else {
 				bindings[cfg.ProviderID] = ""
 			}

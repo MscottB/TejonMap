@@ -76,6 +76,7 @@ const modalTitle = computed(() => {
 
 const modalSubtitle = computed(() => {
   if (props.mode === 'setup' || props.mode === 'change') return t('unlock.setupSubtitle')
+  if (props.mode === 'disable') return t('vault.disableSubtitle')
   return t('unlock.unlockSubtitle')
 })
 
@@ -181,6 +182,19 @@ function handleSubmit(): void {
             <p class="font-semibold">{{ t('unlock.warningTitle') }}</p>
             <p class="mt-0.5 leading-relaxed">
               {{ t('unlock.warningBody') }}
+            </p>
+          </div>
+        </div>
+        <div
+          v-else-if="mode === 'disable'"
+          data-testid="passphrase-disable-warning"
+          class="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+        >
+          <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <p class="font-semibold">{{ t('vault.disableWarningTitle') }}</p>
+            <p class="mt-0.5 leading-relaxed">
+              {{ t('vault.disableWarningBody') }}
             </p>
           </div>
         </div>

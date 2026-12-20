@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"sort"
 	"strings"
 
@@ -96,19 +97,22 @@ type VirtualRelationRequest struct {
 	Notes         string `json:"notes"`
 }
 
-func (s *Service) loadDismissedRelationKeys(ctx context.Context) map[string]bool {
+func (s *Service) loadDismissedRelationKeys(ctx context.Context) (map[string]bool, error) {
 	out := make(map[string]bool)
 	st := s.activeStore()
 	if st == nil {
-		return out
+		return out, nil
 	}
 	raw, ok, err := st.GetAppSetting(ctx, settingDismissedRelations)
-	if err != nil || !ok || strings.TrimSpace(raw) == "" {
-		return out
+	if err != nil {
+		return nil, err
+	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return out, nil
 	}
 	var list []string
-	if json.Unmarshal([]byte(raw), &list) != nil {
-		return out
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, err
 	}
 	for _, k := range list {
 		norm := strings.ToLower(strings.TrimSpace(k))
@@ -116,7 +120,7 @@ func (s *Service) loadDismissedRelationKeys(ctx context.Context) map[string]bool
 			out[norm] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Service) saveDismissedRelationKeys(ctx context.Context, keys map[string]bool) error {
@@ -167,26 +171,40 @@ func (s *Service) ConfirmVirtualRelation(req VirtualRelationRequest) (storage.Ca
 		return storage.CatalogDependencyRecord{}, errors.New(msg(s.currentLocale(), "dep.self_not_allowed"))
 	}
 
+	ctx := s.baseContext()
+	st := s.activeStore()
 	notes := strings.TrimSpace(req.Notes)
+	source := "virtual_fk"
+	if existing, found, err := st.GetCatalogDependency(ctx, srcKind, srcKey, dstKind, dstKey); err != nil {
+		return storage.CatalogDependencyRecord{}, err
+	} else if found {
+		if notes == "" {
+			notes = existing.Notes
+		}
+		if strings.TrimSpace(existing.Source) != "" {
+			source = existing.Source
+		}
+	}
 	if notes == "" {
 		notes = "Relación virtual confirmada"
 	}
-	ctx := s.baseContext()
-	rec, err := s.activeStore().UpsertCatalogDependency(ctx, storage.CatalogDependencyRecord{
+	rec, err := st.UpsertCatalogDependency(ctx, storage.CatalogDependencyRecord{
 		SourceKind: srcKind,
 		SourceKey:  srcKey,
 		TargetKind: dstKind,
 		TargetKey:  dstKey,
 		Notes:      notes,
-		Source:     "virtual_fk",
+		Source:     source,
 	})
 	if err != nil {
 		return storage.CatalogDependencyRecord{}, err
 	}
 
 	if normKey := strings.ToLower(strings.TrimSpace(req.RelationKey)); normKey != "" {
-		dismissed := s.loadDismissedRelationKeys(ctx)
-		if dismissed[normKey] {
+		dismissed, dErr := s.loadDismissedRelationKeys(ctx)
+		if dErr != nil {
+			log.Printf("app: load dismissed relations during ConfirmVirtualRelation: %v", dErr)
+		} else if dismissed[normKey] {
 			delete(dismissed, normKey)
 			_ = s.saveDismissedRelationKeys(ctx, dismissed)
 		}
@@ -205,7 +223,10 @@ func (s *Service) DismissInferredRelation(relationKey string) error {
 		return errors.New("relation_key is required")
 	}
 	ctx := s.baseContext()
-	dismissed := s.loadDismissedRelationKeys(ctx)
+	dismissed, err := s.loadDismissedRelationKeys(ctx)
+	if err != nil {
+		return err
+	}
 	dismissed[norm] = true
 	return s.saveDismissedRelationKeys(ctx, dismissed)
 }
@@ -232,7 +253,10 @@ func (s *Service) DiscoverContextRelations(req ContextRelationDiscoveryRequest) 
 		Relations:            []ContextRelationEdge{},
 	}
 	ctx := s.baseContext()
-	dismissed := s.loadDismissedRelationKeys(ctx)
+	dismissed, err := s.loadDismissedRelationKeys(ctx)
+	if err != nil {
+		return ContextRelationDiscoveryResult{}, err
+	}
 	out.DismissedCount = len(dismissed)
 
 	if len(req.ObjectIDs) == 0 && len(req.RoutineIDs) == 0 {

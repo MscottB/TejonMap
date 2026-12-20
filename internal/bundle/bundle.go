@@ -533,38 +533,46 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 		}
 	}
 
-	incomingDBHasContent := make(map[string]bool, len(p.Databases))
+	incomingObjsByDB := make(map[string]int, len(p.Databases))
+	incomingRtsByDB := make(map[string]int, len(p.Databases))
 	for _, obj := range p.Objects {
 		if obj.DatabaseID != "" {
-			incomingDBHasContent[obj.DatabaseID] = true
+			incomingObjsByDB[obj.DatabaseID]++
 		}
 	}
 	for _, rt := range p.Routines {
 		if rt.DatabaseID != "" {
-			incomingDBHasContent[rt.DatabaseID] = true
-		}
-	}
-	for _, fk := range p.ForeignKeys {
-		if fk.DatabaseID != "" {
-			incomingDBHasContent[fk.DatabaseID] = true
-		}
-	}
-	for _, ref := range p.Refs {
-		if ref.SourceDatabaseID != "" {
-			incomingDBHasContent[ref.SourceDatabaseID] = true
-		}
-	}
-	for _, lnk := range p.Links {
-		if lnk.SourceDatabaseID != "" {
-			incomingDBHasContent[lnk.SourceDatabaseID] = true
+			incomingRtsByDB[rt.DatabaseID]++
 		}
 	}
 	for _, db := range p.Databases {
-		localHasContent := len(local.ExistingObjectsByDB[db.ID]) > 0 || len(local.ExistingRoutinesByDB[db.ID]) > 0
-		if localHasContent && (!db.Accessible || !incomingDBHasContent[db.ID]) {
+		localObjs := len(local.ExistingObjectsByDB[db.ID])
+		localRts := len(local.ExistingRoutinesByDB[db.ID])
+		if localObjs == 0 && localRts == 0 {
+			continue
+		}
+		inObjs := incomingObjsByDB[db.ID]
+		inRts := incomingRtsByDB[db.ID]
+		switch {
+		case !db.Accessible || (inObjs == 0 && inRts == 0):
 			warnings = append(warnings, fmt.Sprintf(
-				"Database %q: local catalog preserved because the incoming bundle copy is empty or inaccessible.",
+				"Database %q: local catalog preserved because the incoming bundle copy is empty, inaccessible, or only carries links/foreign keys.",
 				db.Name,
+			))
+		case localObjs > 0 && inObjs == 0:
+			warnings = append(warnings, fmt.Sprintf(
+				"Database %q: local tables/objects (%d) preserved because the incoming bundle copy contains 0 objects.",
+				db.Name, localObjs,
+			))
+		case localRts > 0 && inRts == 0:
+			warnings = append(warnings, fmt.Sprintf(
+				"Database %q: local routines (%d) preserved because the incoming bundle copy contains 0 routines.",
+				db.Name, localRts,
+			))
+		case (localObjs > 0 && inObjs < localObjs) || (localRts > 0 && inRts < localRts):
+			warnings = append(warnings, fmt.Sprintf(
+				"Database %q: incoming bundle has fewer items than local catalog (objects: %d vs %d, routines: %d vs %d).",
+				db.Name, inObjs, localObjs, inRts, localRts,
 			))
 		}
 	}

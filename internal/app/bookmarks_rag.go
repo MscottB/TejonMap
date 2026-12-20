@@ -226,6 +226,10 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 		}
 	}
 
+	dismissed, err := s.loadDismissedRelationKeys(ctx)
+	if err != nil {
+		return rag.SmartContextResult{}, err
+	}
 	ds := rag.Dataset{
 		Servers:               servers,
 		Databases:             allDBs,
@@ -237,7 +241,7 @@ func (s *Service) SuggestSmartContext(req rag.SmartContextRequest) (rag.SmartCon
 		Dependencies:          deps,
 		SavedQueries:          savedQueries,
 		Bookmarks:             bookmarks,
-		DismissedRelationKeys: s.loadDismissedRelationKeys(ctx),
+		DismissedRelationKeys: dismissed,
 	}
 	return rag.Retrieve(ctx, ds, req)
 }
