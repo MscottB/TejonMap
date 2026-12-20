@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.33.3
+
+### Español
+- **Relaciones inferidas sin filtrar rutinas ni literales no seleccionados en Constructor de Contexto IA:** al generar o copiar contexto (Markdown, M-Schema, JSON y Mermaid) o al inferir descripciones con IA, solo se usan las rutinas y consultas guardadas que elegiste en la canasta, y los valores literales en fragmentos `JOIN` se reemplazan siempre por `?`.
+- **Ocultación de secretos más completa y sin dañar código SQL válido:** ahora oculta contraseñas y claves en declaraciones `DECLARE`, sentencias `INSERT`/`UPDATE`, `SET PASSWORD`, `IDENTIFIED VIA/WITH`, llamadas `sp_addlogin`/`sp_password`, variables `PGPASSWORD=`, comandos `net use`, encabezados `X-Api-Key` y `Cookie`, asignaciones `:=`, etiquetas en español (`contraseña`, `clave`) y tokens con prefijos conocidos (`sk-`, `ghp_`, `xoxb-`, `AKIA` y JWT), manteniendo intactas las comparaciones normales entre columnas SQL (como `a.token = b.token`, `a.sig = b.sig` o `secret_key = k.secret_key`).
+- **Anonimización reforzada en exportaciones, paquetes `.tejonmap` y reportes de cambios:** oculta también servidores referenciados en 4 partes (`[host].bd.dbo.obj`), comandos `-S`, URIs con usuario y host (`jdbc:postgresql://...`, `mysql://u@host/db`), nombres cortos de servidores registrados por FQDN, nombres de instancia en paquetes `.tejonmap` y servidores vinculados presentes en líneas base de servidores eliminados; además, la barra y cabecera de privacidad indican con precisión que se ocultan patrones de secretos conocidos.
+- **Resumen compacto en Mermaid y aviso de alias por sección en diffs adjuntos:** el formato Mermaid ahora respeta el modo «Resumen compacto» de rutinas sin volcar el SQL completo, y al adjuntar un reporte de cambios al contexto Markdown se indica expresamente que los alias (`HOST_XX`, `IP_XX`, `LOGIN_XX`) se numeran de forma independiente por sección.
+
+### English
+- **No leakage of unselected routines or SQL literals in AI Context Builder:** when previewing, copying, exporting (Markdown, M-Schema, JSON, Mermaid), or running AI description inference, inferred relationships only use routines and saved queries you selected in the basket, and literal values inside `JOIN` snippets are always replaced with `?`.
+- **Broader secret redaction without corrupting valid SQL:** now redacts secrets in `DECLARE` defaults, `INSERT`/`UPDATE` statements, `SET PASSWORD`, `IDENTIFIED VIA/WITH`, `sp_addlogin`/`sp_password`, `PGPASSWORD=`, `net use` commands, `X-Api-Key` and `Cookie` headers, `:=` assignments, Spanish keys (`contraseña`, `clave`), and well-known token prefixes (`sk-`, `ghp_`, `xoxb-`, `AKIA`, JWTs), while leaving normal SQL column comparisons (`a.token = b.token`, `a.sig = b.sig`, `secret_key = k.secret_key`) completely untouched.
+- **Stronger anonymization across exports, `.tejonmap` bundles, and change reports:** also anonymizes 4-part remote host references (`[host].db.dbo.obj`), CLI `-S` hosts, URI userinfo and hosts (`jdbc:postgresql://...`, `mysql://u@host/db`), short hostnames of FQDN-registered servers, server instance names in `.tejonmap` bundles, and linked servers referenced in baselines of deleted servers; privacy headers and UI copy now accurately state that known secret patterns are redacted.
+- **Compact routine summaries in Mermaid and per-section alias note for attached diffs:** Mermaid exports now honor the compact routine summary mode instead of outputting full SQL bodies, and attaching a change report to Markdown context explicitly notes that `HOST_XX`, `IP_XX`, and `LOGIN_XX` aliases are numbered independently per section.
+
 ## v2.33.2
 
 ### Español

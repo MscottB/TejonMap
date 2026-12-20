@@ -727,11 +727,11 @@ export const en: Record<MessageKey, string> = {
   'context.tab.presets': 'Presets ({count})',
   'context.subtitle':
     'Prepare schema context and SQL rules ready to paste into any AI assistant without exposing row data or credentials.',
-  'context.privacyBar': '0 data rows · 0 passwords · Anonymization: {state}',
+  'context.privacyBar': '0 data rows · known secret patterns redacted · Anonymization: {state}',
   'context.privacyBarLive': '{rows} · {secrets} · Anonymization: {state}',
   'context.privacyZeroRows': '0 data rows',
   'context.privacyRowsWarn': 'Data rows included (warn)',
-  'context.privacySecretsRedacted': '0 passwords',
+  'context.privacySecretsRedacted': 'known secret patterns redacted',
   'context.privacySecretsWarn': 'Secrets unredacted',
   'context.privacyBarUnknown': 'Privacy: unknown (preview pending or failed)',
   'context.basketTitle': 'Selection Basket ({count})',
@@ -1092,6 +1092,10 @@ export const en: Record<MessageKey, string> = {
   'context.listShowMore': 'Show more',
   'context.basketEmpty': 'The basket is empty. Add tables or routines from AI Suggest or Catalog, or search for them here by name.',
   'context.diffMarkdownOnlyHint': 'Change summary is only included in Markdown format (omitted in JSON and Mermaid).',
+  'context.attachedDiffAliasScopeNote':
+    'Anonymization note: aliases (HOST_XX, IP_XX, LOGIN_XX) in this change-report section are numbered independently from the preceding context section.',
+  'context.attachedDiffAliasScopeHint':
+    'HOST_XX/IP_XX/LOGIN_XX aliases in the change summary are numbered independently from the main context section.',
   'context.basketFilterPlaceholder': 'Filter the basket...',
   'context.clearGroup': 'Remove all',
   'context.clearGroupAria': 'Remove all: {label}',

@@ -7,7 +7,7 @@ import (
 
 func renderMermaid(re *resolvedExport) string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("%%%% Privacy: 0 row data | secrets redacted | hosts anonymized: %t\n", re.redactHosts))
+	b.WriteString(fmt.Sprintf("%%%% Privacy: 0 row data | known secret patterns redacted | hosts anonymized: %t\n", re.redactHosts))
 	for _, srv := range re.servers {
 		b.WriteString(fmt.Sprintf("%%%% Server: %s (%s, host: %s)\n", re.scrubHost(srv.Name), srv.Engine, re.scrubHost(srv.Host)))
 	}
@@ -107,6 +107,11 @@ func renderMermaid(re *resolvedExport) string {
 		}
 		for _, ann := range re.anns.forRoutine(rt, db, srv) {
 			b.WriteString(fmt.Sprintf("%%%% Routine note: %s\n", sanitizeMermaidComment(formatAnnotation(ann, re.scrubText))))
+		}
+		if re.routineMode == RoutineModeSummary {
+			sum := summarizeRoutine(srv.Engine, rt, re.scrubText)
+			b.WriteString(fmt.Sprintf("%%%% Routine summary: %s\n", sanitizeMermaidComment(formatRoutineSummaryCompact(sum))))
+			continue
 		}
 		trimmedDef := strings.TrimSpace(re.scrubText(rt.Definition))
 		if rt.IsEncrypted && trimmedDef == "" {

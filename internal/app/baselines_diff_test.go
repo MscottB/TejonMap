@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"tejonmap/internal/diff"
@@ -298,5 +299,93 @@ func TestCompareDatabaseStatesImpactedApplications(t *testing.T) {
 	}
 	if rep.ImpactedApps[1].ID != appSuite.ID || rep.ImpactedApps[1].MatchScope != "database" || rep.ImpactedApps[1].BreakingHits != 1 || rep.ImpactedApps[1].WarningHits != 1 {
 		t.Fatalf("expected Sales Suite database with 1 breaking + 1 warning second, got %+v", rep.ImpactedApps[1])
+	}
+}
+
+func TestFormatDiffReportRedactsDeletedServerLinkedServersF12(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	// Create server A with linked server referenced in an unchanged routine AND in a changed routine comment.
+	srvOld := storage.ServerRecord{ID: "srv-old", Name: "SQL-OLD-01.corp.local", Engine: storage.EngineMSSQL, Host: "10.55.1.10", Port: 1433}
+	srvNew := storage.ServerRecord{ID: "srv-new", Name: "SQL-NEW-02.corp.local", Engine: storage.EngineMSSQL, Host: "10.55.2.20", Port: 1433}
+	if err := h.store.UpsertServer(ctx, srvOld); err != nil {
+		t.Fatalf("UpsertServer old: %v", err)
+	}
+	if err := h.store.UpsertServer(ctx, srvNew); err != nil {
+		t.Fatalf("UpsertServer new: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srvOld.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-old", ServerID: srvOld.ID, Name: "ERP", State: "ONLINE", Accessible: true}},
+		ExternalLinks: []storage.ExternalLinkRecord{
+			{ID: "lnk-old", SourceServerID: srvOld.ID, Name: "LEGACYLINK_HR", LinkType: "linked_server", TargetHost: "10.55.9.99"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta old: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srvNew.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-new", ServerID: srvNew.ID, Name: "ERP", State: "ONLINE", Accessible: true}},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta new: %v", err)
+	}
+
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-old", storage.DatabaseSnapshot{
+		ServerID: srvOld.ID,
+		Routines: []storage.RoutineRecord{
+			{
+				ID: "r-old-unchanged", DatabaseID: "db-old", SchemaName: "dbo", Name: "sp_Keep", RoutineType: "procedure",
+				Definition: "CREATE PROC dbo.sp_Keep AS SELECT * FROM OPENQUERY(LEGACYLINK_HR, 'SELECT 1');",
+			},
+			{
+				ID: "r-old-changed", DatabaseID: "db-old", SchemaName: "dbo", Name: "sp_Sync", RoutineType: "procedure",
+				Definition: "CREATE PROC dbo.sp_Sync AS -- usa LEGACYLINK_HR\nSELECT 1;",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot old: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, "db-new", storage.DatabaseSnapshot{
+		ServerID: srvNew.ID,
+		Routines: []storage.RoutineRecord{
+			{
+				ID: "r-new-unchanged", DatabaseID: "db-new", SchemaName: "dbo", Name: "sp_Keep", RoutineType: "procedure",
+				Definition: "CREATE PROC dbo.sp_Keep AS SELECT * FROM OPENQUERY(LEGACYLINK_HR, 'SELECT 1');",
+			},
+			{
+				ID: "r-new-changed", DatabaseID: "db-new", SchemaName: "dbo", Name: "sp_Sync", RoutineType: "procedure",
+				Definition: "CREATE PROC dbo.sp_Sync AS -- ya sin enlace\nSELECT 2;",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot new: %v", err)
+	}
+
+	blOld, err := h.svc.CreateDatabaseBaseline(CreateBaselineRequest{DatabaseID: "db-old", Label: "Legacy baseline"})
+	if err != nil {
+		t.Fatalf("CreateDatabaseBaseline: %v", err)
+	}
+
+	// Delete the old server so its external_links are gone from the live catalog.
+	if err := h.svc.DeleteServer(srvOld.ID); err != nil {
+		t.Fatalf("DeleteServer: %v", err)
+	}
+
+	for _, fmtKind := range []string{"markdown", "html", "json", "ai_markdown"} {
+		out, err := h.svc.FormatDiffReport(FormatDiffReportRequest{
+			LeftKind:    diff.SideKindBaseline,
+			LeftID:      blOld.ID,
+			RightKind:   diff.SideKindCurrentDB,
+			RightID:     "db-new",
+			Format:      fmtKind,
+			RedactHosts: true,
+		})
+		if err != nil {
+			t.Fatalf("FormatDiffReport(%s): %v", fmtKind, err)
+		}
+		for _, leaked := range []string{"LEGACYLINK_HR", "SQL-OLD-01", "SQL-NEW-02"} {
+			if strings.Contains(strings.ToLower(out), strings.ToLower(leaked)) {
+				t.Fatalf("F12 FormatDiffReport(%s) leaked %q from deleted server:\n%s", fmtKind, leaked, out)
+			}
+		}
 	}
 }

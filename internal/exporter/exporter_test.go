@@ -1068,3 +1068,119 @@ func TestRenderDomainRulesAndUserGoalScrubbing(t *testing.T) {
 		t.Errorf("mermaid should not include prose domain rules or user goal:\n%s", mmd.Content)
 	}
 }
+
+func TestRedactorUnregisteredHostsURIsCLIShortFQDNF12(t *testing.T) {
+	r := NewRedactorWithTargets(
+		[]storage.ServerRecord{
+			{ID: "s1", Name: "fin-sql-01.corp.local", Engine: storage.EngineMSSQL, Host: "fin-sql-01.corp.local", InstanceName: "INST_FIN_PROD"},
+		},
+		nil,
+		nil,
+		nil,
+	)
+
+	input := strings.Join([]string{
+		"SELECT * FROM [hr-sql-02].db.dbo.p;",
+		"EXEC xp_cmdshell 'sqlcmd -S fin-sql-07 -U sa -P Secret99';",
+		"-- jdbc:postgresql://pg-main:5432/x",
+		"-- mysql://u@my-host/db and mysql://ro_user:Secret2@db-rep.internal:3306/sales",
+		"-- short name of registered FQDN: fin-sql-01 and instance INST_FIN_PROD",
+		"SELECT u.id, dbo.t.doc.value('x', 'int') FROM dbo.users u;",
+	}, "\n")
+
+	got := r.RedactText(input)
+	for _, leaked := range []string{
+		"hr-sql-02",
+		"fin-sql-07",
+		"pg-main",
+		"my-host",
+		"mysql://u@",
+		"ro_user",
+		"db-rep.internal",
+		"fin-sql-01",
+		"INST_FIN_PROD",
+		"Secret99",
+		"Secret2",
+	} {
+		if strings.Contains(strings.ToLower(got), strings.ToLower(leaked)) {
+			t.Fatalf("F12 RedactText leaked %q in:\n%s", leaked, got)
+		}
+	}
+	// Single-char username 'u' in mysql://u@my-host/db must not corrupt SQL alias 'u' in SELECT u.id ... FROM dbo.users u.
+	if !strings.Contains(got, "SELECT u.id") || !strings.Contains(got, "FROM dbo.users u;") {
+		t.Fatalf("F12 single-char URI user corrupted SQL alias 'u':\n%s", got)
+	}
+	if !strings.Contains(got, "dbo.t.doc.value(") {
+		t.Fatalf("F12 XML method call should not be misidentified as a 4-part linked server:\n%s", got)
+	}
+
+	// Privacy header honesty across Markdown, M-Schema, Mermaid, and JSON.
+	ds := ExportDataset{
+		Servers:   []storage.ServerRecord{{ID: "s1", Name: "fin-sql-01.corp.local", Engine: storage.EngineMSSQL, Host: "10.1.1.1"}},
+		Databases: []storage.DatabaseRecord{{ID: "d1", ServerID: "s1", Name: "ERP"}},
+		Objects:   []storage.DBObjectRecord{{ID: "o1", DatabaseID: "d1", SchemaName: "dbo", Name: "Orders", ObjectType: "table"}},
+	}
+	for _, fmtKind := range []ExportFormat{FormatMarkdown, FormatMSchema, FormatMermaid} {
+		res, err := Render(ExportRequest{ObjectIDs: []string{"o1"}, Format: fmtKind, RedactHosts: true}, ds)
+		if err != nil {
+			t.Fatalf("Render %s: %v", fmtKind, err)
+		}
+		if !strings.Contains(res.Content, "known secret patterns redacted") {
+			t.Fatalf("F12 %s header must say 'known secret patterns redacted', got:\n%s", fmtKind, res.Content)
+		}
+		if res.PrivacySummary.SecretsRedactionScope != "known_patterns" {
+			t.Fatalf("F12 %s PrivacySummary.SecretsRedactionScope = %q, want known_patterns", fmtKind, res.PrivacySummary.SecretsRedactionScope)
+		}
+	}
+	jsonRes, err := Render(ExportRequest{ObjectIDs: []string{"o1"}, Format: FormatJSON, RedactHosts: true}, ds)
+	if err != nil {
+		t.Fatalf("Render json: %v", err)
+	}
+	if !strings.Contains(jsonRes.Content, `"secrets_redaction_scope": "known_patterns"`) {
+		t.Fatalf("F12 JSON export missing secrets_redaction_scope=known_patterns:\n%s", jsonRes.Content)
+	}
+}
+
+func TestMermaidRoutineSummaryModeF13(t *testing.T) {
+	bigDef := "CREATE PROCEDURE dbo.sp_BigSync AS\nBEGIN\n" +
+		"  INSERT INTO dbo.Marcas (id_persona) SELECT p.id_persona FROM dbo.Personas p JOIN dbo.Casinos c ON p.cod_casino = c.cod_casino AND p.login = 'ceo-hidden';\n" +
+		"  EXEC dbo.sp_AuditLog;\n" +
+		"  SELECT 'INTERNAL_BODY_LINE_MUST_BE_OMITTED_IN_SUMMARY' AS secret_marker;\n" +
+		"END"
+
+	ds := ExportDataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "srv-prod.corp.local", Engine: storage.EngineMSSQL, Host: "10.18.18.147"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-1", ServerID: "srv-1", Name: "PACS", State: "ONLINE"}},
+		Objects:   []storage.DBObjectRecord{{ID: "o-marcas", DatabaseID: "db-1", SchemaName: "dbo", Name: "Marcas", ObjectType: "table"}},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-big", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_BigSync", RoutineType: "procedure", Definition: bigDef},
+			{ID: "rt-enc", DatabaseID: "db-1", SchemaName: "dbo", Name: "sp_Enc", RoutineType: "procedure", IsEncrypted: true},
+		},
+	}
+
+	res, err := Render(ExportRequest{
+		ObjectIDs:   []string{"o-marcas"},
+		RoutineIDs:  []string{"rt-big", "rt-enc"},
+		Format:      FormatMermaid,
+		RoutineMode: RoutineModeSummary,
+		RedactHosts: true,
+	}, ds)
+	if err != nil {
+		t.Fatalf("Render mermaid summary: %v", err)
+	}
+	if strings.Contains(res.Content, "INTERNAL_BODY_LINE_MUST_BE_OMITTED_IN_SUMMARY") || strings.Contains(res.Content, "ceo-hidden") {
+		t.Fatalf("F13 Mermaid routine_mode=summary must omit full SQL body and literals, got:\n%s", res.Content)
+	}
+	for _, want := range []string{
+		"%% Routine dbo.sp_BigSync (procedure)",
+		"%% Routine summary:",
+		"writes: dbo.Marcas",
+		"calls: dbo.sp_AuditLog",
+		"%% Routine dbo.sp_Enc (procedure)",
+		"%% Routine summary: encrypted",
+	} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("F13 Mermaid summary missing %q in:\n%s", want, res.Content)
+		}
+	}
+}

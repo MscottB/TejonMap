@@ -10,7 +10,7 @@ import (
 func renderMSchema(re *resolvedExport) string {
 	var b strings.Builder
 	b.WriteString("# TejonMap M-Schema\n")
-	b.WriteString(fmt.Sprintf("Privacy: 0 row data | secrets redacted | hosts anonymized: %t\n", re.redactHosts))
+	b.WriteString(fmt.Sprintf("Privacy: 0 row data | known secret patterns redacted | hosts anonymized: %t\n", re.redactHosts))
 
 	if rules := collectDialectRules(re.servers); len(rules) > 0 {
 		b.WriteString("\n【Dialect Rules】\n")

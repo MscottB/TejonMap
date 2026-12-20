@@ -165,3 +165,45 @@ func TestExtractSQLCodeIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractAllTableJoinPairsNeutralizesLiteralsF10(t *testing.T) {
+	sqlText := `
+	SELECT e.emp_id, s.amount
+	FROM dbo.Employees e
+	INNER JOIN dbo.Salaries s ON e.emp_id = s.emp_id
+		AND e.login = 'ceo-ana-garcia'
+		AND s.note = N'salary 250000'
+		AND s.tag = $$internal-tag$$
+		AND s.amount >= 250000
+		AND s.rate = 12.5
+		AND s.flags = 0x1A2B
+		AND s.dept = "exec-board"
+	INNER JOIN "public"."Departments" d ON "d"."dept_id" = "e"."dept_id" AND d.code1 = e.code1
+	`
+	pairs := ExtractAllTableJoinPairs(sqlText)
+	if len(pairs) < 2 {
+		t.Fatalf("expected at least 2 join pairs, got %d: %+v", len(pairs), pairs)
+	}
+	for _, p := range pairs {
+		for _, leaked := range []string{"ceo-ana-garcia", "salary 250000", "250000", "internal-tag", "12.5", "0x1A2B", "exec-board"} {
+			if strings.Contains(p.Snippet, leaked) {
+				t.Fatalf("F10 literal %q leaked in JoinSnippet: %q", leaked, p.Snippet)
+			}
+		}
+	}
+	var salSnip, deptSnip string
+	for _, p := range pairs {
+		if strings.EqualFold(p.RightTable, "Salaries") || strings.EqualFold(p.LeftTable, "Salaries") {
+			salSnip = p.Snippet
+		}
+		if strings.EqualFold(p.RightTable, "Departments") || strings.EqualFold(p.LeftTable, "Departments") {
+			deptSnip = p.Snippet
+		}
+	}
+	if !strings.Contains(salSnip, "= ?") {
+		t.Fatalf("expected neutralized '?' placeholder in Salaries join snippet, got %q", salSnip)
+	}
+	if !strings.Contains(deptSnip, `"d"."dept_id"`) || !strings.Contains(deptSnip, `d.code1 = e.code1`) {
+		t.Fatalf("expected quoted identifiers and identifier digits preserved in Departments snippet, got %q", deptSnip)
+	}
+}

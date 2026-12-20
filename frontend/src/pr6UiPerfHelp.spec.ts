@@ -624,8 +624,10 @@ describe('PR 6 UI, Performance, A11y, Help & Site (D27-D29, C1-C10, N15-N16)', (
     expect(basket.format).toBe('markdown')
     ctx.preview.value = { content: '{"tables":[]}', char_count: 13, estimated_tokens: 4, privacy_summary: { row_data_included: false, secrets_redacted: true, hosts_anonymized: true } }
 
-    // Markdown includes diff
+    // Markdown includes diff and warns that HOST_XX/IP_XX/LOGIN_XX aliases are scoped per section (F13)
     expect(ctx.formattedPreviewContent.value).toContain('## Diff Markdown')
+    expect(ctx.formattedPreviewContent.value).toContain('HOST_XX')
+    expect(ctx.formattedPreviewContent.value).toContain('independiente')
 
     // JSON omits Markdown diff so JSON stays valid
     basket.format = 'json'
