@@ -9,7 +9,7 @@ import LogbookSearchResults from '../components/LogbookSearchResults.vue'
 import LogbookTreePanel from '../components/LogbookTreePanel.vue'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
-import { useAppStore } from '../stores/app'
+import { useAppStore, type LogbookTargetIntent } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
   api, getApi, type AnnotationRecord, type ApplicationRecord, type AssetApplicationLink, type CatalogBookmarkRecord,
@@ -132,7 +132,10 @@ function isSameSelection(kind?: string, canonicalKey?: string): boolean {
 }
 
 function guardDirtySelection(target: { kind?: string; key?: string } | null, action: () => void | Promise<void>): void {
-  if (savingDesc.value || !isDescDirty() || (target && isSameSelection(target.kind, target.key))) {
+  if (target && isSameSelection(target.kind, target.key) && isDescDirty()) {
+    return
+  }
+  if (savingDesc.value || !isDescDirty()) {
     void action()
     return
   }
@@ -160,7 +163,7 @@ function handleUnsavedCancel(): void {
 }
 
 function selectNode(node: LogbookNodeSelection, preserveUnsaved = false): void {
-  const sameKey = preserveUnsaved && selectedNode.value?.kind === node.kind &&
+  const sameKey = selectedNode.value?.kind === node.kind &&
     selectedNode.value.canonicalKey.toLowerCase() === node.canonicalKey.toLowerCase()
   const hadUnsaved = sameKey && descDraft.value !== savedDescText.value
   const freshSaved = findBestAnnotationNote(annotations.value, node.kind, node.canonicalKey)
@@ -168,7 +171,7 @@ function selectNode(node: LogbookNodeSelection, preserveUnsaved = false): void {
   selectedNode.value = node
   savedDescText.value = freshSaved
   if (!hadUnsaved) descDraft.value = freshSaved
-  if (!preserveUnsaved) { notice.value = null; descSaved.value = false }
+  if (!preserveUnsaved && !hadUnsaved) { notice.value = null; descSaved.value = false }
 }
 
 function selectOverviewDbNode(dbDetail: LogbookDatabaseDetail): void {
@@ -502,10 +505,36 @@ async function navigateToCanonicalTarget(kind: string, key: string): Promise<voi
   if (parsed) await selectCatalogTarget({ kind: kind.toLowerCase(), serverId: parsed.serverId, databaseName: parsed.databaseName, columnName: parsed.columnName, parsed })
 }
 
-async function applyPendingTargetIfPresent(): Promise<void> {
-  for (let intent = appStore.consumePendingLogbookTarget(); intent; intent = appStore.consumePendingLogbookTarget()) {
-    await selectCatalogTarget({ ...intent, preserveObjectFks: true })
+function isIntentSameAsSelected(intent: LogbookTargetIntent): boolean {
+  const cur = selectedNode.value
+  if (!cur || cur.kind !== intent.kind) return false
+  if (cur.serverId !== intent.serverId) return false
+  if (intent.kind === 'server') return true
+  if (intent.databaseId && cur.databaseId && cur.databaseId !== intent.databaseId) return false
+  if (intent.kind === 'database') return Boolean(intent.databaseId && cur.databaseId === intent.databaseId)
+  if (intent.kind === 'routine') return Boolean(intent.routineId && cur.routineId === intent.routineId)
+  if (intent.kind === 'object') return Boolean(intent.objectId && cur.objectId === intent.objectId)
+  if (intent.kind === 'column') {
+    return Boolean(
+      intent.objectId && cur.objectId === intent.objectId &&
+      intent.columnName && cur.columnName?.toLowerCase() === intent.columnName.toLowerCase()
+    )
   }
+  return false
+}
+
+async function applyPendingTargetIfPresent(): Promise<void> {
+  const intent = appStore.consumePendingLogbookTarget()
+  if (!intent) return
+  if (isDescDirty() && !isIntentSameAsSelected(intent)) {
+    guardDirtySelection(null, async () => {
+      await selectCatalogTarget({ ...intent, preserveObjectFks: true })
+      await applyPendingTargetIfPresent()
+    })
+    return
+  }
+  await selectCatalogTarget({ ...intent, preserveObjectFks: true })
+  await applyPendingTargetIfPresent()
 }
 
 async function refreshAfterMutation(): Promise<void> {
@@ -647,12 +676,30 @@ function setKeydownListening(enabled: boolean): void {
   keydownAttached = enabled
 }
 
+function handleBeforeUnload(evt: BeforeUnloadEvent): void {
+  if (!isDescDirty()) return
+  evt.preventDefault()
+  evt.returnValue = ''
+}
+
+function handleUnsavedGuard(proceed: () => void | Promise<void>): boolean {
+  if (!isDescDirty() || savingDesc.value) return false
+  appStore.setActiveTab('logbook')
+  pendingDirtyAction.value = proceed
+  return true
+}
+
 function reloadIfCatalogStale(ver = serversStore.catalogVersion): boolean {
   if (ver === loadedCatalogVersion) return false
   if (!loading.value || inFlightCatalogVersion !== ver) void loadAll(true)
   return true
 }
-onMounted(() => { setKeydownListening(true); void loadAll(false) })
+onMounted(() => {
+  setKeydownListening(true)
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', handleBeforeUnload)
+  appStore.registerUnsavedGuard('logbook', handleUnsavedGuard)
+  void loadAll(false)
+})
 onActivated(() => {
   isViewActive.value = true
   setKeydownListening(true)
@@ -662,7 +709,12 @@ onActivated(() => {
   }
 })
 onDeactivated(() => { isViewActive.value = false; clearSearchDebounce(); setKeydownListening(false) })
-onUnmounted(() => { clearSearchDebounce(); setKeydownListening(false) })
+onUnmounted(() => {
+  clearSearchDebounce()
+  setKeydownListening(false)
+  if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
+  appStore.unregisterUnsavedGuard('logbook')
+})
 watch(() => serversStore.catalogVersion, (ver) => { if (isViewActive.value) reloadIfCatalogStale(ver) })
 watch(() => appStore.pendingLogbookTarget, (target) => {
   if (target && isViewActive.value && !loading.value && serversStore.catalogVersion === loadedCatalogVersion) void applyPendingTargetIfPresent()
@@ -978,7 +1030,7 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
           @bookmark-deleted="handleBookmarkDeleted"
           @apps-changed="handleAppsChanged"
           @view-in-db="handleInspectorViewInDb"
-          @view-in-tree="openNodeInTree"
+          @view-in-tree="guardDirtySelection({ kind: $event.kind, key: $event.canonicalKey }, () => openNodeInTree($event))"
           @go-to-source="guardDirtySelection({ kind: $event.source_kind, key: $event.source_key }, () => navigateToCanonicalTarget($event.source_kind, $event.source_key))"
         />
       </div>

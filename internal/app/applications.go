@@ -379,9 +379,21 @@ func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResu
 			return err
 		}
 
-		appBySlug := make(map[string]storage.ApplicationRecord, len(apps))
+		appByName := make(map[string]storage.ApplicationRecord, len(apps))
+		appBySlug := make(map[string]storage.ApplicationRecord, len(apps)*2)
 		for _, a := range apps {
-			appBySlug[strings.ToLower(a.Slug)] = a
+			nameKey := strings.ToLower(strings.TrimSpace(a.Name))
+			if nameKey != "" {
+				appByName[nameKey] = a
+			}
+			if a.Slug != "" {
+				appBySlug[strings.ToLower(a.Slug)] = a
+			}
+			if normSlug := strings.ToLower(storage.NormalizeApplicationSlug(a.Name)); normSlug != "" {
+				if _, exists := appBySlug[normSlug]; !exists {
+					appBySlug[normSlug] = a
+				}
+			}
 		}
 		srvByID := make(map[string]storage.ServerRecord, len(srvs))
 		for _, srv := range srvs {
@@ -472,7 +484,11 @@ func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResu
 					unmigratedLabels = append(unmigratedLabels, entry.label)
 					continue
 				}
-				appRec, exists := appBySlug[slug]
+				nameKey := strings.ToLower(strings.TrimSpace(entry.label))
+				appRec, exists := appByName[nameKey]
+				if !exists {
+					appRec, exists = appBySlug[slug]
+				}
 				if !exists {
 					created, err := txStore.SaveApplication(ctx, storage.ApplicationRecord{
 						Name:        entry.label,
@@ -484,6 +500,9 @@ func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResu
 						return err
 					}
 					appRec = created
+					if nameKey != "" {
+						appByName[nameKey] = appRec
+					}
 					appBySlug[slug] = appRec
 					res.CreatedApps++
 				}

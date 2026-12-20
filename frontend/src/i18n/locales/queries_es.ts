@@ -179,6 +179,10 @@ export const queriesEs = {
   'vault.managePassphraseBtn': 'Frase maestra',
   'vault.changeTitle': 'Cambiar frase maestra',
   'vault.disableTitle': 'Quitar frase maestra',
+  'vault.disableSubtitle': 'Confirma tu frase maestra actual para volver a la protección automática del equipo.',
+  'vault.disableWarningTitle': 'Qué ocurrirá con tus credenciales guardadas',
+  'vault.disableWarningBody':
+    'Al quitar la frase maestra, las contraseñas de servidores y las claves de IA guardadas se restaurarán en el Administrador de Credenciales de Windows y la clave de la bóveda volverá a protegerse solo con Windows DPAPI (ya no se te pedirá frase maestra al abrir la aplicación).',
   'vault.currentPassLabel': 'Frase actual',
   'vault.newPassLabel': 'Nueva frase maestra',
   'vault.changeBtn': 'Actualizar frase',

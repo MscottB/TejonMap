@@ -420,7 +420,10 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		}
 
 		if req.IncludeInferredRelations && len(objDBIDs) > 0 {
-			dismissed := s.loadDismissedRelationKeys(ctx)
+			dismissed, err := s.loadDismissedRelationKeys(ctx)
+			if err != nil {
+				return exporter.ExportDataset{}, err
+			}
 			selectedRtsByDB := make(map[string][]storage.RoutineRecord)
 			for _, rt := range ds.Routines {
 				selectedRtsByDB[rt.DatabaseID] = append(selectedRtsByDB[rt.DatabaseID], rt)

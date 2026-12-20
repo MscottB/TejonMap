@@ -271,37 +271,39 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 		}
 
 		prevConstraints := make(map[string]string)
-		if snap.ConstraintsFailed {
-			cRows, err := tx.QueryContext(ctx, `
-				SELECT c.object_id, c.name, c.check_or_enum_values
-				FROM columns c
-				JOIN db_objects o ON o.id = c.object_id
-				WHERE o.database_id = ? AND c.check_or_enum_values != ''`, dbID)
-			if err != nil {
-				return fmt.Errorf("snapshot previous column constraints: %w", err)
-			}
-			for cRows.Next() {
-				var oid, colName, expr string
-				if err := cRows.Scan(&oid, &colName, &expr); err != nil {
-					_ = cRows.Close()
-					return fmt.Errorf("scan previous column constraint: %w", err)
+		if !snap.PreserveObjects {
+			if snap.ConstraintsFailed {
+				cRows, err := tx.QueryContext(ctx, `
+					SELECT c.object_id, c.name, c.check_or_enum_values
+					FROM columns c
+					JOIN db_objects o ON o.id = c.object_id
+					WHERE o.database_id = ? AND c.check_or_enum_values != ''`, dbID)
+				if err != nil {
+					return fmt.Errorf("snapshot previous column constraints: %w", err)
 				}
-				prevConstraints[oid+"\x00"+colName] = expr
-			}
-			if err := cRows.Err(); err != nil {
+				for cRows.Next() {
+					var oid, colName, expr string
+					if err := cRows.Scan(&oid, &colName, &expr); err != nil {
+						_ = cRows.Close()
+						return fmt.Errorf("scan previous column constraint: %w", err)
+					}
+					prevConstraints[oid+"\x00"+colName] = expr
+				}
+				if err := cRows.Err(); err != nil {
+					_ = cRows.Close()
+					return fmt.Errorf("iterate previous column constraints: %w", err)
+				}
 				_ = cRows.Close()
-				return fmt.Errorf("iterate previous column constraints: %w", err)
 			}
-			_ = cRows.Close()
-		}
 
-		for _, stmt := range []string{
-			`DELETE FROM foreign_keys WHERE database_id = ?`,
-			`DELETE FROM columns WHERE object_id IN (SELECT id FROM db_objects WHERE database_id = ?)`,
-			`DELETE FROM db_objects WHERE database_id = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, stmt, dbID); err != nil {
-				return fmt.Errorf("clear database core catalog: %w", err)
+			for _, stmt := range []string{
+				`DELETE FROM foreign_keys WHERE database_id = ?`,
+				`DELETE FROM columns WHERE object_id IN (SELECT id FROM db_objects WHERE database_id = ?)`,
+				`DELETE FROM db_objects WHERE database_id = ?`,
+			} {
+				if _, err := tx.ExecContext(ctx, stmt, dbID); err != nil {
+					return fmt.Errorf("clear database core catalog: %w", err)
+				}
 			}
 		}
 
@@ -335,77 +337,79 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 			}
 		}
 
-		for _, obj := range orderDBObjectsForInsert(snap.Objects) {
-			if obj.DatabaseID == "" {
-				obj.DatabaseID = dbID
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO db_objects (
-					id, database_id, schema_name, name, object_type, parent_object_id,
-					row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					database_id = excluded.database_id,
-					schema_name = excluded.schema_name,
-					name = excluded.name,
-					object_type = excluded.object_type,
-					parent_object_id = excluded.parent_object_id,
-					row_estimate = excluded.row_estimate,
-					description = excluded.description,
-					is_encrypted = excluded.is_encrypted,
-					metadata_json = excluded.metadata_json,
-					content_hash = excluded.content_hash,
-					last_seen_at = excluded.last_seen_at`,
-				obj.ID, obj.DatabaseID, obj.SchemaName, obj.Name, obj.ObjectType, nullStr(obj.ParentObjectID),
-				obj.RowEstimate, obj.Description, boolToInt(obj.IsEncrypted), obj.MetadataJSON, obj.ContentHash, obj.LastSeenAt); err != nil {
-				return fmt.Errorf("insert db_object %s: %w", obj.ID, err)
-			}
-		}
-
-		for _, col := range snap.Columns {
-			checkExpr := col.CheckOrEnumValues
-			if snap.ConstraintsFailed && checkExpr == "" {
-				if prev := prevConstraints[col.ObjectID+"\x00"+col.Name]; prev != "" {
-					checkExpr = prev
+		if !snap.PreserveObjects {
+			for _, obj := range orderDBObjectsForInsert(snap.Objects) {
+				if obj.DatabaseID == "" {
+					obj.DatabaseID = dbID
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO db_objects (
+						id, database_id, schema_name, name, object_type, parent_object_id,
+						row_estimate, description, is_encrypted, metadata_json, content_hash, last_seen_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT(id) DO UPDATE SET
+						database_id = excluded.database_id,
+						schema_name = excluded.schema_name,
+						name = excluded.name,
+						object_type = excluded.object_type,
+						parent_object_id = excluded.parent_object_id,
+						row_estimate = excluded.row_estimate,
+						description = excluded.description,
+						is_encrypted = excluded.is_encrypted,
+						metadata_json = excluded.metadata_json,
+						content_hash = excluded.content_hash,
+						last_seen_at = excluded.last_seen_at`,
+					obj.ID, obj.DatabaseID, obj.SchemaName, obj.Name, obj.ObjectType, nullStr(obj.ParentObjectID),
+					obj.RowEstimate, obj.Description, boolToInt(obj.IsEncrypted), obj.MetadataJSON, obj.ContentHash, obj.LastSeenAt); err != nil {
+					return fmt.Errorf("insert db_object %s: %w", obj.ID, err)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO columns (
-					id, object_id, ordinal_pos, name, data_type, is_nullable,
-					is_pk, default_expr, description, check_or_enum_values
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					object_id = excluded.object_id,
-					ordinal_pos = excluded.ordinal_pos,
-					name = excluded.name,
-					data_type = excluded.data_type,
-					is_nullable = excluded.is_nullable,
-					is_pk = excluded.is_pk,
-					default_expr = excluded.default_expr,
-					description = excluded.description,
-					check_or_enum_values = excluded.check_or_enum_values`,
-				col.ID, col.ObjectID, col.OrdinalPos, col.Name, col.DataType, boolToInt(col.IsNullable),
-				boolToInt(col.IsPK), col.DefaultExpr, col.Description, checkExpr); err != nil {
-				return fmt.Errorf("insert column %s: %w", col.ID, err)
-			}
-		}
 
-		for _, fk := range snap.ForeignKeys {
-			if fk.DatabaseID == "" {
-				fk.DatabaseID = dbID
+			for _, col := range snap.Columns {
+				checkExpr := col.CheckOrEnumValues
+				if snap.ConstraintsFailed && checkExpr == "" {
+					if prev := prevConstraints[col.ObjectID+"\x00"+col.Name]; prev != "" {
+						checkExpr = prev
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO columns (
+						id, object_id, ordinal_pos, name, data_type, is_nullable,
+						is_pk, default_expr, description, check_or_enum_values
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT(id) DO UPDATE SET
+						object_id = excluded.object_id,
+						ordinal_pos = excluded.ordinal_pos,
+						name = excluded.name,
+						data_type = excluded.data_type,
+						is_nullable = excluded.is_nullable,
+						is_pk = excluded.is_pk,
+						default_expr = excluded.default_expr,
+						description = excluded.description,
+						check_or_enum_values = excluded.check_or_enum_values`,
+					col.ID, col.ObjectID, col.OrdinalPos, col.Name, col.DataType, boolToInt(col.IsNullable),
+					boolToInt(col.IsPK), col.DefaultExpr, col.Description, checkExpr); err != nil {
+					return fmt.Errorf("insert column %s: %w", col.ID, err)
+				}
 			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO foreign_keys (id, database_id, constraint_name, src_object_id, src_column, dst_object_id, dst_column)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					database_id = excluded.database_id,
-					constraint_name = excluded.constraint_name,
-					src_object_id = excluded.src_object_id,
-					src_column = excluded.src_column,
-					dst_object_id = excluded.dst_object_id,
-					dst_column = excluded.dst_column`,
-				fk.ID, fk.DatabaseID, fk.ConstraintName, fk.SrcObjectID, fk.SrcColumn, fk.DstObjectID, fk.DstColumn); err != nil {
-				return fmt.Errorf("insert foreign_key %s: %w", fk.ID, err)
+
+			for _, fk := range snap.ForeignKeys {
+				if fk.DatabaseID == "" {
+					fk.DatabaseID = dbID
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO foreign_keys (id, database_id, constraint_name, src_object_id, src_column, dst_object_id, dst_column)
+					VALUES (?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT(id) DO UPDATE SET
+						database_id = excluded.database_id,
+						constraint_name = excluded.constraint_name,
+						src_object_id = excluded.src_object_id,
+						src_column = excluded.src_column,
+						dst_object_id = excluded.dst_object_id,
+						dst_column = excluded.dst_column`,
+					fk.ID, fk.DatabaseID, fk.ConstraintName, fk.SrcObjectID, fk.SrcColumn, fk.DstObjectID, fk.DstColumn); err != nil {
+					return fmt.Errorf("insert foreign_key %s: %w", fk.ID, err)
+				}
 			}
 		}
 

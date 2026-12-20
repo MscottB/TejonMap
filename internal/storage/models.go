@@ -369,7 +369,8 @@ type DatabaseSnapshot struct {
 	Memberships       []MembershipRecord
 	Permissions       []PermissionRecord
 	ExternalLinks     []ExternalLinkRecord
-	CodeReferences    []CodeReferenceRecord
+	CodeReferences       []CodeReferenceRecord
+	PreserveObjects      bool
 	ConstraintsFailed    bool
 	RoutinesFailed       bool
 	SecurityFailed       bool

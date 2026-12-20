@@ -519,10 +519,15 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 	if err != nil {
 		return bundle.LocalState{}, err
 	}
-	existingApplications := make(map[string]storage.ApplicationRecord, len(appsList))
+	existingApplications := make(map[string]storage.ApplicationRecord, len(appsList)*2)
 	for _, a := range appsList {
 		if a.Slug != "" {
 			existingApplications[a.Slug] = a
+		}
+		if normSlug := storage.NormalizeApplicationSlug(a.Name); normSlug != "" {
+			if _, exists := existingApplications[normSlug]; !exists {
+				existingApplications[normSlug] = a
+			}
 		}
 	}
 

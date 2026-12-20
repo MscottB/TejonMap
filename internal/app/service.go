@@ -619,58 +619,80 @@ func (s *Service) SetMasterPassphrase(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
 	}
-	if err := s.vault.SetMasterPassphrase(pass); err != nil {
-		return err
+	passErr := s.vault.SetMasterPassphrase(pass)
+	if passErr != nil && !s.vault.IsPassphraseEnabled() {
+		return passErr
 	}
-	return s.migrateCredentialsToVault(s.baseContext())
+	migErr := s.migrateCredentialsToVault(s.baseContext())
+	return errors.Join(passErr, migErr)
 }
 
-func (s *Service) collectCredentialMigrationTargets(ctx context.Context) ([]string, []string) {
+func (s *Service) collectCredentialMigrationTargets(ctx context.Context) ([]string, []string, []string) {
+	seenKeys := make(map[string]struct{})
 	serverKeys := make([]string, 0)
-	if s.rootStore != nil {
-		if srvs, err := s.rootStore.ListServers(ctx); err == nil {
+	issues := make([]string, 0)
+	addServerKey := func(wsID, srvID string) {
+		k := s.serverPasswordKeyForWS(wsID, srvID)
+		if k == "" {
+			return
+		}
+		if _, dup := seenKeys[k]; dup {
+			return
+		}
+		seenKeys[k] = struct{}{}
+		serverKeys = append(serverKeys, k)
+	}
+	collectWS := func(wsID string, st *storage.Store) {
+		if srvs, err := st.ListServers(ctx); err != nil {
+			issues = append(issues, fmt.Sprintf("workspace %s list servers: %v", wsID, err))
+		} else {
 			for _, srv := range srvs {
-				if k := s.serverPasswordKeyForWS(DefaultWorkspaceID, srv.ID); k != "" {
-					serverKeys = append(serverKeys, k)
-				}
+				addServerKey(wsID, srv.ID)
 			}
 		}
+		if histIDs, err := st.ListHistoricalServerIDs(ctx); err != nil {
+			issues = append(issues, fmt.Sprintf("workspace %s list historical servers: %v", wsID, err))
+		} else {
+			for _, id := range histIDs {
+				addServerKey(wsID, id)
+			}
+		}
+	}
+
+	if s.rootStore != nil {
+		collectWS(DefaultWorkspaceID, s.rootStore)
 		s.storeMu.RLock()
 		activeID := s.activeWSID
 		activeStore := s.activeWSStore
 		s.storeMu.RUnlock()
 		if activeID != "" && activeID != DefaultWorkspaceID && activeStore != nil && activeStore != s.rootStore {
-			if srvs, err := activeStore.ListServers(ctx); err == nil {
-				for _, srv := range srvs {
-					if k := s.serverPasswordKeyForWS(activeID, srv.ID); k != "" {
-						serverKeys = append(serverKeys, k)
-					}
-				}
-			}
+			collectWS(activeID, activeStore)
 		}
-		if entries, err := s.loadWorkspaceRegistry(ctx); err == nil {
+		entries, err := s.loadWorkspaceRegistry(ctx)
+		if err != nil {
+			issues = append(issues, fmt.Sprintf("load workspace registry: %v", err))
+		} else {
 			for _, entry := range entries {
 				if entry.ID == "" || entry.ID == DefaultWorkspaceID || entry.ID == activeID {
 					continue
 				}
 				wsPath, pErr := s.workspaceDBPath(entry.ID)
 				if pErr != nil {
+					issues = append(issues, fmt.Sprintf("workspace %s invalid path: %v", entry.ID, pErr))
 					continue
 				}
 				if _, statErr := os.Stat(wsPath); statErr != nil {
+					if !errors.Is(statErr, os.ErrNotExist) {
+						issues = append(issues, fmt.Sprintf("workspace %s stat error: %v", entry.ID, statErr))
+					}
 					continue
 				}
 				wsStore, openErr := storage.Open(wsPath, s.vault)
 				if openErr != nil {
+					issues = append(issues, fmt.Sprintf("workspace %s open failed: %v", entry.ID, openErr))
 					continue
 				}
-				if srvs, lErr := wsStore.ListServers(ctx); lErr == nil {
-					for _, srv := range srvs {
-						if k := s.serverPasswordKeyForWS(entry.ID, srv.ID); k != "" {
-							serverKeys = append(serverKeys, k)
-						}
-					}
-				}
+				collectWS(entry.ID, wsStore)
 				_ = wsStore.Close()
 			}
 		}
@@ -688,16 +710,20 @@ func (s *Service) collectCredentialMigrationTargets(ctx context.Context) ([]stri
 			}
 		}
 	}
-	return serverKeys, aiProviders
+	return serverKeys, aiProviders, issues
 }
 
 func (s *Service) migrateCredentialsToVault(ctx context.Context) error {
 	if s.vault == nil || !s.vault.IsPassphraseEnabled() || !s.vault.IsUnlocked() {
 		return nil
 	}
-	serverKeys, aiProviders := s.collectCredentialMigrationTargets(ctx)
-	_, err := s.vault.MigrateCredentialsToVault(serverKeys, aiProviders)
-	return err
+	serverKeys, aiProviders, issues := s.collectCredentialMigrationTargets(ctx)
+	_, migErr := s.vault.MigrateCredentialsToVault(serverKeys, aiProviders)
+	var issueErr error
+	if len(issues) > 0 {
+		issueErr = fmt.Errorf("%d workspace target(s) not migrated: %s", len(issues), strings.Join(issues, "; "))
+	}
+	return errors.Join(issueErr, migErr)
 }
 
 // LockVault cancels in-flight scans/exports/queries, waits briefly for scan cleanup/audit
@@ -887,23 +913,37 @@ func (s *Service) SaveServer(req SaveServerRequest) (ServerView, error) {
 		clearServerROOverrideFields(&rec)
 	}
 
-	pwKey := s.serverPasswordKey(rec.ID)
-	if req.SavePassword {
-		if req.Password != "" {
-			if err := s.vault.SaveServerPassword(pwKey, req.Password); err != nil {
-				return ServerView{}, fmt.Errorf("save server password: %w", err)
-			}
-		} else if isUpdate && existing.SavePassword && !sameConnectionTarget(existing, req) && authModeUsesPassword(req.AuthMode) {
-			return ServerView{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
-		}
-	} else {
-		if err := s.vault.DeleteServerPassword(pwKey); err != nil {
-			return ServerView{}, fmt.Errorf("clear server password: %w", err)
-		}
+	if req.SavePassword && req.Password == "" && isUpdate && existing.SavePassword && !sameConnectionTarget(existing, req) && authModeUsesPassword(req.AuthMode) {
+		return ServerView{}, errors.New(msg(s.currentLocale(), "server.password_reentry_required"))
 	}
 
 	if err := st.UpsertServer(ctx, rec); err != nil {
 		return ServerView{}, err
+	}
+
+	pwKey := s.serverPasswordKey(rec.ID)
+	var vaultErr error
+	if req.SavePassword {
+		if req.Password != "" {
+			vaultErr = s.vault.SaveServerPassword(pwKey, req.Password)
+		}
+	} else {
+		vaultErr = s.vault.DeleteServerPassword(pwKey)
+	}
+	if vaultErr != nil {
+		if errors.Is(vaultErr, secrets.ErrPendingKeyringCleanup) {
+			log.Printf("app: SaveServer(%s) pending keyring cleanup: %s", rec.ID, scanner.SanitizeSecrets(vaultErr.Error()))
+		} else {
+			if isUpdate {
+				_ = st.UpsertServer(ctx, existing)
+			} else {
+				_ = st.DeleteServer(ctx, rec.ID)
+			}
+			if req.SavePassword {
+				return ServerView{}, fmt.Errorf("save server password: %w", vaultErr)
+			}
+			return ServerView{}, fmt.Errorf("clear server password: %w", vaultErr)
+		}
 	}
 	s.invalidateAdHocAuditCache(rec.ID)
 	s.invalidateLogbookCache()

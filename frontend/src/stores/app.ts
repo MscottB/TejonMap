@@ -84,6 +84,7 @@ export interface ExplorerTargetIntent {
 }
 
 export type VaultModalMode = 'unlock' | 'setup' | 'change' | 'disable' | null
+export type UnsavedChangesGuard = (proceed: () => void | Promise<void>) => boolean
 
 export const useAppStore = defineStore('app', () => {
   const status = ref<AppStatus>({
@@ -134,6 +135,20 @@ export const useAppStore = defineStore('app', () => {
   const pendingApplicationId = ref<string | null>(null)
   const pendingQueriesServerId = ref<string | null>(null)
   const pendingSavedQueryId = ref<string | null>(null)
+  const unsavedGuards = new Map<string, UnsavedChangesGuard>()
+  function registerUnsavedGuard(id: string, guard: UnsavedChangesGuard): void {
+    unsavedGuards.set(id, guard)
+  }
+  function unregisterUnsavedGuard(id: string): void {
+    unsavedGuards.delete(id)
+  }
+  function runWithUnsavedGuard(action: () => void | Promise<void>): boolean {
+    for (const guard of unsavedGuards.values()) {
+      if (guard(action)) return false
+    }
+    void action()
+    return true
+  }
   const workspaces = ref<WorkspaceInfo[]>([])
   const switchingWorkspace = ref(false)
 
@@ -640,6 +655,9 @@ export const useAppStore = defineStore('app', () => {
     consumePendingApplicationId,
     applicationsVersion,
     bumpApplicationsVersion,
+    registerUnsavedGuard,
+    unregisterUnsavedGuard,
+    runWithUnsavedGuard,
     bindUpdateEvents,
     unbindUpdateEvents,
     loadUpdateSettings,

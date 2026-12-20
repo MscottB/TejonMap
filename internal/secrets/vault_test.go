@@ -735,3 +735,126 @@ func TestVaultHardeningStartupPurgeSetRejectRollbackAndSync(t *testing.T) {
 		t.Fatalf("expected rollback to delete keyring DEK after writeVaultMeta failure, got %v", krErr)
 	}
 }
+
+type scriptableKeyring struct {
+	*memKeyring
+	setErrFor map[string]error
+	getErrFor map[string]error
+}
+
+func newScriptableKeyring() *scriptableKeyring {
+	return &scriptableKeyring{
+		memKeyring: newMemKeyring(),
+		setErrFor:  make(map[string]error),
+		getErrFor:  make(map[string]error),
+	}
+}
+
+func (s *scriptableKeyring) Set(service, user, secret string) error {
+	if err, ok := s.setErrFor[user]; ok {
+		return err
+	}
+	return s.memKeyring.Set(service, user, secret)
+}
+
+func (s *scriptableKeyring) Get(service, user string) (string, error) {
+	if err, ok := s.getErrFor[user]; ok {
+		return "", err
+	}
+	return s.memKeyring.Get(service, user)
+}
+
+func TestVaultF16DisableRollbackStaleFileAndPartialMigration(t *testing.T) {
+	dp := xorProtector{mask: 0x55}
+
+	// Case 1: DisableMasterPassphrase rolls back restored keyring entries when a later Set fails.
+	dir1 := t.TempDir()
+	kr1 := newScriptableKeyring()
+	v1, err := NewVault(dir1, kr1, dp)
+	if err != nil {
+		t.Fatalf("NewVault 1: %v", err)
+	}
+	if err := v1.SetMasterPassphrase("pass-one"); err != nil {
+		t.Fatalf("SetMasterPassphrase 1: %v", err)
+	}
+	if err := v1.SaveServerPassword("srv-a", "pw-a"); err != nil {
+		t.Fatalf("SaveServerPassword a: %v", err)
+	}
+	if err := v1.SaveServerPassword("srv-b", "pw-b"); err != nil {
+		t.Fatalf("SaveServerPassword b: %v", err)
+	}
+	kr1.setErrFor["server:srv-b"] = errors.New("keyring quota exceeded")
+	if err := v1.DisableMasterPassphrase("pass-one"); err == nil {
+		t.Fatal("expected DisableMasterPassphrase to fail when 2nd Set fails")
+	}
+	if !v1.IsPassphraseEnabled() {
+		t.Fatal("expected passphrase to stay enabled on rollback")
+	}
+	if _, err := kr1.Get(keyringService, "server:srv-a"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("expected restored server:srv-a to be rolled back from keyring, got err=%v", err)
+	}
+
+	// Case 2: If removing credentials.vault.enc fails on disable, file is scrubbed to {} and stale copy never wins.
+	dir2 := t.TempDir()
+	kr2 := newScriptableKeyring()
+	v2, err := NewVault(dir2, kr2, dp)
+	if err != nil {
+		t.Fatalf("NewVault 2: %v", err)
+	}
+	if err := v2.SetMasterPassphrase("pass-two"); err != nil {
+		t.Fatalf("SetMasterPassphrase 2: %v", err)
+	}
+	if err := v2.SaveServerPassword("srv-x", "old-secret"); err != nil {
+		t.Fatalf("SaveServerPassword x: %v", err)
+	}
+	origRemove := removeVaultCredentialsFn
+	removeVaultCredentialsFn = func(string) error { return errors.New("file locked") }
+	t.Cleanup(func() { removeVaultCredentialsFn = origRemove })
+
+	err = v2.DisableMasterPassphrase("pass-two")
+	if !errors.Is(err, ErrPendingKeyringCleanup) {
+		t.Fatalf("expected ErrPendingKeyringCleanup when credentials.vault.enc removal fails, got %v", err)
+	}
+	removeVaultCredentialsFn = origRemove
+
+	if got, gErr := v2.GetServerPassword("srv-x"); gErr != nil || got != "old-secret" {
+		t.Fatalf("expected restored keyring secret, got %q err=%v", got, gErr)
+	}
+	if err := v2.SaveServerPassword("srv-x", "new-secret"); err != nil {
+		t.Fatalf("SaveServerPassword new: %v", err)
+	}
+	if err := v2.SetMasterPassphrase("pass-three"); err != nil {
+		t.Fatalf("re-enable SetMasterPassphrase: %v", err)
+	}
+	if _, err := v2.MigrateCredentialsToVault([]string{"srv-x"}, nil); err != nil {
+		t.Fatalf("MigrateCredentialsToVault after re-enable: %v", err)
+	}
+	if got, gErr := v2.GetServerPassword("srv-x"); gErr != nil || got != "new-secret" {
+		t.Fatalf("expected newer keyring password to win over stale vault file, got %q err=%v", got, gErr)
+	}
+
+	// Case 3: MigrateCredentialsToVault continues across per-key Get failures and reports count.
+	dir3 := t.TempDir()
+	kr3 := newScriptableKeyring()
+	v3, err := NewVault(dir3, kr3, dp)
+	if err != nil {
+		t.Fatalf("NewVault 3: %v", err)
+	}
+	if err := kr3.Set(keyringService, "server:srv-ok", "ok-pw"); err != nil {
+		t.Fatalf("seed srv-ok: %v", err)
+	}
+	kr3.getErrFor["server:srv-bad"] = errors.New("corrupt item")
+	if err := v3.SetMasterPassphrase("pass-mig"); err != nil {
+		t.Fatalf("SetMasterPassphrase 3: %v", err)
+	}
+	migrated, mErr := v3.MigrateCredentialsToVault([]string{"srv-bad", "srv-ok"}, nil)
+	if migrated != 1 {
+		t.Fatalf("expected 1 readable credential migrated despite failure on another, got %d (err=%v)", migrated, mErr)
+	}
+	if mErr == nil || !strings.Contains(mErr.Error(), "1") {
+		t.Fatalf("expected migration error reporting 1 failed credential, got %v", mErr)
+	}
+	if got, gErr := v3.GetServerPassword("srv-ok"); gErr != nil || got != "ok-pw" {
+		t.Fatalf("expected srv-ok migrated into vault, got %q err=%v", got, gErr)
+	}
+}

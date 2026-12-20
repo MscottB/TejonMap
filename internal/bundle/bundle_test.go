@@ -1303,3 +1303,192 @@ func TestBundleImportPreservesDistinctCSharpAndCppSlugsN7(t *testing.T) {
 		t.Fatalf("N7 bundle import: expected 2 distinct apps (C# and C++), got %+v err=%v", apps, err)
 	}
 }
+
+func TestBundleImportF15PreservesMetadataAndPartialCatalogAndWarns(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+
+	srv := storage.ServerRecord{
+		ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1",
+		Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-01T10:00:00Z",
+	}
+	if err := store.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	localDB := storage.DatabaseRecord{
+		ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true,
+		Owner: "dbo", Collation: "SQL_Latin1_General_CP1_CI_AS", SizeMB: 42.5,
+		MetadataJSON: `{"schema_fp":"fp-local"}`, LastSeenAt: "2026-12-01T10:00:00Z",
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-1", storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{localDB}, ScannedAt: "2026-12-01T10:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	localObjs := []storage.DBObjectRecord{
+		{ID: "obj-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Orders", ObjectType: "table"},
+		{ID: "obj-2", DatabaseID: "db-sales", SchemaName: "dbo", Name: "Customers", ObjectType: "table"},
+	}
+	localCols := []storage.ColumnRecord{
+		{ID: "col-1", ObjectID: "obj-1", OrdinalPos: 1, Name: "id", DataType: "int", IsPK: true},
+		{ID: "col-2", ObjectID: "obj-2", OrdinalPos: 1, Name: "order_id", DataType: "int"},
+	}
+	localFKs := []storage.ForeignKeyRecord{
+		{ID: "fk-1", DatabaseID: "db-sales", ConstraintName: "fk_cust_ord", SrcObjectID: "obj-2", SrcColumn: "order_id", DstObjectID: "obj-1", DstColumn: "id"},
+	}
+	localRts := []storage.RoutineRecord{
+		{ID: "rt-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "sp_LoadOrders", RoutineType: "procedure", Definition: "CREATE PROC dbo.sp_LoadOrders AS SELECT 1"},
+	}
+	if err := store.ReplaceDatabaseSnapshot(ctx, "db-sales", storage.DatabaseSnapshot{
+		ServerID: "srv-1", Objects: localObjs, Columns: localCols, ForeignKeys: localFKs, Routines: localRts,
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	makeLocal := func() LocalState {
+		return LocalState{
+			ExistingServers:      map[string]storage.ServerRecord{"srv-1": srv},
+			ExistingDatabases:    map[string][]storage.DatabaseRecord{"srv-1": {localDB}},
+			ExistingObjectsByDB:  map[string][]storage.DBObjectRecord{"db-sales": localObjs},
+			ExistingRoutinesByDB: map[string][]storage.RoutineRecord{"db-sales": localRts},
+			ServerScanTimes:      map[string]string{"srv-1": "2026-12-01T10:00:00Z"},
+		}
+	}
+
+	// Subcase A: Empty DB with missing metadata fields preserves Owner/Collation/SizeMB/MetadataJSON/LastSeenAt and warns.
+	emptyBundle := BundleDataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-10T10:00:00Z"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true}},
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-10T10:00:00Z"},
+	}
+	rawA, err := ExportBundle(emptyBundle, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle A: %v", err)
+	}
+	prevA, parsedA, err := PreviewImport(rawA, testBundlePassphrase, makeLocal())
+	if err != nil {
+		t.Fatalf("PreviewImport A: %v", err)
+	}
+	if len(prevA.Warnings) == 0 {
+		t.Fatalf("F15 Subcase A: expected warnings for empty incoming DB")
+	}
+	if err := ApplyImport(ctx, store, prevA, parsedA, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport A: %v", err)
+	}
+	dbsA, err := store.ListDatabases(ctx, "srv-1")
+	if err != nil || len(dbsA) != 1 {
+		t.Fatalf("ListDatabases A: %+v err=%v", dbsA, err)
+	}
+	if dbsA[0].Owner != "dbo" || dbsA[0].Collation != "SQL_Latin1_General_CP1_CI_AS" || dbsA[0].SizeMB != 42.5 || dbsA[0].MetadataJSON != `{"schema_fp":"fp-local"}` || dbsA[0].LastSeenAt != "2026-12-01T10:00:00Z" {
+		t.Fatalf("F15 Subcase A: local DB metadata lost: %+v", dbsA[0])
+	}
+
+	// Subcase B: Bundle with ONLY routines (0 objects) preserves local tables/columns/FKs, applies incoming routine, and warns.
+	rtOnlyBundle := BundleDataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-11T10:00:00Z"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true}},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-1", DatabaseID: "db-sales", SchemaName: "dbo", Name: "sp_LoadOrders", RoutineType: "procedure", Definition: "CREATE PROC dbo.sp_LoadOrders AS SELECT 1"},
+			{ID: "rt-2", DatabaseID: "db-sales", SchemaName: "dbo", Name: "sp_NewProc", RoutineType: "procedure", Definition: "CREATE PROC dbo.sp_NewProc AS SELECT 2"},
+		},
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-11T10:00:00Z"},
+	}
+	rawB, err := ExportBundle(rtOnlyBundle, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle B: %v", err)
+	}
+	prevB, parsedB, err := PreviewImport(rawB, testBundlePassphrase, makeLocal())
+	if err != nil {
+		t.Fatalf("PreviewImport B: %v", err)
+	}
+	if len(prevB.Warnings) == 0 {
+		t.Fatalf("F15 Subcase B: expected warning when bundle has routines only (0 objects)")
+	}
+	if err := ApplyImport(ctx, store, prevB, parsedB, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport B: %v", err)
+	}
+	objsB, err := store.ListDBObjects(ctx, "db-sales")
+	if err != nil || len(objsB) != 2 {
+		t.Fatalf("F15 Subcase B: local tables wiped by routine-only bundle! got %d err=%v", len(objsB), err)
+	}
+	rtsB, err := store.ListRoutines(ctx, "db-sales")
+	if err != nil || len(rtsB) != 2 {
+		t.Fatalf("F15 Subcase B: expected 2 routines after routine-only merge, got %d err=%v", len(rtsB), err)
+	}
+
+	// Subcase C: Bundle with ONLY external links or ONLY FKs preserves BOTH local objects and local routines, and warns.
+	fkOnlyBundle := BundleDataset{
+		Servers:     []storage.ServerRecord{{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-12T10:00:00Z"}},
+		Databases:   []storage.DatabaseRecord{{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true}},
+		ForeignKeys: localFKs,
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-12T10:00:00Z"},
+	}
+	rawC, err := ExportBundle(fkOnlyBundle, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle C: %v", err)
+	}
+	prevC, parsedC, err := PreviewImport(rawC, testBundlePassphrase, makeLocal())
+	if err != nil {
+		t.Fatalf("PreviewImport C: %v", err)
+	}
+	if len(prevC.Warnings) == 0 {
+		t.Fatalf("F15 Subcase C: expected warning for FK-only bundle")
+	}
+	if err := ApplyImport(ctx, store, prevC, parsedC, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport C: %v", err)
+	}
+	objsC, _ := store.ListDBObjects(ctx, "db-sales")
+	rtsC, _ := store.ListRoutines(ctx, "db-sales")
+	if len(objsC) != 2 || len(rtsC) != 2 {
+		t.Fatalf("F15 Subcase C: FK-only bundle wiped objects/routines: objs=%d rts=%d", len(objsC), len(rtsC))
+	}
+
+	// Subcase C2: Bundle with ONLY external links (0 objects, 0 routines) preserves both local objects and routines.
+	linkOnlyBundle := BundleDataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-12T12:00:00Z"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true}},
+		Links: []storage.ExternalLinkRecord{
+			{ID: "lnk-1", SourceServerID: "srv-1", SourceDatabaseID: "db-sales", LinkType: "synonym", TargetHost: "other-srv", TargetDB: "Archive"},
+		},
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-12T12:00:00Z"},
+	}
+	rawC2, err := ExportBundle(linkOnlyBundle, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle C2: %v", err)
+	}
+	prevC2, parsedC2, err := PreviewImport(rawC2, testBundlePassphrase, makeLocal())
+	if err != nil {
+		t.Fatalf("PreviewImport C2: %v", err)
+	}
+	if len(prevC2.Warnings) == 0 {
+		t.Fatalf("F15 Subcase C2: expected warning for link-only bundle")
+	}
+	if err := ApplyImport(ctx, store, prevC2, parsedC2, ConflictRejectDowngrade); err != nil {
+		t.Fatalf("ApplyImport C2: %v", err)
+	}
+	objsC2, _ := store.ListDBObjects(ctx, "db-sales")
+	rtsC2, _ := store.ListRoutines(ctx, "db-sales")
+	if len(objsC2) != 2 || len(rtsC2) != 2 {
+		t.Fatalf("F15 Subcase C2: link-only bundle wiped objects/routines: objs=%d rts=%d", len(objsC2), len(rtsC2))
+	}
+
+	// Subcase D: Bundle with fewer objects than local populates preview.Warnings.
+	fewerBundle := BundleDataset{
+		Servers:   []storage.ServerRecord{{ID: "srv-1", Name: "SQL-PROD", Engine: storage.EngineMSSQL, Host: "10.1.1.1", Port: 1433, AuthMode: storage.AuthSQL, LastScannedAt: "2026-12-13T10:00:00Z"}},
+		Databases: []storage.DatabaseRecord{{ID: "db-sales", ServerID: "srv-1", Name: "Sales", State: "ONLINE", Accessible: true}},
+		Objects:   localObjs[:1],
+		Routines:  localRts,
+		ScanTimestamps: map[string]string{"srv-1": "2026-12-13T10:00:00Z"},
+	}
+	rawD, err := ExportBundle(fewerBundle, ExportOptions{ExportedBy: "bob", Passphrase: testBundlePassphrase})
+	if err != nil {
+		t.Fatalf("ExportBundle D: %v", err)
+	}
+	prevD, _, err := PreviewImport(rawD, testBundlePassphrase, makeLocal())
+	if err != nil {
+		t.Fatalf("PreviewImport D: %v", err)
+	}
+	if len(prevD.Warnings) == 0 {
+		t.Fatalf("F15 Subcase D: expected warning when incoming bundle has fewer objects than local")
+	}
+}

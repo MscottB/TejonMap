@@ -493,4 +493,75 @@ describe('App shell', () => {
 
     wrapper.unmount()
   })
+
+  it('F18 intercepts workspace switch via unsaved guard before calling switchWorkspace', async () => {
+    const switchWorkspace = vi.fn().mockResolvedValue(undefined)
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      getAppStatus: vi.fn().mockResolvedValue({
+        disclaimer_accepted: true,
+        disclaimer_accepted_at: '2026-12-01T00:00:00Z',
+        passphrase_enabled: false,
+        vault_unlocked: true,
+        active_workspace_id: 'default',
+      }),
+      listWorkspaces: vi.fn().mockResolvedValue([
+        { id: 'default', name: 'Principal', is_active: true, server_count: 0, annotation_count: 0 },
+        { id: 'ws-2', name: 'Secundario', is_active: false, server_count: 0, annotation_count: 0 },
+      ]),
+      switchWorkspace,
+    } as TejonApi)
+
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const appStore = useAppStore()
+    let pendingProceed: (() => void | Promise<void>) | null = null
+    const guard = vi.fn((proceed: () => void | Promise<void>) => {
+      appStore.setActiveTab('logbook')
+      pendingProceed = proceed
+      return true
+    })
+    appStore.registerUnsavedGuard('logbook', guard)
+
+    const sidebar = wrapper.findComponent({ name: 'SidebarNav' })
+    sidebar.vm.$emit('switch-workspace', 'ws-2')
+    await flushPromises()
+
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(switchWorkspace).not.toHaveBeenCalled()
+    expect(appStore.activeTab).toBe('logbook')
+
+    expect(pendingProceed).not.toBeNull()
+    await pendingProceed!()
+    await flushPromises()
+    expect(switchWorkspace).toHaveBeenCalledWith('ws-2')
+
+    appStore.unregisterUnsavedGuard('logbook')
+    wrapper.unmount()
+  })
+
+  it('F20 renders disable passphrase warning/subtitle and unifies Frase maestra in ES', async () => {
+    const wrapper = mount(App)
+    const appStore = useAppStore()
+    await flushPromises()
+
+    appStore.vaultModalMode = 'disable'
+    await flushPromises()
+
+    const modal = wrapper.get('[data-testid="unlock-modal"]')
+    expect(modal.find('[data-testid="passphrase-disable-warning"]').exists()).toBe(true)
+    expect(modal.text()).toContain('Administrador de Credenciales')
+    expect(modal.text()).toContain('DPAPI')
+    expect(modal.text().toLowerCase()).not.toContain('ingresa tu frase maestra para acceder')
+    expect(modal.text().toLowerCase()).not.toContain('ingresa tu contraseña maestra para acceder')
+
+    appStore.vaultModalMode = 'setup'
+    await flushPromises()
+    expect(wrapper.get('[data-testid="unlock-modal"]').text().toLowerCase()).not.toContain('contraseña maestra')
+    expect(wrapper.get('[data-testid="unlock-modal"]').text().toLowerCase()).toContain('frase maestra')
+
+    wrapper.unmount()
+  })
 })

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +43,9 @@ const (
 var (
 	ErrVaultLocked       = errors.New("vault locked")
 	ErrDecryptFailed     = errors.New("decrypt failed")
-	ErrInvalidPassphrase = errors.New("invalid passphrase")
-	ErrUnlockRateLimited = errors.New("unlock rate limited")
+	ErrInvalidPassphrase     = errors.New("invalid passphrase")
+	ErrUnlockRateLimited     = errors.New("unlock rate limited")
+	ErrPendingKeyringCleanup = errors.New("pending keyring cleanup")
 )
 
 func unlockBackoffDuration(failures int) time.Duration {
@@ -184,8 +186,9 @@ func (v *Vault) SetMasterPassphrase(pass string) error {
 }
 
 var (
-	writeVaultMetaFn        = writeVaultMeta
-	writeVaultCredentialsFn = writeFileAtomic
+	writeVaultMetaFn         = writeVaultMeta
+	writeVaultCredentialsFn  = writeFileAtomic
+	removeVaultCredentialsFn = os.Remove
 )
 
 func purgeProtectedDEKCopies(appDir string, kr Keyring) error {
@@ -233,7 +236,7 @@ func (v *Vault) applyNewPassphraseLocked(pass string) error {
 	// Remove plaintext-protectable DEK copies so the master passphrase is required
 	// on subsequent launches.
 	if err := purgeProtectedDEKCopies(v.appDir, v.kr); err != nil {
-		return fmt.Errorf("passphrase updated, pending cleanup: %w", err)
+		return fmt.Errorf("passphrase updated, %w: %w", ErrPendingKeyringCleanup, err)
 	}
 	return nil
 }
@@ -283,20 +286,35 @@ func (v *Vault) DisableMasterPassphrase(currentPass string) error {
 	if err != nil {
 		return fmt.Errorf("read vault credentials before disable: %w", err)
 	}
+	restoredKeys := make([]string, 0, len(creds))
+	rollbackRestored := func() {
+		for _, k := range restoredKeys {
+			_ = v.kr.Delete(keyringService, k)
+		}
+	}
 	if hasCredsFile && len(creds) > 0 {
-		for k, val := range creds {
-			if err := v.kr.Set(keyringService, k, val); err != nil {
+		keys := make([]string, 0, len(creds))
+		for k := range creds {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if err := v.kr.Set(keyringService, k, creds[k]); err != nil {
+				rollbackRestored()
 				return fmt.Errorf("restore credential %s to keyring: %w", k, err)
 			}
+			restoredKeys = append(restoredKeys, k)
 		}
 	}
 
 	if err := persistProtectedDEK(v.appDir, v.kr, v.dp, v.dek); err != nil {
+		rollbackRestored()
 		return err
 	}
 	disabledMeta := vaultMeta{PassphraseEnabled: false}
 	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), disabledMeta); err != nil {
 		_ = purgeProtectedDEKCopies(v.appDir, v.kr)
+		rollbackRestored()
 		return err
 	}
 	v.meta = disabledMeta
@@ -305,7 +323,9 @@ func (v *Vault) DisableMasterPassphrase(currentPass string) error {
 	v.blockedUntil = time.Time{}
 
 	if hasCredsFile {
-		_ = os.Remove(filepath.Join(v.appDir, credentialsVaultFile))
+		if remErr := v.scrubVaultCredentialsFileLocked(filepath.Join(v.appDir, credentialsVaultFile)); remErr != nil {
+			return fmt.Errorf("passphrase disabled, %w: remove credentials vault file: %w", ErrPendingKeyringCleanup, remErr)
+		}
 	}
 	return nil
 }
@@ -473,13 +493,26 @@ func (v *Vault) readVaultCredentialsLocked() (map[string]string, bool, error) {
 	return creds, true, nil
 }
 
+func (v *Vault) scrubVaultCredentialsFileLocked(path string) error {
+	remErr := removeVaultCredentialsFn(path)
+	if remErr == nil || errors.Is(remErr, os.ErrNotExist) {
+		return nil
+	}
+	if v.unlocked && len(v.dek) == dekSize {
+		if sealed, err := sealAESGCM(v.dek, []byte("{}"), []byte(credentialsVaultAAD)); err == nil {
+			_ = writeVaultCredentialsFn(path, sealed, 0o600)
+		}
+	}
+	return remErr
+}
+
 func (v *Vault) writeVaultCredentialsLocked(creds map[string]string) error {
 	if !v.unlocked || len(v.dek) != dekSize {
 		return ErrVaultLocked
 	}
 	path := filepath.Join(v.appDir, credentialsVaultFile)
 	if len(creds) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := v.scrubVaultCredentialsFileLocked(path); err != nil {
 			return fmt.Errorf("remove empty vault credentials: %w", err)
 		}
 		return nil
@@ -516,11 +549,22 @@ func (v *Vault) saveCredential(key, value string) error {
 			return err
 		}
 		if err := v.kr.Delete(keyringService, key); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return fmt.Errorf("credential saved in vault, pending keyring cleanup: %w", err)
+			return fmt.Errorf("credential saved in vault, %w: %w", ErrPendingKeyringCleanup, err)
 		}
 		return nil
 	}
-	return v.kr.Set(keyringService, key, value)
+	if err := v.kr.Set(keyringService, key, value); err != nil {
+		return err
+	}
+	if v.unlocked && len(v.dek) == dekSize {
+		if creds, exists, rErr := v.readVaultCredentialsLocked(); rErr == nil && exists {
+			if _, ok := creds[key]; ok {
+				delete(creds, key)
+				_ = v.writeVaultCredentialsLocked(creds)
+			}
+		}
+	}
+	return nil
 }
 
 func (v *Vault) getCredential(key string) (string, error) {
@@ -585,7 +629,7 @@ func (v *Vault) deleteCredential(key string) error {
 			}
 		}
 		if err := v.kr.Delete(keyringService, key); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return err
+			return fmt.Errorf("%w: %w", ErrPendingKeyringCleanup, err)
 		}
 		return nil
 	}
@@ -647,15 +691,22 @@ func (v *Vault) MigrateCredentialsToVault(serverKeys []string, aiProviderIDs []s
 
 	toPurge := make([]string, 0)
 	changed := false
+	readFailedCount := 0
+	var firstReadErr error
 	for _, k := range keys {
 		val, gErr := v.kr.Get(keyringService, k)
 		if errors.Is(gErr, keyring.ErrNotFound) {
 			continue
 		}
 		if gErr != nil {
-			return 0, fmt.Errorf("read legacy keyring credential %s: %w", k, gErr)
+			readFailedCount++
+			if firstReadErr == nil {
+				firstReadErr = fmt.Errorf("read legacy keyring credential %s: %w", k, gErr)
+			}
+			continue
 		}
-		if _, exists := creds[k]; !exists {
+		// Live keyring entry takes precedence over any stale leftover vault entry.
+		if prev, exists := creds[k]; !exists || prev != val {
 			creds[k] = val
 			changed = true
 		}
@@ -668,13 +719,24 @@ func (v *Vault) MigrateCredentialsToVault(serverKeys []string, aiProviderIDs []s
 		}
 	}
 
-	var cleanupErr error
+	deleteFailedCount := 0
+	var firstDeleteErr error
 	for _, k := range toPurge {
-		if dErr := v.kr.Delete(keyringService, k); dErr != nil && !errors.Is(dErr, keyring.ErrNotFound) && cleanupErr == nil {
-			cleanupErr = fmt.Errorf("credentials migrated to vault, pending keyring cleanup (%s): %w", k, dErr)
+		if dErr := v.kr.Delete(keyringService, k); dErr != nil && !errors.Is(dErr, keyring.ErrNotFound) {
+			deleteFailedCount++
+			if firstDeleteErr == nil {
+				firstDeleteErr = fmt.Errorf("(%s): %w", k, dErr)
+			}
 		}
 	}
-	return len(toPurge), cleanupErr
+	var errs []error
+	if readFailedCount > 0 {
+		errs = append(errs, fmt.Errorf("%d credential(s) failed to migrate: %w", readFailedCount, firstReadErr))
+	}
+	if deleteFailedCount > 0 {
+		errs = append(errs, fmt.Errorf("%d credential(s) migrated to vault, %w %w", deleteFailedCount, ErrPendingKeyringCleanup, firstDeleteErr))
+	}
+	return len(toPurge), errors.Join(errs...)
 }
 
 // SaveServerPassword stores a database server password (in the encrypted local vault when
