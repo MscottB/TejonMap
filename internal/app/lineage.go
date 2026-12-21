@@ -258,7 +258,13 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 		}
 		scanRoutines = append(scanRoutines, rt)
 	}
-	hits := analyzer.FindRoutinesReferencing(target, "", scanRoutines)
+	otherDBs := make(map[string]bool, len(lc.dbs))
+	for _, d := range lc.dbs {
+		if d.ID != db.ID && !strings.EqualFold(d.Name, db.Name) {
+			otherDBs[strings.ToLower(strings.TrimSpace(d.Name))] = true
+		}
+	}
+	hits := analyzer.FindRoutinesReferencingForDB(lc.engine, db.Name, otherDBs, target, "", scanRoutines)
 	filteredHits := make([]analyzer.RoutineHit, 0, len(hits))
 	for _, h := range hits {
 		if triggerOnObj[h.RoutineID] && h.AccessKind != "WRITE" {
@@ -299,7 +305,7 @@ func (s *Service) GetObjectLineage(objectID string) (ObjectLineage, error) {
 				subset = append(subset, rt)
 			}
 		}
-		if err := add(other, analyzer.FindRoutinesReferencing(obj.Name, "", subset)); err != nil {
+		if err := add(other, analyzer.FindRoutinesReferencingForDB(lc.engine, db.Name, otherDBs, obj.Name, "", subset)); err != nil {
 			return ObjectLineage{}, err
 		}
 	}
@@ -511,7 +517,13 @@ func (lc *lineageContext) describe(db storage.DatabaseRecord, rt storage.Routine
 	if an.Trigger.IsTrigger {
 		accessBody = an.Trigger.Body
 	}
-	reads, writes := analyzer.TableAccess(accessBody, objects)
+	otherDBs := make(map[string]bool, len(lc.dbs))
+	for _, d := range lc.dbs {
+		if d.ID != db.ID && !strings.EqualFold(d.Name, db.Name) {
+			otherDBs[strings.ToLower(strings.TrimSpace(d.Name))] = true
+		}
+	}
+	reads, writes := analyzer.TableAccessForDB(lc.engine, accessBody, db.Name, otherDBs, objects)
 	for _, o := range reads {
 		if o.ID != focusObjectID {
 			out.Reads = append(out.Reads, storage.QualifiedObjectName(o.SchemaName, o.Name))

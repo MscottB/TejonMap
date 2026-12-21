@@ -141,7 +141,7 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
     'One or both sides contain views without a stored SQL definition hash (legacy baseline): changes inside view SQL that do not alter output columns are not detected.',
   'history.diffViewDefChanged': 'View SQL changed',
   'history.rescanPartialWarn':
-    'The re-scan finished with partial status ({detail}); the baseline will be saved with the captured metadata.',
+    'The re-scan finished with partial status ({detail}); the baseline was saved with the captured metadata.',
 
   'history.kpiTotal': 'Total changes',
   'history.kpiBreaking': 'Breaking',
@@ -188,6 +188,7 @@ export const historyEn: Record<keyof typeof historyEs, string> = {
   'history.reason_signature_changed': 'Signature changed',
   'history.reason_definition_changed': 'SQL body modified',
   'history.reason_encryption_changed': 'Encryption changed',
+  'history.reason_view_definition_changed': 'View SQL changed',
 
   'history.exportLabel': 'Export report:',
   'history.exportMdBtn': 'Markdown (.md)',

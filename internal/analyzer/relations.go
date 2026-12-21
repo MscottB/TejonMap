@@ -4,10 +4,19 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"tejonmap/internal/storage"
+)
+
+const (
+	// MaxJoinParseBytes caps routine/query SQL scanned for JOIN extraction to keep inference responsive.
+	MaxJoinParseBytes = 512 * 1024
+	// MaxSQLCodeIdentifiers caps unique identifiers returned from pasted SQL code.
+	MaxSQLCodeIdentifiers = 80
 )
 
 // TableJoinPair describes a concrete column-to-column join discovered in SQL text.
@@ -226,158 +235,180 @@ func TableMatchesLookupStems(tableName string, stems []string) bool {
 // ExtractAllTableJoinPairs extracts column-to-column join pairs from explicit JOIN ... ON
 // clauses and legacy comma-join WHERE clauses in comment-stripped SQL.
 func ExtractAllTableJoinPairs(sqlText string) []TableJoinPair {
-	cleaned := StripSQLComments(sqlText)
+	pairs, _ := ExtractAllTableJoinPairsWithInfo(sqlText)
+	return pairs
+}
+
+// ExtractAllTableJoinPairsWithInfo behaves like ExtractAllTableJoinPairs while enforcing
+// MaxJoinParseBytes (valid UTF-8 boundary) and isolating table aliases per SQL statement.
+func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
+	s := strings.ToValidUTF8(sqlText, "")
+	truncated := false
+	if len(s) > MaxJoinParseBytes {
+		cut := MaxJoinParseBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+		truncated = true
+	}
+	cleaned := StripSQLComments(s)
 	if strings.TrimSpace(cleaned) == "" {
-		return nil
+		return nil, truncated
 	}
 
 	type tableRef struct {
 		schema string
 		table  string
 	}
-	aliasMap := make(map[string]tableRef)
-	registerAlias := func(rawTable, rawAlias string) (string, string, string) {
-		schema, table := splitSchemaTable(strings.TrimSpace(rawTable))
-		if table == "" {
-			return "", "", ""
-		}
-		ref := tableRef{schema: schema, table: table}
-		aliasMap[strings.ToLower(table)] = ref
-		alias := ""
-		if cand := unquoteIdent(strings.TrimSpace(rawAlias)); cand != "" && !joinStopWord[strings.ToUpper(cand)] {
-			alias = cand
-			aliasMap[strings.ToLower(alias)] = ref
-		}
-		return schema, table, alias
-	}
-
-	// Collect FROM tables (including legacy comma-separated FROM t1 a, t2 b).
-	fromMatches := fromTableClauseRe.FindAllStringSubmatchIndex(cleaned, -1)
-	for _, m := range fromMatches {
-		rawTbl := cleaned[m[2]:m[3]]
-		rawAlias := ""
-		if m[4] >= 0 && m[5] >= 0 {
-			rawAlias = cleaned[m[4]:m[5]]
-		}
-		registerAlias(rawTbl, rawAlias)
-
-		tail := cleaned[m[1]:]
-		if stop := onClauseStop.FindStringIndex(tail); stop != nil {
-			tail = tail[:stop[0]]
-		}
-		if len(tail) > 400 {
-			tail = tail[:400]
-		}
-		for _, cm := range commaTableRe.FindAllStringSubmatch(tail, -1) {
-			if len(cm) >= 2 {
-				a := ""
-				if len(cm) >= 3 {
-					a = cm[2]
-				}
-				registerAlias(cm[1], a)
-			}
-		}
-	}
-
-	// Collect JOIN tables and their ON conditions.
-	joinMatches := joinClauseRe.FindAllStringSubmatchIndex(cleaned, -1)
-	for _, m := range joinMatches {
-		rawTbl := cleaned[m[2]:m[3]]
-		rawAlias := ""
-		if m[4] >= 0 && m[5] >= 0 {
-			rawAlias = cleaned[m[4]:m[5]]
-		}
-		registerAlias(rawTbl, rawAlias)
-	}
-
-	if len(aliasMap) < 2 {
-		return nil
-	}
-
 	seen := make(map[string]struct{})
 	out := make([]TableJoinPair, 0)
-	addPair := func(q1, c1, q2, c2, snippet string) {
-		r1, ok1 := aliasMap[strings.ToLower(unquoteIdent(q1))]
-		r2, ok2 := aliasMap[strings.ToLower(unquoteIdent(q2))]
-		if !ok1 || !ok2 {
-			return
-		}
-		if strings.EqualFold(r1.table, r2.table) && strings.EqualFold(r1.schema, r2.schema) {
-			return
-		}
-		col1 := unquoteIdent(strings.TrimSpace(c1))
-		col2 := unquoteIdent(strings.TrimSpace(c2))
-		if col1 == "" || col2 == "" {
-			return
-		}
-		k1 := strings.ToLower(r1.schema + "." + r1.table + "." + col1)
-		k2 := strings.ToLower(r2.schema + "." + r2.table + "." + col2)
-		pairKey := k1 + "=" + k2
-		if k2 < k1 {
-			pairKey = k2 + "=" + k1
-		}
-		if _, dup := seen[pairKey]; dup {
-			return
-		}
-		seen[pairKey] = struct{}{}
-		out = append(out, TableJoinPair{
-			LeftSchema:  r1.schema,
-			LeftTable:   r1.table,
-			LeftColumn:  col1,
-			RightSchema: r2.schema,
-			RightTable:  r2.table,
-			RightColumn: col2,
-			Snippet:     collapseSnippet(snippet, 160),
-		})
-	}
 
-	// Pass 1: explicit JOIN ... ON clauses.
-	for _, m := range joinMatches {
-		rawTbl := strings.TrimSpace(cleaned[m[2]:m[3]])
-		rawAlias := ""
-		if m[4] >= 0 && m[5] >= 0 {
-			cand := unquoteIdent(strings.TrimSpace(cleaned[m[4]:m[5]]))
-			if !joinStopWord[strings.ToUpper(cand)] {
-				rawAlias = cand
+	for _, stmt := range splitSQLStatements(cleaned) {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		aliasMap := make(map[string]tableRef)
+		registerAlias := func(rawTable, rawAlias string) {
+			schema, table := splitSchemaTable(strings.TrimSpace(rawTable))
+			if table == "" {
+				return
+			}
+			ref := tableRef{schema: schema, table: table}
+			aliasMap[strings.ToLower(table)] = ref
+			if cand := unquoteIdent(strings.TrimSpace(rawAlias)); cand != "" && !joinStopWord[strings.ToUpper(cand)] {
+				aliasMap[strings.ToLower(cand)] = ref
 			}
 		}
-		onRest := cleaned[m[1]:]
-		if stopLoc := onClauseStop.FindStringIndex(onRest); stopLoc != nil {
-			onRest = onRest[:stopLoc[0]]
+
+		// Collect FROM tables (including legacy comma-separated FROM t1 a, t2 b).
+		for _, m := range fromTableClauseRe.FindAllStringSubmatchIndex(stmt, -1) {
+			rawTbl := stmt[m[2]:m[3]]
+			rawAlias := ""
+			if m[4] >= 0 && m[5] >= 0 {
+				rawAlias = stmt[m[4]:m[5]]
+			}
+			registerAlias(rawTbl, rawAlias)
+
+			tail := stmt[m[1]:]
+			if stop := onClauseStop.FindStringIndex(tail); stop != nil {
+				tail = tail[:stop[0]]
+			}
+			if len(tail) > 400 {
+				tail = tail[:400]
+			}
+			for _, cm := range commaTableRe.FindAllStringSubmatch(tail, -1) {
+				if len(cm) >= 2 {
+					a := ""
+					if len(cm) >= 3 {
+						a = cm[2]
+					}
+					registerAlias(cm[1], a)
+				}
+			}
 		}
-		if len(onRest) > 500 {
-			onRest = onRest[:500]
+
+		// Collect JOIN tables and their ON conditions.
+		joinMatches := joinClauseRe.FindAllStringSubmatchIndex(stmt, -1)
+		for _, m := range joinMatches {
+			rawTbl := stmt[m[2]:m[3]]
+			rawAlias := ""
+			if m[4] >= 0 && m[5] >= 0 {
+				rawAlias = stmt[m[4]:m[5]]
+			}
+			registerAlias(rawTbl, rawAlias)
 		}
-		header := "JOIN " + rawTbl
-		if rawAlias != "" {
-			header += " " + rawAlias
+
+		if len(aliasMap) < 2 {
+			continue
 		}
-		snippet := header + " ON " + strings.TrimSpace(onRest)
-		for _, eq := range eqQualColPairRe.FindAllStringSubmatch(onRest, -1) {
-			if len(eq) >= 5 {
-				addPair(eq[1], eq[2], eq[3], eq[4], snippet)
+
+		addPair := func(q1, c1, q2, c2, snippet string) {
+			r1, ok1 := aliasMap[strings.ToLower(unquoteIdent(q1))]
+			r2, ok2 := aliasMap[strings.ToLower(unquoteIdent(q2))]
+			if !ok1 || !ok2 {
+				return
+			}
+			if strings.EqualFold(r1.table, r2.table) && strings.EqualFold(r1.schema, r2.schema) {
+				return
+			}
+			col1 := unquoteIdent(strings.TrimSpace(c1))
+			col2 := unquoteIdent(strings.TrimSpace(c2))
+			if col1 == "" || col2 == "" {
+				return
+			}
+			k1 := strings.ToLower(r1.schema + "." + r1.table + "." + col1)
+			k2 := strings.ToLower(r2.schema + "." + r2.table + "." + col2)
+			pairKey := k1 + "=" + k2
+			if k2 < k1 {
+				pairKey = k2 + "=" + k1
+			}
+			if _, dup := seen[pairKey]; dup {
+				return
+			}
+			seen[pairKey] = struct{}{}
+			out = append(out, TableJoinPair{
+				LeftSchema:  r1.schema,
+				LeftTable:   r1.table,
+				LeftColumn:  col1,
+				RightSchema: r2.schema,
+				RightTable:  r2.table,
+				RightColumn: col2,
+				Snippet:     collapseSnippet(snippet, 160),
+			})
+		}
+
+		// Pass 1: explicit JOIN ... ON clauses.
+		for _, m := range joinMatches {
+			rawTbl := strings.TrimSpace(stmt[m[2]:m[3]])
+			rawAlias := ""
+			if m[4] >= 0 && m[5] >= 0 {
+				cand := unquoteIdent(strings.TrimSpace(stmt[m[4]:m[5]]))
+				if !joinStopWord[strings.ToUpper(cand)] {
+					rawAlias = cand
+				}
+			}
+			onRest := stmt[m[1]:]
+			if stopLoc := onClauseStop.FindStringIndex(onRest); stopLoc != nil {
+				onRest = onRest[:stopLoc[0]]
+			}
+			if len(onRest) > 500 {
+				onRest = onRest[:500]
+			}
+			header := "JOIN " + rawTbl
+			if rawAlias != "" {
+				header += " " + rawAlias
+			}
+			snippet := header + " ON " + strings.TrimSpace(onRest)
+			for _, eq := range eqQualColPairRe.FindAllStringSubmatch(onRest, -1) {
+				if len(eq) >= 5 {
+					addPair(eq[1], eq[2], eq[3], eq[4], snippet)
+				}
+			}
+		}
+
+		// Pass 2: legacy comma-join WHERE clauses.
+		for _, wm := range whereClauseRe.FindAllStringIndex(stmt, -1) {
+			rest := stmt[wm[1]:]
+			if stop := whereClauseStop.FindStringIndex(rest); stop != nil {
+				rest = rest[:stop[0]]
+			}
+			if len(rest) > 500 {
+				rest = rest[:500]
+			}
+			for _, eq := range eqQualColPairRe.FindAllStringSubmatch(rest, -1) {
+				if len(eq) >= 5 {
+					snip := fmt.Sprintf("WHERE %s.%s = %s.%s", unquoteIdent(eq[1]), unquoteIdent(eq[2]), unquoteIdent(eq[3]), unquoteIdent(eq[4]))
+					addPair(eq[1], eq[2], eq[3], eq[4], snip)
+				}
 			}
 		}
 	}
 
-	// Pass 2: legacy comma-join WHERE clauses.
-	for _, wm := range whereClauseRe.FindAllStringIndex(cleaned, -1) {
-		rest := cleaned[wm[1]:]
-		if stop := whereClauseStop.FindStringIndex(rest); stop != nil {
-			rest = rest[:stop[0]]
-		}
-		if len(rest) > 500 {
-			rest = rest[:500]
-		}
-		for _, eq := range eqQualColPairRe.FindAllStringSubmatch(rest, -1) {
-			if len(eq) >= 5 {
-				snip := fmt.Sprintf("WHERE %s.%s = %s.%s", unquoteIdent(eq[1]), unquoteIdent(eq[2]), unquoteIdent(eq[3]), unquoteIdent(eq[4]))
-				addPair(eq[1], eq[2], eq[3], eq[4], snip)
-			}
-		}
+	if len(out) == 0 {
+		return nil, truncated
 	}
-
-	return out
+	return out, truncated
 }
 
 func collapseSnippet(raw string, maxLen int) string {
@@ -569,16 +600,24 @@ func parseJoinDollarTag(s string) (string, bool) {
 
 // ExtractSQLCodeIdentifiers extracts deduplicated table/routine/column identifiers from pasted SQL or source code.
 func ExtractSQLCodeIdentifiers(raw string) []string {
-	cleaned := blankStringLiterals(StripSQLComments(raw))
+	idents, _ := ExtractSQLCodeIdentifiersWithStats(raw)
+	return idents
+}
+
+// ExtractSQLCodeIdentifiersWithStats extracts up to MaxSQLCodeIdentifiers unique identifiers
+// while also returning the total count of unique non-noise identifiers found.
+func ExtractSQLCodeIdentifiersWithStats(raw string) ([]string, int) {
+	cleaned := blankStringLiterals(StripSQLComments(strings.ToValidUTF8(raw, "")))
 	if strings.TrimSpace(cleaned) == "" {
-		return nil
+		return nil, 0
 	}
 	matches := sqlCodeIdentRe.FindAllString(cleaned, -1)
 	if len(matches) == 0 {
-		return nil
+		return nil, 0
 	}
 	seen := make(map[string]struct{}, len(matches))
-	out := make([]string, 0, min(len(matches), 80))
+	out := make([]string, 0, min(len(matches), MaxSQLCodeIdentifiers))
+	totalUnique := 0
 	add := func(tok string) {
 		clean := strings.TrimSpace(tok)
 		if len([]rune(clean)) < 3 {
@@ -592,12 +631,12 @@ func ExtractSQLCodeIdentifiers(raw string) []string {
 			return
 		}
 		seen[low] = struct{}{}
-		out = append(out, clean)
+		totalUnique++
+		if len(out) < MaxSQLCodeIdentifiers {
+			out = append(out, clean)
+		}
 	}
 	for _, m := range matches {
-		if len(out) >= 80 {
-			break
-		}
 		parts := strings.Split(m, ".")
 		cleanParts := make([]string, 0, len(parts))
 		for _, p := range parts {
@@ -613,22 +652,28 @@ func ExtractSQLCodeIdentifiers(raw string) []string {
 			add(strings.Join(cleanParts[len(cleanParts)-2:], "."))
 		}
 		for _, cp := range cleanParts {
-			if len(out) >= 80 {
-				break
-			}
 			add(cp)
 		}
 	}
-	return out
+	return out, totalUnique
 }
 
 // InferDatabaseRelations computes declared, virtual, and inferred relationships for one database.
 func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
+	rels, _ := InferDatabaseRelationsWithWarnings(in)
+	return rels
+}
+
+// InferDatabaseRelationsWithWarnings computes relationships using O(1) lookup maps and returns
+// warnings when any routine or query SQL exceeded MaxJoinParseBytes.
+func InferDatabaseRelationsWithWarnings(in InferRelationsInput) ([]InferredRelation, []string) {
 	if len(in.Objects) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	objByID := make(map[string]storage.DBObjectRecord, len(in.Objects))
+	objBySchemaName := make(map[string]storage.DBObjectRecord, len(in.Objects))
+	objByName := make(map[string]storage.DBObjectRecord, len(in.Objects))
 	objects := make([]storage.DBObjectRecord, 0, len(in.Objects))
 	for _, o := range in.Objects {
 		if o.ParentObjectID != "" || o.ID == "" {
@@ -636,9 +681,18 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 		}
 		objByID[o.ID] = o
 		objects = append(objects, o)
+		lowName := strings.ToLower(o.Name)
+		lowSchema := strings.ToLower(o.SchemaName)
+		sk := lowSchema + "|" + lowName
+		if _, exists := objBySchemaName[sk]; !exists {
+			objBySchemaName[sk] = o
+		}
+		if _, exists := objByName[lowName]; !exists {
+			objByName[lowName] = o
+		}
 	}
 	if len(objects) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	colsByObj := make(map[string][]storage.ColumnRecord)
@@ -661,24 +715,14 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 	}
 
 	resolveObj := func(schema, table string) (storage.DBObjectRecord, bool) {
-		var fallback *storage.DBObjectRecord
-		for i := range objects {
-			o := objects[i]
-			if !strings.EqualFold(o.Name, table) {
-				continue
-			}
-			if schema != "" && strings.EqualFold(o.SchemaName, schema) {
+		lowName := strings.ToLower(table)
+		if schema != "" {
+			if o, ok := objBySchemaName[strings.ToLower(schema)+"|"+lowName]; ok {
 				return o, true
 			}
-			if fallback == nil {
-				cp := o
-				fallback = &cp
-			}
 		}
-		if fallback != nil {
-			return *fallback, true
-		}
-		return storage.DBObjectRecord{}, false
+		o, ok := objByName[lowName]
+		return o, ok
 	}
 
 	inFocus := func(srcID, dstID string) bool {
@@ -788,16 +832,33 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 		addRel(leftObj, leftCol.Name, rightObj, rightCol.Name, source, "high", evidence, jp.Snippet, "")
 	}
 
+	var warnings []string
+	seenWarn := make(map[string]struct{})
+	addWarn := func(w string) {
+		if w == "" {
+			return
+		}
+		if _, dup := seenWarn[w]; dup {
+			return
+		}
+		seenWarn[w] = struct{}{}
+		warnings = append(warnings, w)
+	}
+	maxJoinKB := strconv.Itoa(MaxJoinParseBytes / 1024)
+
 	// 3. Real JOINs in Routines (SPs, Functions, Triggers).
 	for _, rt := range in.Routines {
 		if strings.TrimSpace(rt.Definition) == "" {
 			continue
 		}
-		pairs := ExtractAllTableJoinPairs(rt.Definition)
+		pairs, truncated := ExtractAllTableJoinPairsWithInfo(rt.Definition)
+		rtName := storage.QualifiedObjectName(rt.SchemaName, rt.Name)
+		if truncated {
+			addWarn("join_parse_truncated|" + rtName + "|" + maxJoinKB)
+		}
 		if len(pairs) == 0 {
 			continue
 		}
-		rtName := storage.QualifiedObjectName(rt.SchemaName, rt.Name)
 		for _, jp := range pairs {
 			addJoinPair(jp, "routine_join", "JOIN en "+rtName)
 		}
@@ -808,10 +869,23 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 		if strings.TrimSpace(sq.SQLText) == "" {
 			continue
 		}
+		if sq.ServerID != "" && in.ServerID != "" && sq.ServerID != in.ServerID {
+			continue
+		}
 		if sq.DatabaseID != "" && in.Database.ID != "" && sq.DatabaseID != in.Database.ID {
 			continue
 		}
-		pairs := ExtractAllTableJoinPairs(sq.SQLText)
+		if sq.DatabaseID == "" && sq.DatabaseName != "" && in.Database.Name != "" && !strings.EqualFold(sq.DatabaseName, in.Database.Name) {
+			continue
+		}
+		pairs, truncated := ExtractAllTableJoinPairsWithInfo(sq.SQLText)
+		if truncated {
+			label := strings.TrimSpace(sq.Title)
+			if label == "" {
+				label = sq.ID
+			}
+			addWarn("join_parse_truncated|" + label + "|" + maxJoinKB)
+		}
 		if len(pairs) == 0 {
 			continue
 		}
@@ -824,22 +898,32 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 		}
 	}
 
-	// 5. Exact matching PK column across tables in the same database.
-	pkByColLower := make(map[string][]struct {
+	// 5. Exact matching single-column PK across tables in the same database.
+	type pkTarget struct {
 		obj storage.DBObjectRecord
 		col storage.ColumnRecord
-	})
+	}
+	pkByColLower := make(map[string][]pkTarget)
+	singlePKByLookupKey := make(map[string][]pkTarget)
 	for _, o := range objects {
-		for _, pk := range pkColsByObj[o.ID] {
-			low := strings.ToLower(strings.TrimSpace(pk.Name))
-			if len([]rune(low)) < 3 || relGenericNonLookupStems[low] {
-				continue
-			}
-			pkByColLower[low] = append(pkByColLower[low], struct {
-				obj storage.DBObjectRecord
-				col storage.ColumnRecord
-			}{obj: o, col: pk})
+		pks := pkColsByObj[o.ID]
+		if len(pks) != 1 {
+			continue
 		}
+		pk := pks[0]
+		tgt := pkTarget{obj: o, col: pk}
+		norm := normalizeTableNameForLookup(o.Name)
+		if norm != "" {
+			singlePKByLookupKey[norm] = append(singlePKByLookupKey[norm], tgt)
+			if compact := strings.ReplaceAll(norm, "_", ""); compact != norm && compact != "" {
+				singlePKByLookupKey[compact] = append(singlePKByLookupKey[compact], tgt)
+			}
+		}
+		low := strings.ToLower(strings.TrimSpace(pk.Name))
+		if len([]rune(low)) < 3 || relGenericNonLookupStems[low] {
+			continue
+		}
+		pkByColLower[low] = append(pkByColLower[low], tgt)
 	}
 	for _, srcObj := range objects {
 		for _, c := range colsByObj[srcObj.ID] {
@@ -856,15 +940,15 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 				if tgt.obj.ID == srcObj.ID {
 					continue
 				}
-				if !compatibleColumnTypeFamily(c.DataType, tgt.col.DataType) {
+				if !compatibleColumnTypeFamilyStrict(c.DataType, tgt.col.DataType) {
 					continue
 				}
-				addRel(srcObj, c.Name, tgt.obj, tgt.col.Name, "pk_match", "high", "PK coincidente", "", "")
+				addRel(srcObj, c.Name, tgt.obj, tgt.col.Name, "pk_match", "medium", "PK coincidente", "", "")
 			}
 		}
 	}
 
-	// 6. Key-affix column stem matching a catalog table with a single PK.
+	// 6. Key-affix column stem matching a catalog table with a single PK (O(1) map lookup).
 	for _, srcObj := range objects {
 		for _, c := range colsByObj[srcObj.ID] {
 			if c.IsPK {
@@ -874,21 +958,26 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 			if len(stems) == 0 {
 				continue
 			}
-			for _, dstObj := range objects {
-				if dstObj.ID == srcObj.ID {
-					continue
+			seenDst := make(map[string]struct{})
+			for _, stem := range stems {
+				for _, v := range stemVariants(stem) {
+					for _, tgt := range singlePKByLookupKey[v] {
+						if tgt.obj.ID == srcObj.ID {
+							continue
+						}
+						if _, dup := seenDst[tgt.obj.ID]; dup {
+							continue
+						}
+						seenDst[tgt.obj.ID] = struct{}{}
+						if !inFocus(srcObj.ID, tgt.obj.ID) {
+							continue
+						}
+						if !compatibleColumnTypeFamily(c.DataType, tgt.col.DataType) {
+							continue
+						}
+						addRel(srcObj, c.Name, tgt.obj, tgt.col.Name, "name_match", "medium", "Nombre de columna/tabla", "", "")
+					}
 				}
-				pks := pkColsByObj[dstObj.ID]
-				if len(pks) != 1 {
-					continue
-				}
-				if !TableMatchesLookupStems(dstObj.Name, stems) {
-					continue
-				}
-				if !compatibleColumnTypeFamily(c.DataType, pks[0].DataType) {
-					continue
-				}
-				addRel(srcObj, c.Name, dstObj, pks[0].Name, "name_match", "medium", "Nombre de columna/tabla", "", "")
 			}
 		}
 	}
@@ -924,7 +1013,7 @@ func InferDatabaseRelations(in InferRelationsInput) []InferredRelation {
 		}
 		return out[i].SrcColumn < out[j].SrcColumn
 	})
-	return out
+	return out, warnings
 }
 
 func columnTypeFamily(raw string) string {
@@ -948,6 +1037,17 @@ func compatibleColumnTypeFamily(a, b string) bool {
 	fa, fb := columnTypeFamily(a), columnTypeFamily(b)
 	if fa == "" || fb == "" {
 		return true
+	}
+	return fa == fb
+}
+
+func compatibleColumnTypeFamilyStrict(a, b string) bool {
+	fa, fb := columnTypeFamily(a), columnTypeFamily(b)
+	if fa == "" && fb == "" {
+		return true
+	}
+	if fa == "" || fb == "" {
+		return false
 	}
 	return fa == fb
 }

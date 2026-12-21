@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"tejonmap/internal/analyzer"
 	"tejonmap/internal/storage"
 )
 
@@ -300,5 +301,61 @@ func TestRetrieveZeroFKInferredRoutineTablesAndSQLCodeMode(t *testing.T) {
 	}
 	if !hasPed || !hasCli {
 		t.Fatalf("expected sql_code mode to retrieve obj-ped and join neighbor obj-cli, got items=%+v", resCode.Items)
+	}
+}
+
+func TestF29RAGRetrieverUsesTableAccessForDB(t *testing.T) {
+	ds := Dataset{
+		Servers: []storage.ServerRecord{{ID: "srv-1", Name: "SQL_1", Engine: storage.EngineMSSQL}},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-a", ServerID: "srv-1", Name: "DB_A"},
+			{ID: "db-b", ServerID: "srv-1", Name: "DB_B"},
+		},
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-a-shared", DatabaseID: "db-a", SchemaName: "dbo", Name: "SharedTbl", ObjectType: "table"},
+			{ID: "obj-b-shared", DatabaseID: "db-b", SchemaName: "dbo", Name: "SharedTbl", ObjectType: "table"},
+		},
+		Routines: []storage.RoutineRecord{
+			{
+				ID:          "rt-cross",
+				DatabaseID:  "db-a",
+				SchemaName:  "dbo",
+				Name:        "usp_CrossDBOnly",
+				RoutineType: "procedure",
+				Definition:  "CREATE PROC dbo.usp_CrossDBOnly AS UPDATE DB_B.dbo.SharedTbl SET x = 1",
+			},
+		},
+	}
+
+	res, err := Retrieve(context.Background(), ds, SmartContextRequest{
+		Query:           "usp_CrossDBOnly",
+		IncludeRoutines: true,
+	})
+	if err != nil {
+		t.Fatalf("Retrieve cross-DB routine failed: %v", err)
+	}
+	for _, id := range res.ObjectIDs {
+		if id == "obj-a-shared" {
+			t.Fatalf("F29: DB_A.dbo.SharedTbl must not be pulled from DB_B.dbo.SharedTbl write (items=%+v)", res.Items)
+		}
+	}
+}
+
+func TestF35cRAGSQLCodeIdentifiersTruncated(t *testing.T) {
+	uniq := make([]string, 0, 95)
+	for i := 0; i < 95; i++ {
+		uniq = append(uniq, "col_unique_"+string(rune('a'+(i/26)))+string(rune('a'+(i%26)))+"x")
+	}
+	sqlText := "SELECT " + strings.Join(uniq, ", ") + " FROM main_tbl"
+	res, err := Retrieve(context.Background(), Dataset{}, SmartContextRequest{
+		Query: sqlText,
+		Mode:  "sql_code",
+	})
+	if err != nil {
+		t.Fatalf("Retrieve sql_code truncated failed: %v", err)
+	}
+	if !res.IdentifiersTruncated || res.MaxIdentifiers != analyzer.MaxSQLCodeIdentifiers || res.TotalIdentifiersInput < 95 {
+		t.Fatalf("F35c: expected IdentifiersTruncated=true Max=%d Total>=95, got trunc=%v max=%d total=%d",
+			analyzer.MaxSQLCodeIdentifiers, res.IdentifiersTruncated, res.MaxIdentifiers, res.TotalIdentifiersInput)
 	}
 }

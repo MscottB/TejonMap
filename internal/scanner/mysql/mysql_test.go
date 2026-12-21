@@ -1302,3 +1302,42 @@ func TestMySQLPrincipalIDCaseSensitivityF25(t *testing.T) {
 		t.Fatalf("F25: expected backward-compatible ID for lowercase account, got %q want %q", got, want)
 	}
 }
+
+func TestF35aMySQLViewDefinitionHashNormalization(t *testing.T) {
+	desaDef := "select `erp_desa`.`orders`.`id` AS `id` from `erp_desa`.`orders` join `shared_ref`.`cfg` on `erp_desa`.`orders`.`cfg_id` = `shared_ref`.`cfg`.`id`"
+	prodDef := "select `erp_prod`.`orders`.`id` AS `id` from `erp_prod`.`orders` join `shared_ref`.`cfg` on `erp_prod`.`orders`.`cfg_id` = `shared_ref`.`cfg`.`id`"
+	diffExtDef := "select `erp_prod`.`orders`.`id` AS `id` from `erp_prod`.`orders` join `other_ref`.`cfg` on `erp_prod`.`orders`.`cfg_id` = `other_ref`.`cfg`.`id`"
+
+	hDesa := storage.ComputeViewDefinitionHash(normalizeMySQLViewDefForHash(desaDef, "erp_desa"))
+	hProd := storage.ComputeViewDefinitionHash(normalizeMySQLViewDefForHash(prodDef, "erp_prod"))
+	hDiffExt := storage.ComputeViewDefinitionHash(normalizeMySQLViewDefForHash(diffExtDef, "erp_prod"))
+	if hDesa == "" || hDesa != hProd {
+		t.Fatalf("F35a: identical DESA/PROD views must have same hash: desa=%s prod=%s", hDesa, hProd)
+	}
+	if hProd == hDiffExt {
+		t.Fatalf("F35a: view referencing different external DB must produce different hash")
+	}
+
+	// Verify scanDBObjects actually computes view_def_hash for uppercase "VIEW" object types.
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`FROM information_schema\.TABLES`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "type", "engine", "rows", "comment", "opts", "view_def"}).
+			AddRow("v_orders", "VIEW", "", 0, "", "", desaDef),
+	)
+	sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+	ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+	var snap scanner.DatabaseSnapshot
+	if _, err := sc.scanDBObjects(context.Background(), ro, "srv-1", "srv-1", "erp_desa", "2026-12-20T00:00:00Z", &snap); err != nil {
+		t.Fatalf("scanDBObjects: %v", err)
+	}
+	if len(snap.Objects) != 1 || storage.ExtractViewDefinitionHash(snap.Objects[0].MetadataJSON) != hDesa {
+		t.Fatalf("F35a: expected VIEW object to persist normalized view_def_hash=%s, got %+v", hDesa, snap.Objects)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+}

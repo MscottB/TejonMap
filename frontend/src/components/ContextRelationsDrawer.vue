@@ -57,6 +57,15 @@ const relatedRoutines = computed(() => props.discovery?.related_routines ?? [])
 const relatedQueries = computed(() => props.discovery?.related_queries ?? [])
 const relationEdges = computed(() => props.discovery?.relations ?? [])
 const dismissedCount = computed(() => props.discovery?.dismissed_count ?? 0)
+const warnings = computed(() => props.discovery?.warnings ?? [])
+
+function formatWarning(raw: string): string {
+  if (raw.startsWith('join_parse_truncated|')) {
+    const [, name = '', kb = '512'] = raw.split('|')
+    return t('context.relationsJoinTruncatedWarn', { name, kb: kb || '512' })
+  }
+  return raw
+}
 
 const totalSuggestionsCount = computed(
   () => relatedTables.value.length + relatedRoutines.value.length + relatedQueries.value.length
@@ -229,6 +238,18 @@ function edgeSourceLabel(source: string): string {
 
 <template>
   <div class="space-y-2 border-t border-slate-200 pt-3 text-xs">
+    <div
+      v-if="warnings.length > 0"
+      data-testid="relations-warnings-banner"
+      role="status"
+      class="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950"
+    >
+      <div v-for="(w, idx) in warnings" :key="`${idx}-${w}`" class="flex items-start gap-1.5">
+        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+        <p class="leading-snug">{{ formatWarning(w) }}</p>
+      </div>
+    </div>
+
     <!-- Missing SP tables 1-click banner -->
     <div
       v-if="missingRoutineTables.length > 0"

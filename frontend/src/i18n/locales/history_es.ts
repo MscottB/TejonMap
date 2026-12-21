@@ -139,7 +139,7 @@ export const historyEs = {
     'Uno o ambos lados contienen vistas sin hash de definición SQL guardado (línea base anterior): los cambios en el SQL interno de una vista que no alteren sus columnas no se detectan.',
   'history.diffViewDefChanged': 'SQL de vista modificado',
   'history.rescanPartialWarn':
-    'El re-escaneo terminó con estado parcial ({detail}); la línea base se guardará con los metadatos capturados.',
+    'El re-escaneo terminó con estado parcial ({detail}); la línea base se guardó con los metadatos capturados.',
 
   'history.kpiTotal': 'Total cambios',
   'history.kpiBreaking': 'Críticos (Breaking)',
@@ -186,6 +186,7 @@ export const historyEs = {
   'history.reason_signature_changed': 'Firma modificada',
   'history.reason_definition_changed': 'Código SQL modificado',
   'history.reason_encryption_changed': 'Cifrado cambiado',
+  'history.reason_view_definition_changed': 'SQL de vista modificado',
 
   'history.exportLabel': 'Exportar reporte:',
   'history.exportMdBtn': 'Markdown (.md)',

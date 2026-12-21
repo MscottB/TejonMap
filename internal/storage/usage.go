@@ -58,6 +58,10 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 	if rec.CapturedAt == "" {
 		rec.CapturedAt = nowUTC()
 	}
+	const (
+		newerPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 > 60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since > object_usage_stats.stats_since))`
+		olderPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 < -60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since < object_usage_stats.stats_since))`
+	)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO object_usage_stats (
 			id, server_id, scope, database_name, schema_name, object_name,
@@ -69,12 +73,12 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 			schema_name     = excluded.schema_name,
 			object_name     = excluded.object_name,
 			last_read_at    = CASE
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.last_read_at
+				WHEN `+newerPeriodCond+` THEN excluded.last_read_at
 				WHEN excluded.last_read_at <> '' AND excluded.last_read_at >= object_usage_stats.last_read_at THEN excluded.last_read_at
 				ELSE object_usage_stats.last_read_at
 			END,
 			last_write_at   = CASE
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.last_write_at
+				WHEN `+newerPeriodCond+` THEN excluded.last_write_at
 				WHEN excluded.last_write_at <> '' AND excluded.last_write_at >= object_usage_stats.last_write_at THEN excluded.last_write_at
 				ELSE object_usage_stats.last_write_at
 			END,
@@ -84,17 +88,17 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 			END,
 			created_at      = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
 			read_ops        = CASE
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.read_ops
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since < object_usage_stats.stats_since THEN object_usage_stats.read_ops
+				WHEN `+newerPeriodCond+` THEN excluded.read_ops
+				WHEN `+olderPeriodCond+` THEN object_usage_stats.read_ops
 				ELSE MAX(object_usage_stats.read_ops, excluded.read_ops)
 			END,
 			write_ops       = CASE
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since > object_usage_stats.stats_since THEN excluded.write_ops
-				WHEN excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND excluded.stats_since < object_usage_stats.stats_since THEN object_usage_stats.write_ops
+				WHEN `+newerPeriodCond+` THEN excluded.write_ops
+				WHEN `+olderPeriodCond+` THEN object_usage_stats.write_ops
 				ELSE MAX(object_usage_stats.write_ops, excluded.write_ops)
 			END,
 			stats_since     = CASE
-				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR excluded.stats_since >= object_usage_stats.stats_since) THEN excluded.stats_since
+				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR (`+newerPeriodCond+`)) THEN excluded.stats_since
 				ELSE object_usage_stats.stats_since
 			END,
 			captured_at     = excluded.captured_at`,

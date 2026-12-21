@@ -17,6 +17,7 @@ func StripSQLComments(sqlText string) string {
 // StripSQLCommentsForEngine behaves like StripSQLComments and additionally strips MySQL/MariaDB
 // # line comments when engine is mysql or mariadb.
 func StripSQLCommentsForEngine(engine storage.EngineKind, sqlText string) string {
+	sqlText = strings.ToValidUTF8(sqlText, "")
 	stripHashComments := engine == storage.EngineMySQL || engine == storage.EngineMariaDB
 	var b strings.Builder
 	b.Grow(len(sqlText))

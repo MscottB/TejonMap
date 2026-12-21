@@ -219,6 +219,8 @@ func formatTriggerEventLabel(timing string, events []string) string {
 // AnalyzeRoutineExecution extracts trigger metadata, outgoing routine calls, and dynamic SQL
 // usage from a routine definition across SQL Server, PostgreSQL, MySQL, and MariaDB.
 func AnalyzeRoutineExecution(engine storage.EngineKind, rt storage.RoutineRecord, catalogFunctions []storage.RoutineRecord) RoutineAnalysis {
+	rt.Definition = strings.ToValidUTF8(rt.Definition, "")
+	rt.Signature = strings.ToValidUTF8(rt.Signature, "")
 	trig := ParseTriggerMetadata(engine, rt)
 	analysis := RoutineAnalysis{Trigger: trig}
 
@@ -354,6 +356,7 @@ func CrossDBTableAccess(
 	dbs []storage.DatabaseRecord,
 	objectsByDB map[string][]storage.DBObjectRecord,
 ) (reads, writes []CrossDBObjectHit) {
+	definition = strings.ToValidUTF8(definition, "")
 	if strings.TrimSpace(definition) == "" || engine == storage.EnginePostgres {
 		return nil, nil
 	}
@@ -458,26 +461,108 @@ func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
 		qual = dbPart + `\s*\.\s*(?:(?:` + identPart + `)?\s*\.\s*)?` + tblPart
 	}
 	endBound := `(?:[^A-Za-z0-9_@$#]|$)`
-	writeRe := regexp.MustCompile(`(?i)\b(?:INSERT\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|REPLACE\s+(?:INTO\s+)?|MERGE\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|DELETE\s+(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?|UPDATE\s+(?:TOP\s*\([^)]*\)\s+)?|TRUNCATE\s+TABLE\s+)` + qual + endBound)
-	if writeRe.MatchString(cleaned) {
-		return true
-	}
-	// Handle T-SQL `UPDATE alias SET ... FROM ... db.schema.table [AS] alias` and `DELETE alias FROM ... db.schema.table [AS] alias`,
-	// verifying that the alias updated/deleted matches the alias bound to qual.
-	aliasStmtRe := regexp.MustCompile(`(?is)\b(?:UPDATE|DELETE)\s+(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `)\s+(?:SET\b|FROM\b)[^;]*`)
-	for _, sm := range aliasStmtRe.FindAllStringSubmatch(cleaned, -1) {
-		stmt := sm[0]
-		alias := unquoteIdent(sm[1])
-		if alias == "" {
-			continue
+	writeRe := regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:LOW_PRIORITY\s+|DELAYED\s+|HIGH_PRIORITY\s+)?(?:IGNORE\s+)?(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|REPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?(?:INTO\s+)?|MERGE\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|DELETE\s+(?:LOW_PRIORITY\s+)?(?:QUICK\s+)?(?:IGNORE\s+)?(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?|UPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?(?:ONLY\s+)?(?:TOP\s*\([^)]*\)\s+)?|TRUNCATE\s+(?:TABLE\s+)?|LOAD\s+DATA\b[^;]*?\bINTO\s+TABLE\s+)` + qual + endBound)
+	for _, stmt := range splitSQLStatements(cleaned) {
+		if writeRe.MatchString(stmt) {
+			return true
 		}
-		qa := identMatchToken(alias)
-		boundRe := regexp.MustCompile(`(?is)\b(?:FROM|JOIN)\s+` + qual + `\s+(?:AS\s+)?` + qa + endBound)
-		if boundRe.MatchString(stmt) {
+		// T-SQL `UPDATE alias SET ... FROM ... qual [AS] alias` and `DELETE alias FROM ... qual [AS] alias`.
+		aliasStmtRe := regexp.MustCompile(`(?is)^(?:UPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?(?:ONLY\s+)?|DELETE\s+(?:LOW_PRIORITY\s+)?(?:QUICK\s+)?(?:IGNORE\s+)?)(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `)\s+(?:SET\b|FROM\b)`)
+		if sm := aliasStmtRe.FindStringSubmatch(strings.TrimSpace(stmt)); len(sm) >= 2 {
+			alias := unquoteIdent(sm[1])
+			if alias != "" {
+				qa := identMatchToken(alias)
+				boundRe := regexp.MustCompile(`(?is)\b(?:FROM|JOIN)\s+` + qual + `\s+(?:AS\s+)?` + qa + endBound)
+				if boundRe.MatchString(stmt) {
+					return true
+				}
+			}
+		}
+		// MySQL multi-table `UPDATE t1 [a1] JOIN qual [AS] alias ... SET alias.col = ...`
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt)), "UPDATE") && !strings.Contains(strings.ToUpper(stmt), " FROM ") {
+			if mysqlMultiUpdateWritesTarget(stmt, qual, endBound) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mysqlMultiUpdateWritesTarget(stmt, qualPattern, endBound string) bool {
+	setIdx := findTopLevelSetIndex(stmt)
+	if setIdx < 0 {
+		return false
+	}
+	fromPart := stmt[:setIdx]
+	setPart := stmt[setIdx+3:]
+	boundRe := regexp.MustCompile(`(?is)(?:\bUPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?|\bJOIN\s+|,\s*)` + qualPattern + `(?:\s+(?:AS\s+)?(` + identPart + `))?` + endBound)
+	for _, m := range boundRe.FindAllStringSubmatch(fromPart, -1) {
+		alias := ""
+		if len(m) >= 2 && m[1] != "" {
+			cand := unquoteIdent(m[1])
+			if !joinStopWord[strings.ToUpper(cand)] && !strings.EqualFold(cand, "SET") {
+				alias = cand
+			}
+		}
+		if alias != "" {
+			assignRe := regexp.MustCompile(`(?i)(?:^|[,\s])` + identMatchToken(alias) + `\s*\.\s*` + identPart + `\s*=`)
+			if assignRe.MatchString(setPart) {
+				return true
+			}
+		}
+		qualAssignRe := regexp.MustCompile(`(?i)(?:^|[,\s])` + qualPattern + `\s*\.\s*` + identPart + `\s*=`)
+		if qualAssignRe.MatchString(setPart) {
 			return true
 		}
 	}
 	return false
+}
+
+func findTopLevelSetIndex(stmt string) int {
+	depth := 0
+	for i := 0; i < len(stmt); {
+		ch := stmt[i]
+		if ch == '\'' {
+			i = skipSingleQuoted(stmt, i)
+			continue
+		}
+		if ch == '[' {
+			i = skipBracketed(stmt, i)
+			continue
+		}
+		if ch == '"' {
+			i = skipDoubleQuoted(stmt, i)
+			continue
+		}
+		if ch == '`' {
+			i = skipBackticked(stmt, i)
+			continue
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 && isIdentStartByte(ch) {
+			s := i
+			for i < len(stmt) && isIdentByte(stmt[i]) {
+				i++
+			}
+			if strings.EqualFold(stmt[s:i], "SET") {
+				return s
+			}
+			continue
+		}
+		i++
+	}
+	return -1
 }
 
 func identMatchToken(name string) string {
@@ -561,6 +646,8 @@ func matchesFunctionCall(body, schema, name string, allowBare bool) bool {
 func splitQualified3(raw string) (db, schema, name string) {
 	parts := splitIdentParts(raw)
 	switch len(parts) {
+	case 0:
+		return "", "", ""
 	case 1:
 		return "", "", parts[0]
 	case 2:

@@ -544,6 +544,11 @@ export interface SearchResults {
   columns: SearchColumnHit[]
   routines: SearchRoutineHit[]
   annotations: AnnotationRecord[]
+  search_cap?: number
+  objects_truncated?: boolean
+  columns_truncated?: boolean
+  routines_truncated?: boolean
+  annotations_truncated?: boolean
 }
 
 export interface ColumnFKRef {
@@ -574,7 +579,7 @@ export interface ColumnLookupCandidate {
   same_database: boolean
   descriptive_columns?: string[]
   reason: 'routine_join' | 'same_column_pk' | 'table_name_match' | string
-  confidence: 'high' | 'medium' | string
+  confidence: 'high' | 'medium' | 'low' | string
   via_routine?: string
 }
 
@@ -870,6 +875,7 @@ export interface ContextRelationDiscoveryResult {
   related_queries: RelatedQuerySuggestion[]
   relations: ContextRelationEdge[]
   dismissed_count: number
+  warnings?: string[]
 }
 
 export interface VirtualRelationRequest {
@@ -907,6 +913,9 @@ export interface SmartContextResult {
   estimated_tokens: number
   token_budget: number
   omitted_count: number
+  identifiers_truncated?: boolean
+  total_identifiers_input?: number
+  max_identifiers?: number
 }
 
 export interface PrivacySummary {

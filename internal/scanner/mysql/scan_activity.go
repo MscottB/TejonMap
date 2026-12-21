@@ -207,13 +207,13 @@ func formatEventSchedule(eventType, intervalVal, intervalField string) string {
 // scanUsageActivity reads database-level CREATE_TIME/UPDATE_TIME/LAST_ALTERED from information_schema
 // and optional table read/write counts from performance_schema.table_io_waits_summary_by_table.
 func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, lowImpact bool, meta *scanner.ServerMeta) error {
-	now := s.utcNow()
-	capturedAt := now.Format(time.RFC3339)
-
 	var serverStartedAt string
 	uCtx, uCancel := withQueryTimeout(ctx)
 	var statusName, statusVal string
-	if uErr := ro.QueryRowContext(uCtx, queryServerUptime).Scan(&statusName, &statusVal); uErr == nil {
+	uErr := ro.QueryRowContext(uCtx, queryServerUptime).Scan(&statusName, &statusVal)
+	now := s.utcNow()
+	capturedAt := now.Format(time.RFC3339)
+	if uErr == nil {
 		if parsed, pErr := strconv.ParseInt(strings.TrimSpace(statusVal), 10, 64); pErr == nil && parsed > 0 {
 			serverStartedAt = now.Add(-time.Duration(parsed) * time.Second).Format("2006-01-02 15:04:05")
 		}

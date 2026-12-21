@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
@@ -11,12 +12,33 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 	"tejonmap/internal/secrets"
 )
+
+var registerSQLiteFuncsOnce sync.Once
+
+func registerUnicodeLowerFunc() {
+	registerSQLiteFuncsOnce.Do(func() {
+		_ = sqlite.RegisterDeterministicScalarFunction("unicode_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			if len(args) == 0 || args[0] == nil {
+				return nil, nil
+			}
+			switch v := args[0].(type) {
+			case string:
+				return strings.ToLower(v), nil
+			case []byte:
+				return strings.ToLower(string(v)), nil
+			default:
+				return strings.ToLower(fmt.Sprint(v)), nil
+			}
+		})
+	})
+}
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
@@ -104,6 +126,7 @@ func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
 		}
 	}
 
+	registerUnicodeLowerFunc()
 	dsn, isMemory := buildSQLiteDSN(dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

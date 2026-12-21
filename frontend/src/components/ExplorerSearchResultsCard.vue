@@ -33,11 +33,23 @@ watch(
   }
 )
 
+const effectiveCap = computed(() => props.results?.search_cap || BACKEND_CAP)
+
 const truncated = computed(() => {
   const r = props.results
-  return Boolean(
-    r && [r.objects, r.columns, r.routines, r.annotations].some((list) => list.length >= BACKEND_CAP)
-  )
+  if (!r) return false
+  const hasExplicitFlags =
+    r.search_cap !== undefined ||
+    r.objects_truncated !== undefined ||
+    r.columns_truncated !== undefined ||
+    r.routines_truncated !== undefined ||
+    r.annotations_truncated !== undefined
+  if (hasExplicitFlags) {
+    return Boolean(
+      r.objects_truncated || r.columns_truncated || r.routines_truncated || r.annotations_truncated
+    )
+  }
+  return [r.objects, r.columns, r.routines, r.annotations].some((list) => list.length >= BACKEND_CAP)
 })
 </script>
 
@@ -67,7 +79,7 @@ const truncated = computed(() => {
         data-testid="search-cap-notice"
         class="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
       >
-        {{ t('explorer.searchCapNotice', { cap: BACKEND_CAP }) }}
+        {{ t('explorer.searchCapNotice', { cap: effectiveCap }) }}
       </p>
 
       <div v-if="results.objects.length > 0" class="space-y-1.5">

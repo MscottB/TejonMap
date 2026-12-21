@@ -45,6 +45,7 @@ func TestInferDatabaseRelationsPriorityDismissalAndZeroFK(t *testing.T) {
 		{ID: "o-casinos", DatabaseID: "db-1", SchemaName: "dbo", Name: "Casinos", ObjectType: "table"},
 		{ID: "o-apps", DatabaseID: "db-1", SchemaName: "dbo", Name: "Aplicaciones", ObjectType: "table"},
 		{ID: "o-turnos", DatabaseID: "db-1", SchemaName: "dbo", Name: "Turnos", ObjectType: "table"},
+		{ID: "o-estados", DatabaseID: "db-1", SchemaName: "dbo", Name: "Estados", ObjectType: "table"},
 	}
 	cols := []storage.ColumnRecord{
 		{ID: "c1", ObjectID: "o-marcas", Name: "id_marca", DataType: "int", IsPK: true},
@@ -57,7 +58,7 @@ func TestInferDatabaseRelationsPriorityDismissalAndZeroFK(t *testing.T) {
 		{ID: "c8", ObjectID: "o-casinos", Name: "cod_casino", DataType: "varchar(10)", IsPK: true},
 		{ID: "c9", ObjectID: "o-apps", Name: "id", DataType: "int", IsPK: true},
 		{ID: "c10", ObjectID: "o-turnos", Name: "id_turno", DataType: "int", IsPK: true},
-		{ID: "c11", ObjectID: "o-turnos", Name: "estado", DataType: "int", IsPK: true},
+		{ID: "c11", ObjectID: "o-estados", Name: "estado", DataType: "int", IsPK: true},
 	}
 	routines := []storage.RoutineRecord{
 		{

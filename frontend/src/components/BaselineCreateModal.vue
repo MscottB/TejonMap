@@ -25,7 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'created', baseline: BaselineRecord): void
+  (e: 'created', baseline: BaselineRecord, warning?: string): void
 }>()
 
 const { t } = useI18n()
@@ -44,6 +44,7 @@ const ephemeralPassword = ref('')
 const saving = ref(false)
 const rescanning = ref(false)
 const rescanStatus = ref('')
+const rescanWarning = ref<string | null>(null)
 const error = ref<string | null>(null)
 
 let dbSeq = 0
@@ -129,6 +130,7 @@ watch(
     }
     error.value = null
     rescanStatus.value = ''
+    rescanWarning.value = null
     rescanning.value = false
     saving.value = false
     captureSource.value = 'local'
@@ -278,9 +280,11 @@ async function runSingleDBScanAndWait(serverId: string, dbName: string): Promise
 async function handleSubmit(): Promise<void> {
   if (!selectedServerId.value || !selectedDatabaseId.value || !selectedDatabase.value) return
   error.value = null
+  rescanWarning.value = null
   saving.value = true
 
   try {
+    let partialWarning: string | null = null
     if (captureSource.value === 'rescan') {
       rescanning.value = true
       rescanStatus.value = t('history.rescanProgress', {
@@ -288,13 +292,14 @@ async function handleSubmit(): Promise<void> {
         percent: 0,
         message: '',
       })
-      const partialWarning = await runSingleDBScanAndWait(
+      partialWarning = await runSingleDBScanAndWait(
         selectedServerId.value,
         selectedDatabase.value.name
       )
       rescanning.value = false
       if (partialWarning) {
         rescanStatus.value = partialWarning
+        rescanWarning.value = partialWarning
       }
     }
 
@@ -306,7 +311,7 @@ async function handleSubmit(): Promise<void> {
       notes: notes.value.trim(),
       include_annotations: includeAnnotations.value,
     })
-    emit('created', created)
+    emit('created', created, partialWarning || undefined)
   } catch (err) {
     if (props.open) {
       error.value = err instanceof Error ? err.message : String(err)
@@ -519,6 +524,15 @@ useModalA11y({
           class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-medium text-sky-900"
         >
           {{ rescanStatus }}
+        </p>
+
+        <p
+          v-if="rescanWarning"
+          data-testid="baseline-rescan-partial-warning"
+          role="status"
+          class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950"
+        >
+          {{ rescanWarning }}
         </p>
 
         <footer class="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
