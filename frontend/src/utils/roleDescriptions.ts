@@ -170,6 +170,7 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
   let routineCount = 0
   let objectCount = 0
   let permissionCount = 0
+  let denyCount = 0
   let sessionCount = 0
   let memberCount = 0
   let allSystem = true
@@ -202,6 +203,7 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     routineCount += item.routine_count
     objectCount += item.object_count
     permissionCount += item.permission_count
+    denyCount += item.deny_count ?? 0
     if (item.active_session_count > sessionCount) {
       sessionCount = item.active_session_count
     }
@@ -234,6 +236,7 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     routine_count: routineCount,
     object_count: objectCount,
     permission_count: permissionCount,
+    deny_count: denyCount,
     active_session_count: sessionCount,
     member_count: memberCount || undefined,
     custody,

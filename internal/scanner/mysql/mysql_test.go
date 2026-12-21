@@ -1290,3 +1290,15 @@ func TestMySQLPR1F5AndF6(t *testing.T) {
 		}
 	})
 }
+
+func TestMySQLPrincipalIDCaseSensitivityF25(t *testing.T) {
+	if mysqlPrincipalID("SRV-1", "Alice@%") == mysqlPrincipalID("SRV-1", "alice@%") {
+		t.Fatal("F25: expected Alice@% and alice@% to produce distinct principal IDs")
+	}
+	if mysqlPrincipalID("SRV-1", "Alice@LOCALHOST") != mysqlPrincipalID("SRV-1", "Alice@localhost") {
+		t.Fatal("F25: expected host part in MySQL principal ID to be case-insensitive")
+	}
+	if got, want := mysqlPrincipalID("SRV-1", "app_ro@%"), makeStableID("prin", "SRV-1", "app_ro@%"); got != want {
+		t.Fatalf("F25: expected backward-compatible ID for lowercase account, got %q want %q", got, want)
+	}
+}

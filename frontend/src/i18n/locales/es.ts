@@ -638,6 +638,7 @@ export const es = {
   'permissions.targetHint': 'Elige servidor, base u objeto para ver qué cuentas tienen acceso.',
   'permissions.principalServerAria': 'Servidor del principal',
   'permissions.allServers': 'Todos los servidores',
+  'permissions.principalsCappedWarning': 'Se muestran las primeras 100 cuentas/roles; escribe en el buscador para acotar.',
   'permissions.searchPlaceholder': 'Buscar usuario, login o rol...',
   'permissions.hideSystemPrincipals': 'Ocultar cuentas de sistema ({count})',
   'permissions.onlySystemPrincipalsHint': 'Solo se detectaron {count} cuenta(s) de sistema en este filtro.',

@@ -85,4 +85,17 @@ describe('accessExport redaction (D8)', () => {
       expect(out).toContain('LOGIN_01')
     }
   })
+
+  it('F27 includes DENY count column in CSV and DENY column + total in Markdown', () => {
+    const accWithDeny: AccessAccountSummary[] = [
+      { ...sampleAccounts[0]!, deny_count: 3 },
+    ]
+    const csv = buildAccessGovernanceCSV(sampleReport, accWithDeny, { redactHosts: false })
+    const md = buildAccessGovernanceMarkdown(sampleReport, accWithDeny, '', { redactHosts: false })
+    expect(csv.split('\r\n')[0]).toContain('DenyCount')
+    expect(csv).toContain(',3,')
+    expect(md).toContain('| DENY |')
+    expect(md).toContain('Total DENY')
+    expect(md).toContain('3')
+  })
 })

@@ -432,7 +432,9 @@ func (s *Service) ListDatabaseCatalog(databaseID string) (DatabaseCatalogView, e
 	}, nil
 }
 
-// QueryPrincipalAccess resolves effective direct and role-inherited permissions for principalID.
+// QueryPrincipalAccess resolves effective direct and role-inherited permissions for principalID
+// reusing resolvePrincipalEvaluation so NOINHERIT, PG 16 inherit:false, SID links, PG DB copies,
+// and PUBLIC/public match Access Governance.
 func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return PrincipalAccessView{}, err
@@ -449,57 +451,30 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 		if err != nil {
 			return PrincipalAccessView{}, err
 		}
-		prinByID := make(map[string]storage.PrincipalRecord, len(principals))
+		found := false
 		for _, p := range principals {
-			prinByID[p.ID] = p
+			if p.ID == principalID {
+				found = true
+				break
+			}
 		}
-		target, ok := prinByID[principalID]
-		if !ok {
+		if !found {
 			continue
 		}
 
-		memberships, err := st.ListMemberships(ctx, srv.ID)
+		ac, err := s.getAccessCatalogContext(ctx, srv.ID, false)
 		if err != nil {
 			return PrincipalAccessView{}, err
 		}
-		rolesByMember := make(map[string][]string)
-		for _, m := range memberships {
-			rolesByMember[m.MemberPrincipalID] = append(rolesByMember[m.MemberPrincipalID], m.RolePrincipalID)
+		target, ok := ac.prinByID[principalID]
+		if !ok {
+			continue
 		}
-
-		visited := map[string]bool{principalID: true}
-		queue := []string{principalID}
-		inherited := make([]storage.PrincipalRecord, 0)
-		for len(queue) > 0 {
-			curr := queue[0]
-			queue = queue[1:]
-			for _, roleID := range rolesByMember[curr] {
-				if visited[roleID] {
-					continue
-				}
-				visited[roleID] = true
-				queue = append(queue, roleID)
-				if rolePrin, exists := prinByID[roleID]; exists {
-					inherited = append(inherited, rolePrin)
-				}
-			}
-		}
-
-		perms, err := st.ListPermissions(ctx, srv.ID)
-		if err != nil {
-			return PrincipalAccessView{}, err
-		}
-		effectivePerms := make([]storage.PermissionRecord, 0)
-		for _, perm := range perms {
-			if visited[perm.PrincipalID] {
-				effectivePerms = append(effectivePerms, perm)
-			}
-		}
-
+		eval := resolvePrincipalEvaluation(ac, target, false)
 		return PrincipalAccessView{
 			Principal:      target,
-			InheritedRoles: inherited,
-			Permissions:    effectivePerms,
+			InheritedRoles: eval.inheritedRoles,
+			Permissions:    eval.effectivePerms,
 		}, nil
 	}
 
@@ -567,7 +542,7 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 			continue
 		}
 		if isPG {
-			pgServerRole[strings.ToLower(p.Name)] = p.ID
+			pgServerRole[strings.TrimSpace(p.Name)] = p.ID
 		} else if !isRolePrincipal(p) {
 			if sid, ok := principalSID(p); ok && sid != "" {
 				loginBySID[strings.ToLower(sid)] = p
@@ -575,8 +550,10 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		}
 	}
 	canon := func(id string) string {
-		if sid, ok := pgServerRole[strings.ToLower(prinByID[id].Name)]; ok {
-			return sid
+		if isPG {
+			if sid, ok := pgServerRole[strings.TrimSpace(prinByID[id].Name)]; ok {
+				return sid
+			}
 		}
 		return id
 	}
@@ -940,7 +917,7 @@ func permissionOpensKind(permName, kind string) bool {
 	switch strings.ToUpper(strings.TrimSpace(permName)) {
 	case "CONTROL", "ALTER", "VIEW DEFINITION", "ALL", "ALL PRIVILEGES", "SUPER":
 		return true
-	case "SELECT", "INSERT", "UPDATE", "DELETE":
+	case "SELECT", "SELECT ALL USER SECURABLES", "INSERT", "UPDATE", "DELETE":
 		return kind == "object"
 	case "EXECUTE":
 		return kind == "routine"

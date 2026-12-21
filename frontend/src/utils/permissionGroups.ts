@@ -21,45 +21,59 @@ export const PERMISSION_CATEGORY_ORDER: readonly PermissionCategory[] = [
 
 const ADMIN_EXACT = new Set([
   'CONTROL',
-  'CONTROL SERVER',
-  'TAKE OWNERSHIP',
+  'CONTROL_SERVER',
+  'TAKE_OWNERSHIP',
   'IMPERSONATE',
   'ALTER',
   'CREATE',
   'DROP',
   'SUPER',
-  'GRANT OPTION',
+  'GRANT_OPTION',
   'ALL',
-  'ALL PRIVILEGES',
+  'ALL_PRIVILEGES',
   'ADMIN',
   'SHUTDOWN',
   'AUTHENTICATE',
   'FILE',
   'RELOAD',
   'PROXY',
+  'SET_USER',
   'SET_USER_ID',
+  'SET_ANY_DEFINER',
   'SYSTEM_USER',
-  'REPLICATION SLAVE',
-  'ADMINISTER BULK OPERATIONS',
-  'ADMINISTER DATABASE BULK OPERATIONS',
-  'BACKUP DATABASE',
-  'BACKUP LOG',
-  'CONNECT ANY DATABASE',
-  'EXECUTE ANY EXTERNAL SCRIPT',
-  'EXTERNAL ACCESS ASSEMBLY',
-  'UNSAFE ASSEMBLY',
-  'CREATE USER',
+  'REPLICATION_SLAVE',
+  'ADMINISTER_BULK_OPERATIONS',
+  'ADMINISTER_DATABASE_BULK_OPERATIONS',
+  'BACKUP_DATABASE',
+  'BACKUP_LOG',
+  'CONNECT_ANY_DATABASE',
+  'EXECUTE_ANY_EXTERNAL_SCRIPT',
+  'EXTERNAL_ACCESS_ASSEMBLY',
+  'UNSAFE_ASSEMBLY',
+  'CREATE_USER',
+  'CREATE_ROLE',
+  'DROP_ROLE',
+  'CREATE_TABLESPACE',
+  'FIREWALL_EXEMPT',
+  'ALLOW_NONEXISTENT_DEFINER',
+  'FLUSH_OPTIMIZER_COSTS',
+  'FLUSH_STATUS',
+  'FLUSH_TABLES',
+  'FLUSH_USER_RESOURCES',
+  'FLUSH_PRIVILEGES',
+  'SKIP_QUERY_REWRITE',
 ])
 
 const WRITE_EXACT = new Set([
   'INSERT',
   'UPDATE',
   'DELETE',
+  'DELETE_HISTORY',
   'TRUNCATE',
   'REFERENCES',
   'TRIGGER',
   'INDEX',
-  'LOCK TABLES',
+  'LOCK_TABLES',
   'EVENT',
   'WRITE',
   'MAINTAIN',
@@ -67,18 +81,19 @@ const WRITE_EXACT = new Set([
 
 const READ_EXACT = new Set([
   'SELECT',
-  'SELECT ALL USER SECURABLES',
+  'SELECT_ALL_USER_SECURABLES',
   'UNMASK',
-  'REPLICATION CLIENT',
-  'REPLICA MONITOR',
-  'VIEW DEFINITION',
-  'VIEW ANY DEFINITION',
-  'VIEW SERVER STATE',
-  'VIEW DATABASE STATE',
+  'REPLICATION_CLIENT',
+  'REPLICA_MONITOR',
+  'SLAVE_MONITOR',
+  'BINLOG_MONITOR',
+  'VIEW_DEFINITION',
+  'VIEW_ANY_DEFINITION',
+  'VIEW_SERVER_STATE',
+  'VIEW_DATABASE_STATE',
   'SHOWPLAN',
-  'SHOW DATABASES',
-  'SHOW VIEW',
-  'SHOW ROUTINE',
+  'SHOW_DATABASES',
+  'SHOW_VIEW',
   'SHOW_ROUTINE',
   'PROCESS',
   'READ',
@@ -86,10 +101,11 @@ const READ_EXACT = new Set([
 
 const BASIC_EXACT = new Set([
   'CONNECT',
-  'CONNECT SQL',
+  'CONNECT_SQL',
   'USAGE',
   'TEMPORARY',
   'TEMP',
+  'VIEW_ANY_DATABASE',
 ])
 
 /** True when principal_type represents a Role (never PostgreSQL LOGIN_ROLE which signs in). */
@@ -104,8 +120,9 @@ export function classifyPermissionCategory(state: string, permissionName: string
   if (st.includes('DENY')) return 'deny'
 
   const perm = (permissionName || '').trim().toUpperCase()
+  const permUS = perm.replace(/ /g, '_')
   if (
-    ADMIN_EXACT.has(perm) ||
+    ADMIN_EXACT.has(permUS) ||
     perm.startsWith('ALTER ') ||
     perm.startsWith('CREATE ') ||
     perm.startsWith('CONTROL ') ||
@@ -113,14 +130,17 @@ export function classifyPermissionCategory(state: string, permissionName: string
     perm.startsWith('IMPERSONATE ') ||
     perm.startsWith('AUTHENTICATE ') ||
     perm.startsWith('GRANT ANY ') ||
-    perm.endsWith('_ADMIN')
+    perm.startsWith('ADMINISTER ') ||
+    perm.startsWith('BACKUP ') ||
+    perm.startsWith('RESTORE ') ||
+    permUS.endsWith('_ADMIN')
   ) {
     return 'admin'
   }
-  if (WRITE_EXACT.has(perm)) return 'write'
-  if (perm === 'EXECUTE' || perm === 'EXEC') return 'execute'
-  if (READ_EXACT.has(perm) || perm.startsWith('VIEW ')) return 'read'
-  if (BASIC_EXACT.has(perm)) return 'basic'
+  if (WRITE_EXACT.has(permUS)) return 'write'
+  if (permUS === 'EXECUTE' || permUS === 'EXEC') return 'execute'
+  if (BASIC_EXACT.has(permUS)) return 'basic'
+  if (READ_EXACT.has(permUS) || perm.startsWith('VIEW ') || perm.startsWith('SHOW ')) return 'read'
   return 'other'
 }
 

@@ -105,4 +105,15 @@ describe('permissionGroups', () => {
       { name: '', ungrouped: true, count: 1 },
     ])
   })
+
+  it('F27.1 classifies MySQL/MariaDB space/underscore admin and monitor permissions identically to backend', () => {
+    for (const perm of ['DROP ROLE', 'CREATE ROLE', 'BINLOG ADMIN', 'CONNECTION ADMIN', 'READ_ONLY ADMIN', 'SET USER', 'SET_ANY_DEFINER', 'REPLICATION SLAVE ADMIN']) {
+      expect(classifyPermissionCategory('GRANT', perm)).toBe('admin')
+    }
+    expect(classifyPermissionCategory('GRANT', 'DELETE HISTORY')).toBe('write')
+    expect(classifyPermissionCategory('GRANT', 'SLAVE MONITOR')).toBe('read')
+    expect(classifyPermissionCategory('GRANT', 'BINLOG MONITOR')).toBe('read')
+    expect(classifyPermissionCategory('GRANT', 'SHOW PROCESSLIST')).toBe('read')
+    expect(classifyPermissionCategory('GRANT', 'VIEW ANY DATABASE')).toBe('basic')
+  })
 })

@@ -15,6 +15,7 @@ import {
 import { computed, ref, watch } from 'vue'
 import { useModalA11y } from '../composables/useModalA11y'
 import { useI18n } from '../i18n'
+import { useServersStore } from '../stores/servers'
 import {
   api,
   getApi,
@@ -32,6 +33,7 @@ export interface QuickPeekTarget {
   serverId?: string
   databaseId?: string
   databaseName?: string
+  engine?: string
 }
 
 type PeekTab = 'columns' | 'relations' | 'sql' | 'access'
@@ -48,6 +50,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const serversStore = useServersStore()
 
 const activeTab = ref<PeekTab>('columns')
 const loading = ref(false)
@@ -184,7 +187,14 @@ const incomingFks = computed(() => {
 
 const relationsCount = computed(() => outgoingFks.value.length + incomingFks.value.length)
 
-const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t))
+const targetEngine = computed(
+  () =>
+    props.target?.engine ||
+    objectDetail.value?.server?.engine ||
+    serversStore.servers.find((s) => s.id === props.target?.serverId)?.engine ||
+    ''
+)
+const groupedAccess = computed(() => groupTargetAccessByCategory(accessEntries.value, t, targetEngine.value))
 
 const sqlText = computed(() => routineDetail.value?.definition ?? '')
 const sqlLineCount = computed(() => (sqlText.value ? sqlText.value.split(/\r?\n/).length : 0))

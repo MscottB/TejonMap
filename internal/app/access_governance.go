@@ -98,6 +98,7 @@ type AccessAccountSummary struct {
 	RoutineCount           int                     `json:"routine_count"`
 	ObjectCount            int                     `json:"object_count"`
 	PermissionCount        int                     `json:"permission_count"`
+	DenyCount              int                     `json:"deny_count"`
 	ActiveSessionCount     int                     `json:"active_session_count"`
 	ObservedApps           []string                `json:"observed_apps"`
 	CustodyKey             string                  `json:"custody_key"`
@@ -204,9 +205,17 @@ var (
 		"pg_read_all_data": true,
 	}
 
-	adminRoleNames = map[string]bool{
-		"sysadmin": true,
-		"db_owner": true,
+	mssqlServerAdminRoleNames = map[string]bool{
+		"sysadmin":      true,
+		"securityadmin": true,
+		"serveradmin":   true,
+		"setupadmin":    true,
+	}
+
+	pgAdminRoleNames = map[string]bool{
+		"pg_execute_server_program": true,
+		"pg_read_server_files":      true,
+		"pg_write_server_files":     true,
 	}
 
 	// What each fixed role gives on every object of its scope with no stored permission row.
@@ -235,6 +244,91 @@ type implicitRoleGrant struct {
 	perm     string // on tables and views
 	routines bool   // also reaches procedures and functions
 	deny     bool
+}
+
+func principalNameKey(name string, engine storage.EngineKind) string {
+	trimmed := strings.TrimSpace(name)
+	if engine == storage.EngineMSSQL {
+		return strings.ToLower(trimmed)
+	}
+	if engine == storage.EngineMySQL || engine == storage.EngineMariaDB {
+		if user, host, ok := strings.Cut(trimmed, "@"); ok {
+			return strings.TrimSpace(user) + "@" + strings.ToLower(strings.TrimSpace(host))
+		}
+	}
+	return trimmed
+}
+
+func custodyMapKey(annotationKey string, engine storage.EngineKind) string {
+	trimmed := strings.TrimSpace(annotationKey)
+	if engine == storage.EngineMSSQL {
+		return strings.ToLower(trimmed)
+	}
+	return trimmed
+}
+
+func isServerWideAdminRole(p storage.PrincipalRecord, engine storage.EngineKind) bool {
+	return engine == storage.EngineMSSQL && p.DatabaseID == "" && strings.EqualFold(strings.TrimSpace(p.Name), "sysadmin")
+}
+
+func isAdminRoleForEngine(p storage.PrincipalRecord, engine storage.EngineKind) bool {
+	low := strings.ToLower(strings.TrimSpace(p.Name))
+	switch engine {
+	case storage.EngineMSSQL:
+		if p.DatabaseID == "" {
+			return mssqlServerAdminRoleNames[low]
+		}
+		return low == "db_owner"
+	case storage.EnginePostgres:
+		return pgAdminRoleNames[low]
+	default:
+		return false
+	}
+}
+
+func pgHasDangerousAttr(p storage.PrincipalRecord) bool {
+	raw := strings.TrimSpace(p.MetadataJSON)
+	if raw == "" {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || m == nil {
+		return false
+	}
+	for _, key := range []string{"createrole", "bypassrls", "replication"} {
+		if v, ok := m[key].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
+func consolidatedCustodyDBScope(ac *accessCatalogContext, p storage.PrincipalRecord) string {
+	if isRolePrincipal(p) {
+		return "_dbrole"
+	}
+	if p.DatabaseID != "" {
+		if srvLogin, exists := ac.loginByName[principalNameKey(p.Name, ac.server.Engine)]; exists && !loginOwnsDBUser(srvLogin, p) {
+			if sid, hasSID := principalSID(p); hasSID && sid != "" {
+				return "_dbuser:" + strings.ToLower(sid)
+			}
+			return "_dbuser"
+		}
+	}
+	return ""
+}
+
+func isImplicitMSSQLPublicSystemPerm(perm storage.PermissionRecord) bool {
+	objLow := strings.ToLower(strings.TrimSpace(perm.ObjectName))
+	if strings.HasPrefix(objLow, "sys.") || strings.HasPrefix(objLow, "information_schema.") {
+		return true
+	}
+	scopeUp := strings.ToUpper(strings.TrimSpace(perm.ScopeType))
+	permUS := normalizePermUS(perm.PermissionName)
+	if scopeUp == "SERVER" && permUS == "VIEW_ANY_DATABASE" {
+		return true
+	}
+	return scopeUp == "DATABASE" && (permUS == "VIEW_ANY_COLUMN_ENCRYPTION_KEY_DEFINITION" || permUS == "VIEW_ANY_COLUMN_MASTER_KEY_DEFINITION")
 }
 
 func isRolePrincipal(p storage.PrincipalRecord) bool {
@@ -394,24 +488,27 @@ type accessCatalogContext struct {
 	principals            []storage.PrincipalRecord
 	prinByID              map[string]storage.PrincipalRecord
 	loginByNameCI         map[string]storage.PrincipalRecord
+	loginByName           map[string]storage.PrincipalRecord
 	loginBySID            map[string]storage.PrincipalRecord
 	dbUsersByNameCI       map[string][]storage.PrincipalRecord
 	dbUsersBySID          map[string][]storage.PrincipalRecord
-	pgServerRoleByNameCI  map[string]storage.PrincipalRecord
-	pgDBCopiesByNameCI    map[string][]storage.PrincipalRecord
+	pgServerRoleByName    map[string]storage.PrincipalRecord
+	pgDBCopiesByName      map[string][]storage.PrincipalRecord
+	publicServerRoleID    string
+	publicDBRoleByDBID    map[string]string
 	rolesByMember         map[string][]string
 	membershipsByMember   map[string][]storage.MembershipRecord
 	membersByRole         map[string][]string
 	permissions           []storage.PermissionRecord
-	permsByPrin        map[string][]storage.PermissionRecord
-	routinesByDB       map[string][]storage.RoutineRecord
-	routinesByDBLookup map[string]map[string]storage.RoutineRecord
-	objectsByDB        map[string][]storage.DBObjectRecord
-	objectsByDBLookup  map[string]map[string]storage.DBObjectRecord
-	sessions           []storage.SessionSnapshotRecord
-	sessionsByLoginCI  map[string][]storage.SessionSnapshotRecord
-	custodyByKey       map[string]*PrincipalCustody
-	scanWarnings       []string
+	permsByPrin           map[string][]storage.PermissionRecord
+	routinesByDB          map[string][]storage.RoutineRecord
+	routinesByDBLookup    map[string]map[string]storage.RoutineRecord
+	objectsByDB           map[string][]storage.DBObjectRecord
+	objectsByDBLookup     map[string]map[string]storage.DBObjectRecord
+	sessions              []storage.SessionSnapshotRecord
+	sessionsByLogin       map[string][]storage.SessionSnapshotRecord
+	custodyByKey          map[string]*PrincipalCustody
+	scanWarnings          []string
 
 	executeAsMu          sync.Mutex
 	executeAsLoaded      bool
@@ -467,14 +564,14 @@ func (s *Service) GetServerAccessGovernance(serverID string) (AccessGovernanceRe
 		if acc.IsRole {
 			acc.MemberCount = countRoleMembers(ac, p.ID)
 			if ac.server.Engine == storage.EnginePostgres && p.DatabaseID != "" {
-				if srvRole, ok := ac.pgServerRoleByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && srvRole.ID != p.ID {
+				if srvRole, ok := ac.pgServerRoleByName[principalNameKey(p.Name, ac.server.Engine)]; ok && srvRole.ID != p.ID {
 					acc.LinkedLoginID = srvRole.ID
 				}
 			}
 		} else if p.DatabaseID == "" {
 			acc.LinkedDBUserCount = countLinkedDBUsers(ac, p)
 		} else if ac.server.Engine == storage.EnginePostgres {
-			if srvRole, ok := ac.pgServerRoleByNameCI[strings.ToLower(strings.TrimSpace(p.Name))]; ok && srvRole.ID != p.ID {
+			if srvRole, ok := ac.pgServerRoleByName[principalNameKey(p.Name, ac.server.Engine)]; ok && srvRole.ID != p.ID {
 				acc.LinkedLoginID = srvRole.ID
 			}
 		} else if login, ok := findOwningLogin(ac, p); ok {
@@ -669,20 +766,26 @@ func (s *Service) GetConsolidatedPrincipalAccessDetail(serverID string, principa
 	}
 
 	if len(resolved) > 1 && primary.DatabaseID != "" {
-		serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, "", primary.Name)
-		eval.account.DatabaseName = ""
+		dbScope := consolidatedCustodyDBScope(ac, primary)
+		serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, dbScope, primary.Name)
+		eval.account.DatabaseName = dbScope
 		eval.account.CustodyKey = serverKey
-		if c := ac.custodyByKey[strings.ToLower(serverKey)]; c != nil {
+		if c := ac.custodyByKey[custodyMapKey(serverKey, ac.server.Engine)]; c != nil {
 			eval.account.Custody = c
 			eval.account.CustodyInherited = false
 			eval.account.CustodySourceKey = ""
 			eval.account.CustodySourceDatabase = ""
 			eval.account.CustodySourcePrincipal = ""
-		} else if eval.account.Custody == nil {
+		} else {
+			eval.account.Custody = nil
+			eval.account.CustodyInherited = false
+			eval.account.CustodySourceKey = ""
+			eval.account.CustodySourceDatabase = ""
+			eval.account.CustodySourcePrincipal = ""
 			for _, p := range resolved {
 				dbName := ac.dbNameByID[p.DatabaseID]
 				k := storage.AnnotationKeyPrincipal(ac.server.ID, dbName, p.Name)
-				if c := ac.custodyByKey[strings.ToLower(k)]; c != nil {
+				if c := ac.custodyByKey[custodyMapKey(k, ac.server.Engine)]; c != nil {
 					eval.account.Custody = c
 					eval.account.CustodyInherited = true
 					eval.account.CustodySourceKey = k
@@ -748,17 +851,24 @@ func (s *Service) SavePrincipalCustody(req SavePrincipalCustodyRequest) (Princip
 	if custody.AssignedTo == "" && custody.OwnerArea == "" && custody.TicketRef == "" &&
 		custody.GrantedAt == "" && custody.Purpose == "" && custody.Notes == "" {
 		serverPrefix := strings.TrimSpace(req.ServerID) + "/"
+		engine := storage.EngineMSSQL
+		if srv, sErr := st.GetServer(ctx, strings.TrimSpace(req.ServerID)); sErr == nil {
+			engine = srv.Engine
+		}
 		existing, err := st.ListAnnotations(ctx, principalAnnotationKind, serverPrefix)
 		if err != nil {
 			return PrincipalCustody{}, err
 		}
 		clearSource := strings.TrimSpace(req.ClearSourceKey)
 		// Validate clearSource stays strictly within this server's namespace.
-		if clearSource != "" && !strings.HasPrefix(strings.ToLower(clearSource), strings.ToLower(serverPrefix)) {
+		if clearSource != "" && !strings.HasPrefix(custodyMapKey(clearSource, engine), custodyMapKey(serverPrefix, engine)) {
 			clearSource = ""
 		}
+		wantKey := custodyMapKey(key, engine)
+		wantClear := custodyMapKey(clearSource, engine)
 		for _, ann := range existing {
-			if strings.EqualFold(ann.TargetKey, key) || (clearSource != "" && strings.EqualFold(ann.TargetKey, clearSource)) {
+			annKey := custodyMapKey(ann.TargetKey, engine)
+			if annKey == wantKey || (wantClear != "" && annKey == wantClear) {
 				if err := st.DeleteAnnotation(ctx, ann.ID); err != nil {
 					return PrincipalCustody{}, err
 				}
@@ -946,25 +1056,27 @@ func (s *Service) loadAccessCatalogContextFromLoaded(ctx context.Context, st *st
 		dbIDByNameCI:         make(map[string]string, len(dbs)),
 		principals:           principals,
 		prinByID:             make(map[string]storage.PrincipalRecord, len(principals)),
-		loginByNameCI:        make(map[string]storage.PrincipalRecord),
-		loginBySID:           make(map[string]storage.PrincipalRecord),
-		dbUsersByNameCI:      make(map[string][]storage.PrincipalRecord),
-		dbUsersBySID:         make(map[string][]storage.PrincipalRecord),
-		pgServerRoleByNameCI: make(map[string]storage.PrincipalRecord),
-		pgDBCopiesByNameCI:   make(map[string][]storage.PrincipalRecord),
-		rolesByMember:        make(map[string][]string),
-		membershipsByMember:  make(map[string][]storage.MembershipRecord),
-		membersByRole:        make(map[string][]string),
-		permissions:          permissions,
-		permsByPrin:          make(map[string][]storage.PermissionRecord),
-		routinesByDB:         make(map[string][]storage.RoutineRecord, len(dbs)),
-		routinesByDBLookup:   make(map[string]map[string]storage.RoutineRecord, len(dbs)),
-		objectsByDB:          make(map[string][]storage.DBObjectRecord, len(dbs)),
-		objectsByDBLookup:    make(map[string]map[string]storage.DBObjectRecord, len(dbs)),
-		sessions:             sessions,
-		sessionsByLoginCI:    make(map[string][]storage.SessionSnapshotRecord),
-		custodyByKey:         make(map[string]*PrincipalCustody, len(anns)),
-		scanWarnings:         extractLatestScanWarnings(runs),
+		loginByNameCI:      make(map[string]storage.PrincipalRecord),
+		loginByName:        make(map[string]storage.PrincipalRecord),
+		loginBySID:         make(map[string]storage.PrincipalRecord),
+		dbUsersByNameCI:    make(map[string][]storage.PrincipalRecord),
+		dbUsersBySID:       make(map[string][]storage.PrincipalRecord),
+		pgServerRoleByName: make(map[string]storage.PrincipalRecord),
+		pgDBCopiesByName:   make(map[string][]storage.PrincipalRecord),
+		publicDBRoleByDBID: make(map[string]string),
+		rolesByMember:      make(map[string][]string),
+		membershipsByMember: make(map[string][]storage.MembershipRecord),
+		membersByRole:       make(map[string][]string),
+		permissions:         permissions,
+		permsByPrin:         make(map[string][]storage.PermissionRecord),
+		routinesByDB:        make(map[string][]storage.RoutineRecord, len(dbs)),
+		routinesByDBLookup:  make(map[string]map[string]storage.RoutineRecord, len(dbs)),
+		objectsByDB:         make(map[string][]storage.DBObjectRecord, len(dbs)),
+		objectsByDBLookup:   make(map[string]map[string]storage.DBObjectRecord, len(dbs)),
+		sessions:            sessions,
+		sessionsByLogin:     make(map[string][]storage.SessionSnapshotRecord),
+		custodyByKey:        make(map[string]*PrincipalCustody, len(anns)),
+		scanWarnings:        extractLatestScanWarnings(runs),
 	}
 
 	for _, db := range dbs {
@@ -1005,17 +1117,26 @@ func (s *Service) loadAccessCatalogContextFromLoaded(ctx context.Context, st *st
 	for _, p := range principals {
 		ac.prinByID[p.ID] = p
 		key := strings.ToLower(strings.TrimSpace(p.Name))
+		engKey := principalNameKey(p.Name, srv.Engine)
+		if strings.EqualFold(strings.TrimSpace(p.Name), "public") {
+			if p.DatabaseID == "" {
+				ac.publicServerRoleID = p.ID
+			} else {
+				ac.publicDBRoleByDBID[p.DatabaseID] = p.ID
+			}
+		}
 		if srv.Engine == storage.EnginePostgres {
 			if p.DatabaseID == "" {
-				ac.pgServerRoleByNameCI[key] = p
+				ac.pgServerRoleByName[engKey] = p
 			} else {
-				ac.pgDBCopiesByNameCI[key] = append(ac.pgDBCopiesByNameCI[key], p)
+				ac.pgDBCopiesByName[engKey] = append(ac.pgDBCopiesByName[engKey], p)
 			}
 		}
 		if !isRolePrincipal(p) {
 			sid, hasSID := principalSID(p)
 			if p.DatabaseID == "" {
 				ac.loginByNameCI[key] = p
+				ac.loginByName[engKey] = p
 				if hasSID && sid != "" {
 					ac.loginBySID[strings.ToLower(sid)] = p
 				}
@@ -1036,14 +1157,14 @@ func (s *Service) loadAccessCatalogContextFromLoaded(ctx context.Context, st *st
 		ac.permsByPrin[perm.PrincipalID] = append(ac.permsByPrin[perm.PrincipalID], perm)
 	}
 	for _, snap := range sessions {
-		loginKey := strings.ToLower(strings.TrimSpace(snap.LoginName))
+		loginKey := principalNameKey(snap.LoginName, srv.Engine)
 		if loginKey != "" {
-			ac.sessionsByLoginCI[loginKey] = append(ac.sessionsByLoginCI[loginKey], snap)
+			ac.sessionsByLogin[loginKey] = append(ac.sessionsByLogin[loginKey], snap)
 		}
 	}
 	for _, ann := range anns {
 		if c := decodePrincipalCustody(ann); c != nil {
-			ac.custodyByKey[strings.ToLower(ann.TargetKey)] = c
+			ac.custodyByKey[custodyMapKey(ann.TargetKey, srv.Engine)] = c
 		}
 	}
 
@@ -1301,10 +1422,100 @@ func defaultSessionRemediation(engine storage.EngineKind) string {
 type principalEvaluation struct {
 	account        AccessAccountSummary
 	inheritedRoles []storage.PrincipalRecord
+	effectivePerms []storage.PermissionRecord
 	databaseAccess []PrincipalDatabaseAccess
 	routines       []PrincipalRoutineAccess
 	objects        []PrincipalObjectAccess
 	sessions       []storage.SessionSnapshotRecord
+}
+
+type deniedPermEntry struct {
+	dbID      string
+	dbName    string
+	scopeRank int
+	objName   string
+	permUS    string
+}
+
+func permScopeRank(scopeUp string) int {
+	switch scopeUp {
+	case "SERVER":
+		return 0
+	case "DATABASE":
+		return 1
+	case "SCHEMA":
+		return 2
+	case "COLUMN":
+		return 4
+	default:
+		return 3
+	}
+}
+
+func normalizePermUS(raw string) string {
+	us := strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(raw)), " ", "_")
+	if us == "EXEC" {
+		return "EXECUTE"
+	}
+	return us
+}
+
+func isPermissionDenied(perm storage.PermissionRecord, dbID, dbName string, denies []deniedPermEntry) bool {
+	if len(denies) == 0 {
+		return false
+	}
+	grantRank := permScopeRank(strings.ToUpper(strings.TrimSpace(perm.ScopeType)))
+	grantUS := normalizePermUS(perm.PermissionName)
+	for _, d := range denies {
+		if d.scopeRank > grantRank {
+			continue
+		}
+		if d.permUS != grantUS && d.permUS != "CONTROL" && d.permUS != "ALL" && d.permUS != "ALL_PRIVILEGES" {
+			continue
+		}
+		if d.permUS != grantUS && grantUS == "CONNECT" {
+			continue
+		}
+		if d.scopeRank > 0 {
+			if d.dbID != "" && dbID != "" {
+				if d.dbID != dbID {
+					continue
+				}
+			} else if d.dbName != "" && dbName != "" && !strings.EqualFold(d.dbName, dbName) {
+				continue
+			}
+		}
+		switch d.scopeRank {
+		case 0, 1:
+			return true
+		case 2:
+			if grantRank == 2 {
+				if strings.EqualFold(strings.TrimSpace(perm.ObjectName), d.objName) {
+					return true
+				}
+			} else {
+				sch, _ := splitQualifiedName(perm.ObjectName)
+				if strings.EqualFold(strings.TrimSpace(sch), d.objName) {
+					return true
+				}
+			}
+		case 3:
+			targetObj := perm.ObjectName
+			if grantRank == 4 {
+				if dot := strings.LastIndex(targetObj, "."); dot > 0 {
+					targetObj = targetObj[:dot]
+				}
+			}
+			if objectNameMatches(d.objName, targetObj) {
+				return true
+			}
+		case 4:
+			if grantRank == 4 && strings.EqualFold(strings.TrimSpace(d.objName), strings.TrimSpace(perm.ObjectName)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func resolvePrincipalEvaluation(ac *accessCatalogContext, target storage.PrincipalRecord, fullDetail bool) principalEvaluation {
@@ -1334,7 +1545,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		}
 	} else if ac.server.Engine == storage.EnginePostgres && target.DatabaseID == "" {
 		// Fold PG DB-level copies of this cluster-wide role so its DB table/routine/schema/column permissions are included.
-		for _, p := range ac.pgDBCopiesByNameCI[strings.ToLower(strings.TrimSpace(target.Name))] {
+		for _, p := range ac.pgDBCopiesByName[principalNameKey(target.Name, ac.server.Engine)] {
 			if !seedSeen[p.ID] {
 				seedSeen[p.ID] = true
 				seedIDs = append(seedIDs, p.ID)
@@ -1356,6 +1567,46 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 	inheritedRoleNames := make([]string, 0)
 	seenRoleName := make(map[string]bool)
 
+	enqueueImplicitPublic := func(pubID string) {
+		if pubID == "" || visited[pubID] {
+			return
+		}
+		visited[pubID] = true
+		queue = append(queue, pubID)
+		if pubPrin, ok := ac.prinByID[pubID]; ok {
+			viaRoleByID[pubID] = pubPrin.Name
+			if len(ac.permsByPrin[pubID]) > 0 || len(ac.membershipsByMember[pubID]) > 0 {
+				rnKey := principalNameKey(pubPrin.Name, ac.server.Engine)
+				if !seenRoleName[rnKey] {
+					seenRoleName[rnKey] = true
+					inheritedRoleNames = append(inheritedRoleNames, pubPrin.Name)
+					inheritedRoles = append(inheritedRoles, pubPrin)
+				}
+			}
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(target.Name), "public") {
+		switch ac.server.Engine {
+		case storage.EnginePostgres:
+			enqueueImplicitPublic(ac.publicServerRoleID)
+			for _, pubID := range ac.publicDBRoleByDBID {
+				enqueueImplicitPublic(pubID)
+			}
+		case storage.EngineMSSQL:
+			for _, id := range seedIDs {
+				sp, ok := ac.prinByID[id]
+				if !ok || isRolePrincipal(sp) {
+					continue
+				}
+				if sp.DatabaseID == "" {
+					enqueueImplicitPublic(ac.publicServerRoleID)
+				} else {
+					enqueueImplicitPublic(ac.publicDBRoleByDBID[sp.DatabaseID])
+				}
+			}
+		}
+	}
+
 	for len(queue) > 0 {
 		curr := queue[0]
 		queue = queue[1:]
@@ -1374,14 +1625,14 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			if rolePrin, exists := ac.prinByID[roleID]; exists {
 				inheritedRoles = append(inheritedRoles, rolePrin)
 				viaRoleByID[roleID] = rolePrin.Name
-				low := strings.ToLower(rolePrin.Name)
-				if !seenRoleName[low] {
-					seenRoleName[low] = true
+				roleKey := principalNameKey(rolePrin.Name, ac.server.Engine)
+				if !seenRoleName[roleKey] {
+					seenRoleName[roleKey] = true
 					inheritedRoleNames = append(inheritedRoleNames, rolePrin.Name)
 				}
 				// For PostgreSQL inherited roles, also pull in their DB-level copies so inherited table/schema/column perms flow through.
 				if ac.server.Engine == storage.EnginePostgres && rolePrin.DatabaseID == "" {
-					for _, dbCopy := range ac.pgDBCopiesByNameCI[low] {
+					for _, dbCopy := range ac.pgDBCopiesByName[roleKey] {
 						if !visited[dbCopy.ID] {
 							visited[dbCopy.ID] = true
 							viaRoleByID[dbCopy.ID] = rolePrin.Name
@@ -1399,10 +1650,15 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		viaRole string
 	}
 	effectivePerms := make([]effPerm, 0)
+	rawEffectivePerms := make([]storage.PermissionRecord, 0)
 	for pid := range visited {
 		via := viaRoleByID[pid]
 		for _, perm := range ac.permsByPrin[pid] {
+			if ac.server.Engine == storage.EngineMSSQL && strings.EqualFold(via, "public") && isImplicitMSSQLPublicSystemPerm(perm) {
+				continue
+			}
 			effectivePerms = append(effectivePerms, effPerm{perm: perm, viaRole: via})
+			rawEffectivePerms = append(rawEffectivePerms, perm)
 		}
 	}
 
@@ -1444,6 +1700,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		readCnt   int
 		denyCnt   int
 		isAdmin   bool
+		isDBOwner bool
 	}
 	dbStatsMap := make(map[string]*dbStats)
 	ensureDBStats := func(dbID, dbName string) *dbStats {
@@ -1466,18 +1723,60 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		return st
 	}
 
+	// Build DENY precedence index (direct/inherited DENYs plus MSSQL db_deny* fixed roles).
+	denies := make([]deniedPermEntry, 0)
+	dbDenyReader := make(map[string]bool)
+	dbDenyWriter := make(map[string]bool)
+	for pid := range visited {
+		if p, ok := ac.prinByID[pid]; ok && p.DatabaseID != "" {
+			switch strings.ToLower(strings.TrimSpace(p.Name)) {
+			case "db_denydatareader":
+				dbDenyReader[p.DatabaseID] = true
+				denies = append(denies, deniedPermEntry{dbID: p.DatabaseID, dbName: ac.dbNameByID[p.DatabaseID], scopeRank: 1, permUS: "SELECT"})
+			case "db_denydatawriter":
+				dbDenyWriter[p.DatabaseID] = true
+				for _, w := range []string{"INSERT", "UPDATE", "DELETE"} {
+					denies = append(denies, deniedPermEntry{dbID: p.DatabaseID, dbName: ac.dbNameByID[p.DatabaseID], scopeRank: 1, permUS: w})
+				}
+			}
+		}
+	}
+	for _, ep := range effectivePerms {
+		if classifyPermissionCategory(ep.perm.State, ep.perm.PermissionName) != "deny" {
+			continue
+		}
+		dDBID := ep.perm.DatabaseID
+		dDBName := ac.dbNameByID[dDBID]
+		dScopeUp := strings.ToUpper(strings.TrimSpace(ep.perm.ScopeType))
+		if dScopeUp == "DATABASE" && dDBName == "" && ep.perm.ObjectName != "" {
+			dDBName = ep.perm.ObjectName
+			dDBID = ac.dbIDByNameCI[strings.ToLower(dDBName)]
+		}
+		denies = append(denies, deniedPermEntry{
+			dbID:      dDBID,
+			dbName:    dDBName,
+			scopeRank: permScopeRank(dScopeUp),
+			objName:   strings.TrimSpace(ep.perm.ObjectName),
+			permUS:    normalizePermUS(ep.perm.PermissionName),
+		})
+	}
+
 	// Register databases where the principal (or linked DB users / inherited roles) exists.
 	for pid := range visited {
 		if p, ok := ac.prinByID[pid]; ok && p.DatabaseID != "" {
 			ds := ensureDBStats(p.DatabaseID, ac.dbNameByID[p.DatabaseID])
 			if ds != nil {
-				if p.IsSuperuserOrSysadmin || adminRoleNames[strings.ToLower(p.Name)] {
+				low := strings.ToLower(strings.TrimSpace(p.Name))
+				if (p.IsSuperuserOrSysadmin && ac.server.Engine != storage.EnginePostgres) || isAdminRoleForEngine(p, ac.server.Engine) {
 					ds.isAdmin = true
 				}
-				if writeRoleNames[strings.ToLower(p.Name)] {
+				if (p.IsSuperuserOrSysadmin && ac.server.Engine != storage.EnginePostgres) || (ac.server.Engine == storage.EngineMSSQL && low == "db_owner") {
+					ds.isDBOwner = true
+				}
+				if writeRoleNames[low] && !(low == "db_datawriter" && dbDenyWriter[p.DatabaseID]) {
 					ds.writeCnt++
 				}
-				if readRoleNames[strings.ToLower(p.Name)] {
+				if readRoleNames[low] && !(low == "db_datareader" && dbDenyReader[p.DatabaseID]) {
 					ds.readCnt++
 				}
 				if strings.Contains(strings.ToUpper(p.PrincipalType), "ROLE") && p.ID != target.ID {
@@ -1487,27 +1786,116 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		}
 	}
 
-	hasAdmin := target.IsSuperuserOrSysadmin
+	serverWideAllDBAdmin := (target.IsSuperuserOrSysadmin && (ac.server.Engine != storage.EngineMSSQL || target.DatabaseID == "")) ||
+		isServerWideAdminRole(target, ac.server.Engine)
+	hasAdmin := target.IsSuperuserOrSysadmin || isAdminRoleForEngine(target, ac.server.Engine) ||
+		(ac.server.Engine == storage.EnginePostgres && pgHasDangerousAttr(target))
 	hasWrite := false
 	hasExecute := false
 	hasRead := false
-	hasDeny := false
+	hasDeny := len(dbDenyReader) > 0 || len(dbDenyWriter) > 0
+	totalDenyCount := 0
+	grantedRoutineCount := 0
+	pgReadAll := strings.EqualFold(target.Name, "pg_read_all_data")
+	pgWriteAll := strings.EqualFold(target.Name, "pg_write_all_data")
 	schemaExpanded := 0
 
 	for _, role := range inheritedRoles {
-		low := strings.ToLower(role.Name)
-		// D19: in PostgreSQL, SUPERUSER (rolsuper) is never inherited via role membership.
-		if adminRoleNames[low] || (role.IsSuperuserOrSysadmin && ac.server.Engine != storage.EnginePostgres) {
+		low := strings.ToLower(strings.TrimSpace(role.Name))
+		if isServerWideAdminRole(role, ac.server.Engine) {
+			serverWideAllDBAdmin = true
+			hasAdmin = true
+		}
+		// D19: in PostgreSQL, SUPERUSER (rolsuper) and role attributes are never inherited via membership.
+		if isAdminRoleForEngine(role, ac.server.Engine) || (role.IsSuperuserOrSysadmin && ac.server.Engine != storage.EnginePostgres) {
 			hasAdmin = true
 		}
 		if writeRoleNames[low] {
-			hasWrite = true
+			if low == "pg_write_all_data" {
+				pgWriteAll = true
+				hasWrite = true
+			} else if low != "db_datawriter" || role.DatabaseID == "" || !dbDenyWriter[role.DatabaseID] {
+				hasWrite = true
+			}
 		}
 		if readRoleNames[low] {
-			hasRead = true
+			if low == "pg_read_all_data" {
+				pgReadAll = true
+				hasRead = true
+			} else if low != "db_datareader" || role.DatabaseID == "" || !dbDenyReader[role.DatabaseID] {
+				hasRead = true
+			}
 		}
 		if low == "db_denydatareader" || low == "db_denydatawriter" {
 			hasDeny = true
+		}
+	}
+
+	// Pre-scan non-denied SERVER-level privileges to extend across all databases where applicable.
+	var globalMySQLCategories []string
+	mssqlSelectAllUserSec := false
+	for _, ep := range effectivePerms {
+		perm := ep.perm
+		if strings.ToUpper(strings.TrimSpace(perm.ScopeType)) != "SERVER" {
+			continue
+		}
+		cat := classifyPermissionCategory(perm.State, perm.PermissionName)
+		if cat == "deny" || isPermissionDenied(perm, "", "", denies) {
+			continue
+		}
+		permUS := normalizePermUS(perm.PermissionName)
+		switch ac.server.Engine {
+		case storage.EngineMSSQL:
+			if permUS == "CONTROL_SERVER" {
+				serverWideAllDBAdmin = true
+				hasAdmin = true
+			}
+			if permUS == "SELECT_ALL_USER_SECURABLES" {
+				mssqlSelectAllUserSec = true
+				hasRead = true
+			}
+		case storage.EngineMySQL, storage.EngineMariaDB:
+			if permUS == "SUPER" || permUS == "ALL" || permUS == "ALL_PRIVILEGES" {
+				serverWideAllDBAdmin = true
+				hasAdmin = true
+			} else if cat == "admin" || cat == "write" || cat == "execute" || cat == "read" {
+				switch permUS {
+				case "PROCESS", "SHOW_DATABASES", "REPLICATION_CLIENT", "REPLICA_MONITOR", "SLAVE_MONITOR", "BINLOG_MONITOR":
+				default:
+					globalMySQLCategories = append(globalMySQLCategories, cat)
+				}
+			}
+		}
+	}
+
+	if serverWideAllDBAdmin || mssqlSelectAllUserSec || pgReadAll || pgWriteAll || len(globalMySQLCategories) > 0 {
+		for _, db := range ac.databases {
+			ds := ensureDBStats(db.ID, db.Name)
+			if ds == nil {
+				continue
+			}
+			if serverWideAllDBAdmin {
+				ds.isAdmin = true
+			}
+			if mssqlSelectAllUserSec || pgReadAll {
+				ds.readCnt++
+			}
+			if pgWriteAll {
+				ds.writeCnt++
+			}
+			for _, cat := range globalMySQLCategories {
+				switch cat {
+				case "admin":
+					ds.isAdmin = true
+					ds.writeCnt++
+				case "write":
+					ds.writeCnt++
+				case "execute":
+					ds.execCnt++
+				case "read":
+					ds.readCnt++
+				}
+			}
 		}
 	}
 
@@ -1518,11 +1906,12 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		scopeUp := strings.ToUpper(strings.TrimSpace(perm.ScopeType))
 		permUp := strings.ToUpper(strings.TrimSpace(perm.PermissionName))
 		stateUp := strings.ToUpper(strings.TrimSpace(perm.State))
-		isDeny := stateUp == "DENY"
-		isAdminPerm := !isDeny && isAdminPermission(permUp)
-		isWrite := !isDeny && !isAdminPerm && isWritePermission(permUp)
-		isExec := !isDeny && (permUp == "EXECUTE" || permUp == "EXEC")
-		isBasic := !isDeny && isBasicOperationalPermission(permUp)
+		cat := classifyPermissionCategory(perm.State, perm.PermissionName)
+		isDeny := cat == "deny"
+		isWrite := !isDeny && cat == "write"
+		isExec := !isDeny && cat == "execute"
+		isAdminPerm := !isDeny && cat == "admin"
+		isBasic := !isDeny && cat == "basic"
 
 		if scopeUp == "DATABASE" && dbName == "" && perm.ObjectName != "" {
 			dbName = perm.ObjectName
@@ -1530,32 +1919,42 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		}
 
 		ds := ensureDBStats(dbID, dbName)
+		suppressed := !isDeny && !(serverWideAllDBAdmin || (ds != nil && ds.isDBOwner)) && isPermissionDenied(perm, dbID, dbName, denies)
 		if ds != nil {
 			ds.permCount++
 			if isDeny {
 				ds.denyCnt++
-			} else if isAdminPerm {
-				ds.isAdmin = true
-				ds.writeCnt++
-			} else if isWrite {
-				ds.writeCnt++
-			} else if isExec {
-				ds.execCnt++
-			} else if !isBasic {
-				ds.readCnt++
+			} else if !suppressed {
+				switch cat {
+				case "admin":
+					ds.isAdmin = true
+					ds.writeCnt++
+				case "write":
+					ds.writeCnt++
+				case "execute":
+					ds.execCnt++
+				case "basic":
+				default:
+					ds.readCnt++
+				}
 			}
 		}
 
 		if isDeny {
 			hasDeny = true
-		} else if isAdminPerm {
-			hasAdmin = true
-		} else if isWrite {
-			hasWrite = true
-		} else if isExec {
-			hasExecute = true
-		} else if !isBasic {
-			hasRead = true
+			totalDenyCount++
+		} else if !suppressed {
+			switch cat {
+			case "admin":
+				hasAdmin = true
+			case "write":
+				hasWrite = true
+			case "execute":
+				hasExecute = true
+			case "basic":
+			default:
+				hasRead = true
+			}
 		}
 
 		// Check if permission maps directly to a cataloged routine.
@@ -1579,8 +1978,11 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 					ViaRole:         ep.viaRole,
 					AssociationKind: assoc,
 				})
-				if ds != nil {
-					ds.rtCount++
+				if !isDeny && !suppressed {
+					grantedRoutineCount++
+					if ds != nil {
+						ds.rtCount++
+					}
 				}
 			}
 		}
@@ -1604,13 +2006,16 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 				ViaRole:         ep.viaRole,
 				AssociationKind: assoc,
 			})
-			if ds != nil {
-				ds.rtCount++
+			if !isDeny && !suppressed {
+				grantedRoutineCount++
+				if ds != nil {
+					ds.rtCount++
+				}
 			}
 		}
 
 		// Expand SCHEMA or DATABASE EXECUTE/CONTROL grants to cataloged routines (capped).
-		if !isDeny && dbID != "" && (permUp == "EXECUTE" || permUp == "CONTROL") && (scopeUp == "SCHEMA" || scopeUp == "DATABASE") {
+		if !isDeny && !suppressed && dbID != "" && (permUp == "EXECUTE" || permUp == "CONTROL") && (scopeUp == "SCHEMA" || scopeUp == "DATABASE") {
 			for _, rt := range ac.routinesByDB[dbID] {
 				if schemaExpanded >= maxSchemaExpandedSPs {
 					break
@@ -1631,11 +2036,16 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 					AssociationKind: "schema_permission",
 				})
 				schemaExpanded++
+				grantedRoutineCount++
 				if ds != nil {
 					ds.rtCount++
 				}
 			}
 		}
+
+		_ = isAdminPerm
+		_ = isExec
+		_ = isBasic
 
 		if !matchedRoutine {
 			objType := scopeUp
@@ -1701,11 +2111,11 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 	}
 	totalSessionCount := 0
 	appSet := make(map[string]bool)
-	targetLoginLow := strings.ToLower(strings.TrimSpace(target.Name))
-	targetBareUserLow := ""
+	targetLoginKey := principalNameKey(target.Name, ac.server.Engine)
+	targetBareUserKey := ""
 	if ac.server.Engine == storage.EngineMySQL || ac.server.Engine == storage.EngineMariaDB {
-		if userPart, _, hasAt := strings.Cut(targetLoginLow, "@"); hasAt {
-			targetBareUserLow = strings.TrimSpace(userPart)
+		if userPart, _, hasAt := strings.Cut(targetLoginKey, "@"); hasAt {
+			targetBareUserKey = strings.TrimSpace(userPart)
 		}
 	}
 	processSession := func(snap storage.SessionSnapshotRecord) {
@@ -1720,17 +2130,17 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			ensureDBStats(ac.dbIDByNameCI[strings.ToLower(snap.DatabaseName)], snap.DatabaseName)
 		}
 	}
-	if targetBareUserLow == "" || targetBareUserLow == targetLoginLow {
-		for _, snap := range ac.sessionsByLoginCI[targetLoginLow] {
+	if targetBareUserKey == "" || targetBareUserKey == targetLoginKey {
+		for _, snap := range ac.sessionsByLogin[targetLoginKey] {
 			processSession(snap)
 		}
 	} else {
 		seenSess := make(map[string]bool)
-		for _, snap := range ac.sessionsByLoginCI[targetLoginLow] {
+		for _, snap := range ac.sessionsByLogin[targetLoginKey] {
 			seenSess[snap.ID] = true
 			processSession(snap)
 		}
-		for _, snap := range ac.sessionsByLoginCI[targetBareUserLow] {
+		for _, snap := range ac.sessionsByLogin[targetBareUserKey] {
 			if !seenSess[snap.ID] {
 				seenSess[snap.ID] = true
 				processSession(snap)
@@ -1741,14 +2151,14 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 	databases := mapKeysSorted(dbSet)
 
 	// Compute overall access level.
-	accessLevel := classifyAccessLevel(hasAdmin, hasWrite, hasExecute || len(seenRoutine) > 0, hasRead, hasDeny)
+	accessLevel := classifyAccessLevel(hasAdmin, hasWrite, hasExecute || grantedRoutineCount > 0, hasRead, hasDeny)
 
 	// Build and sort detail slices only when fullDetail is requested.
 	var dbAccess []PrincipalDatabaseAccess
 	if fullDetail {
 		dbAccess = make([]PrincipalDatabaseAccess, 0, len(dbStatsMap))
 		for _, ds := range dbStatsMap {
-			dbLevel := classifyAccessLevel(ds.isAdmin || hasAdmin, ds.writeCnt > 0, ds.execCnt > 0 || ds.rtCount > 0, ds.readCnt > 0, ds.denyCnt > 0)
+			dbLevel := classifyAccessLevel(ds.isAdmin || serverWideAllDBAdmin, ds.writeCnt > 0, ds.execCnt > 0 || ds.rtCount > 0, ds.readCnt > 0, ds.denyCnt > 0)
 			dbAccess = append(dbAccess, PrincipalDatabaseAccess{
 				DatabaseID:           ds.dbID,
 				DatabaseName:         ds.dbName,
@@ -1784,7 +2194,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 
 	ownDBName := ac.dbNameByID[target.DatabaseID]
 	custodyKey := storage.AnnotationKeyPrincipal(ac.server.ID, ownDBName, target.Name)
-	custody := ac.custodyByKey[strings.ToLower(custodyKey)]
+	custody := ac.custodyByKey[custodyMapKey(custodyKey, ac.server.Engine)]
 	custodyInherited := false
 	custodySourceKey := ""
 	custodySourceDB := ""
@@ -1802,7 +2212,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 		for _, sp := range extraSeeds {
 			dbName := ac.dbNameByID[sp.DatabaseID]
 			k := storage.AnnotationKeyPrincipal(ac.server.ID, dbName, sp.Name)
-			if c := ac.custodyByKey[strings.ToLower(k)]; c != nil {
+			if c := ac.custodyByKey[custodyMapKey(k, ac.server.Engine)]; c != nil {
 				custody = c
 				custodyInherited = true
 				custodySourceKey = k
@@ -1812,18 +2222,30 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			}
 		}
 	}
-	// N9: never inherit _server custody onto a DB role; and for a DB user, only inherit _server
-	// custody when no server login of that name exists (so unrelated orphan/contained users never inherit a login's custody).
-	if custody == nil && target.DatabaseID != "" && !isRolePrincipal(target) {
-		_, serverLoginExists := ac.loginByNameCI[strings.ToLower(strings.TrimSpace(target.Name))]
-		if !serverLoginExists {
-			serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, "", target.Name)
-			if c := ac.custodyByKey[strings.ToLower(serverKey)]; c != nil {
+	// N9/F26: never inherit _server custody onto a DB role or an orphan/contained DB user colliding with a server login;
+	// instead honor scoped consolidated custody (_dbrole, _dbuser:<sid>, _dbuser) on reload.
+	if custody == nil && target.DatabaseID != "" {
+		scope := consolidatedCustodyDBScope(ac, target)
+		if scope != "" {
+			scopedKey := storage.AnnotationKeyPrincipal(ac.server.ID, scope, target.Name)
+			if c := ac.custodyByKey[custodyMapKey(scopedKey, ac.server.Engine)]; c != nil {
 				custody = c
 				custodyInherited = true
-				custodySourceKey = serverKey
-				custodySourceDB = "_server"
+				custodySourceKey = scopedKey
+				custodySourceDB = scope
 				custodySourcePrincipal = target.Name
+			}
+		} else {
+			_, serverLoginExists := ac.loginByName[principalNameKey(target.Name, ac.server.Engine)]
+			if !serverLoginExists {
+				serverKey := storage.AnnotationKeyPrincipal(ac.server.ID, "", target.Name)
+				if c := ac.custodyByKey[custodyMapKey(serverKey, ac.server.Engine)]; c != nil {
+					custody = c
+					custodyInherited = true
+					custodySourceKey = serverKey
+					custodySourceDB = "_server"
+					custodySourcePrincipal = target.Name
+				}
 			}
 		}
 	}
@@ -1836,9 +2258,10 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			AccessLevel:            accessLevel,
 			InheritedRoles:         inheritedRoleNames,
 			Databases:              databases,
-			RoutineCount:           len(seenRoutine),
+			RoutineCount:           grantedRoutineCount,
 			ObjectCount:            len(seenObject),
 			PermissionCount:        len(effectivePerms),
+			DenyCount:              totalDenyCount,
 			ActiveSessionCount:     totalSessionCount,
 			ObservedApps:           observedApps,
 			CustodyKey:             custodyKey,
@@ -1849,6 +2272,7 @@ func resolvePrincipalEvaluationWithSeeds(ac *accessCatalogContext, target storag
 			CustodySourcePrincipal: custodySourcePrincipal,
 		},
 		inheritedRoles: inheritedRoles,
+		effectivePerms: rawEffectivePerms,
 		databaseAccess: dbAccess,
 		routines:       routines,
 		objects:        objects,
@@ -1920,45 +2344,6 @@ func isSystemPrincipalName(name string) bool {
 		strings.HasPrefix(lower, `nt authority\`) ||
 		strings.HasPrefix(lower, "mysql.") ||
 		strings.HasPrefix(lower, "mariadb.")
-}
-
-func isAdminPermission(permUpper string) bool {
-	switch permUpper {
-	case "CONTROL SERVER", "SUPER", "GRANT OPTION", "FILE", "RELOAD", "SHUTDOWN",
-		"PROXY", "SET_USER_ID", "SYSTEM_USER", "REPLICATION SLAVE",
-		"ADMINISTER BULK OPERATIONS", "ADMINISTER DATABASE BULK OPERATIONS",
-		"BACKUP DATABASE", "BACKUP LOG", "CONNECT ANY DATABASE",
-		"EXECUTE ANY EXTERNAL SCRIPT", "EXTERNAL ACCESS ASSEMBLY", "UNSAFE ASSEMBLY",
-		"CREATE USER", "IMPERSONATE":
-		return true
-	default:
-		return strings.HasSuffix(permUpper, "_ADMIN") ||
-			strings.HasPrefix(permUpper, "IMPERSONATE ") ||
-			strings.HasPrefix(permUpper, "AUTHENTICATE ")
-	}
-}
-
-func isBasicOperationalPermission(permUpper string) bool {
-	switch permUpper {
-	case "CONNECT", "CONNECT SQL", "USAGE", "TEMPORARY", "TEMP", "VIEW ANY DATABASE":
-		return true
-	default:
-		return false
-	}
-}
-
-func isWritePermission(permUpper string) bool {
-	switch permUpper {
-	case "INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL", "CREATE", "DROP",
-		"TRUNCATE", "TAKE OWNERSHIP", "REFERENCES", "ALL", "ALL PRIVILEGES",
-		"ALTER ANY DATABASE", "ALTER ANY LOGIN", "ALTER ANY USER", "ALTER ANY ROLE",
-		"TRIGGER", "EVENT", "LOCK TABLES", "INDEX", "MAINTAIN":
-		return true
-	default:
-		return strings.HasPrefix(permUpper, "ALTER ") ||
-			strings.HasPrefix(permUpper, "CREATE ") ||
-			strings.HasPrefix(permUpper, "CONTROL ")
-	}
 }
 
 func classifyAccessLevel(isAdmin, isWrite, isExec, isRead, isDeny bool) string {

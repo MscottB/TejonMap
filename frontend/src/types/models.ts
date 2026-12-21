@@ -1328,6 +1328,7 @@ export interface AccessAccountSummary {
   routine_count: number
   object_count: number
   permission_count: number
+  deny_count?: number
   active_session_count: number
   observed_apps: string[]
   custody_key: string

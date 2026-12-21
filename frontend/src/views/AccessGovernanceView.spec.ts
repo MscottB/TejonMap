@@ -522,4 +522,134 @@ describe('AccessGovernanceView', () => {
     await wrapper.get('[data-testid="access-clear-detail-db"]').trigger('click')
     expect(wrapper.find('[data-testid="access-detail-db-chip"]').exists()).toBe(false)
   })
+
+  it('F25/F26 keeps PG case-sensitive custody separate and sends _dbuser/_dbrole scope on consolidated saves', async () => {
+    const savePrincipalCustody = vi.fn().mockImplementation(async (req) => ({
+      assigned_to: req.assigned_to,
+      owner_area: req.owner_area,
+      ticket_ref: req.ticket_ref,
+      granted_at: req.granted_at,
+      purpose: req.purpose,
+      notes: req.notes,
+      updated_at: '2026-12-20T12:00:00Z',
+    }))
+    const pgReport = makeSampleReport()
+    pgReport.engine = 'postgres'
+    pgReport.accounts = [
+      {
+        principal: { id: 'p-upper', server_id: 'srv-1', database_id: '', name: 'Alice', principal_type: 'LOGIN_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+        database_name: '',
+        is_system: false,
+        access_level: 'read',
+        databases: ['app'],
+        inherited_roles: [],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/Alice',
+        custody: null,
+      },
+      {
+        principal: { id: 'p-lower', server_id: 'srv-1', database_id: '', name: 'alice', principal_type: 'LOGIN_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{}' },
+        database_name: '',
+        is_system: false,
+        access_level: 'write',
+        databases: ['app'],
+        inherited_roles: [],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/alice',
+        custody: null,
+      },
+    ]
+
+    setApiOverride({
+      listServers: vi.fn().mockResolvedValue([{ id: 'srv-1', name: 'PG-PROD', engine: 'postgres', last_scanned_at: '2026-12-20T10:00:00Z' }]),
+      getServerAccessGovernance: vi.fn().mockResolvedValue(pgReport),
+      getPrincipalAccessDetail: vi.fn().mockImplementation(async (_srv, id) => {
+        const acc = pgReport.accounts.find((a) => a.principal.id === id)!
+        return { account: acc, inherited_roles: [], member_principals: [], database_access: [], routines: [], objects: [], sessions: [] }
+      }),
+      savePrincipalCustody,
+      eventsOn: vi.fn().mockReturnValue(() => {}),
+    } as unknown as TejonApi)
+
+    const wrapper = mount(AccessGovernanceView)
+    await flushPromises()
+    await wrapper.get('[data-testid="access-row-p-upper"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="access-tab-custody"]').trigger('click')
+    await wrapper.get('[data-testid="custody-assigned-to"]').setValue('Upper Team')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(savePrincipalCustody).toHaveBeenCalledWith(expect.objectContaining({ database_name: '', principal_name: 'Alice' }))
+    expect(wrapper.get('[data-testid="access-row-p-upper"]').text()).toContain('Upper Team')
+    expect(wrapper.get('[data-testid="access-row-p-lower"]').text()).not.toContain('Upper Team')
+    wrapper.unmount()
+
+    // Consolidated orphan DB users must pass "_dbuser:0x99" (not "").
+    const saveOrphan = vi.fn().mockResolvedValue({ assigned_to: 'Orphan Team', updated_at: '2026-12-20T12:00:00Z' })
+    const orphanReport = makeSampleReport()
+    orphanReport.accounts = [
+      {
+        principal: { id: 'u1', server_id: 'srv-1', database_id: 'd1', name: 'plain', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{"sid":"0x99"}' },
+        database_name: 'D1',
+        is_system: false,
+        access_level: 'read',
+        databases: ['D1'],
+        inherited_roles: [],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/D1/plain',
+      },
+      {
+        principal: { id: 'u2', server_id: 'srv-1', database_id: 'd2', name: 'plain', principal_type: 'SQL_USER', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '{"sid":"0x99"}' },
+        database_name: 'D2',
+        is_system: false,
+        access_level: 'read',
+        databases: ['D2'],
+        inherited_roles: [],
+        routine_count: 0,
+        object_count: 1,
+        permission_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/D2/plain',
+      },
+    ]
+    setApiOverride({
+      listServers: vi.fn().mockResolvedValue([{ id: 'srv-1', name: 'SQL-PROD', engine: 'mssql', last_scanned_at: '2026-12-20T10:00:00Z' }]),
+      getServerAccessGovernance: vi.fn().mockResolvedValue(orphanReport),
+      getConsolidatedPrincipalAccessDetail: vi.fn().mockResolvedValue({
+        account: { ...orphanReport.accounts[0]!, database_name: '_dbuser:0x99', custody_key: 'srv-1/_dbuser:0x99/plain' },
+        inherited_roles: [],
+        member_principals: [],
+        database_access: [],
+        routines: [],
+        objects: [],
+        sessions: [],
+      }),
+      savePrincipalCustody: saveOrphan,
+      eventsOn: vi.fn().mockReturnValue(() => {}),
+    } as unknown as TejonApi)
+    const w2 = mount(AccessGovernanceView)
+    await flushPromises()
+    await w2.get('[data-testid="access-row-u1"]').trigger('click')
+    await flushPromises()
+    await w2.get('[data-testid="access-tab-custody"]').trigger('click')
+    await w2.get('[data-testid="custody-assigned-to"]').setValue('Orphan Team')
+    await w2.get('form').trigger('submit')
+    await flushPromises()
+    expect(saveOrphan).toHaveBeenCalledWith(expect.objectContaining({ database_name: '_dbuser:0x99', principal_name: 'plain' }))
+    w2.unmount()
+  })
 })
