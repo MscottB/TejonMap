@@ -174,7 +174,16 @@ func (s *Service) TraceColumnUsage(objectID, columnName string) (ColumnUsageRepo
 		rtByID[rt.ID] = rt
 	}
 
-	directHits := analyzer.FindRoutinesReferencing(obj.Name, targetCol.Name, routines)
+	otherDBs := make(map[string]bool)
+	if srvDBs, listErr := st.ListDatabases(ctx, srv.ID); listErr == nil {
+		for _, d := range srvDBs {
+			if d.ID != db.ID && !strings.EqualFold(d.Name, db.Name) {
+				otherDBs[strings.ToLower(strings.TrimSpace(d.Name))] = true
+			}
+		}
+	}
+	qualifiedTable := storage.QualifiedObjectName(obj.SchemaName, obj.Name)
+	directHits := analyzer.FindRoutinesReferencingForDB(srv.Engine, db.Name, otherDBs, qualifiedTable, targetCol.Name, routines)
 	directIDs := make(map[string]bool, len(directHits))
 	allRoutineHits := make([]ColumnRoutineUsageHit, 0, len(directHits))
 	for _, h := range directHits {
@@ -263,6 +272,10 @@ func (s *Service) TraceColumnUsage(objectID, columnName string) (ColumnUsageRepo
 		if o, ok := objByID[sh.ObjectID]; ok {
 			rowEst = o.RowEstimate
 		}
+		confidence := "high"
+		if analyzer.IsGenericColumnName(targetCol.Name) {
+			confidence = "low"
+		}
 		candidates = append(candidates, ColumnLookupCandidate{
 			ServerID:          sh.ServerID,
 			ServerName:        sh.ServerName,
@@ -278,7 +291,7 @@ func (s *Service) TraceColumnUsage(objectID, columnName string) (ColumnUsageRepo
 			RowEstimate:       rowEst,
 			SameDatabase:      sh.SameDatabase,
 			Reason:            "same_column_pk",
-			Confidence:        "high",
+			Confidence:        confidence,
 		})
 	}
 

@@ -41,6 +41,7 @@ func ParseCodeReferences(sourceDBID, sourceName, sourceType, sqlText string) []s
 
 // ParseCodeReferencesForEngine behaves like ParseCodeReferences with dialect-aware 2-part/3-part filtering.
 func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceName, sourceType, sqlText string) []storage.CodeReferenceRecord {
+	sqlText = strings.ToValidUTF8(sqlText, "")
 	cleaned := StripSQLCommentsForEngine(engine, sqlText)
 	if strings.TrimSpace(cleaned) == "" {
 		return nil
@@ -116,7 +117,7 @@ func ParseCodeReferencesForEngine(engine storage.EngineKind, sourceDBID, sourceN
 				continue
 			}
 			prevKw := prevKeywordBefore(neutral, start)
-			if isFollowedByOpenParen(neutral, end) && prevKw != "CALL" && prevKw != "INTO" && prevKw != "INSERT" {
+			if isFollowedByOpenParen(neutral, end) && prevKw != "CALL" && prevKw != "INTO" && prevKw != "INSERT" && prevKw != "REPLACE" && prevKw != "TABLE" {
 				continue
 			}
 			if !hasTSQLObjectRefContext(neutral, start) {
@@ -209,7 +210,7 @@ func hasTSQLObjectRefContext(s string, start int) bool {
 
 func isDirectTSQLRefKeyword(word string) bool {
 	switch word {
-	case "FROM", "JOIN", "INTO", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "APPLY", "CALL", "TABLE":
+	case "FROM", "JOIN", "INTO", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "APPLY", "CALL", "TABLE", "IGNORE", "LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "ONLY":
 		return true
 	default:
 		return false
@@ -665,13 +666,28 @@ func deterministicRefID(dbID, sourceName, sourceType, dedupKey string) string {
 // whole-word references to tableName and optional columnName, classifying WRITE vs READ
 // and detecting nearby CASE WHEN / IF conditional business logic.
 func FindRoutinesReferencing(tableName, columnName string, routines []storage.RoutineRecord) []RoutineHit {
+	return FindRoutinesReferencingForDB(storage.EngineMSSQL, "", nil, tableName, columnName, routines)
+}
+
+// FindRoutinesReferencingForDB scans routine definitions with dialect awareness, cross-DB
+// masking, per-statement table/column matching, CTE shadowing, and temp/variable exclusion.
+func FindRoutinesReferencingForDB(
+	engine storage.EngineKind,
+	currentDBName string,
+	knownOtherDBs map[string]bool,
+	tableName, columnName string,
+	routines []storage.RoutineRecord,
+) []RoutineHit {
+	tableName = strings.ToValidUTF8(tableName, "")
+	columnName = strings.ToValidUTF8(columnName, "")
 	schemaFilter, bareTable := splitSchemaTable(tableName)
 	bareCol := unquoteIdent(strings.TrimSpace(columnName))
 	if bareTable == "" {
 		return nil
 	}
 
-	tableRe := buildTableMatchRegex(schemaFilter, bareTable)
+	allowBare := schemaFilter == "" || strings.EqualFold(schemaFilter, "dbo") || strings.EqualFold(schemaFilter, "public")
+	hitTableRe := buildTableMatchRegexForEngine(engine, schemaFilter, bareTable)
 	var colRe *regexp.Regexp
 	if bareCol != "" {
 		colRe = buildWordMatchRegex(bareCol)
@@ -679,16 +695,36 @@ func FindRoutinesReferencing(tableName, columnName string, routines []storage.Ro
 
 	var hits []RoutineHit
 	for _, rt := range routines {
-		cleaned := StripSQLComments(rt.Definition)
-		if !tableRe.MatchString(cleaned) {
+		masked := MaskCrossDBReferences(engine, strings.ToValidUTF8(rt.Definition, ""), currentDBName, knownOtherDBs)
+		if strings.TrimSpace(masked) == "" {
 			continue
 		}
-		if colRe != nil && !colRe.MatchString(cleaned) {
+		stmts := splitSQLStatements(masked)
+		var matchedStmts []string
+		accessKind := "READ"
+		for _, st := range stmts {
+			cteLow, cteEx := extractCTENames(st)
+			re, matchedSchema, ok := statementMatchesTable(engine, st, schemaFilter, bareTable, allowBare, cteLow, cteEx)
+			if !ok {
+				continue
+			}
+			if colRe != nil && !colRe.MatchString(st) {
+				continue
+			}
+			matchedStmts = append(matchedStmts, st)
+			if accessKind != "WRITE" && classifyRoutineAccessSingleStmt(engine, st, matchedSchema, bareTable, bareCol, re) == "WRITE" {
+				accessKind = "WRITE"
+			}
+		}
+		if len(matchedStmts) == 0 {
 			continue
 		}
 
-		accessKind := classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol, tableRe)
-		hasConditional, snippets := extractSnippetsAndConditionals(cleaned, tableRe, colRe)
+		snippetTableRe := hitTableRe
+		if allowBare && schemaFilter != "" {
+			snippetTableRe = buildBareUnqualifiedTableRegex(engine, bareTable)
+		}
+		hasConditional, snippets := extractSnippetsAndConditionals(strings.Join(matchedStmts, "\n"), snippetTableRe, colRe)
 
 		hits = append(hits, RoutineHit{
 			RoutineID:           rt.ID,
@@ -726,95 +762,318 @@ func buildTableMatchRegex(schema, table string) *regexp.Regexp {
 	if schema != "" {
 		qs := regexp.QuoteMeta(schema)
 		schemaPart := "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")"
-		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+		return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_#@.])` + schemaPart + `\s*\.\s*` + tablePart + `(?:[^A-Za-z0-9_#@]|$)`)
 	}
-	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_#@])` + tablePart + `(?:[^A-Za-z0-9_#@]|$)`)
 }
 
 var (
-	dmlStartRe = regexp.MustCompile(`(?im)\b(UPDATE|INSERT|MERGE|DELETE)\b`)
-	stmtEndRe  = regexp.MustCompile(`(?im)(?:;|\n\s*(?:UPDATE|INSERT|MERGE|DELETE|CREATE|ALTER|DROP|RETURN)\b)`)
+	deleteAliasHeaderRe = regexp.MustCompile(`(?is)^DELETE\s+(?:(?:LOW_PRIORITY|QUICK|IGNORE)\s+)*(?:TOP\s*\([^)]*\)\s+)?(.+?)\s+FROM\b`)
+	updateTargetRe      = regexp.MustCompile(`(?i)^UPDATE\s+(?:(?:LOW_PRIORITY|IGNORE|ONLY)\s+)*(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `(?:\s*\.\s*` + identPart + `)?)`)
+	updateLeadMultiRe   = regexp.MustCompile(`(?is)^UPDATE\s+(?:(?:LOW_PRIORITY|IGNORE|ONLY)\s+)*(?:TOP\s*\([^)]*\)\s+)?((?:` + identPart + `\s*\.\s*)?` + identPart + `)(?:\s+(?:AS\s+)?(` + identPart + `))?`)
+	joinOrCommaTopRe    = regexp.MustCompile(`(?i)\bJOIN\b|,`)
 )
 
-func classifyRoutineAccess(cleaned, schemaFilter, bareTable, bareCol string, tableRe *regexp.Regexp) string {
-	// Check INSERT INTO [schema.]table
-	insertPattern := buildTableTargetRegex(`INSERT\s+(?:INTO\s+)?`, schemaFilter, bareTable)
-	if insertPattern.MatchString(cleaned) {
-		if bareCol == "" {
-			return "WRITE"
+func buildTableTargetRegexForEngine(engine storage.EngineKind, verbPrefix, schemaFilter, bareTable string) *regexp.Regexp {
+	if engine == storage.EnginePostgres {
+		tPart := pgIdentRegexPart(bareTable)
+		if schemaFilter != "" {
+			return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?-i:` + pgIdentRegexPart(schemaFilter) + `\s*\.\s*` + tPart + `)(?:[^A-Za-z0-9_#@]|$)`)
 		}
-		if insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol) {
+		return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:` + identPart + `\s*\.\s*)?(?-i:` + tPart + `)(?:[^A-Za-z0-9_#@]|$)`)
+	}
+	qt := regexp.QuoteMeta(bareTable)
+	tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
+	if schemaFilter != "" {
+		qs := regexp.QuoteMeta(schemaFilter)
+		return regexp.MustCompile("(?i)\\b" + verbPrefix + "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "(?:[^A-Za-z0-9_#@]|$)")
+	}
+	return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:` + identPart + `\s*\.\s*)?` + tableExpr + `(?:[^A-Za-z0-9_#@]|$)`)
+}
+
+func classifyRoutineAccessSingleStmt(engine storage.EngineKind, stmt, schemaFilter, bareTable, bareCol string, tableRe *regexp.Regexp) string {
+	trimmed := strings.TrimSpace(stmt)
+	if trimmed == "" {
+		return "READ"
+	}
+
+	// INSERT / REPLACE (with optional MySQL modifiers)
+	insertPrefix := `(?:INSERT\s+(?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\s+)*|REPLACE\s+(?:(?:LOW_PRIORITY|DELAYED)\s+)*)(?:INTO\s+)?`
+	insertPattern := buildTableTargetRegexForEngine(engine, insertPrefix, schemaFilter, bareTable)
+	if insertPattern.MatchString(trimmed) {
+		if bareCol == "" || insertModifiesColumn(engine, trimmed, schemaFilter, bareTable, bareCol) {
 			return "WRITE"
 		}
 	}
 
-	// Check MERGE INTO [schema.]table
-	mergePattern := buildTableTargetRegex(`MERGE\s+(?:INTO\s+)?`, schemaFilter, bareTable)
-	if mergePattern.MatchString(cleaned) {
-		if bareCol == "" || isColumnAssignedInSet(cleaned, "", bareCol) {
+	// MERGE [TOP (...)] [INTO] [schema.]table
+	mergePattern := buildTableTargetRegexForEngine(engine, `MERGE\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?`, schemaFilter, bareTable)
+	if mergePattern.MatchString(trimmed) {
+		if bareCol == "" || isColumnAssignedInSet(trimmed, "", bareCol) {
 			return "WRITE"
 		}
 	}
 
-	// Check DELETE / TRUNCATE targeting table (only a WRITE when searching at table level)
+	// Table-level DELETE, DELETE alias FROM ..., TRUNCATE, COPY FROM, LOAD DATA INTO TABLE
 	if bareCol == "" {
-		deletePattern := buildTableTargetRegex(`DELETE\s+(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?`, schemaFilter, bareTable)
-		if deletePattern.MatchString(cleaned) {
+		deletePattern := buildTableTargetRegexForEngine(engine, `DELETE\s+(?:(?:LOW_PRIORITY|QUICK|IGNORE)\s+)*(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?`, schemaFilter, bareTable)
+		if deletePattern.MatchString(trimmed) {
 			return "WRITE"
 		}
-		truncatePattern := buildTableTargetRegex(`TRUNCATE\s+TABLE\s+`, schemaFilter, bareTable)
-		if truncatePattern.MatchString(cleaned) {
+		if deleteAliasFromTargetsTable(engine, trimmed, schemaFilter, bareTable) {
+			return "WRITE"
+		}
+		truncatePattern := buildTableTargetRegexForEngine(engine, `TRUNCATE\s+(?:TABLE\s+)?`, schemaFilter, bareTable)
+		if truncatePattern.MatchString(trimmed) {
+			return "WRITE"
+		}
+		copyFromPattern := buildCopyFromTargetRegex(engine, schemaFilter, bareTable)
+		if copyFromPattern.MatchString(trimmed) {
+			return "WRITE"
+		}
+		loadDataPattern := buildTableTargetRegexForEngine(engine, `LOAD\s+DATA\b[^;]*?\bINTO\s+TABLE\s+`, schemaFilter, bareTable)
+		if loadDataPattern.MatchString(trimmed) {
 			return "WRITE"
 		}
 	}
 
-	// Check UPDATE statements (both ANSI `UPDATE tbl SET ...` and T-SQL `UPDATE alias SET ... FROM tbl alias`)
-	matches := dmlStartRe.FindAllStringSubmatchIndex(cleaned, -1)
-	for _, m := range matches {
-		kw := strings.ToUpper(cleaned[m[2]:m[3]])
-		if kw != "UPDATE" {
-			continue
-		}
-		stmtStart := m[0]
-		stmtEnd := len(cleaned)
-		if endLoc := stmtEndRe.FindStringIndex(cleaned[m[1]:]); endLoc != nil {
-			stmtEnd = m[1] + endLoc[0]
-		}
-		stmt := cleaned[stmtStart:stmtEnd]
-		targetAlias, targetsTable := updateTargetsTable(stmt, schemaFilter, bareTable, tableRe)
-		if !targetsTable {
-			continue
-		}
-		if bareCol == "" {
-			return "WRITE"
-		}
-		if isColumnAssignedInSet(stmt, targetAlias, bareCol) {
-			return "WRITE"
+	// UPDATE (single-table, T-SQL UPDATE alias ... FROM, and MySQL multi-table UPDATE ... JOIN ... SET)
+	if strings.HasPrefix(strings.ToUpper(trimmed), "UPDATE") && (len(trimmed) == 6 || !isIdentByte(trimmed[6])) {
+		if handled, isWrite := classifyUpdateStmt(engine, trimmed, schemaFilter, bareTable, bareCol, tableRe); handled {
+			if isWrite {
+				return "WRITE"
+			}
+			return "READ"
 		}
 	}
 
 	return "READ"
 }
 
-func buildTableTargetRegex(verbPrefix, schemaFilter, bareTable string) *regexp.Regexp {
+func buildCopyFromTargetRegex(engine storage.EngineKind, schemaFilter, bareTable string) *regexp.Regexp {
+	if engine == storage.EnginePostgres {
+		tPart := pgIdentRegexPart(bareTable)
+		if schemaFilter != "" {
+			return regexp.MustCompile(`(?is)^COPY\s+(?:ONLY\s+)?(?-i:` + pgIdentRegexPart(schemaFilter) + `\s*\.\s*` + tPart + `)(?:\s*\([^)]*\))?\s+FROM\b`)
+		}
+		return regexp.MustCompile(`(?is)^COPY\s+(?:ONLY\s+)?(?:` + identPart + `\s*\.\s*)?(?-i:` + tPart + `)(?:\s*\([^)]*\))?\s+FROM\b`)
+	}
 	qt := regexp.QuoteMeta(bareTable)
 	tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
 	if schemaFilter != "" {
 		qs := regexp.QuoteMeta(schemaFilter)
-		return regexp.MustCompile("(?i)\\b" + verbPrefix + "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "(?:[^A-Za-z0-9_]|$)")
+		return regexp.MustCompile(`(?is)^COPY\s+(?:ONLY\s+)?(?:\[` + qs + `\]|` + "`" + qs + "`" + `|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `(?:\s*\([^)]*\))?\s+FROM\b`)
 	}
-	return regexp.MustCompile(`(?i)\b` + verbPrefix + `(?:` + identPart + `\s*\.\s*)?` + tableExpr + `(?:[^A-Za-z0-9_]|$)`)
+	return regexp.MustCompile(`(?is)^COPY\s+(?:ONLY\s+)?(?:` + identPart + `\s*\.\s*)?` + tableExpr + `(?:\s*\([^)]*\))?\s+FROM\b`)
 }
 
-func insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol string) bool {
-	qt := regexp.QuoteMeta(bareTable)
-	tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
-	prefix := `(?i)\bINSERT\s+(?:INTO\s+)?(?:` + identPart + `\s*\.\s*)?` + tableExpr
-	if schemaFilter != "" {
-		qs := regexp.QuoteMeta(schemaFilter)
-		prefix = "(?i)\\bINSERT\\s+(?:INTO\\s+)?(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr
+func tableNamesMatchForEngine(engine storage.EngineKind, schemaFilter, bareTable, candSchema, candTable string) bool {
+	if engine == storage.EnginePostgres {
+		if bareTable != strings.ToLower(bareTable) {
+			if candTable != bareTable {
+				return false
+			}
+		} else if !strings.EqualFold(candTable, bareTable) {
+			return false
+		}
+		if schemaFilter != "" && candSchema != "" {
+			if schemaFilter != strings.ToLower(schemaFilter) {
+				return candSchema == schemaFilter
+			}
+			return strings.EqualFold(candSchema, schemaFilter)
+		}
+		return true
 	}
-	re := regexp.MustCompile(prefix + `\s*\(([^)]+)\)`)
+	if !strings.EqualFold(candTable, bareTable) {
+		return false
+	}
+	if schemaFilter != "" && candSchema != "" && !strings.EqualFold(candSchema, schemaFilter) {
+		return false
+	}
+	return true
+}
+
+func deleteAliasFromTargetsTable(engine storage.EngineKind, stmt, schemaFilter, bareTable string) bool {
+	m := deleteAliasHeaderRe.FindStringSubmatch(stmt)
+	if len(m) < 2 {
+		return false
+	}
+	rawList := strings.TrimSpace(m[1])
+	if rawList == "" || strings.EqualFold(rawList, "FROM") {
+		return false
+	}
+	// Strip leading optional FROM if already consumed — items are comma-separated aliases or tables.
+	items := splitTopLevelArgs(rawList)
+	for _, item := range items {
+		cleanItem := unquoteIdent(strings.TrimSpace(item))
+		if cleanItem == "" {
+			continue
+		}
+		if strings.Contains(cleanItem, ".") {
+			cs, ct := splitSchemaTable(item)
+			if tableNamesMatchForEngine(engine, schemaFilter, bareTable, cs, ct) {
+				return true
+			}
+			continue
+		}
+		qa := regexp.QuoteMeta(cleanItem)
+		var boundRe *regexp.Regexp
+		var err error
+		if engine == storage.EnginePostgres {
+			tPart := pgIdentRegexPart(bareTable)
+			if schemaFilter != "" {
+				boundRe, err = regexp.Compile(`(?is)\b(?:FROM|JOIN)\s+(?-i:` + pgIdentRegexPart(schemaFilter) + `\s*\.\s*` + tPart + `)\s+(?:AS\s+)?(?:\[` + qa + `\]|` + "`" + qa + "`" + `|"` + qa + `"|` + qa + `)(?:[^A-Za-z0-9_#@]|$)`)
+			} else {
+				boundRe, err = regexp.Compile(`(?is)\b(?:FROM|JOIN)\s+(?:` + identPart + `\s*\.\s*)?(?-i:` + tPart + `)\s+(?:AS\s+)?(?:\[` + qa + `\]|` + "`" + qa + "`" + `|"` + qa + `"|` + qa + `)(?:[^A-Za-z0-9_#@]|$)`)
+			}
+		} else {
+			qt := regexp.QuoteMeta(bareTable)
+			tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
+			if schemaFilter != "" {
+				qs := regexp.QuoteMeta(schemaFilter)
+				boundRe, err = regexp.Compile(`(?is)\b(?:FROM|JOIN)\s+(?:\[` + qs + `\]|` + "`" + qs + "`" + `|"` + qs + `"|` + qs + `)\s*\.\s*` + tableExpr + `\s+(?:AS\s+)?(?:\[` + qa + `\]|` + "`" + qa + "`" + `|"` + qa + `"|` + qa + `)(?:[^A-Za-z0-9_#@]|$)`)
+			} else {
+				boundRe, err = regexp.Compile(`(?is)\b(?:FROM|JOIN)\s+(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?(?:\[` + qa + `\]|` + "`" + qa + "`" + `|"` + qa + `"|` + qa + `)(?:[^A-Za-z0-9_#@]|$)`)
+			}
+		}
+		if err == nil && boundRe.MatchString(stmt) {
+			return true
+		}
+		if strings.EqualFold(cleanItem, bareTable) && schemaFilter == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyUpdateStmt(engine storage.EngineKind, stmt, schemaFilter, bareTable, bareCol string, tableRe *regexp.Regexp) (handled bool, isWrite bool) {
+	setIdx := findTopLevelSetIndex(stmt)
+	if setIdx > 0 {
+		header := stmt[:setIdx]
+		if joinOrCommaTopRe.MatchString(header) {
+			setPart := stmt[setIdx:]
+			qualifiers := collectUpdateHeaderQualifiers(engine, header, schemaFilter, bareTable)
+			if len(qualifiers) == 0 {
+				return true, false
+			}
+			for _, qual := range qualifiers {
+				if bareCol != "" {
+					if isColumnAssignedInSetWithRequiredQual(setPart, qual, bareCol) {
+						return true, true
+					}
+					continue
+				}
+				qq := regexp.QuoteMeta(qual)
+				assignRe, err := regexp.Compile(`(?i)(?:\bSET\b|,)\s*(?:\[` + qq + `\]|` + "`" + qq + "`" + `|"` + qq + `"|` + qq + `)\s*\.\s*` + identPart + `\s*(?:\+|-|\*|\/|%)?=`)
+				if err == nil && assignRe.MatchString(setPart) {
+					return true, true
+				}
+			}
+			return true, false
+		}
+	}
+
+	targetAlias, targetsTable := updateTargetsTable(engine, stmt, schemaFilter, bareTable, tableRe)
+	if !targetsTable {
+		return true, false
+	}
+	if bareCol == "" {
+		return true, true
+	}
+	return true, isColumnAssignedInSet(stmt, targetAlias, bareCol)
+}
+
+func collectUpdateHeaderQualifiers(engine storage.EngineKind, header, schemaFilter, bareTable string) []string {
+	var quals []string
+	seen := map[string]bool{}
+	add := func(q string) {
+		q = unquoteIdent(strings.TrimSpace(q))
+		if q == "" {
+			return
+		}
+		k := strings.ToLower(q)
+		if !seen[k] {
+			seen[k] = true
+			quals = append(quals, q)
+		}
+	}
+	check := func(rawTbl, rawAlias string) {
+		cs, ct := splitSchemaTable(strings.TrimSpace(rawTbl))
+		if !tableNamesMatchForEngine(engine, schemaFilter, bareTable, cs, ct) {
+			return
+		}
+		alias := unquoteIdent(strings.TrimSpace(rawAlias))
+		if alias != "" && !joinStopWord[strings.ToUpper(alias)] && !strings.EqualFold(alias, "SET") {
+			add(alias)
+		} else {
+			add(ct)
+		}
+	}
+	if m := updateLeadMultiRe.FindStringSubmatchIndex(strings.TrimSpace(header)); len(m) >= 4 {
+		trimmed := strings.TrimSpace(header)
+		rawTbl := trimmed[m[2]:m[3]]
+		rawAlias := ""
+		if len(m) >= 6 && m[4] >= 0 && m[5] >= 0 {
+			rawAlias = trimmed[m[4]:m[5]]
+		}
+		check(rawTbl, rawAlias)
+		tail := trimmed[m[1]:]
+		if stop := onClauseStop.FindStringIndex(tail); stop != nil {
+			tail = tail[:stop[0]]
+		}
+		for _, cm := range commaTableRe.FindAllStringSubmatch(tail, -1) {
+			if len(cm) >= 2 {
+				a := ""
+				if len(cm) >= 3 {
+					a = cm[2]
+				}
+				check(cm[1], a)
+			}
+		}
+	}
+	for _, jm := range joinClauseRe.FindAllStringSubmatch(header, -1) {
+		if len(jm) >= 2 {
+			a := ""
+			if len(jm) >= 3 {
+				a = jm[2]
+			}
+			check(jm[1], a)
+		}
+	}
+	return quals
+}
+
+func isColumnAssignedInSetWithRequiredQual(setPart, qual, col string) bool {
+	qq := regexp.QuoteMeta(qual)
+	qc := regexp.QuoteMeta(col)
+	re, err := regexp.Compile(`(?i)(?:\bSET\b|,)\s*(?:\[` + qq + `\]|` + "`" + qq + "`" + `|"` + qq + `"|` + qq + `)\s*\.\s*(?:\[` + qc + `\]|` + "`" + qc + "`" + `|"` + qc + `"|` + qc + `)\s*(?:\+|-|\*|\/|%)?=`)
+	return err == nil && re.MatchString(setPart)
+}
+
+func insertModifiesColumn(engine storage.EngineKind, cleaned, schemaFilter, bareTable, bareCol string) bool {
+	verb := `(?:INSERT\s+(?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE)\s+)*|REPLACE\s+(?:(?:LOW_PRIORITY|DELAYED)\s+)*)(?:INTO\s+)?`
+	var re *regexp.Regexp
+	var err error
+	if engine == storage.EnginePostgres {
+		tPart := pgIdentRegexPart(bareTable)
+		if schemaFilter != "" {
+			re, err = regexp.Compile(`(?i)\b` + verb + `(?-i:` + pgIdentRegexPart(schemaFilter) + `\s*\.\s*` + tPart + `)\s*\(([^)]+)\)`)
+		} else {
+			re, err = regexp.Compile(`(?i)\b` + verb + `(?:` + identPart + `\s*\.\s*)?(?-i:` + tPart + `)\s*\(([^)]+)\)`)
+		}
+	} else {
+		qt := regexp.QuoteMeta(bareTable)
+		tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
+		prefix := `(?i)\b` + verb + `(?:` + identPart + `\s*\.\s*)?` + tableExpr
+		if schemaFilter != "" {
+			qs := regexp.QuoteMeta(schemaFilter)
+			prefix = "(?i)\\b" + verb + "(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr
+		}
+		re, err = regexp.Compile(prefix + `\s*\(([^)]+)\)`)
+	}
+	if err != nil {
+		return false
+	}
 	colRe := buildWordMatchRegex(bareCol)
 	for _, m := range re.FindAllStringSubmatch(cleaned, -1) {
 		if len(m) >= 2 && colRe.MatchString(m[1]) {
@@ -824,21 +1083,20 @@ func insertModifiesColumn(cleaned, schemaFilter, bareTable, bareCol string) bool
 	return false
 }
 
-var updateTargetRe = regexp.MustCompile(`(?i)^UPDATE\s+(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `(?:\s*\.\s*` + identPart + `)?)`)
-
-func updateTargetsTable(stmt, schemaFilter, bareTable string, tableRe *regexp.Regexp) (alias string, targets bool) {
-	m := updateTargetRe.FindStringSubmatch(strings.TrimSpace(stmt))
+func updateTargetsTable(engine storage.EngineKind, stmt, schemaFilter, bareTable string, tableRe *regexp.Regexp) (alias string, targets bool) {
+	trimmed := strings.TrimSpace(stmt)
+	m := updateTargetRe.FindStringSubmatch(trimmed)
 	if len(m) < 2 {
 		return "", false
 	}
 	target := strings.TrimSpace(m[1])
-	_, targetBare := splitSchemaTable(target)
-	if strings.EqualFold(targetBare, bareTable) {
+	targetSchema, targetBare := splitSchemaTable(target)
+	if tableNamesMatchForEngine(engine, schemaFilter, bareTable, targetSchema, targetBare) {
 		if schemaFilter != "" && !tableRe.MatchString(target) {
 			return "", false
 		}
 		// Check optional alias right before SET (e.g., UPDATE dbo.Documentos d SET ...)
-		afterTarget := strings.TrimSpace(stmt[len(m[0]):])
+		afterTarget := strings.TrimSpace(trimmed[len(m[0]):])
 		aliasRe := regexp.MustCompile(`(?i)^(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+SET\b`)
 		if am := aliasRe.FindStringSubmatch(afterTarget); len(am) >= 2 {
 			return am[1], true
@@ -851,15 +1109,25 @@ func updateTargetsTable(stmt, schemaFilter, bareTable string, tableRe *regexp.Re
 		alias = unquoteIdent(target)
 		qa := regexp.QuoteMeta(alias)
 		var fromRe *regexp.Regexp
-		qt := regexp.QuoteMeta(bareTable)
-		tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
-		if schemaFilter != "" {
-			qs := regexp.QuoteMeta(schemaFilter)
-			fromRe = regexp.MustCompile("(?i)\\bFROM\\b[^;]*?(?:^|[^A-Za-z0-9_.])(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "\\s+(?:AS\\s+)?" + qa + "\\b")
+		var err error
+		if engine == storage.EnginePostgres {
+			tPart := pgIdentRegexPart(bareTable)
+			if schemaFilter != "" {
+				fromRe, err = regexp.Compile(`(?i)\bFROM\b[^;]*?(?:^|[^A-Za-z0-9_#@.])(?-i:` + pgIdentRegexPart(schemaFilter) + `\s*\.\s*` + tPart + `)\s+(?:AS\s+)?` + qa + `\b`)
+			} else {
+				fromRe, err = regexp.Compile(`(?i)\bFROM\b[^;]*?(?:^|[^A-Za-z0-9_#@.])(?:` + identPart + `\s*\.\s*)?(?-i:` + tPart + `)\s+(?:AS\s+)?` + qa + `\b`)
+			}
 		} else {
-			fromRe = regexp.MustCompile(`(?i)\bFROM\b[^;]*?(?:^|[^A-Za-z0-9_.])(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+			qt := regexp.QuoteMeta(bareTable)
+			tableExpr := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
+			if schemaFilter != "" {
+				qs := regexp.QuoteMeta(schemaFilter)
+				fromRe, err = regexp.Compile("(?i)\\bFROM\\b[^;]*?(?:^|[^A-Za-z0-9_#@.])(?:\\[" + qs + "\\]|`" + qs + "`|\"" + qs + "\"|" + qs + ")\\s*\\.\\s*" + tableExpr + "\\s+(?:AS\\s+)?" + qa + "\\b")
+			} else {
+				fromRe, err = regexp.Compile(`(?i)\bFROM\b[^;]*?(?:^|[^A-Za-z0-9_#@.])(?:` + identPart + `\s*\.\s*)?` + tableExpr + `\s+(?:AS\s+)?` + qa + `\b`)
+			}
 		}
-		if fromRe.MatchString(stmt) {
+		if err == nil && fromRe.MatchString(trimmed) {
 			return alias, true
 		}
 	}
@@ -983,7 +1251,7 @@ func compactSnippet(line string) string {
 
 // FindRoutinesReferencingColumn scans routines not in excludeIDs for whole-word references to columnName.
 func FindRoutinesReferencingColumn(columnName string, routines []storage.RoutineRecord, excludeIDs map[string]bool) []RoutineHit {
-	bareCol := unquoteIdent(strings.TrimSpace(columnName))
+	bareCol := unquoteIdent(strings.TrimSpace(strings.ToValidUTF8(columnName, "")))
 	if bareCol == "" {
 		return nil
 	}
@@ -993,7 +1261,7 @@ func FindRoutinesReferencingColumn(columnName string, routines []storage.Routine
 		if excludeIDs[rt.ID] {
 			continue
 		}
-		cleaned := StripSQLComments(rt.Definition)
+		cleaned := StripSQLComments(strings.ToValidUTF8(rt.Definition, ""))
 		if !colRe.MatchString(cleaned) {
 			continue
 		}
@@ -1030,7 +1298,8 @@ var (
 // ExtractJoinLookupPartners parses JOIN ... ON clauses in sqlText to find tables joined
 // directly against columnName (e.g. JOIN dbo.Aplicaciones a ON a.Id = t.IdAplicacion).
 func ExtractJoinLookupPartners(sqlText, columnName string) []JoinLookupMatch {
-	bareCol := unquoteIdent(strings.TrimSpace(columnName))
+	sqlText = strings.ToValidUTF8(sqlText, "")
+	bareCol := unquoteIdent(strings.TrimSpace(strings.ToValidUTF8(columnName, "")))
 	if bareCol == "" || strings.TrimSpace(sqlText) == "" {
 		return nil
 	}
@@ -1083,8 +1352,11 @@ func ExtractJoinLookupPartners(sqlText, columnName string) []JoinLookupMatch {
 			qq := regexp.QuoteMeta(qual)
 			qualExpr := `(?:\[` + qq + `\]|` + "`" + qq + "`" + `|"` + qq + `"|` + qq + `)`
 			// Match either `qual.otherCol = [x.]col` or `[x.]col = qual.otherCol`
-			lhsRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + qualExpr + `\s*\.\s*(` + identPart + `)\s*=\s*` + colExpr + `(?:[^A-Za-z0-9_]|$)`)
-			rhsRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])` + colExpr + `\s*=\s*` + qualExpr + `\s*\.\s*(` + identPart + `)(?:[^A-Za-z0-9_]|$)`)
+			lhsRe, lhsErr := regexp.Compile(`(?i)(?:^|[^A-Za-z0-9_.])` + qualExpr + `\s*\.\s*(` + identPart + `)\s*=\s*` + colExpr + `(?:[^A-Za-z0-9_]|$)`)
+			rhsRe, rhsErr := regexp.Compile(`(?i)(?:^|[^A-Za-z0-9_.])` + colExpr + `\s*=\s*` + qualExpr + `\s*\.\s*(` + identPart + `)(?:[^A-Za-z0-9_]|$)`)
+			if lhsErr != nil || rhsErr != nil {
+				continue
+			}
 
 			joinedCol := ""
 			if sm := lhsRe.FindStringSubmatch(onRest); len(sm) >= 2 {

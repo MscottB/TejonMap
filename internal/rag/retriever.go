@@ -51,17 +51,20 @@ type SmartContextHit struct {
 
 // SmartContextResult returns selected IDs, labels, transparent provenance reasons, and token estimates.
 type SmartContextResult struct {
-	Query           string            `json:"query"`
-	ServerIDs       []string          `json:"server_ids"`
-	DatabaseIDs     []string          `json:"database_ids"`
-	ObjectIDs       []string          `json:"object_ids"`
-	RoutineIDs      []string          `json:"routine_ids"`
-	SavedQueryIDs   []string          `json:"saved_query_ids"`
-	Labels          map[string]string `json:"labels"`
-	Items           []SmartContextHit `json:"items"`
-	EstimatedTokens int               `json:"estimated_tokens"`
-	TokenBudget     int               `json:"token_budget"`
-	OmittedCount    int               `json:"omitted_count"`
+	Query                 string            `json:"query"`
+	ServerIDs             []string          `json:"server_ids"`
+	DatabaseIDs           []string          `json:"database_ids"`
+	ObjectIDs             []string          `json:"object_ids"`
+	RoutineIDs            []string          `json:"routine_ids"`
+	SavedQueryIDs         []string          `json:"saved_query_ids"`
+	Labels                map[string]string `json:"labels"`
+	Items                 []SmartContextHit `json:"items"`
+	EstimatedTokens       int               `json:"estimated_tokens"`
+	TokenBudget           int               `json:"token_budget"`
+	OmittedCount          int               `json:"omitted_count"`
+	IdentifiersTruncated  bool              `json:"identifiers_truncated,omitempty"`
+	TotalIdentifiersInput int               `json:"total_identifiers_input,omitempty"`
+	MaxIdentifiers        int               `json:"max_identifiers,omitempty"`
 }
 
 // Dataset holds decrypted catalog, annotation, dependency, bookmark, and saved-query slices in memory.
@@ -196,7 +199,13 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 	}
 	var codeIdents []string
 	if isSQLCodeMode {
-		codeIdents = analyzer.ExtractSQLCodeIdentifiers(req.Query)
+		var totalIdents int
+		codeIdents, totalIdents = analyzer.ExtractSQLCodeIdentifiersWithStats(req.Query)
+		if totalIdents > len(codeIdents) {
+			res.IdentifiersTruncated = true
+			res.TotalIdentifiersInput = totalIdents
+			res.MaxIdentifiers = analyzer.MaxSQLCodeIdentifiers
+		}
 		if len(codeIdents) == 0 && ftsExpr == "" {
 			return res, nil
 		}
@@ -614,12 +623,30 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 				objsByDB[o.DatabaseID] = append(objsByDB[o.DatabaseID], o)
 			}
 		}
+		otherDBsBySrv := make(map[string]map[string]bool)
+		for _, d := range ds.Databases {
+			if otherDBsBySrv[d.ServerID] == nil {
+				otherDBsBySrv[d.ServerID] = make(map[string]bool)
+			}
+			otherDBsBySrv[d.ServerID][strings.ToLower(strings.TrimSpace(d.Name))] = true
+		}
 		for _, rtID := range seedRoutineIDs {
 			rt, ok := rtByID[rtID]
 			if !ok || strings.TrimSpace(rt.Definition) == "" {
 				continue
 			}
-			reads, writes := analyzer.TableAccess(rt.Definition, objsByDB[rt.DatabaseID])
+			db := dbByID[rt.DatabaseID]
+			engine := storage.EngineMSSQL
+			if srv, okSrv := srvByID[db.ServerID]; okSrv && srv.Engine != "" {
+				engine = srv.Engine
+			}
+			otherDBs := make(map[string]bool, len(otherDBsBySrv[db.ServerID]))
+			for n := range otherDBsBySrv[db.ServerID] {
+				if !strings.EqualFold(n, db.Name) {
+					otherDBs[n] = true
+				}
+			}
+			reads, writes := analyzer.TableAccessForDB(engine, rt.Definition, db.Name, otherDBs, objsByDB[rt.DatabaseID])
 			for _, touched := range append(writes, reads...) {
 				docID := "object|" + touched.ID
 				if seenDoc[docID] {

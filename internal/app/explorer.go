@@ -43,6 +43,7 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 		Columns:     make([]SearchColumnHit, 0),
 		Routines:    make([]SearchRoutineHit, 0),
 		Annotations: make([]storage.AnnotationRecord, 0),
+		SearchCap:   searchResultCap,
 	}
 	trimmedQuery := strings.TrimSpace(req.Query)
 	needle := strings.ToLower(trimmedQuery)
@@ -58,13 +59,18 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 		colRows []storage.SearchColumnRow
 		err     error
 	)
+	probeCap := searchResultCap + 1
 	if exact {
-		objRows, err = st.SearchDBObjectsExact(ctx, trimmedQuery, searchResultCap)
+		objRows, err = st.SearchDBObjectsExact(ctx, trimmedQuery, probeCap)
 	} else {
-		objRows, err = st.SearchDBObjects(ctx, trimmedQuery, searchResultCap)
+		objRows, err = st.SearchDBObjects(ctx, trimmedQuery, probeCap)
 	}
 	if err != nil {
 		return SearchResults{}, err
+	}
+	if len(objRows) > searchResultCap {
+		res.ObjectsTruncated = true
+		objRows = objRows[:searchResultCap]
 	}
 	for _, row := range objRows {
 		res.Objects = append(res.Objects, SearchObjectHit{
@@ -76,12 +82,16 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 	}
 
 	if exact {
-		colRows, err = st.SearchColumnsExact(ctx, trimmedQuery, searchResultCap)
+		colRows, err = st.SearchColumnsExact(ctx, trimmedQuery, probeCap)
 	} else {
-		colRows, err = st.SearchColumns(ctx, trimmedQuery, searchResultCap)
+		colRows, err = st.SearchColumns(ctx, trimmedQuery, probeCap)
 	}
 	if err != nil {
 		return SearchResults{}, err
+	}
+	if len(colRows) > searchResultCap {
+		res.ColumnsTruncated = true
+		colRows = colRows[:searchResultCap]
 	}
 	for _, row := range colRows {
 		res.Columns = append(res.Columns, SearchColumnHit{
@@ -132,13 +142,17 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 			nameMatch := matchesField(rt.Name) || matchesField(rt.SchemaName) ||
 				matchesField(qualified) || matchesField(rt.Signature) || matchesField(rt.Description)
 			if nameMatch {
-				if len(nameMatchIDs) < searchResultCap {
+				if len(nameMatchIDs) < probeCap {
 					nameMatchIDs = append(nameMatchIDs, rt.ID)
 				}
 			} else if len(nameMatchIDs) < searchResultCap {
 				nonNameMatchIDs = append(nonNameMatchIDs, rt.ID)
 			}
 		}
+	}
+	if len(nameMatchIDs) > searchResultCap {
+		res.RoutinesTruncated = true
+		nameMatchIDs = nameMatchIDs[:searchResultCap]
 	}
 
 	appendRoutineHit := func(rt storage.RoutineRecord, snippet string) {
@@ -180,7 +194,7 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 		}
 	}
 
-	for start := 0; len(res.Routines) < searchResultCap && start < len(nonNameMatchIDs); start += routineSearchBatchSize {
+	for start := 0; !res.RoutinesTruncated && start < len(nonNameMatchIDs); start += routineSearchBatchSize {
 		end := start + routineSearchBatchSize
 		if end > len(nonNameMatchIDs) {
 			end = len(nonNameMatchIDs)
@@ -199,10 +213,11 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 			if !ok || !matchesField(rt.Definition) {
 				continue
 			}
-			appendRoutineHit(rt, storage.ExtractMatchSnippet(rt.Definition, trimmedQuery, exact))
 			if len(res.Routines) >= searchResultCap {
+				res.RoutinesTruncated = true
 				break
 			}
+			appendRoutineHit(rt, storage.ExtractMatchSnippet(rt.Definition, trimmedQuery, exact))
 		}
 	}
 
@@ -212,10 +227,11 @@ func (s *Service) SearchCatalogWithOptions(req SearchCatalogRequest) (SearchResu
 	}
 	for _, ann := range anns {
 		if matchesField(ann.TargetKind) || matchesField(ann.TargetKey) || matchesField(ann.Notes) {
-			res.Annotations = append(res.Annotations, ann)
 			if len(res.Annotations) >= searchResultCap {
+				res.AnnotationsTruncated = true
 				break
 			}
+			res.Annotations = append(res.Annotations, ann)
 		}
 	}
 
@@ -326,11 +342,34 @@ func (s *Service) FindReferencingRoutines(databaseID, tableName, columnName stri
 	if err := s.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	routines, err := s.activeStore().ListRoutines(s.baseContext(), databaseID)
+	ctx := s.baseContext()
+	st := s.activeStore()
+	routines, err := st.ListRoutines(ctx, databaseID)
 	if err != nil {
 		return nil, err
 	}
-	hits := analyzer.FindRoutinesReferencing(tableName, columnName, routines)
+	var hits []analyzer.RoutineHit
+	if databaseID != "" {
+		if db, dbErr := st.GetDatabase(ctx, databaseID); dbErr == nil {
+			engine := storage.EngineMSSQL
+			if srv, srvErr := st.GetServer(ctx, db.ServerID); srvErr == nil && srv.Engine != "" {
+				engine = srv.Engine
+			}
+			otherDBs := make(map[string]bool)
+			if srvDBs, listErr := st.ListDatabases(ctx, db.ServerID); listErr == nil {
+				for _, d := range srvDBs {
+					if d.ID != db.ID && !strings.EqualFold(d.Name, db.Name) {
+						otherDBs[strings.ToLower(strings.TrimSpace(d.Name))] = true
+					}
+				}
+			}
+			hits = analyzer.FindRoutinesReferencingForDB(engine, db.Name, otherDBs, tableName, columnName, routines)
+		} else {
+			hits = analyzer.FindRoutinesReferencing(tableName, columnName, routines)
+		}
+	} else {
+		hits = analyzer.FindRoutinesReferencing(tableName, columnName, routines)
+	}
 	if hits == nil {
 		hits = make([]analyzer.RoutineHit, 0)
 	}

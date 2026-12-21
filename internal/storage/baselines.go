@@ -630,7 +630,7 @@ func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]Bas
 		args = append(args, v)
 	}
 	if v := strings.TrimSpace(filter.DatabaseName); v != "" {
-		where = append(where, "LOWER(database_name) = LOWER(?)")
+		where = append(where, "unicode_lower(database_name) = unicode_lower(?)")
 		args = append(args, v)
 	}
 	if v := strings.TrimSpace(filter.Category); v != "" {
@@ -639,7 +639,7 @@ func (s *Store) ListBaselines(ctx context.Context, filter BaselineFilter) ([]Bas
 	}
 	if v := strings.TrimSpace(filter.Search); v != "" {
 		pat := escapeLikePattern(v)
-		where = append(where, `(LOWER(label) LIKE ? ESCAPE '\' OR LOWER(database_name) LIKE ? ESCAPE '\' OR LOWER(server_name) LIKE ? ESCAPE '\' OR LOWER(schema_hash) LIKE ? ESCAPE '\')`)
+		where = append(where, `(unicode_lower(label) LIKE ? ESCAPE '\' OR unicode_lower(database_name) LIKE ? ESCAPE '\' OR unicode_lower(server_name) LIKE ? ESCAPE '\' OR unicode_lower(schema_hash) LIKE ? ESCAPE '\')`)
 		args = append(args, pat, pat, pat, pat)
 	}
 	if fromBound, _, err := parseBaselineDateBound(filter.CreatedFrom, false); err != nil {

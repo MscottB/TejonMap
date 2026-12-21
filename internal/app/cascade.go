@@ -831,7 +831,13 @@ func (b *cascadeBuilder) expandObjectReaders(
 				subset = append(subset, rt)
 			}
 		}
-		for _, hit := range analyzer.FindRoutinesReferencing(obj.Name, "", subset) {
+		otherDBs := make(map[string]bool, len(b.dbs))
+		for _, d := range b.dbs {
+			if d.ID != c.db.ID && !strings.EqualFold(d.Name, c.db.Name) {
+				otherDBs[strings.ToLower(strings.TrimSpace(d.Name))] = true
+			}
+		}
+		for _, hit := range analyzer.FindRoutinesReferencingForDB(b.srv.Engine, c.db.Name, otherDBs, obj.Name, "", subset) {
 			if hit.AccessKind == "WRITE" {
 				continue
 			}

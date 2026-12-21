@@ -833,6 +833,10 @@ export const es = {
   'context.relationsRemovedNotice': 'Relación virtual eliminada.',
   'context.relationsDismissedNotice': 'Relación inferida descartada.',
   'context.relationsResetDismissedNotice': 'Relaciones descartadas restauradas.',
+  'context.relationsJoinTruncatedWarn':
+    'El análisis de JOIN en {name} se acotó a los primeros {kb} KB para mantener el rendimiento.',
+  'smartContext.identifiersTruncatedWarn':
+    'Se analizaron los primeros {max} de {total} identificadores únicos del código pegado.',
   'smartContext.modeQuery': 'Por descripción',
   'smartContext.modeSqlCode': 'Pegar SQL o código',
   'smartContext.sqlPlaceholder': 'Pega una consulta SQL, un mensaje de error o un fragmento de código para detectar tablas y SPs…',

@@ -527,8 +527,8 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, ser
 
 		cleanComment := scanner.SanitizeSecrets(strings.TrimSpace(r.comment))
 		metaJSON := ""
-		if objType == "view" {
-			if vh := storage.ComputeViewDefinitionHash(r.viewDef); vh != "" {
+		if strings.EqualFold(objType, "view") {
+			if vh := storage.ComputeViewDefinitionHash(normalizeMySQLViewDefForHash(r.viewDef, dbName)); vh != "" {
 				metaJSON = storage.WithViewDefinitionHash("", vh)
 			}
 		}
@@ -554,6 +554,38 @@ func (s *Scanner) scanDBObjects(ctx context.Context, ro *scanner.ReadOnlyDB, ser
 		}
 	}
 	return objIDs, nil
+}
+
+func normalizeMySQLViewDefForHash(viewDef, dbName string) string {
+	trimmedDB := strings.TrimSpace(dbName)
+	if strings.TrimSpace(viewDef) == "" || trimmedDB == "" {
+		return viewDef
+	}
+	escaped := regexp.QuoteMeta(strings.ReplaceAll(trimmedDB, "`", "``"))
+	re, err := regexp.Compile("(?i)`" + escaped + "`\\s*\\.\\s*")
+	if err != nil {
+		return viewDef
+	}
+	locs := re.FindAllStringIndex(viewDef, -1)
+	if len(locs) == 0 {
+		return viewDef
+	}
+	var b strings.Builder
+	b.Grow(len(viewDef))
+	prev := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start > 0 {
+			ch := viewDef[start-1]
+			if ch == '.' || ch == '`' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '$' {
+				continue
+			}
+		}
+		b.WriteString(viewDef[prev:start])
+		prev = end
+	}
+	b.WriteString(viewDef[prev:])
+	return b.String()
 }
 
 func lookupObjectID(objIDs map[string]string, name string) string {

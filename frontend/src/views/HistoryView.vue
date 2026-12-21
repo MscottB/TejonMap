@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, Calendar, Database, Eye, GitCompareArrows, History, Pencil, Plus, Search, Trash2 } from 'lucide-vue-next'
+import { Archive, Calendar, Database, Eye, GitCompareArrows, History, Pencil, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import BaselineComparePanel, { type ComparePreset } from '../components/BaselineComparePanel.vue'
 import BaselineCreateModal from '../components/BaselineCreateModal.vue'
@@ -63,6 +63,7 @@ const diffReport = ref<DiffReport | null>(null)
 const comparing = ref(false)
 const exportingDiff = ref(false)
 const notice = ref<string | null>(null)
+const warningNotice = ref<string | null>(null)
 
 const hasFilters = computed(() =>
   Boolean(
@@ -159,6 +160,7 @@ function consumeCaptureIntent(): void {
 }
 
 function openCreateFresh(): void {
+  warningNotice.value = null
   createInitialServerId.value = filterServerId.value || ''
   createInitialDatabaseId.value = ''
   showCreateModal.value = true
@@ -272,8 +274,9 @@ async function openInspector(rec: BaselineRecord): Promise<void> {
   }
 }
 
-function handleCreated(rec: BaselineRecord): void {
+function handleCreated(rec: BaselineRecord, warning?: string): void {
   showCreateModal.value = false
+  warningNotice.value = warning || null
   baselines.value = [rec, ...baselines.value.filter((b) => b.id !== rec.id)]
   allBaselines.value = [rec, ...allBaselines.value.filter((b) => b.id !== rec.id)]
 }
@@ -355,6 +358,7 @@ watch(
     diffReport.value = null
     comparePreset.value = null
     lastCompareReq.value = null
+    warningNotice.value = null
     void loadServers()
     void loadBaselines()
   }
@@ -421,6 +425,24 @@ watch(
     <p v-if="notice" data-testid="history-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
       {{ notice }}
     </p>
+
+    <div
+      v-if="warningNotice"
+      data-testid="history-warning-banner"
+      role="status"
+      class="flex items-start justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+    >
+      <p class="leading-snug">{{ warningNotice }}</p>
+      <button
+        type="button"
+        data-testid="history-warning-dismiss-btn"
+        :aria-label="t('common.close')"
+        class="shrink-0 rounded p-0.5 text-amber-800 hover:bg-amber-100"
+        @click="warningNotice = null"
+      >
+        <X class="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
 
     <template v-if="activeMode === 'compare'">
       <BaselineComparePanel

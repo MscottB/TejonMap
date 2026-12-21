@@ -163,12 +163,17 @@ type SearchCatalogRequest struct {
 
 // SearchResults groups offline catalog and decrypted text matches.
 type SearchResults struct {
-	Query       string                     `json:"query"`
-	MatchMode   string                     `json:"match_mode,omitempty"`
-	Objects     []SearchObjectHit          `json:"objects"`
-	Columns     []SearchColumnHit          `json:"columns"`
-	Routines    []SearchRoutineHit         `json:"routines"`
-	Annotations []storage.AnnotationRecord `json:"annotations"`
+	Query                string                     `json:"query"`
+	MatchMode            string                     `json:"match_mode,omitempty"`
+	Objects              []SearchObjectHit          `json:"objects"`
+	Columns              []SearchColumnHit          `json:"columns"`
+	Routines             []SearchRoutineHit         `json:"routines"`
+	Annotations          []storage.AnnotationRecord `json:"annotations"`
+	SearchCap            int                        `json:"search_cap,omitempty"`
+	ObjectsTruncated     bool                       `json:"objects_truncated,omitempty"`
+	ColumnsTruncated     bool                       `json:"columns_truncated,omitempty"`
+	RoutinesTruncated    bool                       `json:"routines_truncated,omitempty"`
+	AnnotationsTruncated bool                       `json:"annotations_truncated,omitempty"`
 }
 
 // ColumnFKRef describes a declared outgoing or incoming foreign key touching a traced column.

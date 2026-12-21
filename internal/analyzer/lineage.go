@@ -15,7 +15,7 @@ func MaskCrossDBReferences(
 	currentDBName string,
 	knownOtherDBs map[string]bool,
 ) string {
-	cleaned := StripSQLCommentsForEngine(engine, sqlText)
+	cleaned := StripSQLCommentsForEngine(engine, strings.ToValidUTF8(sqlText, ""))
 	if strings.TrimSpace(cleaned) == "" || engine == storage.EnginePostgres {
 		return cleaned
 	}
@@ -95,40 +95,79 @@ func TableAccessForDB(
 	knownOtherDBs map[string]bool,
 	objects []storage.DBObjectRecord,
 ) (reads, writes []storage.DBObjectRecord) {
-	masked := MaskCrossDBReferences(engine, definition, currentDBName, knownOtherDBs)
-	return tableAccessCleaned(masked, objects)
+	masked := MaskCrossDBReferences(engine, strings.ToValidUTF8(definition, ""), currentDBName, knownOtherDBs)
+	return tableAccessCleaned(engine, masked, objects)
 }
 
 // TableAccess lists which catalog objects a routine definition reads and writes. It is static
 // text analysis: SQL assembled at run time and synonyms are not followed.
 func TableAccess(definition string, objects []storage.DBObjectRecord) (reads, writes []storage.DBObjectRecord) {
-	cleaned := StripSQLComments(definition)
-	return tableAccessCleaned(cleaned, objects)
+	masked := MaskCrossDBReferences(storage.EngineMSSQL, strings.ToValidUTF8(definition, ""), "", nil)
+	return tableAccessCleaned(storage.EngineMSSQL, masked, objects)
 }
 
-func tableAccessCleaned(cleaned string, objects []storage.DBObjectRecord) (reads, writes []storage.DBObjectRecord) {
-	lower := strings.ToLower(cleaned)
+func tableAccessCleaned(engine storage.EngineKind, cleaned string, objects []storage.DBObjectRecord) (reads, writes []storage.DBObjectRecord) {
+	if strings.TrimSpace(cleaned) == "" || len(objects) == 0 {
+		return nil, nil
+	}
+	stmts := splitSQLStatements(cleaned)
+	if len(stmts) == 0 {
+		return nil, nil
+	}
+	isPG := engine == storage.EnginePostgres
 	nameCount := make(map[string]int, len(objects))
 	for _, o := range objects {
-		nameCount[strings.ToLower(o.Name)]++
+		if isPG {
+			nameCount[o.Name]++
+		} else {
+			nameCount[strings.ToLower(o.Name)]++
+		}
+	}
+	type stmtMeta struct {
+		text     string
+		lower    string
+		cteLower map[string]bool
+		cteExact map[string]bool
+	}
+	metas := make([]stmtMeta, 0, len(stmts))
+	for _, st := range stmts {
+		cLow, cEx := extractCTENames(st)
+		metas = append(metas, stmtMeta{
+			text:     st,
+			lower:    strings.ToLower(st),
+			cteLower: cLow,
+			cteExact: cEx,
+		})
 	}
 	for _, o := range objects {
-		name := strings.ToLower(o.Name)
-		if name == "" || !strings.Contains(lower, name) {
+		if o.Name == "" {
 			continue
 		}
-		schema := o.SchemaName
-		re := buildTableMatchRegex(schema, o.Name)
-		if !re.MatchString(cleaned) {
-			if nameCount[name] != 1 { // a bare name is ambiguous when two schemas share it
+		key := strings.ToLower(o.Name)
+		allowBare := nameCount[key] == 1
+		if isPG {
+			allowBare = nameCount[o.Name] == 1
+		}
+		matched := false
+		isWrite := false
+		for _, sm := range metas {
+			if !strings.Contains(sm.lower, key) {
 				continue
 			}
-			schema = ""
-			if re = buildTableMatchRegex("", o.Name); !re.MatchString(cleaned) {
+			re, matchedSchema, ok := statementMatchesTable(engine, sm.text, o.SchemaName, o.Name, allowBare, sm.cteLower, sm.cteExact)
+			if !ok {
 				continue
+			}
+			matched = true
+			if classifyRoutineAccessSingleStmt(engine, sm.text, matchedSchema, o.Name, "", re) == "WRITE" {
+				isWrite = true
+				break
 			}
 		}
-		if classifyRoutineAccess(cleaned, schema, o.Name, "", re) == "WRITE" {
+		if !matched {
+			continue
+		}
+		if isWrite {
 			writes = append(writes, o)
 		} else {
 			reads = append(reads, o)

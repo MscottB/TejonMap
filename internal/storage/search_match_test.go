@@ -120,3 +120,61 @@ func TestSearchExactWordNotStarvedByPartialMatchesAndFindColumnsByExactName(t *t
 		t.Fatalf("unexpected ordering: %+v", shared)
 	}
 }
+
+func TestF32UnicodeAccentedSearch(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "s-u", Name: "SRV-U", Engine: EngineMSSQL, Host: "10.0.0.9", Port: 1433}
+	_ = st.UpsertServer(ctx, srv)
+	db := DatabaseRecord{ID: "db-u", ServerID: srv.ID, Name: "RRHH", Accessible: true}
+	_ = st.ReplaceServerMeta(ctx, srv.ID, ServerMetaSnapshot{Databases: []DatabaseRecord{db}})
+	if err := st.ReplaceDatabaseSnapshot(ctx, db.ID, DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects: []DBObjectRecord{
+			{ID: "o-areas-up", SchemaName: "dbo", Name: "ÁREAS", ObjectType: "table"},
+			{ID: "o-areas-mix", SchemaName: "dbo", Name: "Áreas", ObjectType: "table"},
+			{ID: "o-anio-up", SchemaName: "dbo", Name: "AÑO", ObjectType: "table"},
+		},
+		Columns: []ColumnRecord{
+			{ID: "c-areas", ObjectID: "o-areas-up", OrdinalPos: 1, Name: "ÁREAS", DataType: "varchar(50)"},
+			{ID: "c-anio", ObjectID: "o-anio-up", OrdinalPos: 1, Name: "AÑO", DataType: "int"},
+		},
+	}); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+
+	for _, q := range []string{"áreas", "ÁREAS", "Áreas"} {
+		got, err := st.SearchDBObjects(ctx, q, 20)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("F32 SearchDBObjects(%q): want 2, got %d (%+v) err=%v", q, len(got), got, err)
+		}
+		exact, err := st.SearchDBObjectsExact(ctx, q, 20)
+		if err != nil || len(exact) != 2 {
+			t.Fatalf("F32 SearchDBObjectsExact(%q): want 2, got %d (%+v) err=%v", q, len(exact), exact, err)
+		}
+		cols, err := st.SearchColumns(ctx, q, 20)
+		if err != nil || len(cols) != 1 {
+			t.Fatalf("F32 SearchColumns(%q): want 1, got %d (%+v) err=%v", q, len(cols), cols, err)
+		}
+		exactCols, err := st.SearchColumnsExact(ctx, q, 20)
+		if err != nil || len(exactCols) != 1 {
+			t.Fatalf("F32 SearchColumnsExact(%q): want 1, got %d (%+v) err=%v", q, len(exactCols), exactCols, err)
+		}
+	}
+	for _, q := range []string{"año", "AÑO"} {
+		got, err := st.SearchDBObjects(ctx, q, 20)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("F32 SearchDBObjects(%q): want 1, got %d err=%v", q, len(got), err)
+		}
+		exact, err := st.SearchDBObjectsExact(ctx, q, 20)
+		if err != nil || len(exact) != 1 {
+			t.Fatalf("F32 SearchDBObjectsExact(%q): want 1, got %d err=%v", q, len(exact), err)
+		}
+		shared, total, err := st.FindColumnsByExactName(ctx, q, "o-other", db.ID, srv.ID, 10)
+		if err != nil || total != 1 || len(shared) != 1 {
+			t.Fatalf("F32 FindColumnsByExactName(%q): want 1, got total=%d len=%d err=%v", q, total, len(shared), err)
+		}
+	}
+}

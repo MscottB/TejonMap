@@ -83,6 +83,7 @@ type ContextRelationDiscoveryResult struct {
 	RelatedQueries       []RelatedQuerySuggestion   `json:"related_queries"`
 	Relations            []ContextRelationEdge      `json:"relations"`
 	DismissedCount       int                        `json:"dismissed_count"`
+	Warnings             []string                   `json:"warnings,omitempty"`
 }
 
 // VirtualRelationRequest persists an inferred relationship as a confirmed virtual FK in catalog_dependencies.
@@ -387,6 +388,9 @@ func (s *Service) DiscoverContextRelations(req ContextRelationDiscoveryRequest) 
 
 		dbQueries := make([]storage.SavedQueryRecord, 0)
 		for _, sq := range allQueries {
+			if sq.ServerID != "" && db.ServerID != "" && sq.ServerID != db.ServerID {
+				continue
+			}
 			if sq.DatabaseID == dbID || (sq.DatabaseID == "" && strings.EqualFold(sq.DatabaseName, db.Name)) {
 				dbQueries = append(dbQueries, sq)
 			}
@@ -448,7 +452,7 @@ func (s *Service) DiscoverContextRelations(req ContextRelationDiscoveryRequest) 
 		}
 
 		if len(dbFocusObjs) > 0 {
-			rels := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
+			rels, relWarnings := analyzer.InferDatabaseRelationsWithWarnings(analyzer.InferRelationsInput{
 				ServerID:       db.ServerID,
 				Database:       db,
 				Objects:        dbObjs,
@@ -460,6 +464,18 @@ func (s *Service) DiscoverContextRelations(req ContextRelationDiscoveryRequest) 
 				DismissedKeys:  dismissed,
 				FocusObjectIDs: dbFocusObjs,
 			})
+			for _, w := range relWarnings {
+				dup := false
+				for _, existing := range out.Warnings {
+					if existing == w {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					out.Warnings = append(out.Warnings, w)
+				}
+			}
 			for _, r := range rels {
 				if r.Source != "fk" && !seenEdge[r.Key] {
 					seenEdge[r.Key] = true

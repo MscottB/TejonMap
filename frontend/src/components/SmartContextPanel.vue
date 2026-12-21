@@ -463,6 +463,20 @@ function reasonBadgeClass(reason: string): string {
         </span>
       </div>
 
+      <p
+        v-if="result.identifiers_truncated"
+        data-testid="smart-context-identifiers-truncated"
+        role="status"
+        class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900"
+      >
+        {{
+          t('smartContext.identifiersTruncatedWarn', {
+            max: result.max_identifiers ?? 80,
+            total: result.total_identifiers_input ?? 80,
+          })
+        }}
+      </p>
+
       <p v-if="result.items.length === 0" class="text-slate-500">
         {{ t('smartContext.emptyNotice') }}
       </p>

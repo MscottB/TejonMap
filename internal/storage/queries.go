@@ -112,9 +112,9 @@ func (s *Store) SearchDBObjects(ctx context.Context, needle string, limit int) (
 		FROM db_objects o
 		JOIN databases d ON d.id = o.database_id
 		JOIN servers s ON s.id = d.server_id
-		WHERE (LOWER(o.name) LIKE ? ESCAPE '\'
-		    OR LOWER(o.schema_name) LIKE ? ESCAPE '\'
-		    OR LOWER(o.description) LIKE ? ESCAPE '\')
+		WHERE (unicode_lower(o.name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(o.schema_name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(o.description) LIKE ? ESCAPE '\')
 		ORDER BY s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, o.id ASC
 		LIMIT ?`, pattern, pattern, pattern, limit)
 	if err != nil {
@@ -157,14 +157,14 @@ func (s *Store) SearchDBObjectsExact(ctx context.Context, needle string, limit i
 		FROM db_objects o
 		JOIN databases d ON d.id = o.database_id
 		JOIN servers s ON s.id = d.server_id
-		WHERE (LOWER(o.name) LIKE ? ESCAPE '\'
-		    OR LOWER(o.schema_name) LIKE ? ESCAPE '\'
-		    OR LOWER(o.schema_name || '.' || o.name) LIKE ? ESCAPE '\'
-		    OR LOWER(o.description) LIKE ? ESCAPE '\')
+		WHERE (unicode_lower(o.name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(o.schema_name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(o.schema_name || '.' || o.name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(o.description) LIKE ? ESCAPE '\')
 		ORDER BY
 		    CASE
-		      WHEN LOWER(o.name) = ? THEN 0
-		      WHEN LOWER(o.schema_name || '.' || o.name) = ? THEN 1
+		      WHEN unicode_lower(o.name) = ? THEN 0
+		      WHEN unicode_lower(o.schema_name || '.' || o.name) = ? THEN 1
 		      ELSE 2
 		    END,
 		    s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, o.id ASC`,
@@ -246,10 +246,10 @@ func (s *Store) SearchColumns(ctx context.Context, needle string, limit int) ([]
 		JOIN db_objects o ON o.id = c.object_id
 		JOIN databases d ON d.id = o.database_id
 		JOIN servers s ON s.id = d.server_id
-		WHERE (LOWER(c.name) LIKE ? ESCAPE '\'
-		    OR LOWER(c.data_type) LIKE ? ESCAPE '\'
-		    OR LOWER(c.description) LIKE ? ESCAPE '\'
-		    OR LOWER(c.check_or_enum_values) LIKE ? ESCAPE '\')
+		WHERE (unicode_lower(c.name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.data_type) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.description) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.check_or_enum_values) LIKE ? ESCAPE '\')
 		ORDER BY s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC
 		LIMIT ?`, pattern, pattern, pattern, pattern, limit)
 	if err != nil {
@@ -292,12 +292,12 @@ func (s *Store) SearchColumnsExact(ctx context.Context, needle string, limit int
 		JOIN db_objects o ON o.id = c.object_id
 		JOIN databases d ON d.id = o.database_id
 		JOIN servers s ON s.id = d.server_id
-		WHERE (LOWER(c.name) LIKE ? ESCAPE '\'
-		    OR LOWER(c.data_type) LIKE ? ESCAPE '\'
-		    OR LOWER(c.description) LIKE ? ESCAPE '\'
-		    OR LOWER(c.check_or_enum_values) LIKE ? ESCAPE '\')
+		WHERE (unicode_lower(c.name) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.data_type) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.description) LIKE ? ESCAPE '\'
+		    OR unicode_lower(c.check_or_enum_values) LIKE ? ESCAPE '\')
 		ORDER BY
-		    CASE WHEN LOWER(c.name) = ? THEN 0 ELSE 1 END,
+		    CASE WHEN unicode_lower(c.name) = ? THEN 0 ELSE 1 END,
 		    s.name ASC, d.name ASC, o.schema_name ASC, o.name ASC, c.ordinal_pos ASC, c.name ASC, c.id ASC`,
 		pattern, pattern, pattern, pattern, lowerNeedle)
 	if err != nil {
@@ -347,7 +347,7 @@ func (s *Store) FindColumnsByExactName(ctx context.Context, columnName, excludeO
 		SELECT COUNT(*)
 		FROM columns c
 		JOIN db_objects o ON o.id = c.object_id
-		WHERE LOWER(c.name) = ? AND c.object_id != ?`, lowerName, excludeObjectID).Scan(&total); err != nil {
+		WHERE unicode_lower(c.name) = ? AND c.object_id != ?`, lowerName, excludeObjectID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count columns by exact name: %w", err)
 	}
 	if total == 0 {
@@ -366,7 +366,7 @@ func (s *Store) FindColumnsByExactName(ctx context.Context, columnName, excludeO
 		JOIN db_objects o ON o.id = c.object_id
 		JOIN databases d ON d.id = o.database_id
 		JOIN servers s ON s.id = d.server_id
-		WHERE LOWER(c.name) = ? AND c.object_id != ?
+		WHERE unicode_lower(c.name) = ? AND c.object_id != ?
 		ORDER BY
 		    CASE
 		      WHEN o.database_id = ? THEN 0

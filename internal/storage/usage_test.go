@@ -127,3 +127,75 @@ func TestObjectUsageStatsMergeAndPrune(t *testing.T) {
 		t.Fatalf("expected only Ventas after explicit DeleteDatabase, got %+v", dbUsage)
 	}
 }
+
+func TestF33MySQLStatsSinceDriftTolerance(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "srv-m", Name: "MY-1", Engine: EngineMySQL, Host: "10.0.0.5", Port: 3306, Username: "ro"}
+	if err := st.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	base := ObjectUsageStatRecord{
+		ID:           "usg-1",
+		ServerID:     srv.ID,
+		Scope:        "table",
+		DatabaseName: "ventas",
+		ObjectName:   "pedidos",
+		ReadOps:      500,
+		WriteOps:     100,
+		StatsSince:   "2026-12-10 10:00:00",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ventas", []ObjectUsageStatRecord{base}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// +1s drift with 0 ops must preserve 500/100 and NOT creep stats_since forward.
+	plus1 := base
+	plus1.ReadOps, plus1.WriteOps = 0, 0
+	plus1.StatsSince = "2026-12-10 10:00:01"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ventas", []ObjectUsageStatRecord{plus1}); err != nil {
+		t.Fatalf("plus1 zero: %v", err)
+	}
+	got, _ := st.GetObjectUsageStat(ctx, srv.ID, "ventas", "", "pedidos")
+	if got == nil || got.ReadOps != 500 || got.WriteOps != 100 || got.StatsSince != "2026-12-10 10:00:00" {
+		t.Fatalf("F33 +1s drift zero ops corrupted stat: %+v", got)
+	}
+
+	// +1s drift with higher ops grows to 600 without advancing stats_since.
+	plus1Grow := base
+	plus1Grow.ReadOps, plus1Grow.WriteOps = 600, 120
+	plus1Grow.StatsSince = "2026-12-10 10:00:01"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ventas", []ObjectUsageStatRecord{plus1Grow}); err != nil {
+		t.Fatalf("plus1 grow: %v", err)
+	}
+	got, _ = st.GetObjectUsageStat(ctx, srv.ID, "ventas", "", "pedidos")
+	if got == nil || got.ReadOps != 600 || got.WriteOps != 120 || got.StatsSince != "2026-12-10 10:00:00" {
+		t.Fatalf("F33 +1s drift grow mismatch: %+v", got)
+	}
+
+	// -1s drift with higher ops updates to 700 (must NOT freeze counters!).
+	minus1 := base
+	minus1.ReadOps, minus1.WriteOps = 700, 150
+	minus1.StatsSince = "2026-12-10 09:59:59"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ventas", []ObjectUsageStatRecord{minus1}); err != nil {
+		t.Fatalf("minus1 grow: %v", err)
+	}
+	got, _ = st.GetObjectUsageStat(ctx, srv.ID, "ventas", "", "pedidos")
+	if got == nil || got.ReadOps != 700 || got.WriteOps != 150 {
+		t.Fatalf("F33 -1s drift froze counters: %+v", got)
+	}
+
+	// Genuine restart (+5 minutes later) resets to 0/0 and updates stats_since.
+	restart := base
+	restart.ReadOps, restart.WriteOps = 0, 0
+	restart.StatsSince = "2026-12-10 10:05:00"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ventas", []ObjectUsageStatRecord{restart}); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	got, _ = st.GetObjectUsageStat(ctx, srv.ID, "ventas", "", "pedidos")
+	if got == nil || got.ReadOps != 0 || got.WriteOps != 0 || got.StatsSince != "2026-12-10 10:05:00" {
+		t.Fatalf("F33 real restart should reset counters and update stats_since: %+v", got)
+	}
+}

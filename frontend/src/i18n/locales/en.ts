@@ -833,6 +833,10 @@ export const en: Record<MessageKey, string> = {
   'context.relationsRemovedNotice': 'Virtual relationship removed.',
   'context.relationsDismissedNotice': 'Inferred relationship dismissed.',
   'context.relationsResetDismissedNotice': 'Dismissed relationships restored.',
+  'context.relationsJoinTruncatedWarn':
+    'JOIN analysis for {name} was capped at the first {kb} KB to keep performance responsive.',
+  'smartContext.identifiersTruncatedWarn':
+    'Analyzed the first {max} of {total} unique identifiers from the pasted code.',
   'smartContext.modeQuery': 'By description',
   'smartContext.modeSqlCode': 'Paste SQL or code',
   'smartContext.sqlPlaceholder': 'Paste a SQL query, error message, or code snippet to detect tables and SPs…',
