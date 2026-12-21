@@ -175,7 +175,7 @@ export const helpEs = {
   'helpCenter.mod.explorer.b3':
     'Auditoría de privilegios: consulta «¿A qué accede este login?» o «¿Quién tiene acceso a esta tabla?» incluyendo herencia de roles.',
   'helpCenter.mod.explorer.b4': 'Linaje y Cascada multi-salto: traza qué triggers, procedimientos y funciones leen o escriben una tabla en cadena (efecto dominó) y ábrelo en el Mapa o envíalo al Constructor IA.',
-  'helpCenter.mod.explorer.b5': 'Actividad del servidor e Identificador de BD: revisa último uso (DML/DDL) por BD y tabla con tachado de descartes, o pega identificadores de tu código fuente para encontrar la BD exacta y sus tipos de dato.',
+  'helpCenter.mod.explorer.b5': 'Actividad del servidor, peso y coincidencia de BD: revisa último uso (DML/DDL), estima el peso de BDs, tablas (datos/índices/LOB) y columnas pesadas desde metadatos (0 filas leídas) con exportación CSV/MD, o pega identificadores de tu código para hallar la BD exacta.',
   'helpCenter.mod.explorer.b6': 'Grupos de favoritos: organiza tus marcadores en grupos con nombre, filtra por grupo, cambia elementos de carpeta o renombra grupos completos desde el panel de favoritos.',
   'helpCenter.mod.explorer.b7': 'Permisos agrupados: en la Lente de Permisos alterna entre vista agrupada por categoría (Bloqueos DENY siempre visibles, Administración, Escritura, Ejecución, Lectura y Básico) y tabla detallada.',
   'helpCenter.mod.explorer.caption':
@@ -301,7 +301,7 @@ export const helpEs = {
   'helpCenter.mod.applications.b3':
     'Pestaña «Descubrir sugerencias» 100 % offline que propone BDs, tablas, SPs y cuentas desde nombres, notas de Bitácora, custodia de cuentas y sesiones capturadas.',
   'helpCenter.mod.applications.b4':
-    'Vista «Activos compartidos & Cobertura» para ver el radio de impacto compartido (2+ apps), detectar BDs sin aplicación, enviar la huella al Constructor IA o exportar ficha Markdown.',
+    'Vista «Activos compartidos & Cobertura» para ver el radio de impacto compartido (2+ apps), el peso estimado deduplicado para planificar migraciones, detectar BDs sin aplicación, enviar la huella al Constructor IA o exportar ficha Markdown.',
   'helpCenter.mod.applications.caption':
     'Módulo Aplicaciones & Servicios con portafolio multi-BD, sugerencias offline y matriz de activos compartidos.',
 

@@ -660,7 +660,7 @@ export function layoutGraphWithDagre(
 
 export function extractServerDatabases(
   node: GraphNode
-): Array<{ id: string; name: string; state: string }> {
+): Array<{ id: string; name: string; state: string; size_mb: number }> {
   const raw = node.data?.databases
   if (!Array.isArray(raw)) return []
   return raw
@@ -670,6 +670,7 @@ export function extractServerDatabases(
         id: typeof r.id === 'string' ? r.id : '',
         name: typeof r.name === 'string' ? r.name : '',
         state: typeof r.state === 'string' ? r.state : '',
+        size_mb: typeof r.size_mb === 'number' ? r.size_mb : 0,
       }
     })
     .filter((d) => d.id && d.name)

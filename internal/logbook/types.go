@@ -109,28 +109,44 @@ type DependencySummary struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
+// ObjectSizeItem summarizes read-only storage metrics for one table or materialized view.
+type ObjectSizeItem struct {
+	ObjectID    string  `json:"object_id"`
+	SchemaName  string  `json:"schema_name"`
+	ObjectName  string  `json:"object_name"`
+	ObjectType  string  `json:"object_type"`
+	RowEstimate int64   `json:"row_estimate"`
+	TotalMB     float64 `json:"total_mb"`
+	DataMB      float64 `json:"data_mb,omitempty"`
+	IndexMB     float64 `json:"index_mb,omitempty"`
+	LobMB       float64 `json:"lob_mb,omitempty"`
+	DataFreeMB  float64 `json:"data_free_mb,omitempty"`
+}
+
 // DatabaseSummary summarizes documentation coverage and metadata for one cataloged database.
 type DatabaseSummary struct {
-	ServerID           string `json:"server_id"`
-	ServerName         string `json:"server_name"`
-	ServerEngine       string `json:"server_engine"`
-	DatabaseID         string `json:"database_id"`
-	DatabaseName       string `json:"database_name"`
-	CanonicalKey       string `json:"canonical_key"`
-	HumanNote          string `json:"human_note"`
-	HasAIDraft         bool   `json:"has_ai_draft"`
-	Marker             string `json:"marker"`
-	DBStatus           string `json:"db_status,omitempty"`
-	DatabaseState      string `json:"database_state,omitempty"`
-	ObjectCount        int    `json:"object_count"`
-	RoutineCount       int    `json:"routine_count"`
-	DocumentedObjects  int    `json:"documented_objects"`
-	DocumentedColumns  int    `json:"documented_columns"`
-	DocumentedRoutines int    `json:"documented_routines"`
-	SavedQueryCount    int    `json:"saved_query_count"`
-	OutgoingDepCount   int    `json:"outgoing_dep_count"`
-	IncomingDepCount   int    `json:"incoming_dep_count"`
-	UpdatedAt          string `json:"updated_at"`
+	ServerID           string                       `json:"server_id"`
+	ServerName         string                       `json:"server_name"`
+	ServerEngine       string                       `json:"server_engine"`
+	DatabaseID         string                       `json:"database_id"`
+	DatabaseName       string                       `json:"database_name"`
+	CanonicalKey       string                       `json:"canonical_key"`
+	HumanNote          string                       `json:"human_note"`
+	HasAIDraft         bool                         `json:"has_ai_draft"`
+	Marker             string                       `json:"marker"`
+	DBStatus           string                       `json:"db_status,omitempty"`
+	DatabaseState      string                       `json:"database_state,omitempty"`
+	SizeMB             float64                      `json:"size_mb,omitempty"`
+	Storage            *storage.DatabaseStorageInfo `json:"storage,omitempty"`
+	ObjectCount        int                          `json:"object_count"`
+	RoutineCount       int                          `json:"routine_count"`
+	DocumentedObjects  int                          `json:"documented_objects"`
+	DocumentedColumns  int                          `json:"documented_columns"`
+	DocumentedRoutines int                          `json:"documented_routines"`
+	SavedQueryCount    int                          `json:"saved_query_count"`
+	OutgoingDepCount   int                          `json:"outgoing_dep_count"`
+	IncomingDepCount   int                          `json:"incoming_dep_count"`
+	UpdatedAt          string                       `json:"updated_at"`
 }
 
 // DocumentedColumnItem describes an annotated, marked, or dependency-linked column shown inline under its table.
@@ -205,9 +221,12 @@ type DatabaseDetail struct {
 	HumanNote                string                     `json:"human_note"`
 	AIDrafts                 []storage.AnnotationRecord `json:"ai_drafts"`
 	Marker                   string                     `json:"marker"`
-	DBStatus                 string                     `json:"db_status,omitempty"`
-	DatabaseState            string                     `json:"database_state,omitempty"`
-	TotalObjects             int                        `json:"total_objects"`
+	DBStatus                 string                       `json:"db_status,omitempty"`
+	DatabaseState            string                       `json:"database_state,omitempty"`
+	SizeMB                   float64                      `json:"size_mb,omitempty"`
+	Storage                  *storage.DatabaseStorageInfo `json:"storage,omitempty"`
+	TopObjectsBySize         []ObjectSizeItem             `json:"top_objects_by_size,omitempty"`
+	TotalObjects             int                          `json:"total_objects"`
 	TotalRoutines            int                        `json:"total_routines"`
 	DocumentedObjectCount    int                        `json:"documented_object_count"`
 	DocumentedColumnCount    int                        `json:"documented_column_count"`

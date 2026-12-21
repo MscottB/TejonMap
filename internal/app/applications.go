@@ -89,20 +89,22 @@ type ResolvedApplicationAsset struct {
 	RoutineType    string           `json:"routine_type,omitempty"`
 	PrincipalID    string           `json:"principal_id,omitempty"`
 	PrincipalType  string           `json:"principal_type,omitempty"`
+	SizeMB         float64          `json:"size_mb,omitempty"`
 	SharedWithApps []ApplicationRef `json:"shared_with_apps"`
 }
 
 // ApplicationFootprintSummary aggregates counts of mapped assets for one application.
 type ApplicationFootprintSummary struct {
-	TotalAssets      int `json:"total_assets"`
-	ServerCount      int `json:"server_count"`
-	DatabaseCount    int `json:"database_count"`
-	ObjectCount      int `json:"object_count"`
-	RoutineCount     int `json:"routine_count"`
-	PrincipalCount   int `json:"principal_count"`
-	ExternalCount    int `json:"external_count"`
-	UnresolvedCount  int `json:"unresolved_count"`
-	SharedAssetCount int `json:"shared_asset_count"`
+	TotalAssets      int     `json:"total_assets"`
+	ServerCount      int     `json:"server_count"`
+	DatabaseCount    int     `json:"database_count"`
+	ObjectCount      int     `json:"object_count"`
+	RoutineCount     int     `json:"routine_count"`
+	PrincipalCount   int     `json:"principal_count"`
+	ExternalCount    int     `json:"external_count"`
+	UnresolvedCount  int     `json:"unresolved_count"`
+	SharedAssetCount int     `json:"shared_asset_count"`
+	EstimatedSizeMB  float64 `json:"estimated_size_mb,omitempty"`
 }
 
 // ApplicationDetailView is the full detail payload for one application.
@@ -138,12 +140,13 @@ type SharedAssetEntry struct {
 
 // UnmappedDatabaseEntry identifies a scanned non-system database with no application assigned yet.
 type UnmappedDatabaseEntry struct {
-	ServerID     string `json:"server_id"`
-	ServerName   string `json:"server_name"`
-	Engine       string `json:"engine"`
-	DatabaseID   string `json:"database_id"`
-	DatabaseName string `json:"database_name"`
-	AssetKey     string `json:"asset_key"`
+	ServerID     string  `json:"server_id"`
+	ServerName   string  `json:"server_name"`
+	Engine       string  `json:"engine"`
+	DatabaseID   string  `json:"database_id"`
+	DatabaseName string  `json:"database_name"`
+	AssetKey     string  `json:"asset_key"`
+	SizeMB       float64 `json:"size_mb,omitempty"`
 }
 
 // ApplicationCoverageReport summarizes portfolio coverage, shared blast-radius assets, and unmapped databases.
@@ -557,15 +560,16 @@ func (s *Service) ListApplicationsForAsset(assetKind, assetKey string) ([]storag
 }
 
 type catalogResolver struct {
-	servers    map[string]storage.ServerRecord
-	dbsByKey   map[string]storage.DatabaseRecord
-	objsByKey  map[string]storage.DBObjectRecord
-	rtsByKey   map[string]storage.RoutineRecord
-	prinsByKey map[string]storage.PrincipalRecord
-	allDBs     []storage.DatabaseRecord
-	objsByDB   map[string][]storage.DBObjectRecord
-	rtsByDB    map[string][]storage.RoutineRecord
-	prinsBySrv map[string][]storage.PrincipalRecord
+	servers            map[string]storage.ServerRecord
+	dbsByKey           map[string]storage.DatabaseRecord
+	objsByKey          map[string]storage.DBObjectRecord
+	rtsByKey           map[string]storage.RoutineRecord
+	prinsByKey         map[string]storage.PrincipalRecord
+	allDBs             []storage.DatabaseRecord
+	objsByDB           map[string][]storage.DBObjectRecord
+	rtsByDB            map[string][]storage.RoutineRecord
+	prinsBySrv         map[string][]storage.PrincipalRecord
+	userDBSizeByServer map[string]float64
 }
 
 func loadCatalogResolver(ctx context.Context, st *storage.Store) (*catalogResolver, error) {
@@ -579,15 +583,16 @@ func loadCatalogResolver(ctx context.Context, st *storage.Store) (*catalogResolv
 	}
 
 	res := &catalogResolver{
-		servers:    make(map[string]storage.ServerRecord, len(srvs)),
-		dbsByKey:   make(map[string]storage.DatabaseRecord, len(dbs)),
-		objsByKey:  make(map[string]storage.DBObjectRecord),
-		rtsByKey:   make(map[string]storage.RoutineRecord),
-		prinsByKey: make(map[string]storage.PrincipalRecord),
-		allDBs:     dbs,
-		objsByDB:   make(map[string][]storage.DBObjectRecord, len(dbs)),
-		rtsByDB:    make(map[string][]storage.RoutineRecord, len(dbs)),
-		prinsBySrv: make(map[string][]storage.PrincipalRecord, len(srvs)),
+		servers:            make(map[string]storage.ServerRecord, len(srvs)),
+		dbsByKey:           make(map[string]storage.DatabaseRecord, len(dbs)),
+		objsByKey:          make(map[string]storage.DBObjectRecord),
+		rtsByKey:           make(map[string]storage.RoutineRecord),
+		prinsByKey:         make(map[string]storage.PrincipalRecord),
+		allDBs:             dbs,
+		objsByDB:           make(map[string][]storage.DBObjectRecord, len(dbs)),
+		rtsByDB:            make(map[string][]storage.RoutineRecord, len(dbs)),
+		prinsBySrv:         make(map[string][]storage.PrincipalRecord, len(srvs)),
+		userDBSizeByServer: make(map[string]float64, len(srvs)),
 	}
 	dbNameByID := make(map[string]string, len(dbs))
 	for _, srv := range srvs {
@@ -596,6 +601,11 @@ func loadCatalogResolver(ctx context.Context, st *storage.Store) (*catalogResolv
 	for _, db := range dbs {
 		dbNameByID[db.ID] = db.Name
 		res.dbsByKey[strings.ToLower(storage.AnnotationKeyDatabase(db.ServerID, db.Name))] = db
+		if db.SizeMB > 0 {
+			if _, isSys := appSystemDBNames[strings.ToLower(strings.TrimSpace(db.Name))]; !isSys {
+				res.userDBSizeByServer[db.ServerID] += db.SizeMB
+			}
+		}
 		objs, err := st.ListDBObjects(ctx, db.ID)
 		if err != nil {
 			return nil, err
@@ -667,12 +677,19 @@ func (r *catalogResolver) resolveAsset(rec storage.ApplicationAssetRecord, share
 	switch rec.AssetKind {
 	case "server":
 		out.Resolved = out.ServerID != ""
+		if out.Resolved {
+			out.SizeMB = storage.RoundStorageMB(r.userDBSizeByServer[out.ServerID])
+		}
 	case "database":
+		if db, exists := r.dbsByKey[strings.ToLower(storage.AnnotationKeyDatabase(parsed.ServerID, parsed.DatabaseName))]; exists {
+			out.SizeMB = storage.RoundStorageMB(db.SizeMB)
+		}
 		out.Resolved = out.DatabaseID != ""
 	case "object":
 		if obj, exists := r.objsByKey[strings.ToLower(rec.AssetKey)]; exists {
 			out.ObjectID = obj.ID
 			out.ObjectType = obj.ObjectType
+			out.SizeMB = storage.ObjectTotalSizeMB(obj.MetadataJSON)
 			out.Resolved = true
 		}
 	case "routine":
@@ -776,6 +793,31 @@ func (s *Service) GetApplicationDetail(id string) (ApplicationDetailView, error)
 			summary.SharedAssetCount++
 		}
 	}
+
+	// Sum estimated storage without double-counting tables inside a linked DB or DBs inside a linked server.
+	countedServers := make(map[string]bool)
+	countedDBs := make(map[string]bool)
+	countedObjs := make(map[string]bool)
+	var totalMB float64
+	for _, item := range resolved {
+		if item.Resolved && item.AssetKind == "server" && item.ServerID != "" && !countedServers[item.ServerID] {
+			countedServers[item.ServerID] = true
+			totalMB += item.SizeMB
+		}
+	}
+	for _, item := range resolved {
+		if item.Resolved && item.AssetKind == "database" && item.DatabaseID != "" && !countedServers[item.ServerID] && !countedDBs[item.DatabaseID] {
+			countedDBs[item.DatabaseID] = true
+			totalMB += item.SizeMB
+		}
+	}
+	for _, item := range resolved {
+		if item.Resolved && item.AssetKind == "object" && item.ObjectID != "" && !countedServers[item.ServerID] && !countedDBs[item.DatabaseID] && !countedObjs[item.ObjectID] {
+			countedObjs[item.ObjectID] = true
+			totalMB += item.SizeMB
+		}
+	}
+	summary.EstimatedSizeMB = storage.RoundStorageMB(totalMB)
 
 	return ApplicationDetailView{
 		Application: appRec,
@@ -1224,6 +1266,7 @@ func (s *Service) GetApplicationCoverageMatrix() (ApplicationCoverageReport, err
 			DatabaseID:   db.ID,
 			DatabaseName: db.Name,
 			AssetKey:     dbKey,
+			SizeMB:       storage.RoundStorageMB(db.SizeMB),
 		})
 	}
 	sort.Slice(report.UnmappedDatabases, func(i, j int) bool {
@@ -1372,6 +1415,9 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 	if len(a.Tags) > 0 {
 		fmt.Fprintf(&b, "- **Tags:** %s\n", strings.Join(a.Tags, ", "))
 	}
+	if detail.Summary.EstimatedSizeMB > 0 {
+		fmt.Fprintf(&b, "- **Estimated Storage:** %.2f MB\n", detail.Summary.EstimatedSizeMB)
+	}
 	if a.Notes != "" {
 		fmt.Fprintf(&b, "\n## Notes\n\n%s\n", a.Notes)
 	}
@@ -1381,19 +1427,24 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 		b.WriteString("_No assets mapped yet._\n")
 		return b.String(), nil
 	}
-	b.WriteString("| Kind | Asset | Server | Database | Role | Shared With | Notes |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Kind | Asset | Server | Database | Role | Size | Shared With | Notes |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, item := range detail.Assets {
 		sharedNames := make([]string, 0, len(item.SharedWithApps))
 		for _, ref := range item.SharedWithApps {
 			sharedNames = append(sharedNames, ref.Name)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+		sizeStr := ""
+		if item.SizeMB > 0 {
+			sizeStr = fmt.Sprintf("%.2f MB", item.SizeMB)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			item.AssetKind,
 			mdCell(item.DisplayName),
 			mdCell(item.ServerName),
 			mdCell(item.DatabaseName),
 			item.UsageRole,
+			sizeStr,
 			mdCell(strings.Join(sharedNames, ", ")),
 			mdCell(item.Notes),
 		)

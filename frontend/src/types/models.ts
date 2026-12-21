@@ -88,6 +88,7 @@ export interface ServerView {
   last_audit_json: string
   last_scanned_at: string
   database_count: number
+  total_size_mb?: number
   scanning: boolean
 }
 
@@ -1117,6 +1118,36 @@ export interface LogbookDependencySummary {
   updated_at: string
 }
 
+export interface DatabaseStorageInfo {
+  data_mb?: number
+  index_mb?: number
+  log_mb?: number
+  data_free_mb?: number
+  measured_at?: string
+}
+
+export interface ObjectStorageInfo {
+  total_mb?: number
+  data_mb?: number
+  index_mb?: number
+  lob_mb?: number
+  data_free_mb?: number
+  col_avg_width?: Record<string, number>
+}
+
+export interface LogbookObjectSizeItem {
+  object_id: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  row_estimate: number
+  total_mb: number
+  data_mb?: number
+  index_mb?: number
+  lob_mb?: number
+  data_free_mb?: number
+}
+
 export interface LogbookDatabaseSummary {
   server_id: string
   server_name: string
@@ -1129,6 +1160,8 @@ export interface LogbookDatabaseSummary {
   marker: string
   db_status?: string
   database_state?: string
+  size_mb?: number
+  storage?: DatabaseStorageInfo
   object_count: number
   routine_count: number
   documented_objects: number
@@ -1209,6 +1242,9 @@ export interface LogbookDatabaseDetail {
   marker: string
   db_status?: string
   database_state?: string
+  size_mb?: number
+  storage?: DatabaseStorageInfo
+  top_objects_by_size?: LogbookObjectSizeItem[]
   total_objects: number
   total_routines: number
   documented_object_count: number
@@ -2115,6 +2151,7 @@ export interface ResolvedApplicationAsset extends ApplicationAssetRecord {
   routine_type?: string
   principal_id?: string
   principal_type?: string
+  size_mb?: number
   shared_with_apps: ApplicationRef[]
 }
 
@@ -2128,6 +2165,7 @@ export interface ApplicationFootprintSummary {
   external_count: number
   unresolved_count: number
   shared_asset_count: number
+  estimated_size_mb?: number
 }
 
 export interface ApplicationDetailView {
@@ -2165,6 +2203,7 @@ export interface UnmappedDatabaseEntry {
   database_id: string
   database_name: string
   asset_key: string
+  size_mb?: number
 }
 
 export interface ApplicationCoverageReport {

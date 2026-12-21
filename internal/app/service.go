@@ -800,14 +800,24 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	if err != nil {
 		return nil, err
 	}
+	srvEngineByID := make(map[string]storage.EngineKind, len(servers))
+	for _, srv := range servers {
+		srvEngineByID[srv.ID] = srv.Engine
+	}
 	dbCounts := make(map[string]int, len(servers))
+	dbSizeTotals := make(map[string]float64, len(servers))
 	for _, db := range dbs {
 		dbCounts[db.ServerID]++
+		if db.SizeMB > 0 && !isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
+			dbSizeTotals[db.ServerID] += db.SizeMB
+		}
 	}
 
 	out := make([]ServerView, 0, len(servers))
 	for _, srv := range servers {
-		out = append(out, s.toServerView(srv, dbCounts[srv.ID]))
+		view := s.toServerView(srv, dbCounts[srv.ID])
+		view.TotalSizeMB = storage.RoundStorageMB(dbSizeTotals[srv.ID])
+		out = append(out, view)
 	}
 	return out, nil
 }

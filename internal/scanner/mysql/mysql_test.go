@@ -1056,6 +1056,7 @@ func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 		"mysql_routine_ddl":       queryMySQLRoutineDDLByDB,
 		"mysql_perf_table_io":     queryMySQLPerfSchemaTableIO,
 		"mysql_db_table_ts":       queryMySQLDBTableTimestamps,
+		"db_object_sizes":         queryDBObjectSizes,
 	}
 	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
 		for name, q := range queries {
@@ -1336,6 +1337,44 @@ func TestF35aMySQLViewDefinitionHashNormalization(t *testing.T) {
 	}
 	if len(snap.Objects) != 1 || storage.ExtractViewDefinitionHash(snap.Objects[0].MetadataJSON) != hDesa {
 		t.Fatalf("F35a: expected VIEW object to persist normalized view_def_hash=%s, got %+v", hDesa, snap.Objects)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+}
+
+func TestMySQLObjectSizesPreservesContentHash(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`FROM information_schema\.TABLES`).WithArgs("ventas").WillReturnRows(
+		sqlmock.NewRows([]string{"table_name", "data_mb", "index_mb", "data_free_mb"}).
+			AddRow("orders", 80.25, 19.75, 4.5).
+			AddRow("items", 12.0, 3.0, 0.5),
+	)
+	ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+	sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+	snap := scanner.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "o1", Name: "orders", ObjectType: "TABLE", ContentHash: "h-orders"},
+			{ID: "o2", Name: "items", ObjectType: "TABLE", ContentHash: "h-items"},
+		},
+	}
+	if err := sc.scanDBObjectSizes(context.Background(), ro, "ventas", "2026-12-21T18:00:00Z", &snap); err != nil {
+		t.Fatalf("scanDBObjectSizes: %v", err)
+	}
+	if snap.Objects[0].ContentHash != "h-orders" || snap.Objects[1].ContentHash != "h-items" {
+		t.Fatalf("ContentHash must stay invariant after sizing")
+	}
+	info, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
+	if !ok || info.TotalMB != 100 || info.DataMB != 80.25 || info.IndexMB != 19.75 || info.DataFreeMB != 4.5 {
+		t.Fatalf("unexpected ObjectStorageInfo: ok=%v info=%+v", ok, info)
+	}
+	if snap.DatabaseSizeMB != 115 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 92.25 || snap.DatabaseStorage.IndexMB != 22.75 || snap.DatabaseStorage.DataFreeMB != 5 {
+		t.Fatalf("unexpected DB storage rollup: size=%v info=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock: %v", err)

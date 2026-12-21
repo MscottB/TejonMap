@@ -633,8 +633,13 @@ func (s *Service) runScan(
 			}
 		}
 		sizeMB := info.SizeMB
-		if info.SizeUnknown && hasPrev && prevRec.SizeMB > 0 {
-			sizeMB = prevRec.SizeMB
+		if info.SizeUnknown && hasPrev {
+			if prevRec.SizeMB > 0 {
+				sizeMB = prevRec.SizeMB
+			}
+			if prevStorage, ok := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); ok {
+				mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
+			}
 		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
@@ -903,15 +908,27 @@ func (s *Service) runScan(
 		}
 
 		nextDBMeta := ""
-		if snap.SchemaFingerprint != "" &&
+		saveFP := snap.SchemaFingerprint != "" &&
 			!snap.RoutinesFailed &&
 			!snap.SecurityFailed &&
 			!snap.ConstraintsFailed &&
 			!snap.LinksFailed &&
-			dbAudit.Status != storage.AuditRed {
+			dbAudit.Status != storage.AuditRed
+		if saveFP {
 			nextDBMeta = mergeMetadataJSON(db.MetadataJSON, "", map[string]any{
 				"schema_fingerprint": snap.SchemaFingerprint,
 			})
+		}
+		if snap.DatabaseStorage != nil {
+			baseMeta := nextDBMeta
+			if baseMeta == "" {
+				baseMeta = db.MetadataJSON
+			}
+			nextDBMeta = storage.WithDatabaseStorage(baseMeta, *snap.DatabaseStorage)
+		}
+		dbSizeMB := 0.0
+		if snap.DatabaseSizeMB > 0 && (db.SizeMB <= 0 || srv.Engine != storage.EnginePostgres) {
+			dbSizeMB = snap.DatabaseSizeMB
 		}
 
 		if err := targetStore.ReplaceDatabaseSnapshot(scanCtx, db.ID, storage.DatabaseSnapshot{
@@ -931,6 +948,7 @@ func (s *Service) runScan(
 			SecurityFallbackOnly: snap.SecurityFallbackOnly,
 			LinksFailed:          snap.LinksFailed,
 			DatabaseMetadataJSON: nextDBMeta,
+			DatabaseSizeMB:       dbSizeMB,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
 				finishRun("cancelled", msg(loc, "scan.cancelled"))

@@ -378,6 +378,7 @@ type DatabaseSnapshot struct {
 	LinksFailed          bool
 	PreserveSecurity     bool
 	DatabaseMetadataJSON string
+	DatabaseSizeMB       float64
 }
 
 // SearchDBObjectRow represents a database object search match with server and database context.

@@ -150,6 +150,9 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	if err := s.scanActivity(ctx, ro, cfg.ID, serverKey, &meta); err != nil {
 		return scanner.ServerMeta{}, err
 	}
+	if err := s.scanDatabaseFileSizes(ctx, ro, &meta); err != nil {
+		return scanner.ServerMeta{}, err
+	}
 
 	return meta, nil
 }
@@ -635,4 +638,67 @@ func (s *Scanner) scanAgentJobSteps(ctx context.Context, ro *scanner.ReadOnlyDB,
 		})
 	}
 	return rows.Err()
+}
+
+func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnlyDB, meta *scanner.ServerMeta) error {
+	if len(meta.Databases) == 0 {
+		return nil
+	}
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDatabaseFileSizes)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	defer rows.Close()
+
+	type fileSizes struct {
+		dataMB float64
+		logMB  float64
+	}
+	byDB := make(map[string]fileSizes, len(meta.Databases))
+	for rows.Next() {
+		var (
+			name          string
+			dataMB, logMB float64
+		)
+		if err := rows.Scan(&name, &dataMB, &logMB); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key != "" {
+			byDB[key] = fileSizes{dataMB: dataMB, logMB: logMB}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	measuredAt := s.utcNow().Format(time.RFC3339)
+	for i := range meta.Databases {
+		fs, ok := byDB[strings.ToLower(strings.TrimSpace(meta.Databases[i].Name))]
+		if !ok {
+			continue
+		}
+		info := storage.DatabaseStorageInfo{
+			DataMB:     fs.dataMB,
+			LogMB:      fs.logMB,
+			MeasuredAt: measuredAt,
+		}
+		meta.Databases[i].MetadataJSON = storage.WithDatabaseStorage(meta.Databases[i].MetadataJSON, info)
+		if meta.Databases[i].SizeMB <= 0 {
+			meta.Databases[i].SizeMB = storage.RoundStorageMB(fs.dataMB + fs.logMB)
+		}
+	}
+	return nil
 }

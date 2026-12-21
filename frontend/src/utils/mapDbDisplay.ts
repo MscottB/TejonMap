@@ -16,6 +16,7 @@ import {
   UNMARKED_SORT_RANK,
   type MarkerType,
 } from './markers'
+import { formatSizeMB } from './storageSizing'
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string
 
@@ -23,6 +24,8 @@ export interface EnrichedMapDatabase {
   id: string
   name: string
   state: string
+  sizeMB: number
+  sizeLabel: string
   appSuffix: string
   status: DatabaseStatus | ''
   statusLabel: string
@@ -39,7 +42,7 @@ export interface EnrichedMapDatabase {
 
 export function enrichAndSortMapDatabases(
   serverId: string,
-  dbs: Array<{ id: string; name: string; state?: string }>,
+  dbs: Array<{ id: string; name: string; state?: string; size_mb?: number }>,
   bookmarks: CatalogBookmarkRecord[],
   assetAppLinks: AssetApplicationLink[],
   databaseNotes: Record<string, string>,
@@ -78,8 +81,11 @@ export function enrichAndSortMapDatabases(
     const notePreview = canonicalKey ? (notesLower.get(canonicalKey.toLowerCase()) ?? '') : ''
     const hasNote = notePreview.length > 0
 
+    const sizeMB = typeof db.size_mb === 'number' && Number.isFinite(db.size_mb) && db.size_mb > 0 ? db.size_mb : 0
+    const sizeLabel = formatSizeMB(sizeMB)
     const tooltipParts = [db.name]
     if (appSuffix) tooltipParts.push(`(${appSuffix})`)
+    if (sizeLabel) tooltipParts.push(`[${sizeLabel}]`)
     if (statusLabel) tooltipParts.push(`[${statusLabel}]`)
     if (markerLbl) tooltipParts.push(`· ${markerLbl}`)
     if (notePreview) tooltipParts.push(`— ${notePreview}`)
@@ -97,6 +103,8 @@ export function enrichAndSortMapDatabases(
       id: db.id,
       name: db.name,
       state: db.state ?? '',
+      sizeMB,
+      sizeLabel,
       appSuffix,
       status,
       statusLabel,

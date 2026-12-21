@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest'
+import {
+  analyzeColumnSizing,
+  buildDatabaseSizingCSV,
+  buildDatabaseSizingMarkdown,
+  formatSizeMB,
+  objectTotalSizeMB,
+  parseDatabaseStorage,
+  parseObjectStorage,
+} from './storageSizing'
+
+describe('storageSizing', () => {
+  it('formats sizes across KB, MB, GB, TB and empty values', () => {
+    expect(formatSizeMB(0)).toBe('')
+    expect(formatSizeMB(-5)).toBe('')
+    expect(formatSizeMB(Number.NaN)).toBe('')
+    expect(formatSizeMB(0.0005)).toBe('< 1 KB')
+    expect(formatSizeMB(0.0625)).toBe('64 KB')
+    expect(formatSizeMB(3.456)).toBe('3.46 MB')
+    expect(formatSizeMB(128.4)).toBe('128.4 MB')
+    expect(formatSizeMB(2048)).toBe('2.00 GB')
+    expect(formatSizeMB(2 * 1024 * 1024)).toBe('2.00 TB')
+  })
+
+  it('parses database and object storage JSON safely', () => {
+    expect(parseDatabaseStorage('')).toBeNull()
+    expect(parseDatabaseStorage('{broken')).toBeNull()
+    expect(parseDatabaseStorage('{"compatibility_level":160}')).toBeNull()
+    expect(
+      parseDatabaseStorage('{"storage":{"data_mb":120.5,"index_mb":20.1,"log_mb":32}}')
+    ).toEqual({
+      data_mb: 120.5,
+      index_mb: 20.1,
+      log_mb: 32,
+      data_free_mb: 0,
+      measured_at: undefined,
+    })
+
+    const objJson = JSON.stringify({
+      view_def_hash: 'h1',
+      storage: { data_mb: 10.2, index_mb: 2.3, lob_mb: 4.5, col_avg_width: { payload: 512.4, zero: 0 } },
+    })
+    expect(parseObjectStorage(objJson)).toEqual({
+      total_mb: 0,
+      data_mb: 10.2,
+      index_mb: 2.3,
+      lob_mb: 4.5,
+      data_free_mb: 0,
+      col_avg_width: { payload: 512 },
+    })
+    expect(objectTotalSizeMB({ metadata_json: objJson })).toBe(17)
+  })
+
+  it('classifies heavy LOB columns, fixed bytes, and PG avg_width estimates', () => {
+    expect(analyzeColumnSizing({ name: 'doc', data_type: 'varbinary(max)' })).toMatchObject({
+      category: 'binary',
+      isHeavy: true,
+      fixedBytes: null,
+    })
+    expect(analyzeColumnSizing({ name: 'notes', data_type: 'nvarchar(max)' })).toMatchObject({
+      category: 'large_text',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'big', data_type: 'varchar(5000)' })).toMatchObject({
+      category: 'large_text',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'meta', data_type: 'jsonb' })).toMatchObject({
+      category: 'json_xml',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'tags', data_type: 'integer[]' })).toMatchObject({
+      category: 'spatial_complex',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'id', data_type: 'uniqueidentifier' })).toMatchObject({
+      category: null,
+      isHeavy: false,
+      fixedBytes: 16,
+    })
+    expect(analyzeColumnSizing({ name: 'amount', data_type: 'decimal(18,2)' })).toMatchObject({
+      category: null,
+      fixedBytes: 9,
+    })
+    expect(analyzeColumnSizing({ name: 'code', data_type: 'nchar(10)' })).toMatchObject({
+      fixedBytes: 20,
+    })
+    const pg = analyzeColumnSizing(
+      { name: 'payload', data_type: 'bytea' },
+      { rowEstimate: 1048576, pgAvgWidth: 256 }
+    )
+    expect(pg.pgAvgWidth).toBe(256)
+    expect(pg.estimatedColumnMB).toBeCloseTo(256, 2)
+  })
+
+  it('exports sorted CSV and Markdown with formula neutralization and host redaction', () => {
+    const input = {
+      serverName: 'prod-sql-01.corp.local',
+      databaseName: 'ERP',
+      databaseSizeMB: 300,
+      databaseStorage: { data_mb: 220, index_mb: 30, log_mb: 50 },
+      objects: [
+        {
+          id: 'o1',
+          database_id: 'd1',
+          schema_name: 'dbo',
+          name: 'Small',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 10,
+          description: '',
+          is_encrypted: false,
+          metadata_json: JSON.stringify({ storage: { total_mb: 5, data_mb: 4, index_mb: 1 } }),
+          content_hash: '',
+          last_seen_at: '',
+        },
+        {
+          id: 'o2',
+          database_id: 'd1',
+          schema_name: 'dbo',
+          name: '=SUM(A1)',
+          object_type: 'table',
+          parent_object_id: '',
+          row_estimate: 5000,
+          description: '',
+          is_encrypted: false,
+          metadata_json: JSON.stringify({ storage: { total_mb: 180, data_mb: 150, index_mb: 20, lob_mb: 10 } }),
+          content_hash: '',
+          last_seen_at: '',
+        },
+      ],
+    }
+
+    const csv = buildDatabaseSizingCSV(input, { redactHosts: true })
+    expect(csv).not.toContain('prod-sql-01.corp.local')
+    expect(csv).toContain('HOST_01')
+    expect(csv).toContain("'=SUM(A1)")
+    expect(csv.indexOf('SUM(A1)')).toBeLessThan(csv.indexOf('Small'))
+
+    const md = buildDatabaseSizingMarkdown(input, { redactHosts: true })
+    expect(md).not.toContain('prod-sql-01.corp.local')
+    expect(md).toContain('HOST_01')
+    expect(md).toContain('300.0 MB')
+    expect(md).toContain('180.00')
+    expect(md.indexOf('=SUM(A1)')).toBeLessThan(md.indexOf('Small'))
+  })
+})

@@ -705,6 +705,31 @@ ORDER BY t.schemaname, t.relname`
 	COALESCE(t.n_tup_ins + t.n_tup_upd + t.n_tup_del, 0)::bigint AS write_ops
 FROM pg_catalog.pg_stat_user_tables t
 ORDER BY t.schemaname, t.relname`
+
+	queryDBObjectSizes = `SELECT
+	n.nspname::text AS schema_name,
+	c.relname::text AS table_name,
+	COALESCE(pg_catalog.pg_relation_size(c.oid), 0)::double precision / 1048576.0 AS data_mb,
+	COALESCE(pg_catalog.pg_indexes_size(c.oid), 0)::double precision / 1048576.0 AS index_mb,
+	GREATEST(COALESCE(pg_catalog.pg_table_size(c.oid), 0) - COALESCE(pg_catalog.pg_relation_size(c.oid), 0), 0)::double precision / 1048576.0 AS lob_mb,
+	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0)::double precision / 1048576.0 AS total_mb
+FROM pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'm')
+  AND n.nspname <> 'pg_catalog'
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND n.nspname NOT LIKE 'pg_temp_%'`
+
+	queryDBColumnAvgWidths = `SELECT
+	COALESCE(schemaname::text, '') AS schema_name,
+	COALESCE(tablename::text, '') AS table_name,
+	COALESCE(attname::text, '') AS column_name,
+	COALESCE(avg_width, 0)::int AS avg_width
+FROM pg_catalog.pg_stats
+WHERE schemaname <> 'pg_catalog'
+  AND schemaname <> 'information_schema'
+  AND avg_width > 0`
 )
 
 func allCatalogQueries() map[string]string {
@@ -748,5 +773,7 @@ func allCatalogQueries() map[string]string {
 		"pg_usage_server":           queryPGUsageServer,
 		"pg_table_usage_16":         queryPGTableUsage16,
 		"pg_table_usage_legacy":     queryPGTableUsageLegacy,
+		"db_object_sizes":           queryDBObjectSizes,
+		"db_column_avg_widths":      queryDBColumnAvgWidths,
 	}
 }

@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { BookOpen, Compass, Database, FileCode2, Link2, Sparkles } from 'lucide-vue-next'
+import { BookOpen, Compass, Database, FileCode2, HardDrive, Link2, Sparkles } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { formatLocalDateTime } from '../utils/dateFormat'
 import { formatDependencyTargetLabel } from '../utils/logbook'
+import {
+  analyzeColumnSizing,
+  formatSizeMB,
+  parseObjectStorage,
+  type ColumnSizeHint,
+  type ColumnWeightCategory,
+} from '../utils/storageSizing'
 import type {
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
@@ -57,6 +64,58 @@ const hasUsageData = computed(() => {
 })
 
 const usageSince = computed(() => props.detail.usage?.stats_since || props.detail.usage_stats_since || '')
+
+const objectStorage = computed(() => parseObjectStorage(props.detail.object.metadata_json))
+
+const objectTotalLabel = computed(() => {
+  const s = objectStorage.value
+  if (!s) return ''
+  const total = (s.total_mb ?? 0) > 0 ? s.total_mb : (s.data_mb ?? 0) + (s.index_mb ?? 0) + (s.lob_mb ?? 0)
+  return formatSizeMB(total)
+})
+
+const columnHintsById = computed(() => {
+  const widths = objectStorage.value?.col_avg_width ?? {}
+  const map = new Map<string, ColumnSizeHint>()
+  for (const col of props.detail.columns) {
+    map.set(
+      col.id,
+      analyzeColumnSizing(col, {
+        rowEstimate: props.detail.object.row_estimate,
+        pgAvgWidth: widths[col.name],
+      })
+    )
+  }
+  return map
+})
+
+const heavyColumnCount = computed(() => {
+  let count = 0
+  for (const hint of columnHintsById.value.values()) {
+    if (hint.isHeavy) count++
+  }
+  return count
+})
+
+function categoryBadgeLabel(cat: ColumnWeightCategory): string {
+  switch (cat) {
+    case 'binary':
+      return t('storage.binaryBadge')
+    case 'large_text':
+      return t('storage.lobBadge')
+    case 'json_xml':
+      return t('storage.jsonXmlBadge')
+    case 'spatial_complex':
+      return t('storage.complexBadge')
+  }
+}
+
+function categoryBadgeClass(cat: ColumnWeightCategory): string {
+  if (cat === 'binary') return 'bg-amber-100 text-amber-900 border-amber-300'
+  if (cat === 'large_text') return 'bg-orange-50 text-orange-900 border-orange-200'
+  if (cat === 'json_xml') return 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  return 'bg-slate-100 text-slate-700 border-slate-300'
+}
 
 watch(columnFilter, () => {
   columnLimit.value = PAGE_SIZE
@@ -129,6 +188,40 @@ watch(
       @saved="(rec) => emit('bookmark-saved', rec)"
       @deleted="(kind, id) => emit('bookmark-deleted', kind, id)"
     />
+
+    <div
+      v-if="objectTotalLabel || heavyColumnCount > 0"
+      data-testid="explorer-object-storage-strip"
+      class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600"
+      :title="t('storage.readOnlyMetaHint')"
+    >
+      <span v-if="objectTotalLabel" class="inline-flex items-center gap-1.5 font-semibold text-tejon-navy">
+        <HardDrive class="h-3.5 w-3.5 text-tejon-emerald-dark" aria-hidden="true" />
+        {{ t('storage.sizeLabel') }}: <span class="font-mono">{{ objectTotalLabel }}</span>
+      </span>
+      <span v-if="objectStorage?.data_mb">
+        <strong class="font-semibold text-slate-700">{{ t('storage.data') }}:</strong>
+        <span class="font-mono"> {{ formatSizeMB(objectStorage.data_mb) }}</span>
+      </span>
+      <span v-if="objectStorage?.index_mb">
+        <strong class="font-semibold text-slate-700">{{ t('storage.indexes') }}:</strong>
+        <span class="font-mono"> {{ formatSizeMB(objectStorage.index_mb) }}</span>
+      </span>
+      <span v-if="objectStorage?.lob_mb">
+        <strong class="font-semibold text-amber-800">{{ t('storage.lob') }}:</strong>
+        <span class="font-mono"> {{ formatSizeMB(objectStorage.lob_mb) }}</span>
+      </span>
+      <span v-if="objectStorage?.data_free_mb">
+        <strong class="font-semibold text-slate-700">{{ t('storage.free') }}:</strong>
+        <span class="font-mono"> {{ formatSizeMB(objectStorage.data_free_mb) }}</span>
+      </span>
+      <span
+        v-if="heavyColumnCount > 0"
+        class="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
+      >
+        {{ t('storage.lobColumnsAlert', { count: heavyColumnCount }) }}
+      </span>
+    </div>
 
     <div
       v-if="detail.usage_captured"
@@ -240,8 +333,38 @@ watch(
               {{ col.name }}
             </td>
             <td class="py-2 pr-3 font-mono text-slate-600">
-              {{ col.data_type }}
-              <span class="text-[10px] text-slate-400">{{ col.is_nullable ? 'NULL' : 'NOT NULL' }}</span>
+              <div>
+                {{ col.data_type }}
+                <span class="text-[10px] text-slate-400">{{ col.is_nullable ? 'NULL' : 'NOT NULL' }}</span>
+              </div>
+              <div v-if="columnHintsById.get(col.id)" class="mt-0.5 flex flex-wrap items-center gap-1 font-sans">
+                <span
+                  v-if="columnHintsById.get(col.id)?.category"
+                  :title="t('storage.heavyColTooltip')"
+                  class="rounded border px-1 py-0 text-[9px] font-semibold"
+                  :class="categoryBadgeClass(columnHintsById.get(col.id)!.category!)"
+                >
+                  {{ categoryBadgeLabel(columnHintsById.get(col.id)!.category!) }}
+                </span>
+                <span
+                  v-if="columnHintsById.get(col.id)?.pgAvgWidth"
+                  :title="
+                    t('storage.pgEstColSize', {
+                      bytes: columnHintsById.get(col.id)!.pgAvgWidth!,
+                      size: formatSizeMB(columnHintsById.get(col.id)?.estimatedColumnMB) || '—',
+                    })
+                  "
+                  class="rounded bg-emerald-50 px-1 py-0 font-mono text-[9px] font-semibold text-tejon-emerald-dark"
+                >
+                  {{ t('storage.pgAvgWidthHint', { bytes: columnHintsById.get(col.id)!.pgAvgWidth! }) }}
+                </span>
+                <span
+                  v-else-if="columnHintsById.get(col.id)?.fixedBytes"
+                  class="font-mono text-[9px] text-slate-400"
+                >
+                  {{ t('storage.fixedBytesHint', { bytes: columnHintsById.get(col.id)!.fixedBytes! }) }}
+                </span>
+              </div>
             </td>
             <td class="py-2 pr-3 text-slate-700">
               <span v-if="col.check_or_enum_values" class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] text-indigo-800">

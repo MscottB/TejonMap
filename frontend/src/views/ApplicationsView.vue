@@ -32,6 +32,7 @@ import {
   type ResolvedApplicationAsset,
   type UnmappedDatabaseEntry,
 } from '../types/api'
+import { formatSizeMB } from '../utils/storageSizing'
 
 const appStore = useAppStore()
 const basketStore = useContextBasketStore()
@@ -911,6 +912,14 @@ onActivated(() => {
               >
                 {{ t('apps.kpi.unresolved') }}: {{ detail.summary.unresolved_count }}
               </span>
+              <span
+                v-if="formatSizeMB(detail.summary.estimated_size_mb)"
+                data-testid="app-kpi-estimated-size"
+                :title="t('storage.estimatedFootprintTooltip')"
+                class="rounded-md bg-emerald-50 px-2 py-0.5 font-mono font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
+              >
+                {{ t('storage.estimatedFootprint', { size: formatSizeMB(detail.summary.estimated_size_mb) }) }}
+              </span>
             </div>
 
             <!-- Sub-tabs bar -->
@@ -992,6 +1001,12 @@ onActivated(() => {
                         {{ t(`apps.assetKind.${asset.asset_kind}` as any) }}
                       </span>
                       <span class="font-mono font-bold text-slate-900">{{ asset.display_name }}</span>
+                      <span
+                        v-if="asset.resolved && formatSizeMB(asset.size_mb)"
+                        class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
+                      >
+                        {{ formatSizeMB(asset.size_mb) }}
+                      </span>
                       <span
                         v-if="!asset.resolved"
                         class="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800"

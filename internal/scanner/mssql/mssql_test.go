@@ -1791,3 +1791,61 @@ func TestScanServerMetaSkipsSingleUserAndAllowsAutoCloseF3(t *testing.T) {
 		t.Fatalf("must NOT emit AUTO_CLOSE skip warning by default, got %v", meta.Warnings)
 	}
 }
+
+func TestMSSQLStorageSizingPreservesContentHash(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery(`JOIN sys\.allocation_units`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "data_mb", "index_mb", "lob_mb", "total_mb"}).
+			AddRow("dbo", "Orders", 120.5, 25.25, 10.0, 160.0),
+	)
+	mock.ExpectQuery(`FROM sys\.database_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"data_mb", "log_mb"}).
+			AddRow(200.0, 48.5),
+	)
+
+	ro := scanner.WrapReadOnlyDB(db)
+	origHash := "hash-orders-stable"
+	snap := scanner.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "obj-1", SchemaName: "dbo", Name: "Orders", ObjectType: "table", ContentHash: origHash},
+		},
+	}
+	sc := New()
+	if err := sc.scanDBStorageSizing(context.Background(), ro, "2026-12-21T18:00:00Z", &snap); err != nil {
+		t.Fatalf("scanDBStorageSizing: %v", err)
+	}
+	if snap.Objects[0].ContentHash != origHash {
+		t.Fatalf("ContentHash mutated by sizing metadata: got %q, want %q", snap.Objects[0].ContentHash, origHash)
+	}
+	objInfo, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
+	if !ok || objInfo.TotalMB != 160 || objInfo.DataMB != 120.5 || objInfo.IndexMB != 25.25 || objInfo.LobMB != 10 {
+		t.Fatalf("unexpected ObjectStorageInfo: ok=%v info=%+v", ok, objInfo)
+	}
+	if snap.DatabaseSizeMB != 248.5 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 200 || snap.DatabaseStorage.LogMB != 48.5 || snap.DatabaseStorage.IndexMB != 25.25 {
+		t.Fatalf("unexpected database sizing: size=%v storage=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage)
+	}
+
+	// Verify server-level file breakdown enrichment.
+	mock.ExpectQuery(`JOIN sys\.master_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "data_mb", "log_mb"}).
+			AddRow("ERP", 500.0, 64.0),
+	)
+	meta := scanner.ServerMeta{
+		Databases: []scanner.DatabaseInfo{{Name: "ERP", SizeMB: 0, MetadataJSON: `{"compatibility_level":160}`}},
+	}
+	if err := sc.scanDatabaseFileSizes(context.Background(), ro, &meta); err != nil {
+		t.Fatalf("scanDatabaseFileSizes: %v", err)
+	}
+	dbInfo, ok := storage.ExtractDatabaseStorage(meta.Databases[0].MetadataJSON)
+	if !ok || dbInfo.DataMB != 500 || dbInfo.LogMB != 64 || meta.Databases[0].SizeMB != 564 {
+		t.Fatalf("unexpected server DB file sizes: ok=%v size=%v info=%+v", ok, meta.Databases[0].SizeMB, dbInfo)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+}

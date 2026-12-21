@@ -128,6 +128,7 @@ func BuildLevel1(
 	})
 
 	dbsByServer := make(map[string][]map[string]any)
+	totalSizeByServer := make(map[string]float64)
 	dbServerMap := make(map[string]string, len(dbs))
 	sortedDBs := append([]storage.DatabaseRecord(nil), dbs...)
 	sort.Slice(sortedDBs, func(i, j int) bool {
@@ -138,6 +139,9 @@ func BuildLevel1(
 	})
 	for _, db := range sortedDBs {
 		dbServerMap[db.ID] = db.ServerID
+		if db.SizeMB > 0 && !isGraphSystemDB(db.Name) {
+			totalSizeByServer[db.ServerID] += db.SizeMB
+		}
 		dbsByServer[db.ServerID] = append(dbsByServer[db.ServerID], map[string]any{
 			"id":         db.ID,
 			"name":       db.Name,
@@ -172,6 +176,7 @@ func BuildLevel1(
 				"engine_edition":    srv.EngineEdition,
 				"last_audit_status": string(srv.LastAuditStatus),
 				"database_count":    len(srvDBs),
+				"total_size_mb":     storage.RoundStorageMB(totalSizeByServer[srv.ID]),
 				"databases":         srvDBs,
 			},
 		})
@@ -404,6 +409,7 @@ func BuildLevel2(
 			"state":       db.State,
 			"accessible":  db.Accessible,
 			"owner":       db.Owner,
+			"size_mb":     storage.RoundStorageMB(db.SizeMB),
 		},
 	})
 
@@ -428,6 +434,7 @@ func BuildLevel2(
 					"object_id":   obj.ID,
 					"schema_name": obj.SchemaName,
 					"object_type": obj.ObjectType,
+					"size_mb":     storage.ObjectTotalSizeMB(obj.MetadataJSON),
 				},
 			})
 			acc.addEdge(GraphEdge{
@@ -485,6 +492,7 @@ func BuildLevel2(
 					Data: map[string]any{
 						"object_id":   obj.ID,
 						"object_type": obj.ObjectType,
+						"size_mb":     storage.ObjectTotalSizeMB(obj.MetadataJSON),
 					},
 				})
 			} else {
@@ -541,6 +549,11 @@ func BuildLevel2(
 							Type:       fallbackString(matchedObj.ObjectType, "table"),
 							Label:      qualifiedName(matchedObj.SchemaName, matchedObj.Name),
 							Provenance: "catalog",
+							Data: map[string]any{
+								"object_id":   matchedObj.ID,
+								"object_type": matchedObj.ObjectType,
+								"size_mb":     storage.ObjectTotalSizeMB(matchedObj.MetadataJSON),
+							},
 						})
 						acc.addEdge(GraphEdge{
 							ID:         "edge:contains:" + matchedObj.ID,
@@ -640,6 +653,11 @@ func BuildLevel2(
 						Type:       fallbackString(obj.ObjectType, "table"),
 						Label:      qualifiedName(obj.SchemaName, obj.Name),
 						Provenance: "catalog",
+						Data: map[string]any{
+							"object_id":   obj.ID,
+							"object_type": obj.ObjectType,
+							"size_mb":     storage.ObjectTotalSizeMB(obj.MetadataJSON),
+						},
 					})
 					acc.addEdge(GraphEdge{
 						ID:         "edge:db_obj:" + obj.ID,
@@ -726,4 +744,13 @@ func fallbackString(values ...string) string {
 func shortDeterministicHash(input string) string {
 	sum := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(sum[:6])
+}
+
+func isGraphSystemDB(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "master", "model", "msdb", "tempdb", "postgres", "template0", "template1", "information_schema", "mysql", "performance_schema", "sys":
+		return true
+	default:
+		return false
+	}
 }
