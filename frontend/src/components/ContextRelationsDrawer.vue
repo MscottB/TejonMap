@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Check,
@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next'
+import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import type {
   ContextRelationDiscoveryResult,
@@ -41,9 +42,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const PAGE_SIZE = 50
 const expanded = ref(false)
 const activeTab = ref<'tables' | 'routines' | 'queries' | 'edges'>('tables')
 const tableFilter = ref<'all' | 'fk_parent' | 'fk_child' | 'inferred' | 'routine_table'>('all')
+const limits = reactive({ tables: PAGE_SIZE, routines: PAGE_SIZE, queries: PAGE_SIZE, edges: PAGE_SIZE })
 
 const selectedTableIds = ref<string[]>([])
 const selectedRoutineIds = ref<string[]>([])
@@ -102,6 +105,7 @@ const filteredTables = computed<RelatedTableSuggestion[]>(() => {
 watch(
   () => props.discovery,
   () => {
+    limits.tables = limits.routines = limits.queries = limits.edges = PAGE_SIZE
     const validTables = new Set(relatedTables.value.map((x) => x.id))
     selectedTableIds.value = selectedTableIds.value.filter((id) => validTables.has(id))
     const validRoutines = new Set(relatedRoutines.value.map((x) => x.id))
@@ -111,12 +115,16 @@ watch(
   }
 )
 
+watch(tableFilter, () => {
+  limits.tables = PAGE_SIZE
+})
+
 function toggleId(list: string[], id: string): string[] {
   return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
 }
 
 function toggleAllVisibleTables(): void {
-  const visibleIds = filteredTables.value.map((item) => item.id)
+  const visibleIds = filteredTables.value.slice(0, limits.tables).map((item) => item.id)
   if (visibleIds.length === 0) return
   const allSelected = visibleIds.every((id) => selectedTableIds.value.includes(id))
   if (allSelected) {
@@ -426,7 +434,7 @@ function edgeSourceLabel(source: string): string {
 
               <div class="max-h-52 space-y-1 overflow-y-auto pr-0.5">
                 <label
-                  v-for="item in filteredTables"
+                  v-for="item in filteredTables.slice(0, limits.tables)"
                   :key="`${item.id}:${item.group}`"
                   class="flex cursor-pointer items-start gap-2 rounded border border-slate-200 bg-slate-50/70 px-2 py-1.5 hover:bg-emerald-50/40"
                 >
@@ -451,6 +459,12 @@ function edgeSourceLabel(source: string): string {
                     </p>
                   </div>
                 </label>
+                <ExplorerShowMoreButton
+                  :shown="limits.tables"
+                  :total="filteredTables.length"
+                  test-id="relations-more-tables"
+                  @more="limits.tables += PAGE_SIZE"
+                />
               </div>
             </template>
           </div>
@@ -475,7 +489,7 @@ function edgeSourceLabel(source: string): string {
               </div>
               <div class="max-h-52 space-y-1 overflow-y-auto pr-0.5">
                 <label
-                  v-for="rt in relatedRoutines"
+                  v-for="rt in relatedRoutines.slice(0, limits.routines)"
                   :key="rt.id"
                   class="flex cursor-pointer items-start gap-2 rounded border border-slate-200 bg-slate-50/70 px-2 py-1.5 hover:bg-indigo-50/40"
                 >
@@ -497,6 +511,12 @@ function edgeSourceLabel(source: string): string {
                     </p>
                   </div>
                 </label>
+                <ExplorerShowMoreButton
+                  :shown="limits.routines"
+                  :total="relatedRoutines.length"
+                  test-id="relations-more-routines"
+                  @more="limits.routines += PAGE_SIZE"
+                />
               </div>
             </template>
           </div>
@@ -521,7 +541,7 @@ function edgeSourceLabel(source: string): string {
               </div>
               <div class="max-h-52 space-y-1 overflow-y-auto pr-0.5">
                 <label
-                  v-for="sq in relatedQueries"
+                  v-for="sq in relatedQueries.slice(0, limits.queries)"
                   :key="sq.id"
                   class="flex cursor-pointer items-start gap-2 rounded border border-slate-200 bg-slate-50/70 px-2 py-1.5 hover:bg-teal-50/40"
                 >
@@ -538,6 +558,12 @@ function edgeSourceLabel(source: string): string {
                     </p>
                   </div>
                 </label>
+                <ExplorerShowMoreButton
+                  :shown="limits.queries"
+                  :total="relatedQueries.length"
+                  test-id="relations-more-queries"
+                  @more="limits.queries += PAGE_SIZE"
+                />
               </div>
             </template>
           </div>
@@ -549,7 +575,7 @@ function edgeSourceLabel(source: string): string {
             </p>
             <div v-else class="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
               <div
-                v-for="edge in relationEdges"
+                v-for="edge in relationEdges.slice(0, limits.edges)"
                 :key="edge.key"
                 class="space-y-1 rounded border p-2 text-[11px]"
                 :class="edge.confirmed ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/70'"
@@ -614,6 +640,12 @@ function edgeSourceLabel(source: string): string {
                   </template>
                 </div>
               </div>
+              <ExplorerShowMoreButton
+                :shown="limits.edges"
+                :total="relationEdges.length"
+                test-id="relations-more-edges"
+                @more="limits.edges += PAGE_SIZE"
+              />
             </div>
 
             <div

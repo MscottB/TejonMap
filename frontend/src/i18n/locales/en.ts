@@ -9,6 +9,7 @@ import { applicationsEn } from './applications_en'
 export const en: Record<MessageKey, string> = {
   // Common
   'common.close': 'Close',
+  'common.clipboardCopyFailed': 'Could not copy to clipboard. Check system permissions and try again.',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
   'common.saving': 'Saving...',
@@ -862,6 +863,9 @@ export const en: Record<MessageKey, string> = {
   'context.routinesExpandedNotice': '{count} referencing routine(s) added.',
   'context.copiedAutoClear': '{label} copied to clipboard (60s auto-clear active).',
   'context.copiedSimple': '{label} copied to clipboard.',
+  'context.multipartPartMissingAfterRefresh':
+    'The basket changed ({prev} → {next} part(s)) and part {index} no longer exists. Review the updated parts before copying.',
+  'context.multipartTotalChangedSuffix': ' Total parts changed from {prev} to {next}.',
   'context.contextLabel': 'AI Context',
   'context.promptLabel': 'Rule-inference prompt',
   'context.fileSavedNotice': 'File saved to {path}',

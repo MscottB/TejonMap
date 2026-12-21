@@ -61,6 +61,7 @@ const routineDetail = ref<RoutineRecord | null>(null)
 const columnFilter = ref('')
 const sqlSearch = ref('')
 const copied = ref(false)
+const copyError = ref<string | null>(null)
 
 const accessLoading = ref(false)
 const accessError = ref<string | null>(null)
@@ -80,6 +81,7 @@ async function loadTarget(): Promise<void> {
   columnFilter.value = ''
   sqlSearch.value = ''
   copied.value = false
+  copyError.value = null
   accessSeq++
   accessEntries.value = []
   accessLoading.value = false
@@ -218,6 +220,7 @@ async function copyPayload(): Promise<void> {
       .join('\n')
   }
   if (!text) return
+  copyError.value = null
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true
@@ -225,7 +228,7 @@ async function copyPayload(): Promise<void> {
       copied.value = false
     }, 1600)
   } catch {
-    // Clipboard unavailable
+    copyError.value = t('common.clipboardCopyFailed')
   }
 }
 </script>
@@ -307,6 +310,14 @@ async function copyPayload(): Promise<void> {
       </div>
 
       <!-- Tabs -->
+      <p
+        v-if="copyError"
+        data-testid="quick-peek-copy-error"
+        role="alert"
+        class="border-b border-rose-200 bg-rose-50 px-4 py-1.5 text-[11px] text-rose-800"
+      >
+        {{ copyError }}
+      </p>
       <div class="flex flex-wrap items-center gap-1 border-b border-slate-200 bg-white px-4 py-2 text-xs">
         <template v-if="target.kind === 'object'">
           <button

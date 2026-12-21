@@ -64,6 +64,7 @@ const searchMatchMode = ref<SearchMatchMode>('contains')
 const searching = ref(false)
 const searchResults = ref<SearchResults | null>(null)
 const searchError = ref<string | null>(null)
+const bookmarksError = ref<string | null>(null)
 
 const columnTraceOpen = ref(false)
 const columnTraceTarget = ref<{ objectId: string; columnName: string; qualifiedTableName: string } | null>(null)
@@ -195,6 +196,7 @@ function resetToQuickCatalog(): void {
 function dismissErrors(): void {
   searchError.value = null
   detailError.value = null
+  bookmarksError.value = null
   staleBookmark.value = null
 }
 
@@ -222,10 +224,11 @@ function clearSearch(): void {
 async function loadBookmarks(): Promise<void> {
   const client = getApi()
   if (typeof client.listCatalogBookmarks !== 'function') return
+  bookmarksError.value = null
   try {
     bookmarks.value = (await client.listCatalogBookmarks('', '', '', false, '')) ?? []
-  } catch {
-    // Non-fatal in Explorer views
+  } catch (err) {
+    bookmarksError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -1109,6 +1112,22 @@ async function handleImportDrafts(): Promise<void> {
           @open-annotation="openAnnotationHit"
           @clear="clearSearch"
         />
+
+        <div
+          v-if="bookmarksError"
+          data-testid="explorer-bookmarks-error"
+          role="alert"
+          class="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700"
+        >
+          <span class="min-w-0 break-words">{{ bookmarksError }}</span>
+          <button
+            type="button"
+            class="shrink-0 font-semibold underline hover:text-red-900"
+            @click="loadBookmarks"
+          >
+            {{ t('common.retry') }}
+          </button>
+        </div>
 
         <ExplorerBookmarksPanel
           :bookmarks="bookmarks"

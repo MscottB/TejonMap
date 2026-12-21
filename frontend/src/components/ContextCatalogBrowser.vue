@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { AppWindow, Bookmark, Check, Database, FileCode2, FolderTree, Plus, Star } from 'lucide-vue-next'
 import { useI18n, type MessageKey } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
@@ -39,6 +40,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
 
@@ -85,7 +87,7 @@ function markerLabel(tier: MarkerType): string {
 }
 
 function dbStatusLabel(status: DatabaseStatus): string {
-  return t(`dbStatus.${status}` as MessageKey)
+  return t(`logbook.dbStatus_${status}` as MessageKey)
 }
 
 const dbBookmarkMap = computed(() => {
@@ -419,12 +421,24 @@ async function loadInitialCatalog(): Promise<void> {
   }
 }
 
+let wasDeactivated = false
+
 onMounted(() => {
   void loadInitialCatalog()
 })
 
+onDeactivated(() => {
+  wasDeactivated = true
+})
+
+onActivated(() => {
+  if (!wasDeactivated) return
+  wasDeactivated = false
+  void loadInitialCatalog()
+})
+
 watch(
-  () => serversStore.catalogVersion,
+  () => [serversStore.catalogVersion, appStore.applicationsVersion],
   () => {
     void loadInitialCatalog()
   }

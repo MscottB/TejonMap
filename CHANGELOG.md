@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.33.7
+
+### Español
+- **Etiquetas de estado traducidas en Constructor de Contexto IA:** las bases marcadas como obsoletas, en pruebas, respaldo o dadas de baja ahora muestran su etiqueta traducida en español e inglés en el catálogo y en el selector de Contexto Inteligente.
+- **Copia en partes (1/N) más confiable:** al copiar una parte tras modificar la cesta, la vista se actualiza primero, avisa si cambió el total o si la parte dejó de existir, cierra y reabre bloques de código (` ``` `) en cada corte y evita partir emojis compuestos o caracteres acentuados.
+- **Catálogo y ventanas sincronizados al volver a una pestaña:** el explorador del Constructor de Contexto IA y Contexto Inteligente recargan sus datos al regresar a la pestaña y al actualizar aplicaciones; además, las ventanas modales abiertas recuperan correctamente el foco, `Tab` y `Escape` al volver a la vista.
+- **Errores visibles y cancelación limpia de descargas:** los fallos al cargar listas en la Lente de Permisos, Contexto Inteligente o marcadores del Explorador muestran un aviso con opción de reintento; los errores al copiar al portapapeles se informan de forma clara sin ocultar el contenido; y cancelar la descarga de una actualización deja de mostrar un error en rojo.
+- **Paginación en el panel de relaciones detectadas:** tablas, procedimientos, consultas y vínculos se muestran de 50 en 50 con botón «Mostrar más» para mantener la interfaz ágil en catálogos extensos.
+
+### English
+- **Translated database status labels in AI Context Builder:** databases tagged as deprecated, testing, backup, or decommissioned now show translated labels in both the catalog browser and Smart Context selector.
+- **More reliable split copy (1/N):** copying a part after basket changes refreshes the preview first, warns if the total changed or the requested part no longer exists, closes and reopens fenced code blocks (` ``` `) across splits, and avoids splitting composite emojis or combining characters.
+- **Synced catalog and modal focus when returning to a tab:** the AI Context Builder catalog browser and Smart Context refresh when returning to the tab and after application updates; open modals also regain focus, `Tab` trapping, and `Escape` handling when switching back to a kept-alive view.
+- **Visible errors and clean update cancellation:** load failures in Permission Lens, Smart Context, and Explorer bookmarks now display an error with a retry action; clipboard failures report a clear notice without hiding content; and cancelling an update download no longer shows a red error.
+- **Pagination in the detected relations drawer:** tables, routines, queries, and inferred edges render in batches of 50 with a "Show more" button to keep large catalogs responsive.
+
 ## v2.33.6
 
 ### Español

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { BrainCircuit, Search } from 'lucide-vue-next'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n, type MessageKey } from '../i18n'
+import { useAppStore } from '../stores/app'
 import { useContextBasketStore } from '../stores/contextBasket'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
@@ -22,6 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 const basket = useContextBasketStore()
 const serversStore = useServersStore()
 
@@ -40,6 +42,7 @@ const selectedItemKeys = ref<string[]>([])
 
 const dbBookmarksById = ref<Record<string, CatalogBookmarkRecord>>({})
 const dbOptions = ref<Array<{ id: string; label: string; serverId: string; dbName: string }>>([])
+const dbOptionsError = ref<string | null>(null)
 let dbOptionsSeq = 0
 let searchSeq = 0
 
@@ -48,7 +51,7 @@ function itemKey(item: Pick<SmartContextHit, 'kind' | 'id'>): string {
 }
 
 function dbStatusLabel(status: DatabaseStatus): string {
-  return t(`dbStatus.${status}` as MessageKey)
+  return t(`logbook.dbStatus_${status}` as MessageKey)
 }
 
 function formatDbOptionLabel(opt: { id: string; label: string }): string {
@@ -150,6 +153,7 @@ async function loadDatabaseOptions(): Promise<void> {
   const seq = ++dbOptionsSeq
   const client = getApi()
   if (typeof client.listServers !== 'function' || typeof client.listServerDatabases !== 'function') return
+  dbOptionsError.value = null
   try {
     const [srvs, bmList] = await Promise.all([
       client.listServers(),
@@ -176,17 +180,31 @@ async function loadDatabaseOptions(): Promise<void> {
       }
       dbBookmarksById.value = bmMap
     }
-  } catch {
-    // Non-fatal in Smart Context selector
+  } catch (err) {
+    if (seq === dbOptionsSeq) {
+      dbOptionsError.value = err instanceof Error ? err.message : String(err)
+    }
   }
 }
+
+let wasDeactivated = false
 
 onMounted(() => {
   void loadDatabaseOptions()
 })
 
+onDeactivated(() => {
+  wasDeactivated = true
+})
+
+onActivated(() => {
+  if (!wasDeactivated) return
+  wasDeactivated = false
+  void loadDatabaseOptions()
+})
+
 watch(
-  () => serversStore.catalogVersion,
+  () => [serversStore.catalogVersion, appStore.applicationsVersion],
   () => {
     void loadDatabaseOptions()
   }
@@ -407,6 +425,21 @@ function reasonBadgeClass(reason: string): string {
               {{ formatDbOptionLabel(opt) }}
             </option>
           </select>
+          <div
+            v-if="dbOptionsError"
+            data-testid="smart-context-db-error"
+            role="alert"
+            class="flex items-center justify-between gap-2 rounded bg-red-50 px-2 py-1 text-[10px] text-red-700"
+          >
+            <span class="min-w-0 break-words">{{ dbOptionsError }}</span>
+            <button
+              type="button"
+              class="shrink-0 font-semibold underline hover:text-red-900"
+              @click="loadDatabaseOptions"
+            >
+              {{ t('common.retry') }}
+            </button>
+          </div>
         </div>
 
         <div class="flex items-center gap-2">
@@ -421,6 +454,21 @@ function reasonBadgeClass(reason: string): string {
               {{ tier / 1000 }}k
             </option>
           </select>
+          <div
+            v-if="dbOptionsError"
+            data-testid="smart-context-db-error"
+            role="alert"
+            class="flex items-center justify-between gap-2 rounded bg-red-50 px-2 py-1 text-[10px] text-red-700"
+          >
+            <span class="min-w-0 break-words">{{ dbOptionsError }}</span>
+            <button
+              type="button"
+              class="shrink-0 font-semibold underline hover:text-red-900"
+              @click="loadDatabaseOptions"
+            >
+              {{ t('common.retry') }}
+            </button>
+          </div>
         </div>
       </div>
 

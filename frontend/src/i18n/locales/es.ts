@@ -8,6 +8,7 @@ import { applicationsEs } from './applications_es'
 export const es = {
   // Common
   'common.close': 'Cerrar',
+  'common.clipboardCopyFailed': 'No se pudo copiar al portapapeles. Verifica los permisos del sistema e inténtalo de nuevo.',
   'common.cancel': 'Cancelar',
   'common.save': 'Guardar',
   'common.saving': 'Guardando...',
@@ -862,6 +863,9 @@ export const es = {
   'context.routinesExpandedNotice': '{count} rutina(s) referenciantes agregadas.',
   'context.copiedAutoClear': '{label} copiado al portapapeles (auto-limpieza en 60s activa).',
   'context.copiedSimple': '{label} copiado al portapapeles.',
+  'context.multipartPartMissingAfterRefresh':
+    'La cesta cambió ({prev} → {next} parte(s)) y la parte {index} ya no existe. Revisa las partes actualizadas antes de copiar.',
+  'context.multipartTotalChangedSuffix': ' El total de partes cambió de {prev} a {next}.',
   'context.contextLabel': 'Contexto IA',
   'context.promptLabel': 'Prompt para inferir reglas',
   'context.fileSavedNotice': 'Archivo guardado en {path}',
