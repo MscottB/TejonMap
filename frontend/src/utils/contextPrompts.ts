@@ -115,6 +115,68 @@ export function computeTokenBudget(tokens: number, limit: number): TokenBudgetSt
 
 const SPLIT_MARKERS = ['\n## ', '\n### ', '\n# Table:', '\n【', '\n\n', '\n']
 
+interface FenceState {
+  char: '`' | '~'
+  len: number
+  header: string
+}
+
+const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})([^\r\n]*)$/
+
+function updateFenceState(text: string, initial: FenceState | null): FenceState | null {
+  let state = initial
+  for (const line of text.split('\n')) {
+    const clean = line.endsWith('\r') ? line.slice(0, -1) : line
+    const m = FENCE_LINE_RE.exec(clean)
+    if (!m) continue
+    const marker = m[1]!
+    const rest = m[2] ?? ''
+    if (state === null) {
+      state = {
+        char: marker[0] as '`' | '~',
+        len: marker.length,
+        header: clean.trim(),
+      }
+    } else if (marker[0] === state.char && marker.length >= state.len && rest.trim() === '') {
+      state = null
+    }
+  }
+  return state
+}
+
+function snapToGraphemeBoundary(text: string, maxLen: number): number {
+  if (maxLen >= text.length) return text.length
+  const SegmenterCtor = (Intl as { Segmenter?: new (loc?: string, opts?: { granularity: 'grapheme' }) => { segment(s: string): Iterable<{ index: number; segment: string }> } }).Segmenter
+  if (typeof SegmenterCtor === 'function') {
+    const seg = new SegmenterCtor(undefined, { granularity: 'grapheme' })
+    let lastFit = 0
+    for (const part of seg.segment(text)) {
+      const end = part.index + part.segment.length
+      if (end <= maxLen) {
+        lastFit = end
+      } else {
+        return lastFit > 0 ? lastFit : end
+      }
+    }
+    return text.length
+  }
+  // Fallback when Intl.Segmenter is unavailable: avoid splitting surrogate pairs, combining marks, or ZWJ sequences.
+  let cut = maxLen
+  while (cut > 0) {
+    const prev = text.charCodeAt(cut - 1)
+    const curr = text.charCodeAt(cut)
+    const insideSurrogate = prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff
+    const prevIsZWJ = prev === 0x200d
+    const currIsZWJ = curr === 0x200d
+    const currIsCombining = /^\p{M}/u.test(text.slice(cut, cut + 2))
+    if (!insideSurrogate && !prevIsZWJ && !currIsZWJ && !currIsCombining) {
+      return cut
+    }
+    cut--
+  }
+  return Math.min(text.length, Math.max(1, maxLen))
+}
+
 function findCleanSplitIndex(text: string, maxLen: number): number {
   if (text.length <= maxLen) return text.length
   const minAccept = Math.floor(maxLen * 0.45)
@@ -124,12 +186,12 @@ function findCleanSplitIndex(text: string, maxLen: number): number {
       return idx + 1 // keep leading newline cleanly at boundary
     }
   }
-  return maxLen
+  return snapToGraphemeBoundary(text, maxLen)
 }
 
 /**
  * Splits a large AI context into cleanly bounded parts (1/N .. N/N) at section/table
- * boundaries so users can paste into chat models with smaller message limits.
+ * boundaries, keeping fenced code blocks balanced and never splitting grapheme clusters.
  */
 export function splitContextIntoParts(
   content: string,
@@ -149,19 +211,39 @@ export function splitContextIntoParts(
     ]
   }
 
-  const framingReserve = 140
+  const framingReserve = 160
   const bodyCap = Math.max(120, maxCharsPerPart - framingReserve)
   const rawChunks: string[] = []
   let remaining = content
+  let openFence: FenceState | null = null
 
   while (remaining.length > 0) {
-    if (remaining.length <= bodyCap) {
-      rawChunks.push(remaining.trimEnd())
-      break
+    const reopenPrefix = openFence ? `${openFence.header}\n` : ''
+    const avail = Math.max(40, bodyCap - reopenPrefix.length)
+    let piece: string
+    let hasMore: boolean
+    if (remaining.length <= avail) {
+      piece = `${reopenPrefix}${remaining.trimEnd()}`
+      remaining = ''
+      hasMore = false
+    } else {
+      const cut = findCleanSplitIndex(remaining, avail)
+      const head = remaining.slice(0, cut)
+      const nextRemaining = remaining.slice(cut)
+      // Preserve exact boundary characters when splitting mid-line (no leading newline trimmed).
+      const isLineBoundary = head.endsWith('\n') || nextRemaining.startsWith('\n')
+      piece = `${reopenPrefix}${isLineBoundary ? head.trimEnd() : head}`
+      remaining = isLineBoundary ? nextRemaining.replace(/^\n+/, '') : nextRemaining
+      hasMore = remaining.length > 0
     }
-    const cut = findCleanSplitIndex(remaining, bodyCap)
-    rawChunks.push(remaining.slice(0, cut).trimEnd())
-    remaining = remaining.slice(cut).replace(/^\n+/, '')
+    const nextFence = updateFenceState(piece, null)
+    if (hasMore && nextFence !== null) {
+      piece = `${piece}\n${nextFence.char.repeat(nextFence.len)}`
+      openFence = nextFence
+    } else {
+      openFence = null
+    }
+    rawChunks.push(piece)
   }
 
   const total = rawChunks.length

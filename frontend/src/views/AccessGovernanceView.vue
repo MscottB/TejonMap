@@ -723,6 +723,7 @@ async function handleSaveCustody(clearAll = false): Promise<void> {
 }
 
 async function copySql(key: string, sql: string): Promise<void> {
+  reportError.value = null
   try {
     await navigator.clipboard.writeText(sql)
     copiedSqlKey.value = key
@@ -730,7 +731,7 @@ async function copySql(key: string, sql: string): Promise<void> {
       if (copiedSqlKey.value === key) copiedSqlKey.value = null
     }, 1800)
   } catch {
-    // Clipboard unavailable
+    reportError.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -968,6 +969,8 @@ onMounted(async () => {
 
     <div
       v-if="reportError"
+      data-testid="access-report-error"
+      role="alert"
       class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
     >
       {{ reportError }}

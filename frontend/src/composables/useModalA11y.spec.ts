@@ -136,4 +136,57 @@ describe('useModalA11y stacked modal management', () => {
     expect(wrapper.vm.globalOpen).toBe(false)
     wrapper.unmount()
   })
+
+  it('F40: re-registers KeepAlive modal on activation so focus, Tab trap, and Escape work again', async () => {
+    const KeepAliveModalView = defineComponent({
+      setup() {
+        const modalRef = ref<HTMLElement | null>(null)
+        const open = ref(true)
+        useModalA11y({ open, containerRef: modalRef, dismissible: true, onClose: () => { open.value = false } })
+        return { modalRef, open }
+      },
+      template: `
+        <div v-if="open" ref="modalRef" tabindex="-1" data-testid="ka-modal">
+          <button type="button" data-testid="ka-first">First</button>
+          <button type="button" data-testid="ka-last">Last</button>
+        </div>
+      `,
+    })
+
+    const ParentHarness = defineComponent({
+      components: { KeepAlive, KeepAliveModalView },
+      setup() {
+        const showKA = ref(true)
+        return { showKA }
+      },
+      template: `<div><KeepAlive><KeepAliveModalView v-if="showKA" /></KeepAlive></div>`,
+    })
+
+    const wrapper = mount(ParentHarness, { attachTo: document.body })
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.find('[data-testid="ka-first"]').element)
+
+    // Deactivate then reactivate while modal stays open.
+    wrapper.vm.showKA = false
+    await nextTick()
+    wrapper.vm.showKA = true
+    await nextTick()
+    await nextTick()
+    await nextTick()
+
+    expect(document.activeElement).toBe(wrapper.find('[data-testid="ka-first"]').element)
+
+    // Tab wraps within reactivated modal.
+    const last = wrapper.find('[data-testid="ka-last"]').element as HTMLButtonElement
+    last.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    expect(document.activeElement).toBe(wrapper.find('[data-testid="ka-first"]').element)
+
+    // Escape closes the reactivated modal.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="ka-modal"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

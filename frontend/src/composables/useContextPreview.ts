@@ -164,13 +164,31 @@ export function useContextPreview(
 
   async function handleCopyPart(part: ContextSplitPart): Promise<boolean> {
     error.value = null
+    const requestedIndex = part.index
+    const prevTotal = part.total
     try {
       if (basket.totalCount > 0) {
         const fresh = await ensureFreshPreview()
         if (!fresh) return false
       }
-      const label = t('context.multipartPartLabel', { index: part.index, total: part.total })
-      await copyTextWithOptionalClear(part.content, label)
+      const freshParts = contextParts.value
+      const freshPart = freshParts.find((p) => p.index === requestedIndex)
+      if (!freshPart || !freshPart.content.trim()) {
+        error.value = t('context.multipartPartMissingAfterRefresh', {
+          index: requestedIndex,
+          prev: prevTotal,
+          next: freshParts.length,
+        })
+        return false
+      }
+      const label = t('context.multipartPartLabel', { index: freshPart.index, total: freshPart.total })
+      await copyTextWithOptionalClear(freshPart.content, label)
+      if (freshPart.total !== prevTotal && statusNotice.value) {
+        statusNotice.value += t('context.multipartTotalChangedSuffix', {
+          prev: prevTotal,
+          next: freshPart.total,
+        })
+      }
       return true
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)

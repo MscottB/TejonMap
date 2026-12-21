@@ -171,15 +171,22 @@ const targetDatabaseOptions = computed<Array<{ id: string; name: string }>>(() =
   return opts
 })
 
+let serversSeq = 0
+
 async function loadServers(): Promise<void> {
+  const seq = ++serversSeq
   try {
-    servers.value = (await api.listServers()) ?? []
+    const list = (await api.listServers()) ?? []
+    if (seq !== serversSeq) return
+    servers.value = list
     const firstSrv = servers.value[0]
     if (!targetServerId.value && firstSrv) {
       targetServerId.value = firstSrv.id
     }
-  } catch {
+  } catch (err) {
+    if (seq !== serversSeq) return
     servers.value = []
+    lensError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
@@ -213,9 +220,10 @@ async function loadServerDatabases(srvId: string): Promise<void> {
     const list = (await fn(srvId.trim())) ?? []
     if (seq !== databasesSeq) return
     serverDatabases.value = list
-  } catch {
+  } catch (err) {
     if (seq === databasesSeq) {
       serverDatabases.value = []
+      lensError.value = err instanceof Error ? err.message : String(err)
     }
   }
 }
@@ -604,6 +612,6 @@ async function runTargetQuery(): Promise<void> {
       </div>
     </div>
 
-    <p v-if="lensError" class="mt-2 text-xs text-red-700">{{ lensError }}</p>
+    <p v-if="lensError" role="alert" data-testid="permission-lens-error" class="mt-2 text-xs text-red-700">{{ lensError }}</p>
   </div>
 </template>

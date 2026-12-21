@@ -1,4 +1,4 @@
-import { nextTick, onDeactivated, onUnmounted, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
+import { nextTick, onActivated, onDeactivated, onUnmounted, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 
 export interface UseModalA11yOptions {
   open: MaybeRefOrGetter<boolean>
@@ -123,6 +123,22 @@ export function useModalA11y(options: UseModalA11yOptions): void {
     }
   }
 
+  async function activateAndFocus(): Promise<void> {
+    if (!openModalStack.includes(entry)) {
+      pushToStack()
+    }
+    await nextTick()
+    if (!entry.isOpen()) return
+    if (openModalStack[openModalStack.length - 1] !== entry) return
+    const container = options.containerRef.value
+    if (!container) return
+    const focusables = getFocusableElements(container)
+    const target = focusables[0] ?? container
+    if (target && typeof target.focus === 'function') {
+      target.focus()
+    }
+  }
+
   watch(
     () => Boolean(toValue(options.open)),
     async (isOpen, wasOpen) => {
@@ -130,22 +146,19 @@ export function useModalA11y(options: UseModalA11yOptions): void {
         if (!wasOpen || !openModalStack.includes(entry)) {
           pushToStack()
         }
-        await nextTick()
-        if (!entry.isOpen()) return
-        if (openModalStack[openModalStack.length - 1] !== entry) return
-        const container = options.containerRef.value
-        if (!container) return
-        const focusables = getFocusableElements(container)
-        const target = focusables[0] ?? container
-        if (target && typeof target.focus === 'function') {
-          target.focus()
-        }
+        await activateAndFocus()
       } else if (wasOpen) {
         popFromStack()
       }
     },
     { immediate: true }
   )
+
+  onActivated(() => {
+    if (entry.isOpen()) {
+      void activateAndFocus()
+    }
+  })
 
   onDeactivated(() => {
     popFromStack()

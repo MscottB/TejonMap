@@ -127,6 +127,7 @@ export const useAppStore = defineStore('app', () => {
   const updateError = ref<string | null>(null)
   let unsubUpdateProgress: UnsubscribeFn | null = null
   let silentUpdateCheckAttempted = false
+  let updateDownloadCancelRequested = false
   const pendingQueryDraft = ref<QueryDraftIntent | null>(null)
   const pendingLogbookTarget = ref<LogbookTargetIntent | null>(null)
   const pendingBaselineCapture = ref<BaselineCaptureIntent | null>(null)
@@ -249,7 +250,18 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  function isUpdateCancelledError(err: unknown): boolean {
+    const raw = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase()
+    return (
+      raw.includes('context canceled') ||
+      raw.includes('download cancelled') ||
+      raw.includes('descarga cancelada') ||
+      raw.includes('abort')
+    )
+  }
+
   async function downloadAndInstallUpdate(): Promise<UpdateActionResult> {
+    updateDownloadCancelRequested = false
     updateDownloading.value = true
     updateError.value = null
     updateProgress.value = { phase: 'downloading', percent: 0, downloaded_bytes: 0, total_bytes: 0 }
@@ -257,15 +269,28 @@ export const useAppStore = defineStore('app', () => {
       const res = await api.downloadAndInstallUpdate()
       return res
     } catch (err) {
-      updateError.value = err instanceof Error ? err.message : String(err)
       updateProgress.value = null
+      if (updateDownloadCancelRequested || isUpdateCancelledError(err)) {
+        updateError.value = null
+        return {
+          launched: false,
+          target_version: '',
+          installer_name: '',
+          sha256: '',
+          install_mode: updateSettings.value.install_mode,
+        }
+      }
+      updateError.value = err instanceof Error ? err.message : String(err)
       throw err
     } finally {
+      updateDownloadCancelRequested = false
       updateDownloading.value = false
     }
   }
 
   async function cancelUpdateDownload(): Promise<void> {
+    updateDownloadCancelRequested = true
+    updateError.value = null
     try {
       const fn = getApi().cancelUpdateDownload
       if (typeof fn === 'function') {
