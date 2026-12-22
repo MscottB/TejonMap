@@ -133,10 +133,14 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 			b.WriteString(`<div class="tbl-wrap"><table><thead><tr>`)
 			for _, col := range req.Sections.InventoryColumns {
 				cls := ""
-				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
+				if col == "server_port" || col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
 					cls = ` class="num"`
 				}
-				fmt.Fprintf(&b, `<th%s>%s</th>`, cls, esc(inventoryColLabel(col, en)))
+				titleAttr := ""
+				if hint := inventoryColHint(col, en); hint != "" {
+					titleAttr = fmt.Sprintf(` title="%s"`, esc(hint))
+				}
+				fmt.Fprintf(&b, `<th%s%s>%s</th>`, cls, titleAttr, esc(inventoryColLabel(col, en)))
 			}
 			b.WriteString(`</tr></thead><tbody>`)
 			for _, row := range data.Databases {
@@ -144,7 +148,7 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 				for _, col := range req.Sections.InventoryColumns {
 					val := inventoryColValue(row, col, en)
 					switch col {
-					case "size_total", "objects_count", "routines_count", "days_inactive", "sessions":
+					case "server_port", "size_total", "objects_count", "routines_count", "days_inactive", "sessions":
 						fmt.Fprintf(&b, `<td class="num">%s</td>`, esc(val))
 					case "operational_status":
 						fmt.Fprintf(&b, `<td><span class="pill">%s</span></td>`, esc(val))

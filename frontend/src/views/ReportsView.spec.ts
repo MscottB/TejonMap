@@ -351,4 +351,184 @@ describe('ReportsView', () => {
     expect(deletePresetSpy).toHaveBeenCalledWith('rp-1')
     expect(wrapper.find('[data-testid="report-preset-item-rp-1"]').exists()).toBe(false)
   })
+
+  it('supports multi-server DB scope filtering, separate IP/port/instance columns, default last_use, and column tooltips', async () => {
+    const { api, previewSpy } = buildMockApi(false)
+    previewSpy.mockResolvedValue({
+      scope_label: 'Todo el espacio de trabajo',
+      preview_limit: 100,
+      summary: {
+        servers_count: 2,
+        databases_count: 3,
+        tables_count: 10,
+        total_size_mb: 1792,
+        data_mb: 1200,
+        index_mb: 256,
+        log_mb: 236,
+        free_mb: 100,
+        identified_db_count: 1,
+        identified_size_mb: 1024,
+        unmapped_db_count: 2,
+        unmapped_size_mb: 768,
+        cleanup_candidate_count: 0,
+        cleanup_candidate_mb: 0,
+        reclaimable_free_and_log_mb: 0,
+        blocker_count: 0,
+        redacted: false,
+        policy_forced_redaction: false,
+        generated_at: '2026-12-22T12:00:00Z',
+      },
+      data: {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'SQL-PROD-01',
+            server_host: '10.20.30.40',
+            server_port: 1433,
+            server_instance: 'CORPINST',
+            engine: 'mssql',
+            engine_version: '16.0',
+            database_id: 'db-1',
+            database_name: 'ERP_Core',
+            state: 'ONLINE',
+            operational_status: 'active',
+            applications: 'Portal',
+            owner: 'dbo',
+            description: 'Core ERP',
+            size_mb: 1024,
+            data_mb: 600,
+            index_mb: 120,
+            log_mb: 204,
+            free_mb: 100,
+            objects_count: 10,
+            views_count: 1,
+            routines_count: 4,
+            read_ops: 20,
+            write_ops: 5,
+            last_activity_at: '2026-12-21T10:00:00Z',
+            active_sessions: 2,
+            last_scanned_at: '2026-12-22T11:00:00Z',
+            is_favorite: true,
+          },
+          {
+            server_id: 'srv-2',
+            server_name: 'PG-DWH-02',
+            server_host: '10.20.30.50',
+            server_port: 5432,
+            server_instance: '',
+            engine: 'postgres',
+            engine_version: '16.2',
+            database_id: 'db-3',
+            database_name: 'analytics_dwh',
+            state: 'ONLINE',
+            operational_status: 'active',
+            applications: '',
+            owner: 'postgres',
+            description: '',
+            size_mb: 256,
+            data_mb: 200,
+            index_mb: 56,
+            log_mb: 0,
+            free_mb: 0,
+            objects_count: 5,
+            views_count: 0,
+            routines_count: 2,
+            read_ops: 0,
+            write_ops: 0,
+            last_activity_at: '',
+            active_sessions: 0,
+            last_scanned_at: '2026-12-22T11:00:00Z',
+            is_favorite: false,
+          },
+        ],
+        top_tables: [],
+        blockers: [],
+        dependencies: [],
+        accounts: [],
+        cleanup: [],
+        total_databases: 2,
+        total_top_tables: 0,
+        total_blockers: 0,
+        total_dependencies: 0,
+        total_accounts: 0,
+        total_cleanup: 0,
+      },
+    })
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      getReportCatalogMeta: vi.fn().mockResolvedValue({
+        servers: [
+          { id: 'srv-1', name: 'SQL-PROD-01', host: '10.20.30.40', port: 1433, instance_name: 'CORPINST', engine: 'mssql', database_count: 2, total_size_mb: 1536 },
+          { id: 'srv-2', name: 'PG-DWH-02', host: '10.20.30.50', port: 5432, engine: 'postgres', database_count: 1, total_size_mb: 256 },
+        ],
+        databases: [
+          {
+            id: 'db-1', server_id: 'srv-1', server_name: 'SQL-PROD-01', server_host: '10.20.30.40', engine: 'mssql', name: 'ERP_Core',
+            state: 'ONLINE', operational_status: 'active', size_mb: 1024, has_app: true, app_names: 'Portal', is_favorite: true, is_system: false,
+          },
+          {
+            id: 'db-2', server_id: 'srv-1', server_name: 'SQL-PROD-01', server_host: '10.20.30.40', engine: 'mssql', name: 'OldDB',
+            state: 'ONLINE', operational_status: 'deprecated', size_mb: 512, has_app: false, app_names: '', is_favorite: false, is_system: false,
+          },
+          {
+            id: 'db-3', server_id: 'srv-2', server_name: 'PG-DWH-02', server_host: '10.20.30.50', engine: 'postgres', name: 'analytics_dwh',
+            state: 'ONLINE', operational_status: 'active', size_mb: 256, has_app: false, app_names: '', is_favorite: false, is_system: false,
+          },
+        ],
+        applications: [],
+        bookmark_groups: [],
+        workspace_name: 'Default',
+        enforce_host_redaction: false,
+      }),
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    // Default Master Inventory includes last_use, clearer Reads/Writes label, and tooltips on Rutinas & Sesiones.
+    const initialReq = previewSpy.mock.calls[0]?.[0]
+    expect(initialReq.sections.inventory_columns).toContain('last_use')
+    const headers = wrapper.findAll('thead th')
+    expect(headers.some((th) => th.text().includes('Lecturas / Escrituras'))).toBe(true)
+    const routinesTh = headers.find((th) => th.text().includes('Rutinas'))
+    const sessionsTh = headers.find((th) => th.text().includes('Sesiones'))
+    expect(routinesTh?.attributes('title')).toContain('procedimientos almacenados')
+    expect(sessionsTh?.attributes('title')).toContain('Conexiones activas')
+
+    // Pick srv-1 in Servers mode and refine down to exact DBs from that server, then combine with srv-2.
+    await wrapper.get('[data-testid="report-scope-servers"]').trigger('click')
+    await wrapper.get('[data-testid="report-srv-srv-1"]').setValue(true)
+    await wrapper.get('[data-testid="report-servers-refine-dbs"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="report-db-db-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="report-db-db-1"]').setValue(true)
+
+    await wrapper.get('[data-testid="report-db-srv-filter-srv-2"]').trigger('click')
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="report-db-db-3"]').setValue(true)
+    await wrapper.get('[data-testid="report-db-srv-filter-all"]').trigger('click')
+    expect(wrapper.find('[data-testid="report-db-db-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(true)
+
+    // Enable separate Host/IP, Port, and Instance columns.
+    await wrapper.get('[data-testid="report-col-server_host"]').setValue(true)
+    await wrapper.get('[data-testid="report-col-server_port"]').setValue(true)
+    await wrapper.get('[data-testid="report-col-server_instance"]').setValue(true)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const lastReq = previewSpy.mock.calls.at(-1)?.[0]
+    expect(lastReq.scope.mode).toBe('databases')
+    expect(lastReq.scope.database_ids).toEqual(['db-1', 'db-3'])
+    expect(lastReq.sections.inventory_columns).toEqual(expect.arrayContaining(['server_host', 'server_port', 'server_instance']))
+    const txt = wrapper.text()
+    expect(txt).toContain('10.20.30.40')
+    expect(txt).toContain('1433')
+    expect(txt).toContain('CORPINST')
+    expect(txt).toContain('10.20.30.50')
+    expect(txt).toContain('5432')
+  })
 })

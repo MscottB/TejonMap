@@ -63,7 +63,7 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 			seps := make([]string, 0, len(req.Sections.InventoryColumns))
 			for _, col := range req.Sections.InventoryColumns {
 				headers = append(headers, mdCell(inventoryColLabel(col, en)))
-				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
+				if col == "server_port" || col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
 					seps = append(seps, "---:")
 				} else {
 					seps = append(seps, "---")

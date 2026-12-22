@@ -57,6 +57,9 @@ var validOperationalStatuses = map[string]bool{
 // AllInventoryColumns lists every valid database inventory column in canonical display order.
 var AllInventoryColumns = []string{
 	"server",
+	"server_host",
+	"server_port",
+	"server_instance",
 	"engine",
 	"database",
 	"operational_status",
@@ -86,11 +89,11 @@ var validInventoryColSet = func() map[string]bool {
 func DefaultInventoryColumns(template string) []string {
 	switch strings.ToLower(strings.TrimSpace(template)) {
 	case TemplateMigration:
-		return []string{"server", "engine", "database", "operational_status", "applications", "size_total", "size_breakdown", "objects_count", "routines_count", "activity"}
+		return []string{"server", "engine", "database", "operational_status", "applications", "size_total", "size_breakdown", "objects_count", "routines_count", "activity", "last_use"}
 	case TemplateCleanup:
 		return []string{"server", "database", "operational_status", "applications", "size_total", "size_breakdown", "activity", "last_use", "days_inactive", "sessions", "last_scanned"}
 	default:
-		return []string{"server", "engine", "database", "operational_status", "applications", "owner", "description", "size_total", "size_breakdown", "objects_count", "routines_count", "activity", "sessions"}
+		return []string{"server", "engine", "database", "operational_status", "applications", "owner", "description", "size_total", "size_breakdown", "objects_count", "routines_count", "activity", "last_use", "sessions"}
 	}
 }
 
@@ -158,6 +161,9 @@ type CatalogMeta struct {
 type CatalogServerOption struct {
 	ID            string  `json:"id"`
 	Name          string  `json:"name"`
+	Host          string  `json:"host,omitempty"`
+	Port          int     `json:"port,omitempty"`
+	InstanceName  string  `json:"instance_name,omitempty"`
 	Engine        string  `json:"engine"`
 	DatabaseCount int     `json:"database_count"`
 	TotalSizeMB   float64 `json:"total_size_mb"`
@@ -168,6 +174,7 @@ type CatalogDatabaseOption struct {
 	ID                string  `json:"id"`
 	ServerID          string  `json:"server_id"`
 	ServerName        string  `json:"server_name"`
+	ServerHost        string  `json:"server_host,omitempty"`
 	Engine            string  `json:"engine"`
 	Name              string  `json:"name"`
 	State             string  `json:"state"`
@@ -217,6 +224,9 @@ type ReportSummary struct {
 type DatabaseRow struct {
 	ServerID          string  `json:"server_id"`
 	ServerName        string  `json:"server_name"`
+	ServerHost        string  `json:"server_host,omitempty"`
+	ServerPort        int     `json:"server_port,omitempty"`
+	ServerInstance    string  `json:"server_instance,omitempty"`
 	Engine            string  `json:"engine"`
 	EngineVersion     string  `json:"engine_version"`
 	DatabaseID        string  `json:"database_id"`

@@ -161,6 +161,12 @@ func renderCSV(req ReportRequest, data ReportData) string {
 			vals := make([]string, 0, len(req.Sections.InventoryColumns))
 			for _, col := range req.Sections.InventoryColumns {
 				switch col {
+				case "server_port":
+					if row.ServerPort > 0 {
+						vals = append(vals, strconv.Itoa(row.ServerPort))
+					} else {
+						vals = append(vals, "")
+					}
 				case "size_total":
 					vals = append(vals, fmt.Sprintf("%.4f", row.SizeMB))
 				case "objects_count":

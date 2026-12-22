@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import type {
+  CatalogServerOption,
   ReportCatalogMeta,
   ReportPresetRecord,
   ReportRequest,
@@ -37,9 +38,40 @@ const { t } = useI18n()
 
 const dbSearch = ref('')
 const dbVisibleCap = ref(100)
+const dbServerFilter = ref<string[]>([])
 const showPresetForm = ref(false)
 const presetName = ref('')
 const presetDesc = ref('')
+
+function formatServerEndpoint(srv: CatalogServerOption): string {
+  const host = srv.host?.trim() ?? ''
+  if (!host) return srv.instance_name?.trim() ?? ''
+  let out = host
+  if (srv.port && srv.port > 0) out += `:${srv.port}`
+  if (srv.instance_name?.trim()) out += `\\${srv.instance_name.trim()}`
+  return out
+}
+
+function selectAllServers(): void {
+  patchScope({ server_ids: (props.meta?.servers ?? []).map((s) => s.id) })
+}
+
+function refineDatabasesFromServers(): void {
+  dbServerFilter.value = [...props.modelValue.scope.server_ids]
+  dbVisibleCap.value = 100
+  patchScope({ mode: 'databases' })
+}
+
+function toggleDbServerFilter(id: string): void {
+  const cur = dbServerFilter.value
+  dbServerFilter.value = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+  dbVisibleCap.value = 100
+}
+
+function clearDbServerFilter(): void {
+  dbServerFilter.value = []
+  dbVisibleCap.value = 100
+}
 
 function submitPreset(): void {
   const clean = presetName.value.trim()
@@ -52,8 +84,11 @@ function submitPreset(): void {
 
 const ALL_STATUSES = ['active', 'testing', 'backup', 'unused', 'deprecated', 'decommissioned', 'unclassified'] as const
 
-const inventoryColumnDefs = computed(() => [
+const inventoryColumnDefs = computed<Array<{ id: string; label: string; hint?: string }>>(() => [
   { id: 'server', label: t('reports.colServer') },
+  { id: 'server_host', label: t('reports.colServerHost'), hint: t('reports.colServerHostHint') },
+  { id: 'server_port', label: t('reports.colServerPort'), hint: t('reports.colServerPortHint') },
+  { id: 'server_instance', label: t('reports.colServerInstance'), hint: t('reports.colServerInstanceHint') },
   { id: 'engine', label: t('reports.colEngine') },
   { id: 'database', label: t('reports.colDatabase') },
   { id: 'operational_status', label: t('reports.colStatus') },
@@ -63,11 +98,11 @@ const inventoryColumnDefs = computed(() => [
   { id: 'size_total', label: t('reports.colSize') },
   { id: 'size_breakdown', label: t('reports.colBreakdown') },
   { id: 'objects_count', label: t('reports.colObjects') },
-  { id: 'routines_count', label: t('reports.colRoutines') },
-  { id: 'activity', label: t('reports.colActivity') },
-  { id: 'last_use', label: t('reports.colLastUse') },
+  { id: 'routines_count', label: t('reports.colRoutines'), hint: t('reports.colRoutinesHint') },
+  { id: 'activity', label: t('reports.colActivity'), hint: t('reports.colActivityHint') },
+  { id: 'last_use', label: t('reports.colLastUse'), hint: t('reports.colLastUseHint') },
   { id: 'days_inactive', label: t('reports.colDaysInactive') },
-  { id: 'sessions', label: t('reports.colSessions') },
+  { id: 'sessions', label: t('reports.colSessions'), hint: t('reports.colSessionsHint') },
   { id: 'last_scanned', label: t('reports.colLastScanned') },
 ])
 
@@ -91,8 +126,9 @@ const filteredDBs = computed(() => {
   return all.filter((db) => {
     if (!props.modelValue.scope.include_system_dbs && db.is_system) return false
     if (!props.modelValue.scope.include_not_visible && db.state === 'NOT_VISIBLE_IN_LAST_SCAN') return false
+    if (dbServerFilter.value.length > 0 && !dbServerFilter.value.includes(db.server_id)) return false
     if (!needle) return true
-    return `${db.server_name} ${db.name} ${db.app_names}`.toLowerCase().includes(needle)
+    return `${db.server_name} ${db.server_host ?? ''} ${db.name} ${db.app_names}`.toLowerCase().includes(needle)
   })
 })
 
@@ -177,7 +213,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
     patchSections({ inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total'] })
   } else {
     patchSections({
-      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use', 'sessions'],
+      inventory_columns: ['server', 'server_host', 'server_port', 'server_instance', 'engine', 'database', 'operational_status', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use', 'sessions'],
     })
   }
 }
@@ -300,28 +336,92 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
       </div>
 
       <!-- Servers picker -->
-      <div v-if="modelValue.scope.mode === 'servers'" class="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-        <p v-if="!(meta?.servers?.length)" class="text-xs text-slate-500">{{ t('reports.scopeNoServers') }}</p>
-        <label
-          v-for="srv in meta?.servers ?? []"
-          :key="srv.id"
-          class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
-        >
-          <span class="flex items-center gap-2 truncate">
-            <input
-              type="checkbox"
-              :checked="modelValue.scope.server_ids.includes(srv.id)"
-              class="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-              @change="toggleServer(srv.id)"
-            />
-            <span class="truncate font-medium text-slate-800">{{ srv.name }}</span>
+      <div v-if="modelValue.scope.mode === 'servers'" class="space-y-2">
+        <div v-if="meta?.servers?.length" class="flex items-center justify-between text-[11px] text-slate-600">
+          <span>
+            {{
+              modelValue.scope.server_ids.length === 0
+                ? t('reports.scopeServersAllActive', { total: meta.servers.length })
+                : t('reports.scopeServersSelected', { selected: modelValue.scope.server_ids.length, total: meta.servers.length })
+            }}
           </span>
-          <span class="shrink-0 text-[11px] text-slate-500">{{ formatSizeMB(srv.total_size_mb) || '0 MB' }}</span>
-        </label>
+          <div class="flex gap-2">
+            <button type="button" data-testid="report-servers-select-all" class="text-teal-700 hover:underline" @click="selectAllServers">
+              {{ t('reports.scopeServersAll') }}
+            </button>
+            <button type="button" data-testid="report-servers-clear" class="text-slate-500 hover:underline" @click="patchScope({ server_ids: [] })">
+              {{ t('reports.scopeClearSelection') }}
+            </button>
+          </div>
+        </div>
+        <div class="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+          <p v-if="!(meta?.servers?.length)" class="text-xs text-slate-500">{{ t('reports.scopeNoServers') }}</p>
+          <label
+            v-for="srv in meta?.servers ?? []"
+            :key="srv.id"
+            class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <input
+                type="checkbox"
+                :data-testid="`report-srv-${srv.id}`"
+                :checked="modelValue.scope.server_ids.includes(srv.id)"
+                class="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                @change="toggleServer(srv.id)"
+              />
+              <span class="min-w-0">
+                <span class="block truncate font-medium text-slate-800">{{ srv.name }}</span>
+                <span v-if="formatServerEndpoint(srv) || srv.database_count" class="block truncate text-[10px] text-slate-500">
+                  {{ [formatServerEndpoint(srv), `${srv.database_count} BD`].filter(Boolean).join(' · ') }}
+                </span>
+              </span>
+            </span>
+            <span class="shrink-0 text-[11px] text-slate-500">{{ formatSizeMB(srv.total_size_mb) || '0 MB' }}</span>
+          </label>
+        </div>
+        <button
+          v-if="meta?.servers?.length"
+          type="button"
+          data-testid="report-servers-refine-dbs"
+          class="w-full rounded-md border border-teal-200 bg-teal-50/70 px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+          @click="refineDatabasesFromServers"
+        >
+          {{ t('reports.scopeRefineDBs') }}
+        </button>
       </div>
 
       <!-- Databases picker -->
       <div v-if="modelValue.scope.mode === 'databases'" class="space-y-2">
+        <div v-if="meta?.servers?.length" class="space-y-1">
+          <div class="text-[10px] font-medium text-slate-500">{{ t('reports.scopeFilterByServers') }}</div>
+          <div class="flex flex-wrap gap-1">
+            <button
+              type="button"
+              data-testid="report-db-srv-filter-all"
+              class="rounded-full border px-2 py-0.5 text-[10px] font-medium transition"
+              :class="dbServerFilter.length === 0
+                ? 'border-teal-600 bg-teal-50 text-teal-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+              @click="clearDbServerFilter"
+            >
+              {{ t('reports.scopeServersAll') }}
+            </button>
+            <button
+              v-for="srv in meta.servers"
+              :key="srv.id"
+              type="button"
+              :data-testid="`report-db-srv-filter-${srv.id}`"
+              :title="formatServerEndpoint(srv) || srv.name"
+              class="max-w-[140px] truncate rounded-full border px-2 py-0.5 text-[10px] font-medium transition"
+              :class="dbServerFilter.includes(srv.id)
+                ? 'border-teal-600 bg-teal-50 text-teal-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+              @click="toggleDbServerFilter(srv.id)"
+            >
+              {{ srv.name }}
+            </button>
+          </div>
+        </div>
         <input
           v-model="dbSearch"
           type="text"
@@ -508,7 +608,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           </div>
         </div>
         <div class="grid grid-cols-2 gap-1 text-[11px] text-slate-700">
-          <label v-for="col in inventoryColumnDefs" :key="col.id" class="flex cursor-pointer items-center gap-1.5">
+          <label v-for="col in inventoryColumnDefs" :key="col.id" :title="col.hint" class="flex cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
               :data-testid="`report-col-${col.id}`"
@@ -516,7 +616,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
               class="rounded border-slate-300 text-teal-600"
               @change="toggleColumn(col.id)"
             />
-            <span class="truncate">{{ col.label }}</span>
+            <span class="truncate" :class="col.hint ? 'underline decoration-dotted decoration-slate-400 underline-offset-2' : ''">{{ col.label }}</span>
           </label>
         </div>
       </div>

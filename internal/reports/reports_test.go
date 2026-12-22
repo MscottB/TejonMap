@@ -13,8 +13,8 @@ func sampleDataset() Dataset {
 		AppVersion:    "2.36.0",
 		GeneratedAt:   "2026-12-22T12:00:00Z",
 		Servers: []storage.ServerRecord{
-			{ID: "srv-1", Name: "SQL-PROD-01", Engine: storage.EngineMSSQL, Host: "10.20.30.40", InstanceName: "CORPINST", Username: "svc_tejon_ro", EngineVersion: "16.0"},
-			{ID: "srv-2", Name: "PG-DWH-02", Engine: storage.EnginePostgres, Host: "pg-dwh.corp.local", Username: "dwh_reader", EngineVersion: "16.2"},
+			{ID: "srv-1", Name: "SQL-PROD-01", Engine: storage.EngineMSSQL, Host: "10.20.30.40", Port: 1433, InstanceName: "CORPINST", Username: "svc_tejon_ro", EngineVersion: "16.0"},
+			{ID: "srv-2", Name: "PG-DWH-02", Engine: storage.EnginePostgres, Host: "pg-dwh.corp.local", Port: 5432, Username: "dwh_reader", EngineVersion: "16.2"},
 		},
 		Databases: []storage.DatabaseRecord{
 			{
@@ -220,6 +220,7 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 			Sections: ReportSections{
 				ExecutiveKPIs:     true,
 				DatabaseInventory: true,
+				InventoryColumns:  AllInventoryColumns,
 				TopTables:         true,
 				MigrationBlockers: true,
 				CrossDependencies: true,
@@ -248,6 +249,7 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 			Sections: ReportSections{
 				ExecutiveKPIs:     true,
 				DatabaseInventory: true,
+				InventoryColumns:  AllInventoryColumns,
 				TopTables:         true,
 				MigrationBlockers: true,
 				CrossDependencies: true,
@@ -395,5 +397,103 @@ func TestReportsPhase2InactivityAccessRisksAndFailingJobs(t *testing.T) {
 	})
 	if !strings.Contains(jobsCSV.Content, "'=NightlySync") || strings.Contains(jobsCSV.Content, "JobSecret99") || strings.Contains(jobsCSV.Content, "10.20.30.40") {
 		t.Fatalf("unexpected failing_jobs CSV:\n%s", jobsCSV.Content)
+	}
+}
+
+func TestReportsServerEndpointColumnsAndScopeLabels(t *testing.T) {
+	ds := sampleDataset()
+
+	// Default columns include last_use in Inventory and Migration templates.
+	for _, tpl := range []string{TemplateInventory, TemplateMigration} {
+		cols := DefaultInventoryColumns(tpl)
+		found := false
+		for _, c := range cols {
+			if c == "last_use" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("template %s default columns missing last_use: %v", tpl, cols)
+		}
+	}
+
+	// BuildCatalogMeta exposes host/port/instance on servers and server_host on databases.
+	meta := BuildCatalogMeta(ds)
+	if len(meta.Servers) != 2 {
+		t.Fatalf("expected 2 servers in meta, got %d", len(meta.Servers))
+	}
+	var srv1Found bool
+	for _, s := range meta.Servers {
+		if s.ID == "srv-1" {
+			srv1Found = s.Host == "10.20.30.40" && s.Port == 1433 && s.InstanceName == "CORPINST"
+		}
+	}
+	if !srv1Found {
+		t.Fatalf("expected srv-1 host/port/instance in catalog meta: %+v", meta.Servers)
+	}
+
+	// ScopeServers with empty ServerIDs means "all servers".
+	allPrev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if allPrev.ScopeLabel != "Todos los servidores" || allPrev.Summary.DatabasesCount != 3 {
+		t.Fatalf("expected all servers scope label and 3 DBs, got %q (%d)", allPrev.ScopeLabel, allPrev.Summary.DatabasesCount)
+	}
+	allPrevEN := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "en"},
+	})
+	if allPrevEN.ScopeLabel != "All servers" {
+		t.Fatalf("expected EN all servers label, got %q", allPrevEN.ScopeLabel)
+	}
+	srv2Prev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-2"}},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if srv2Prev.Summary.DatabasesCount != 1 || srv2Prev.Data.Databases[0].DatabaseName != "analytics_dwh" {
+		t.Fatalf("expected only srv-2 analytics_dwh, got %+v", srv2Prev.Data.Databases)
+	}
+
+	// Separate server_host, server_port, server_instance columns across HTML, Markdown, and CSV.
+	cols := []string{"server", "server_host", "server_port", "server_instance", "database", "routines_count", "activity", "sessions"}
+	htmlRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: cols},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	})
+	for _, want := range []string{"Host / IP", "Puerto", "Instancia", "Lecturas / Escrituras", "10.20.30.40", "1433", "CORPINST", "pg-dwh.corp.local", "5432", `title="Cantidad total de procedimientos almacenados`, `title="Conexiones activas hacia esta base de datos`} {
+		if !strings.Contains(htmlRep.Content, want) {
+			t.Fatalf("HTML report missing %q", want)
+		}
+	}
+	mdRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: cols},
+		Branding: ReportBranding{Format: FormatMarkdown, Locale: "en"},
+	})
+	if !strings.Contains(mdRep.Content, "Host / IP | Port | Instance") || !strings.Contains(mdRep.Content, "Reads / Writes") {
+		t.Fatalf("Markdown report missing expected headers:\n%s", mdRep.Content)
+	}
+
+	// CSV outputs blank cell when port is 0 or instance is empty.
+	dsNoPort := sampleDataset()
+	dsNoPort.Servers[1].Port = 0
+	csvRep := GenerateReport(dsNoPort, ReportRequest{
+		Template: TemplateCustom,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-2"}},
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: []string{"server", "server_host", "server_port", "server_instance", "database"}},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetInventory, Locale: "es"},
+	})
+	lines := strings.Split(strings.TrimPrefix(csvRep.Content, "\xef\xbb\xbf"), "\r\n")
+	if lines[0] != "Servidor,Host / IP,Puerto,Instancia,Base de datos" || lines[1] != "PG-DWH-02,pg-dwh.corp.local,,,analytics_dwh" {
+		t.Fatalf("unexpected endpoint CSV: %q", lines)
 	}
 }

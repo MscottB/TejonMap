@@ -2319,6 +2319,9 @@ export interface ReportRequest {
 export interface CatalogServerOption {
   id: string
   name: string
+  host?: string
+  port?: number
+  instance_name?: string
   engine: string
   database_count: number
   total_size_mb: number
@@ -2328,6 +2331,7 @@ export interface CatalogDatabaseOption {
   id: string
   server_id: string
   server_name: string
+  server_host?: string
   engine: string
   name: string
   state: string
@@ -2383,6 +2387,9 @@ export interface ReportSummary {
 export interface ReportDatabaseRow {
   server_id: string
   server_name: string
+  server_host?: string
+  server_port?: number
+  server_instance?: string
   engine: string
   engine_version: string
   database_id: string

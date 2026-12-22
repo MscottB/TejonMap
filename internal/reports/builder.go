@@ -327,6 +327,7 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 			ID:                db.ID,
 			ServerID:          db.ServerID,
 			ServerName:        srv.Name,
+			ServerHost:        srv.Host,
 			Engine:            string(srv.Engine),
 			Name:              db.Name,
 			State:             db.State,
@@ -349,6 +350,9 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 		meta.Servers = append(meta.Servers, CatalogServerOption{
 			ID:            srv.ID,
 			Name:          srv.Name,
+			Host:          srv.Host,
+			Port:          srv.Port,
+			InstanceName:  srv.InstanceName,
 			Engine:        string(srv.Engine),
 			DatabaseCount: dbCountBySrv[srv.ID],
 			TotalSizeMB:   storage.RoundStorageMB(dbSizeBySrv[srv.ID]),
@@ -832,6 +836,9 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		data.Databases = append(data.Databases, DatabaseRow{
 			ServerID:              db.ServerID,
 			ServerName:            srv.Name,
+			ServerHost:            srv.Host,
+			ServerPort:            srv.Port,
+			ServerInstance:        srv.InstanceName,
 			Engine:                string(srv.Engine),
 			EngineVersion:         srv.EngineVersion,
 			DatabaseID:            db.ID,
@@ -1430,7 +1437,13 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 	}
 	switch scope.Mode {
 	case ScopeServers:
-		if en {
+		if len(srvSet) == 0 {
+			if en {
+				label = "All servers"
+			} else {
+				label = "Todos los servidores"
+			}
+		} else if en {
 			label = fmt.Sprintf("Selected servers (%d)", len(srvSet))
 		} else {
 			label = fmt.Sprintf("Servidores seleccionados (%d)", len(srvSet))
@@ -1522,6 +1535,8 @@ func scrubReport(ds Dataset, redact bool, scopeLabel *string, data *ReportData) 
 	for i := range data.Databases {
 		r := &data.Databases[i]
 		r.ServerName = scrubHost(red, r.ServerName)
+		r.ServerHost = scrubHost(red, r.ServerHost)
+		r.ServerInstance = scrubHost(red, r.ServerInstance)
 		r.DatabaseName = scrubText(red, r.DatabaseName)
 		r.Applications = scrubText(red, r.Applications)
 		r.Owner = scrubLogin(red, r.Owner)
@@ -1725,6 +1740,18 @@ func inventoryColLabel(col string, en bool) string {
 			return "Server"
 		}
 		return "Servidor"
+	case "server_host":
+		return "Host / IP"
+	case "server_port":
+		if en {
+			return "Port"
+		}
+		return "Puerto"
+	case "server_instance":
+		if en {
+			return "Instance"
+		}
+		return "Instancia"
 	case "engine":
 		if en {
 			return "Engine"
@@ -1777,9 +1804,9 @@ func inventoryColLabel(col string, en bool) string {
 		return "Rutinas"
 	case "activity":
 		if en {
-			return "Activity (R/W)"
+			return "Reads / Writes"
 		}
-		return "Actividad (L/E)"
+		return "Lecturas / Escrituras"
 	case "last_use":
 		if en {
 			return "Last use"
@@ -1805,10 +1832,61 @@ func inventoryColLabel(col string, en bool) string {
 	}
 }
 
+func inventoryColHint(col string, en bool) string {
+	switch col {
+	case "server_host":
+		if en {
+			return "Registered server hostname or IP address (anonymized when host redaction is active)."
+		}
+		return "Nombre de host o dirección IP registrada del servidor (se anonimiza al activar privacidad)."
+	case "server_port":
+		if en {
+			return "Configured TCP port for the server connection."
+		}
+		return "Puerto TCP configurado para la conexión al servidor."
+	case "server_instance":
+		if en {
+			return "Named database instance when configured (e.g. SQL Server named instance)."
+		}
+		return "Instancia con nombre configurada (por ejemplo en SQL Server)."
+	case "routines_count":
+		if en {
+			return "Total stored procedures, functions, and triggers cataloged in this database."
+		}
+		return "Cantidad total de procedimientos almacenados (SPs), funciones y triggers catalogados en la base."
+	case "activity":
+		if en {
+			return "Cumulative read and write counters reported by the engine since the last restart."
+		}
+		return "Contadores acumulados de lecturas y escrituras reportados por el motor desde el último reinicio."
+	case "last_use":
+		if en {
+			return "Latest read, write, or scan-to-scan observed activity timestamp (↺ marks a later engine restart)."
+		}
+		return "Última fecha de lectura, escritura o actividad observada entre escaneos (↺ indica reinicio del motor posterior)."
+	case "sessions":
+		if en {
+			return "Active connections to this database captured at the time of the last scan."
+		}
+		return "Conexiones activas hacia esta base de datos capturadas en el momento del último escaneo."
+	default:
+		return ""
+	}
+}
+
 func inventoryColValue(row DatabaseRow, col string, en bool) string {
 	switch col {
 	case "server":
 		return row.ServerName
+	case "server_host":
+		return row.ServerHost
+	case "server_port":
+		if row.ServerPort <= 0 {
+			return "—"
+		}
+		return strconv.Itoa(row.ServerPort)
+	case "server_instance":
+		return row.ServerInstance
 	case "engine":
 		return strings.ToUpper(row.Engine)
 	case "database":

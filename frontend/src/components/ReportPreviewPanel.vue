@@ -71,6 +71,9 @@ function handlePrint(): void {
 function colHeader(col: string): string {
   switch (col) {
     case 'server': return t('reports.colServer')
+    case 'server_host': return t('reports.colServerHost')
+    case 'server_port': return t('reports.colServerPort')
+    case 'server_instance': return t('reports.colServerInstance')
     case 'engine': return t('reports.colEngine')
     case 'database': return t('reports.colDatabase')
     case 'operational_status': return t('reports.colStatus')
@@ -90,9 +93,25 @@ function colHeader(col: string): string {
   }
 }
 
+function colHint(col: string): string | undefined {
+  switch (col) {
+    case 'server_host': return t('reports.colServerHostHint')
+    case 'server_port': return t('reports.colServerPortHint')
+    case 'server_instance': return t('reports.colServerInstanceHint')
+    case 'routines_count': return t('reports.colRoutinesHint')
+    case 'activity': return t('reports.colActivityHint')
+    case 'last_use': return t('reports.colLastUseHint')
+    case 'sessions': return t('reports.colSessionsHint')
+    default: return undefined
+  }
+}
+
 function colCell(row: ReportDatabaseRow, col: string): string {
   switch (col) {
     case 'server': return row.server_name
+    case 'server_host': return row.server_host || '—'
+    case 'server_port': return row.server_port && row.server_port > 0 ? String(row.server_port) : '—'
+    case 'server_instance': return row.server_instance || '—'
     case 'engine': return row.engine.toUpperCase()
     case 'database': return row.database_name
     case 'operational_status': return row.operational_status
@@ -306,7 +325,15 @@ const identifiedPct = computed(() => {
             <table class="w-full border-collapse text-xs">
               <thead>
                 <tr class="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold text-slate-600">
-                  <th v-for="col in request.sections.inventory_columns" :key="col" class="whitespace-nowrap px-2 py-1.5">{{ colHeader(col) }}</th>
+                  <th
+                    v-for="col in request.sections.inventory_columns"
+                    :key="col"
+                    :title="colHint(col)"
+                    class="whitespace-nowrap px-2 py-1.5"
+                    :class="colHint(col) ? 'cursor-help underline decoration-dotted decoration-slate-400 underline-offset-2' : ''"
+                  >
+                    {{ colHeader(col) }}
+                  </th>
                 </tr>
               </thead>
               <tbody>

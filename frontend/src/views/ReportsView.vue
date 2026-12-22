@@ -52,7 +52,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       sections: {
         executive_kpis: true,
         database_inventory: true,
-        inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity'],
+        inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use'],
         top_tables: true,
         top_tables_limit: 25,
         min_table_size_mb: 0,
@@ -93,7 +93,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
     sections: {
       executive_kpis: true,
       database_inventory: true,
-      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'owner', 'description', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'sessions'],
+      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'owner', 'description', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use', 'sessions'],
       top_tables: false,
       top_tables_limit: 25,
       min_table_size_mb: 0,
