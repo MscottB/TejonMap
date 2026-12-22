@@ -959,7 +959,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
 </script>
 
 <template>
-  <section class="flex h-[calc(100vh-3.5rem)] flex-col gap-2">
+  <section class="flex h-[calc(100vh-4rem)] flex-col gap-2">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-[14rem] flex-1">
         <h2 class="text-xl font-bold text-tejon-navy">{{ t('map.title') }}</h2>
@@ -1088,7 +1088,7 @@ function handleNodeDblClick(event: MouseEvent, node: GraphNode): void {
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
       <div
-        class="relative flex min-h-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9"
+        class="relative flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-8 xl:col-span-9"
         @contextmenu.prevent
       >
         <MapCanvasToolbar

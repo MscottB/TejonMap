@@ -165,9 +165,9 @@ const identifiedPct = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="min-w-0 space-y-4">
     <!-- Action bar -->
-    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <div class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur">
       <div class="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -189,12 +189,12 @@ const identifiedPct = computed(() => {
           <Printer class="h-3.5 w-3.5" />
           {{ t('reports.exportPrint') }}
         </button>
-        <div class="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 pl-2 pr-1 py-0.5">
-          <span class="text-[10px] font-medium text-slate-500">{{ t('reports.csvTargetLabel') }}</span>
+        <div class="flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1">
+          <span class="shrink-0 text-[10px] font-medium text-slate-500">{{ t('reports.csvTargetLabel') }}</span>
           <select
             :value="request.branding.csv_target"
             data-testid="report-csv-target"
-            class="rounded bg-transparent px-1 py-0.5 text-xs text-slate-800 focus:outline-none"
+            class="min-w-0 max-w-[180px] truncate rounded bg-transparent px-1 py-0.5 text-xs text-slate-800 focus:outline-none"
             @change="emit('update:csvTarget', ($event.target as HTMLSelectElement).value as ReportCSVTarget)"
           >
             <option v-for="opt in csvOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
@@ -273,7 +273,7 @@ const identifiedPct = computed(() => {
         data-testid="report-html-iframe"
         :srcdoc="htmlDoc"
         sandbox="allow-modals allow-same-origin"
-        class="h-[680px] w-full rounded-lg border border-slate-200 bg-slate-50"
+        class="h-[65vh] min-h-[460px] max-h-[820px] w-full rounded-lg border border-slate-200 bg-slate-50"
       />
     </div>
 
@@ -285,27 +285,27 @@ const identifiedPct = computed(() => {
       <template v-else-if="preview">
         <div class="text-xs text-slate-500">{{ preview.scope_label }}</div>
 
-        <div v-if="request.sections.executive_kpis" class="grid grid-cols-2 gap-3 lg:grid-cols-3">
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+        <div v-if="request.sections.executive_kpis" class="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+          <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiServers') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ preview.summary.servers_count }}</div>
           </div>
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiDatabases') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ preview.summary.databases_count }}</div>
             <div class="text-[11px] text-slate-500">{{ preview.summary.tables_count }} {{ t('reports.colObjects').toLowerCase() }}</div>
           </div>
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiTotalSize') }}</div>
             <div class="mt-1 text-xl font-bold text-teal-800">{{ formatSizeMB(preview.summary.total_size_mb) || '0 MB' }}</div>
-            <div v-if="totalBreakdown" data-testid="report-kpi-total-breakdown" class="mt-0.5 text-[10px] text-slate-500">{{ totalBreakdown }}</div>
+            <div v-if="totalBreakdown" data-testid="report-kpi-total-breakdown" class="mt-0.5 break-words text-[10px] text-slate-500">{{ totalBreakdown }}</div>
           </div>
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiIdentified') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ identifiedPct }}%</div>
             <div class="text-[11px] text-slate-500">{{ preview.summary.identified_db_count }} / {{ preview.summary.databases_count }}</div>
           </div>
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiCleanup') }}</div>
             <div class="mt-1 text-xl font-bold text-amber-700">{{ preview.summary.cleanup_candidate_count }}</div>
             <div class="text-[11px] text-slate-500">{{ formatSizeMB(preview.summary.cleanup_candidate_mb) || '0 MB' }}</div>
@@ -313,13 +313,13 @@ const identifiedPct = computed(() => {
           <div
             data-testid="report-kpi-reclaimable"
             :title="t('reports.kpiReclaimableHint')"
-            class="cursor-help rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+            class="min-w-0 cursor-help rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
           >
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 underline decoration-dotted decoration-slate-400 underline-offset-2">{{ t('reports.kpiReclaimable') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ formatSizeMB(preview.summary.reclaimable_free_and_log_mb) || '0 MB' }}</div>
             <div
               v-if="(preview.summary.idle_db_count ?? 0) > 0 || (preview.summary.access_risk_count ?? 0) > 0 || (preview.summary.failing_job_count ?? 0) > 0"
-              class="text-[11px] text-slate-500"
+              class="break-words text-[11px] text-slate-500"
             >
               {{ t('reports.kpiIdleDbs', { count: preview.summary.idle_db_count ?? 0 }) }} ·
               {{ t('reports.kpiAccessRisks', { count: preview.summary.access_risk_count ?? 0 }) }} ·
@@ -329,17 +329,22 @@ const identifiedPct = computed(() => {
         </div>
 
         <!-- Inventory preview -->
-        <section v-if="request.sections.database_inventory" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div class="mb-2 flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-slate-800">{{ t('reports.secInventory') }} ({{ preview.data.total_databases }})</h3>
+        <section v-if="request.sections.database_inventory" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-slate-800">{{ t('reports.secInventory') }} ({{ preview.data.total_databases }})</h3>
+              <p v-if="request.sections.inventory_columns.length >= 8 && preview.data.databases.length > 0" class="text-[10px] text-slate-500">
+                {{ t('reports.scrollTableHint') }}
+              </p>
+            </div>
             <span v-if="preview.data.total_databases > preview.data.databases.length" class="text-[11px] text-amber-800">
               {{ t('reports.truncatedNotice', { shown: preview.data.databases.length, total: preview.data.total_databases }) }}
             </span>
           </div>
           <p v-if="!preview.data.databases.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
-          <div v-else class="overflow-x-auto">
-            <table class="w-full border-collapse text-xs">
-              <thead>
+          <div v-else class="max-h-[460px] overflow-auto rounded-lg border border-slate-100">
+            <table class="min-w-full border-collapse text-xs">
+              <thead class="sticky top-0 z-10 bg-slate-50">
                 <tr class="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold text-slate-600">
                   <th
                     v-for="col in request.sections.inventory_columns"
@@ -354,7 +359,14 @@ const identifiedPct = computed(() => {
               </thead>
               <tbody>
                 <tr v-for="row in preview.data.databases" :key="row.database_id" class="border-b border-slate-100 hover:bg-slate-50/70">
-                  <td v-for="col in request.sections.inventory_columns" :key="col" class="px-2 py-1.5 text-slate-700">{{ colCell(row, col) }}</td>
+                  <td
+                    v-for="col in request.sections.inventory_columns"
+                    :key="col"
+                    class="px-2 py-1.5 align-top text-slate-700"
+                    :class="col === 'description' || col === 'applications' || col === 'size_breakdown' ? 'max-w-[260px] break-words' : 'whitespace-nowrap'"
+                  >
+                    {{ colCell(row, col) }}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -362,34 +374,34 @@ const identifiedPct = computed(() => {
         </section>
 
         <!-- Top tables preview -->
-        <section v-if="request.sections.top_tables" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div class="mb-2 flex items-center justify-between">
+        <section v-if="request.sections.top_tables" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold text-slate-800">{{ t('reports.secTopTables') }} ({{ preview.data.total_top_tables }})</h3>
             <span v-if="preview.data.total_top_tables > preview.data.top_tables.length" class="text-[11px] text-amber-800">
               {{ t('reports.truncatedNotice', { shown: preview.data.top_tables.length, total: preview.data.total_top_tables }) }}
             </span>
           </div>
           <p v-if="!preview.data.top_tables.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
-          <div v-else class="overflow-x-auto">
-            <table class="w-full border-collapse text-xs">
-              <thead>
+          <div v-else class="max-h-[460px] overflow-auto rounded-lg border border-slate-100">
+            <table class="min-w-full border-collapse text-xs">
+              <thead class="sticky top-0 z-10 bg-slate-50">
                 <tr class="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold text-slate-600">
-                  <th class="px-2 py-1.5">{{ t('reports.colServer') }}</th>
-                  <th class="px-2 py-1.5">{{ t('reports.colDatabase') }}</th>
-                  <th class="px-2 py-1.5">{{ t('reports.colObjects') }}</th>
-                  <th class="px-2 py-1.5 text-right">{{ t('reports.colSize') }}</th>
-                  <th class="px-2 py-1.5 text-right">LOB/TOAST</th>
-                  <th class="px-2 py-1.5 text-right">{{ t('storage.free') }}</th>
+                  <th class="whitespace-nowrap px-2 py-1.5">{{ t('reports.colServer') }}</th>
+                  <th class="whitespace-nowrap px-2 py-1.5">{{ t('reports.colDatabase') }}</th>
+                  <th class="whitespace-nowrap px-2 py-1.5">{{ t('reports.colObjects') }}</th>
+                  <th class="whitespace-nowrap px-2 py-1.5 text-right">{{ t('reports.colSize') }}</th>
+                  <th class="whitespace-nowrap px-2 py-1.5 text-right">LOB/TOAST</th>
+                  <th class="whitespace-nowrap px-2 py-1.5 text-right">{{ t('storage.free') }}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="(r, idx) in preview.data.top_tables" :key="`${r.server_name}-${r.database_name}-${r.object_name}-${idx}`" class="border-b border-slate-100">
-                  <td class="px-2 py-1.5">{{ r.server_name }}</td>
-                  <td class="px-2 py-1.5">{{ r.database_name }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5">{{ r.server_name }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5">{{ r.database_name }}</td>
                   <td class="px-2 py-1.5 font-medium text-slate-800">{{ r.schema_name ? `${r.schema_name}.${r.object_name}` : r.object_name }}</td>
-                  <td class="px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.total_mb) || '0 MB' }}</td>
-                  <td class="px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.lob_mb) || '—' }}</td>
-                  <td class="px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.free_mb) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.total_mb) || '0 MB' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.lob_mb) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.free_mb) || '—' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -397,36 +409,36 @@ const identifiedPct = computed(() => {
         </section>
 
         <!-- Blockers preview -->
-        <section v-if="request.sections.migration_blockers" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section v-if="request.sections.migration_blockers" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-semibold text-slate-800">{{ t('reports.secBlockers') }} ({{ preview.data.total_blockers }})</h3>
           <p v-if="!preview.data.blockers.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
-            <li v-for="(r, idx) in preview.data.blockers" :key="idx" class="flex items-center justify-between gap-2 py-1.5">
-              <span><strong class="uppercase">{{ r.severity }}</strong> · {{ r.database_name }} · {{ r.item_name }} — {{ r.detail }}</span>
+            <li v-for="(r, idx) in preview.data.blockers" :key="idx" class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+              <span class="min-w-0 flex-1 break-words"><strong class="uppercase">{{ r.severity }}</strong> · {{ r.database_name }} · {{ r.item_name }} — {{ r.detail }}</span>
               <span v-if="r.size_mb > 0" class="shrink-0 tabular-nums text-slate-500">{{ formatSizeMB(r.size_mb) }}</span>
             </li>
           </ul>
         </section>
 
         <!-- Dependencies preview -->
-        <section v-if="request.sections.cross_dependencies" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section v-if="request.sections.cross_dependencies" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-semibold text-slate-800">{{ t('reports.secDependencies') }} ({{ preview.data.total_dependencies }})</h3>
           <p v-if="!preview.data.dependencies.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
-            <li v-for="(r, idx) in preview.data.dependencies" :key="idx" class="py-1.5">
+            <li v-for="(r, idx) in preview.data.dependencies" :key="idx" class="break-words py-1.5">
               <span class="font-semibold text-slate-700">{{ r.kind }}</span>: {{ r.source_server }}/{{ r.source_db }} → {{ r.target_server }}/{{ r.target_db }} ({{ r.target_detail }})
             </li>
           </ul>
         </section>
 
         <!-- Accounts preview -->
-        <section v-if="request.sections.access_accounts" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section v-if="request.sections.access_accounts" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-semibold text-slate-800">{{ t('reports.secAccounts') }} ({{ preview.data.total_accounts }})</h3>
           <p v-if="!preview.data.accounts.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
-            <li v-for="(r, idx) in preview.data.accounts" :key="idx" class="flex items-center justify-between py-1.5">
-              <span><strong>{{ r.principal_name }}</strong> ({{ r.server_name }}{{ r.database_name ? ` / ${r.database_name}` : '' }})</span>
-              <span class="text-[11px] text-slate-500">GRANT {{ r.grant_count }} · DENY {{ r.deny_count }}</span>
+            <li v-for="(r, idx) in preview.data.accounts" :key="idx" class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+              <span class="min-w-0 flex-1 break-words"><strong>{{ r.principal_name }}</strong> ({{ r.server_name }}{{ r.database_name ? ` / ${r.database_name}` : '' }})</span>
+              <span class="shrink-0 text-[11px] text-slate-500">GRANT {{ r.grant_count }} · DENY {{ r.deny_count }}</span>
             </li>
           </ul>
         </section>
@@ -435,15 +447,15 @@ const identifiedPct = computed(() => {
         <section
           v-if="request.sections.access_risks"
           data-testid="report-preview-access-risks"
-          class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+          class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
         >
           <h3 class="mb-2 text-sm font-semibold text-slate-800">
             {{ t('reports.secAccessRisks') }} ({{ preview.data.total_access_risks ?? 0 }})
           </h3>
           <p v-if="!(preview.data.access_risks ?? []).length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
-            <li v-for="(r, idx) in preview.data.access_risks ?? []" :key="idx" class="flex items-center justify-between gap-2 py-1.5">
-              <span>
+            <li v-for="(r, idx) in preview.data.access_risks ?? []" :key="idx" class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+              <span class="min-w-0 flex-1 break-words">
                 <strong class="uppercase">{{ r.severity }}</strong> ·
                 {{ r.principal_name }} ({{ r.server_name }}{{ r.database_name ? ` / ${r.database_name}` : '' }}) —
                 {{ r.detail }}
@@ -457,7 +469,7 @@ const identifiedPct = computed(() => {
         <section
           v-if="request.sections.failing_jobs"
           data-testid="report-preview-failing-jobs"
-          class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+          class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
         >
           <h3 class="mb-2 text-sm font-semibold text-slate-800">
             {{ t('reports.secFailingJobs') }} ({{ preview.data.total_failing_jobs ?? 0 }})
@@ -465,8 +477,8 @@ const identifiedPct = computed(() => {
           <p v-if="!(preview.data.failing_jobs ?? []).length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
             <li v-for="(r, idx) in preview.data.failing_jobs ?? []" :key="idx" class="space-y-0.5 py-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <span>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="min-w-0 flex-1 break-words">
                   <strong>{{ r.job_name }}</strong> ({{ r.server_name }}) ·
                   {{ r.enabled ? t('reports.jobEnabled') : t('reports.jobDisabled') }}
                 </span>
@@ -480,12 +492,12 @@ const identifiedPct = computed(() => {
         </section>
 
         <!-- Cleanup preview -->
-        <section v-if="request.sections.cleanup_candidates" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <section v-if="request.sections.cleanup_candidates" class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-semibold text-slate-800">{{ t('reports.secCleanup') }} ({{ preview.data.total_cleanup }})</h3>
           <p v-if="!preview.data.cleanup.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
-            <li v-for="(r, idx) in preview.data.cleanup" :key="idx" class="flex items-center justify-between gap-2 py-1.5">
-              <span>
+            <li v-for="(r, idx) in preview.data.cleanup" :key="idx" class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+              <span class="min-w-0 flex-1 break-words">
                 <strong>{{ r.database_name }}</strong> ({{ r.server_name }}) — {{ r.reason }} · refs: {{ r.inbound_refs }}
                 <template v-if="r.last_activity_at"> · {{ fmtDate(r.last_activity_at) }}</template>
               </span>

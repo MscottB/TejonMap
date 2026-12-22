@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.38.1
+
+### Español
+- **Módulo Reportes completamente adaptable y más cómodo de usar:** corrige el recorte horizontal en pantallas medianas y compactas, incorpora barra de acciones fija al desplazarse, paneles desplegables independientes en la configuración (Plantillas, Reportes guardados, Alcance, Secciones y Privacidad), selector compacto de plantillas y botón para *Ocultar / Mostrar configuración* y ver la vista previa a ancho completo.
+- **Tablas y listas sin desbordes:** la vista previa de tablas ahora incluye encabezados fijos, desplazamiento interno limpio, aviso cuando hay muchas columnas y ajuste de texto en listas de bloqueadores, dependencias, riesgos de acceso, jobs con fallos y candidatas a limpieza.
+- **Correcciones de diseño adaptable en toda la aplicación:** evita el desborde horizontal global en el contenedor principal y mejora la distribución en ventanas angostas para *Accesos & Cuentas*, *Aplicaciones & Servicios*, *Mapa*, *Consultas*, *Servidores* y *Centro de Ayuda*.
+
+### English
+- **Fully responsive, easier-to-use Reports module:** fixes horizontal clipping on compact and medium screens, adds a sticky action bar while scrolling, collapsible configuration sections (Templates, Saved reports, Scope, Sections, and Branding), a compact template selector, and a *Hide / Show config* toggle for full-width previews.
+- **Overflow-safe tables and lists:** preview tables now feature sticky headers, smooth internal scrolling, a subtle scroll hint for wide column sets, and clean text wrapping across blockers, dependencies, access risks, failing jobs, and cleanup lists.
+- **Responsive layout fixes across all modules:** prevents horizontal shell overflow on the main workspace container and improves narrow-window layouts in *Access & Accounts*, *Applications & Services*, *Map*, *Queries*, *Servers*, and *Help Center*.
+
 ## v2.38.0
 
 ### Español

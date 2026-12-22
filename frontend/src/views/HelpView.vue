@@ -183,7 +183,7 @@ watch(
       </p>
 
       <div class="mt-4 flex flex-wrap items-center gap-3">
-        <div class="relative min-w-[260px] flex-1">
+        <div class="relative min-w-[200px] flex-1">
           <Search
             class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
             aria-hidden="true"
@@ -346,7 +346,7 @@ watch(
       </aside>
 
       <!-- Main content column -->
-      <div class="space-y-8">
+      <div class="min-w-0 space-y-8">
         <div
           v-if="normalizedQuery && totalMatches === 0"
           data-testid="help-search-empty"

@@ -240,7 +240,7 @@ async function handleBundleImported(switched = false): Promise<void> {
       @delete-workspace="handleDeleteWorkspace"
     />
 
-    <main class="relative flex-1 overflow-y-auto p-6 lg:p-8">
+    <main class="relative min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6 lg:p-8">
       <div
         aria-hidden="true"
         data-testid="app-watermark"
@@ -249,7 +249,7 @@ async function handleBundleImported(switched = false): Promise<void> {
         <img :src="logoUrl" alt="" class="h-80 w-80 object-contain" />
       </div>
 
-      <div class="relative z-10">
+      <div class="relative z-10 min-w-0">
         <div
           v-if="!appStore.loaded && appStore.error"
           role="alert"
@@ -295,7 +295,7 @@ async function handleBundleImported(switched = false): Promise<void> {
           </p>
         </section>
 
-        <div v-else class="space-y-4">
+        <div v-else class="min-w-0 space-y-4">
           <div
             v-if="appStore.activeWorkspace && !appStore.activeWorkspace.is_default"
             data-testid="imported-workspace-banner"

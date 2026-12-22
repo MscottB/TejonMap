@@ -643,7 +643,7 @@ async function confirmDelete(): Promise<void> {
 
     <div class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
       <div class="flex flex-wrap items-center gap-2">
-        <div class="relative min-w-[220px] flex-1">
+        <div class="relative min-w-[180px] flex-1">
           <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
           <input
             v-model="searchQuery"
@@ -654,17 +654,17 @@ async function confirmDelete(): Promise<void> {
           />
         </div>
 
-        <select v-model="selectedServerFilter" data-testid="query-server-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-model="selectedServerFilter" data-testid="query-server-filter" class="min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allServers') }}</option>
           <option v-for="srv in servers" :key="srv.id" :value="srv.id">{{ srv.name }}</option>
         </select>
 
-        <select v-if="availableEngines.length > 1" v-model="selectedEngineFilter" data-testid="query-engine-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-if="availableEngines.length > 1" v-model="selectedEngineFilter" data-testid="query-engine-filter" class="min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allEngines') }}</option>
           <option v-for="eng in availableEngines" :key="eng" :value="eng">{{ eng }}</option>
         </select>
 
-        <select v-if="availableDatabases.length > 1" v-model="selectedDatabaseFilter" data-testid="query-database-filter" class="max-w-[18rem] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-if="availableDatabases.length > 1" v-model="selectedDatabaseFilter" data-testid="query-database-filter" class="min-w-0 max-w-[18rem] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allDatabases') }}</option>
           <optgroup v-for="grp in databaseFilterGroups" :key="grp.label" :label="grp.label">
             <option v-for="db in grp.items" :key="db" :value="db">{{ dbOptionText(db, bookmarkByDbName.get(db), appNamesByDbName.get(db)) }}</option>
@@ -674,17 +674,17 @@ async function confirmDelete(): Promise<void> {
           </template>
         </select>
 
-        <select v-model="selectedGroup" data-testid="query-group-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-model="selectedGroup" data-testid="query-group-filter" class="min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allGroups') }}</option>
           <option v-for="grp in existingGroups" :key="grp" :value="grp">{{ grp }}</option>
         </select>
 
-        <select v-if="availableTags.length > 0" v-model="selectedTag" data-testid="query-tag-filter" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-if="availableTags.length > 0" v-model="selectedTag" data-testid="query-tag-filter" class="min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="">{{ t('queries.allTags') }}</option>
           <option v-for="tg in availableTags" :key="tg" :value="tg">#{{ tg }}</option>
         </select>
 
-        <select v-model="sortMode" data-testid="query-sort-select" :aria-label="t('queries.sortAria')" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+        <select v-model="sortMode" data-testid="query-sort-select" :aria-label="t('queries.sortAria')" class="min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
           <option value="default">{{ t('queries.sortDefault') }}</option>
           <option value="title">{{ t('queries.sortTitle') }}</option>
           <option value="updated">{{ t('queries.sortUpdated') }}</option>

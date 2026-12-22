@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Trash2 } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import type {
@@ -43,6 +43,36 @@ const dbServerFilter = ref<string[]>([])
 const showPresetForm = ref(false)
 const presetName = ref('')
 const presetDesc = ref('')
+const openPanels = ref({
+  presets: true,
+  scope: true,
+  sections: true,
+  branding: true,
+})
+
+const selectedTemplateDesc = computed(() =>
+  templates.value.find((tpl) => tpl.id === props.modelValue.template)?.desc ?? ''
+)
+
+const activeSectionsCount = computed(() => {
+  const s = props.modelValue.sections
+  return [
+    s.executive_kpis,
+    s.database_inventory,
+    s.top_tables,
+    s.migration_blockers,
+    s.cross_dependencies,
+    s.access_accounts,
+    Boolean(s.access_risks),
+    Boolean(s.failing_jobs),
+    s.cleanup_candidates,
+  ].filter(Boolean).length
+})
+
+function togglePresetSaveForm(): void {
+  openPanels.value.presets = true
+  showPresetForm.value = !showPresetForm.value
+}
 
 function formatServerEndpoint(srv: CatalogServerOption): string {
   const host = srv.host?.trim() ?? ''
@@ -260,10 +290,10 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
 </script>
 
 <template>
-  <aside class="space-y-4">
+  <aside class="min-w-0 space-y-3">
     <!-- Quick templates -->
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div class="mb-3 flex items-center justify-between">
+    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+      <div class="mb-2 flex items-center justify-between gap-2">
         <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.templatesTitle') }}</h2>
         <span
           v-if="modelValue.template === 'custom'"
@@ -272,38 +302,55 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           {{ t('reports.templateCustomBadge') }}
         </span>
       </div>
-      <div class="space-y-2">
+      <div class="grid grid-cols-3 gap-1.5">
         <button
           v-for="tpl in templates"
           :key="tpl.id"
           type="button"
           :data-testid="`report-tpl-${tpl.id}`"
-          class="w-full rounded-lg border px-3 py-2 text-left transition"
+          :title="tpl.desc"
+          class="min-w-0 rounded-lg border px-2 py-2 text-center transition"
           :class="modelValue.template === tpl.id
             ? 'border-teal-600 bg-teal-50 text-teal-950 ring-1 ring-teal-500/30'
             : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-slate-300 hover:bg-white'"
           @click="emit('select-template', tpl.id)"
         >
-          <div class="text-xs font-semibold">{{ tpl.title }}</div>
-          <div class="mt-0.5 text-[11px] text-slate-500">{{ tpl.desc }}</div>
+          <div class="line-clamp-2 text-[11px] font-semibold leading-tight">{{ tpl.title }}</div>
         </button>
       </div>
+      <p v-if="selectedTemplateDesc" class="mt-2 truncate text-[11px] text-slate-500" :title="selectedTemplateDesc">
+        {{ selectedTemplateDesc }}
+      </p>
     </section>
 
     <!-- Saved report presets -->
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.presetsTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="report-accordion-presets"
+          :aria-expanded="openPanels.presets"
+          class="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900"
+          @click="openPanels.presets = !openPanels.presets"
+        >
+          <ChevronDown v-if="openPanels.presets" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="truncate">{{ t('reports.presetsTitle') }}</span>
+          <span v-if="presets.length" class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+            {{ presets.length }}
+          </span>
+        </button>
         <button
           type="button"
           data-testid="report-preset-toggle-save"
           class="text-[11px] font-semibold text-teal-700 hover:underline"
-          @click="showPresetForm = !showPresetForm"
+          @click="togglePresetSaveForm"
         >
           {{ showPresetForm ? t('reports.presetCancelBtn') : t('reports.presetSaveToggle') }}
         </button>
       </div>
-      <form v-if="showPresetForm" class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5" @submit.prevent="submitPreset">
+      <div v-show="openPanels.presets" class="space-y-2.5">
+        <form v-if="showPresetForm" class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5" @submit.prevent="submitPreset">
         <input
           v-model="presetName"
           type="text"
@@ -354,12 +401,23 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           </button>
         </li>
       </ul>
+      </div>
     </section>
 
     <!-- Granular scope -->
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.scopeTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="report-accordion-scope"
+          :aria-expanded="openPanels.scope"
+          class="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900"
+          @click="openPanels.scope = !openPanels.scope"
+        >
+          <ChevronDown v-if="openPanels.scope" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="truncate">{{ t('reports.scopeTitle') }}</span>
+        </button>
         <div v-if="activeFilterCount > 0" class="flex items-center gap-2 text-[10px]">
           <span class="rounded-full border border-teal-200 bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
             {{ t('reports.scopeActiveFilters', { count: activeFilterCount }) }}
@@ -374,6 +432,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           </button>
         </div>
       </div>
+      <div v-show="openPanels.scope" class="space-y-3">
       <div class="flex flex-wrap gap-1.5">
         <button
           v-for="mode in scopeModes"
@@ -608,11 +667,28 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           </select>
         </label>
       </div>
+      </div>
     </section>
 
     <!-- Sections & columns -->
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.sectionsTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="report-accordion-sections"
+          :aria-expanded="openPanels.sections"
+          class="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900"
+          @click="openPanels.sections = !openPanels.sections"
+        >
+          <ChevronDown v-if="openPanels.sections" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="truncate">{{ t('reports.sectionsTitle') }}</span>
+        </button>
+        <span class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+          {{ t('reports.sectionsSummaryBadge', { sections: activeSectionsCount, cols: modelValue.sections.inventory_columns.length }) }}
+        </span>
+      </div>
+      <div v-show="openPanels.sections" class="space-y-3">
       <div class="space-y-1.5 text-xs text-slate-700">
         <label class="flex cursor-pointer items-center gap-2">
           <input type="checkbox" :checked="modelValue.sections.executive_kpis" class="rounded border-slate-300 text-teal-600" @change="patchSections({ executive_kpis: ($event.target as HTMLInputElement).checked })" />
@@ -662,7 +738,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
             <button type="button" class="text-teal-700 hover:underline" @click="applyColumnPreset('tech')">{{ t('reports.presetTechCols') }}</button>
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-1 text-[11px] text-slate-700">
+        <div class="grid grid-cols-2 gap-1 text-[11px] text-slate-700 sm:grid-cols-3 xl:grid-cols-2">
           <label v-for="col in inventoryColumnDefs" :key="col.id" :title="col.hint" class="flex cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
@@ -718,7 +794,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           />
           <span>{{ t('reports.cleanupIncludeLowStatus') }}</span>
         </label>
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -762,7 +838,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           />
           <span>{{ t('reports.cleanupIncludeNotVisible') }}</span>
         </label>
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -785,11 +861,23 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           />
         </div>
       </div>
+      </div>
     </section>
 
     <!-- Branding & privacy -->
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
-      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.brandingTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-2.5">
+      <button
+        type="button"
+        data-testid="report-accordion-branding"
+        :aria-expanded="openPanels.branding"
+        class="flex w-full min-w-0 items-center gap-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900"
+        @click="openPanels.branding = !openPanels.branding"
+      >
+        <ChevronDown v-if="openPanels.branding" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span class="truncate">{{ t('reports.brandingTitle') }}</span>
+      </button>
+      <div v-show="openPanels.branding" class="space-y-2.5">
       <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
         <input
           type="checkbox"
@@ -835,6 +923,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
         <p v-if="redactLocked" class="mt-1 text-[11px] font-medium text-amber-800">
           {{ t('reports.policyForcedNotice') }}
         </p>
+      </div>
       </div>
     </section>
   </aside>

@@ -581,4 +581,35 @@ describe('ReportsView', () => {
     expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(false)
     expect(previewSpy.mock.calls.at(-1)?.[0].scope.min_inactive_days).toBe(0)
   })
+
+  it('uses minmax(0,1fr) responsive layout, toggles full-width preview, and collapses config sections', async () => {
+    const { api } = buildMockApi(false)
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    const grid = wrapper.get('[data-testid="reports-layout-grid"]')
+    expect(grid.classes()).toContain('xl:grid-cols-[360px_minmax(0,1fr)]')
+    expect(grid.classes()).not.toContain('lg:grid-cols-[340px_1fr]')
+
+    const toggleBtn = wrapper.get('[data-testid="reports-toggle-config"]')
+    expect(toggleBtn.text()).toContain('Ocultar configuración')
+    await toggleBtn.trigger('click')
+    expect(grid.classes()).toContain('xl:grid-cols-1')
+    expect(toggleBtn.text()).toContain('Mostrar configuración')
+    await toggleBtn.trigger('click')
+    expect(grid.classes()).toContain('xl:grid-cols-[360px_minmax(0,1fr)]')
+
+    const scopeToggle = wrapper.get('[data-testid="report-accordion-scope"]')
+    expect(scopeToggle.attributes('aria-expanded')).toBe('true')
+    await scopeToggle.trigger('click')
+    expect(scopeToggle.attributes('aria-expanded')).toBe('false')
+    await scopeToggle.trigger('click')
+    expect(scopeToggle.attributes('aria-expanded')).toBe('true')
+  })
 })
