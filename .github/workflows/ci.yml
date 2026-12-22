@@ -70,7 +70,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
       - name: ESLint
@@ -98,26 +98,62 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install Wails CLI (with retry)
+      - name: Install Wails CLI (with retry and hash verification)
         shell: bash
+        env:
+          GOSUMDB: sum.golang.org
+          WAILS_VERSION: v2.17.3
+          EXPECTED_WAILS_SUM: "h1:e/sfnaeYwiP2gzzz1mduIUvqyePuzaK1LnSu269JGsU="
         run: |
+          set -euo pipefail
+          installed=0
           for i in 1 2 3; do
-            go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2 && exit 0
+            if go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"; then
+              installed=1
+              break
+            fi
             echo "go install wails attempt $i failed, retrying..."
             sleep 5
           done
-          exit 1
+          if [[ "$installed" -ne 1 ]]; then
+            echo "Failed to install Wails CLI ${WAILS_VERSION}." >&2
+            exit 1
+          fi
+          WAILS_BIN="$(go env GOPATH)/bin/wails.exe"
+          ACTUAL_LINE="$(go version -m "$WAILS_BIN" | tr -d '\r' | grep -F $'\tmod\tgithub.com/wailsapp/wails/v2\t' | head -n 1 || true)"
+          EXPECTED_LINE=$'\tmod\tgithub.com/wailsapp/wails/v2\t'"${WAILS_VERSION}"$'\t'"${EXPECTED_WAILS_SUM}"
+          if [[ "$ACTUAL_LINE" != "$EXPECTED_LINE" ]]; then
+            echo "Wails CLI checksum mismatch: got '${ACTUAL_LINE}', expected '${EXPECTED_LINE}'." >&2
+            exit 1
+          fi
       - name: Install and build frontend
         working-directory: frontend
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
       - name: Generate Wails bindings and smoke-build Windows executable and installer
         shell: pwsh
         run: |
           $env:PATH = "$env:USERPROFILE\go\bin;C:\Program Files (x86)\NSIS;$env:PATH"
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y --no-progress
+            $nsisVersion = "3.13.0"
+            $expectedNsisSha256 = "cefd57d4ebbc56d3ab104034044f54d61918642d51f6fcc44ff8d6c960533f91"
+            $nupkgPath = Join-Path $env:RUNNER_TEMP "nsis.install.$nsisVersion.nupkg"
+            try {
+              Invoke-WebRequest -Uri "https://community.chocolatey.org/api/v2/package/nsis.install/$nsisVersion" -OutFile $nupkgPath -UseBasicParsing
+              $actualSha256 = (Get-FileHash -Path $nupkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualSha256 -ne $expectedNsisSha256) {
+                throw "NSIS nupkg SHA-256 mismatch: got $actualSha256, expected $expectedNsisSha256"
+              }
+              choco install nsis.install --version=$nsisVersion --source="$env:RUNNER_TEMP" -y --no-progress
+              if ($LASTEXITCODE -ne 0) {
+                throw "choco install nsis.install failed with exit code $LASTEXITCODE"
+              }
+            } finally {
+              if (Test-Path $nupkgPath) {
+                Remove-Item -Path $nupkgPath -Force
+              }
+            }
           }
           wails generate module
           node frontend/scripts/check-wails-bindings.mjs

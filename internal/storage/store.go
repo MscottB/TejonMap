@@ -58,6 +58,11 @@ type Store struct {
 	dbPath string
 }
 
+// DBPath returns the filesystem path of the backing SQLite database, or empty for in-memory stores.
+func (s *Store) DBPath() string {
+	return s.dbPath
+}
+
 func (s *Store) exec() sqlExecutor {
 	if s.tx != nil {
 		return s.tx

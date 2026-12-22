@@ -91,13 +91,30 @@ func TestServiceF16PassphraseCleanupMigrationAndSaveServerOrder(t *testing.T) {
 		t.Fatalf("SetAppSetting workspaces: %v", err)
 	}
 
+	// First verify an unreadable secondary workspace DB aborts DEK rotation cleanly before enabling passphrase.
 	fkr.deleteErr = errors.New("keyring busy")
 	err = svc.SetMasterPassphrase("strong-pass-123")
 	if err == nil {
-		t.Fatal("expected combined cleanup/workspace error from SetMasterPassphrase")
+		t.Fatal("expected error when secondary workspace DB cannot be opened")
 	}
 	if !strings.Contains(strings.ToLower(err.Error()), "workspace") {
 		t.Fatalf("expected error to report unreadable workspace, got %v", err)
+	}
+	if vault.IsPassphraseEnabled() {
+		t.Fatal("expected passphrase to remain disabled when workspace preflight fails")
+	}
+
+	// Remove the corrupt workspace DB and verify pending keyring cleanup still enables passphrase
+	// and migrates live, deleted (via audit history), and AI credentials into credentials.vault.enc.
+	if err := os.Remove(wsPath); err != nil {
+		t.Fatalf("remove corrupt ws db: %v", err)
+	}
+	err = svc.SetMasterPassphrase("strong-pass-123")
+	if err == nil {
+		t.Fatal("expected pending cleanup error from SetMasterPassphrase")
+	}
+	if !errors.Is(err, secrets.ErrPendingKeyringCleanup) {
+		t.Fatalf("expected ErrPendingKeyringCleanup, got %v", err)
 	}
 	if !vault.IsPassphraseEnabled() {
 		t.Fatal("expected passphrase enabled")
@@ -163,7 +180,7 @@ func TestServiceF16PassphraseCleanupMigrationAndSaveServerOrder(t *testing.T) {
 	}
 
 	// Trigger pending cleanup on SaveServer when passphrase is enabled: must NOT fail SaveServer.
-	if err := h2Vault.SetMasterPassphrase("vault-pass-9"); err != nil {
+	if err := h2Svc.SetMasterPassphrase("vault-pass-9"); err != nil {
 		t.Fatalf("h2 SetMasterPassphrase: %v", err)
 	}
 	h2KR.deleteErr = errors.New("temp lock")

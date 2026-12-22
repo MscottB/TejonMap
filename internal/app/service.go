@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -613,18 +614,175 @@ func (s *Service) flushPendingDisclaimerAudit(ctx context.Context) error {
 	return s.saveDisclaimerSetting(ctx, ds)
 }
 
-// SetMasterPassphrase protects the local DEK with a user-chosen Argon2id passphrase
-// and migrates saved server passwords and AI API keys out of the OS keyring into the encrypted vault.
+// SetMasterPassphrase rotates the local DEK, re-encrypts all SQLite workspace
+// stores and stored vault credentials, protects the new DEK with an Argon2id
+// passphrase, and migrates saved server passwords and AI API keys out of the OS keyring.
 func (s *Service) SetMasterPassphrase(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
 	}
-	passErr := s.vault.SetMasterPassphrase(pass)
+	if pass == "" {
+		return fmt.Errorf("%w: passphrase must not be empty", secrets.ErrInvalidPassphrase)
+	}
+	if !s.vault.IsUnlocked() {
+		return secrets.ErrVaultLocked
+	}
+	if s.vault.IsPassphraseEnabled() {
+		return errors.New("master passphrase is already enabled; use ChangeMasterPassphrase")
+	}
+
+	s.clearLogbookCache()
+	snaps := s.snapshotAndCancelActiveWork()
+	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
+		s.consumeSingleScanOverridesOnLockTimeout(timedOutIDs)
+		return fmt.Errorf("cannot enable master passphrase while %d scan(s) are still stopping", len(timedOutIDs))
+	}
+	s.invalidateAdHocAuditCache("")
+
+	ctx := s.baseContext()
+	stores, closeExtra, err := s.openAllStoresForRotation(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeExtra()
+
+	var rotated []*storage.Store
+	rollback := func(reverse func(string) (string, error)) error {
+		var rbErrs []error
+		for i := len(rotated) - 1; i >= 0; i-- {
+			if _, rErr := rotated[i].ReencryptAll(ctx, reverse); rErr != nil {
+				rbErrs = append(rbErrs, fmt.Errorf("rollback store %s: %w", rotated[i].DBPath(), rErr))
+			}
+		}
+		rotated = nil
+		return errors.Join(rbErrs...)
+	}
+	reencrypt := func(forward, reverse func(string) (string, error)) error {
+		for _, st := range stores {
+			if _, rErr := st.ReencryptAll(ctx, forward); rErr != nil {
+				rbErr := rollback(reverse)
+				return errors.Join(fmt.Errorf("re-encrypt store %s: %w", st.DBPath(), rErr), rbErr)
+			}
+			rotated = append(rotated, st)
+		}
+		return nil
+	}
+
+	passErr := s.vault.SetMasterPassphraseWithRotation(pass, reencrypt, rollback)
 	if passErr != nil && !s.vault.IsPassphraseEnabled() {
 		return passErr
 	}
-	migErr := s.migrateCredentialsToVault(s.baseContext())
+	s.clearLogbookCache()
+	migErr := s.migrateCredentialsToVault(ctx)
 	return errors.Join(passErr, migErr)
+}
+
+func (s *Service) openAllStoresForRotation(ctx context.Context) ([]*storage.Store, func(), error) {
+	seenPaths := make(map[string]struct{})
+	stores := make([]*storage.Store, 0, 4)
+	extra := make([]*storage.Store, 0, 2)
+	closeExtra := func() {
+		for _, st := range extra {
+			_ = st.Close()
+		}
+	}
+	normPath := func(p string) string {
+		if strings.TrimSpace(p) == "" {
+			return ""
+		}
+		return strings.ToLower(filepath.Clean(p))
+	}
+	register := func(st *storage.Store) {
+		if st == nil {
+			return
+		}
+		if key := normPath(st.DBPath()); key != "" {
+			if _, dup := seenPaths[key]; dup {
+				return
+			}
+			seenPaths[key] = struct{}{}
+		}
+		stores = append(stores, st)
+	}
+	openIfNew := func(label, dbPath string) error {
+		key := normPath(dbPath)
+		if key == "" {
+			return nil
+		}
+		if _, dup := seenPaths[key]; dup {
+			return nil
+		}
+		wsStore, err := storage.Open(dbPath, s.vault)
+		if err != nil {
+			return fmt.Errorf("open %s for DEK rotation: %w", label, err)
+		}
+		seenPaths[key] = struct{}{}
+		stores = append(stores, wsStore)
+		extra = append(extra, wsStore)
+		return nil
+	}
+
+	if s.rootStore != nil {
+		register(s.rootStore)
+	}
+	s.storeMu.RLock()
+	activeStore := s.activeWSStore
+	s.storeMu.RUnlock()
+	if activeStore != nil && activeStore != s.rootStore {
+		register(activeStore)
+	}
+
+	if s.rootStore != nil {
+		entries, err := s.loadWorkspaceRegistry(ctx)
+		if err != nil {
+			closeExtra()
+			return nil, func() {}, fmt.Errorf("load workspace registry for DEK rotation: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.ID == "" || entry.ID == DefaultWorkspaceID {
+				continue
+			}
+			wsPath, pErr := s.workspaceDBPath(entry.ID)
+			if pErr != nil {
+				closeExtra()
+				return nil, func() {}, fmt.Errorf("resolve workspace %s for DEK rotation: %w", entry.ID, pErr)
+			}
+			if _, statErr := os.Stat(wsPath); statErr != nil {
+				if errors.Is(statErr, os.ErrNotExist) {
+					continue
+				}
+				closeExtra()
+				return nil, func() {}, fmt.Errorf("stat workspace %s for DEK rotation: %w", entry.ID, statErr)
+			}
+			if err := openIfNew("workspace "+entry.ID, wsPath); err != nil {
+				closeExtra()
+				return nil, func() {}, err
+			}
+		}
+	}
+
+	if appDir := strings.TrimSpace(s.vault.AppDir()); appDir != "" {
+		wsDir := filepath.Join(appDir, "workspaces")
+		dirEntries, err := os.ReadDir(wsDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			closeExtra()
+			return nil, func() {}, fmt.Errorf("scan workspaces directory for DEK rotation: %w", err)
+		}
+		for _, de := range dirEntries {
+			if de.IsDir() || !strings.HasSuffix(strings.ToLower(de.Name()), ".db") {
+				continue
+			}
+			base := strings.TrimSuffix(de.Name(), filepath.Ext(de.Name()))
+			if !validWorkspaceIDRe.MatchString(base) {
+				continue
+			}
+			if err := openIfNew("workspace file "+de.Name(), filepath.Join(wsDir, de.Name())); err != nil {
+				closeExtra()
+				return nil, func() {}, err
+			}
+		}
+	}
+	return stores, closeExtra, nil
 }
 
 func (s *Service) collectCredentialMigrationTargets(ctx context.Context) ([]string, []string, []string) {
@@ -747,9 +905,13 @@ func (s *Service) LockVault() error {
 }
 
 // ChangeMasterPassphrase verifies currentPass and re-wraps the vault DEK with newPass.
+// When master passphrase is not yet enabled, it delegates to SetMasterPassphrase so the DEK rotates.
 func (s *Service) ChangeMasterPassphrase(currentPass, newPass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
+	}
+	if !s.vault.IsPassphraseEnabled() {
+		return s.SetMasterPassphrase(newPass)
 	}
 	return s.vault.ChangeMasterPassphrase(currentPass, newPass)
 }
