@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.34.0
+
+### Español
+- **Peso de bases de datos, tablas y columnas para planificar migraciones:** TejonMap estima ahora el tamaño en KB, MB, GB o TB usando exclusivamente metadatos del motor (sin leer filas de usuario), con desglose de datos, índices, log y espacio libre en SQL Server, PostgreSQL y MySQL/MariaDB.
+- **Ordenamiento, ranking de tablas más pesadas y exportación CSV/Markdown:** en el Explorador puedes ordenar bases y tablas por tamaño y exportar el reporte de almacenamiento (respetando la anonimización de hosts cuando está activa); la Bitácora muestra las tablas más pesadas de cada base con barras proporcionales.
+- **Alertas de columnas pesadas/LOB y ancho medio en PostgreSQL:** al inspeccionar una tabla se señalan columnas de texto grande, binarias/LOB, JSON/XML y tipos complejos, se muestra el ancho fijo teórico por fila y, en PostgreSQL, el ancho medio estimado por estadísticas del motor.
+- **Peso estimado en Servidores, Mapa y Aplicaciones:** las tarjetas de servidor, el inspector y menú contextual del Mapa y el portafolio de Aplicaciones & Servicios muestran el peso acumulado deduplicado (sin contar dos veces tablas de una base ya vinculada ni bases de un servidor ya vinculado).
+
+### English
+- **Database, table, and column sizing for migration planning:** TejonMap now estimates sizes in KB, MB, GB, or TB strictly from engine metadata (zero user rows read), including data, index, log, and free-space breakdowns across SQL Server, PostgreSQL, and MySQL/MariaDB.
+- **Sort by size, heaviest-tables ranking, and CSV/Markdown export:** sort databases and tables by size in the Explorer and export a sizing report (honoring host redaction when enforced); the Logbook displays the heaviest tables per database with proportional bars.
+- **Heavy/LOB column flags and PostgreSQL average width:** table inspection flags large-text, binary/LOB, JSON/XML, and complex columns, shows theoretical fixed byte widths per row, and surfaces PostgreSQL average column width estimates from engine statistics.
+- **Estimated storage in Servers, Map, and Applications:** server cards, the Map inspector and context menu, and Applications & Services display deduplicated estimated storage (without double-counting tables inside linked databases or databases inside linked servers).
+
 ## v2.33.7
 
 ### Español

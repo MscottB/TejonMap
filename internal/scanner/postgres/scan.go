@@ -264,8 +264,145 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 		snap.SecurityFailed = true
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, err))
 	}
+	if !cfg.LowImpact {
+		// Attach sizing strictly after scanDBObjects computed ContentHash so consecutive scans stay 0-diff.
+		if err := s.scanDBStorageSizing(ctx, ro, seenAt, &snap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+		}
+	}
 
 	return snap, nil
+}
+
+func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	if len(snap.Objects) == 0 {
+		return nil
+	}
+	objIdxByKey := make(map[string]int, len(snap.Objects))
+	objIdxByID := make(map[string]int, len(snap.Objects))
+	for i := range snap.Objects {
+		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
+		objIdxByID[snap.Objects[i].ID] = i
+	}
+
+	storageByIdx := make(map[int]storage.ObjectStorageInfo)
+	sawSizes := false
+
+	qCtx, cancel := withQueryTimeout(ctx)
+	rows, err := ro.Query(qCtx, queryDBObjectSizes)
+	if err == nil {
+		for rows.Next() {
+			var (
+				schemaName, tableName             string
+				dataMB, indexMB, lobMB, totalMB float64
+			)
+			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
+				break
+			}
+			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
+			if !ok {
+				continue
+			}
+			sawSizes = true
+			if totalMB <= 0 {
+				totalMB = dataMB + indexMB + lobMB
+			}
+			storageByIdx[idx] = storage.ObjectStorageInfo{
+				TotalMB: totalMB,
+				DataMB:  dataMB,
+				IndexMB: indexMB,
+				LobMB:   lobMB,
+			}
+		}
+		_ = rows.Err()
+		rows.Close()
+	}
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	wCtx, wCancel := withQueryTimeout(ctx)
+	wRows, wErr := ro.Query(wCtx, queryDBColumnAvgWidths)
+	if wErr == nil {
+		for wRows.Next() {
+			var (
+				schemaName, tableName, colName string
+				avgWidth                       int
+			)
+			if scanErr := wRows.Scan(&schemaName, &tableName, &colName, &avgWidth); scanErr != nil {
+				break
+			}
+			if avgWidth <= 0 || strings.TrimSpace(colName) == "" {
+				continue
+			}
+			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
+			if !ok {
+				continue
+			}
+			info := storageByIdx[idx]
+			if info.ColumnAvgWidth == nil {
+				info.ColumnAvgWidth = make(map[string]int)
+			}
+			info.ColumnAvgWidth[colName] = avgWidth
+			storageByIdx[idx] = info
+		}
+		_ = wRows.Err()
+		wRows.Close()
+	}
+	wCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if sawSizes {
+		// Roll up child partition sizes into partitioned parent tables without double-counting in DB total.
+		parentRollup := make(map[int]storage.ObjectStorageInfo)
+		var sumData, sumIndex, sumLob, sumTotal float64
+		for idx, info := range storageByIdx {
+			obj := snap.Objects[idx]
+			if obj.ObjectType == "partitioned_table" {
+				continue
+			}
+			sumData += info.DataMB
+			sumIndex += info.IndexMB
+			sumLob += info.LobMB
+			sumTotal += info.TotalMB
+			if obj.ParentObjectID != "" {
+				if pIdx, ok := objIdxByID[obj.ParentObjectID]; ok {
+					acc := parentRollup[pIdx]
+					acc.DataMB += info.DataMB
+					acc.IndexMB += info.IndexMB
+					acc.LobMB += info.LobMB
+					acc.TotalMB += info.TotalMB
+					parentRollup[pIdx] = acc
+				}
+			}
+		}
+		for pIdx, acc := range parentRollup {
+			existing := storageByIdx[pIdx]
+			existing.DataMB = acc.DataMB
+			existing.IndexMB = acc.IndexMB
+			existing.LobMB = acc.LobMB
+			existing.TotalMB = acc.TotalMB
+			storageByIdx[pIdx] = existing
+		}
+		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
+			DataMB:     sumData + sumLob,
+			IndexMB:    sumIndex,
+			MeasuredAt: measuredAt,
+		}
+		if sumTotal > 0 {
+			snap.DatabaseSizeMB = storage.RoundStorageMB(sumTotal)
+		}
+	}
+
+	for idx, info := range storageByIdx {
+		snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, info)
+	}
+	return nil
 }
 
 func (s *Scanner) scanDBObjects(ctx context.Context, ro queryRunner, versionNum int, serverKey, dbName, seenAt string, snap *scanner.DatabaseSnapshot) (map[string]string, error) {

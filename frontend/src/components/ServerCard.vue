@@ -35,6 +35,7 @@ import type {
 } from '../types/api'
 import { summarizeAuditReport } from '../utils/auditSummary'
 import { markerBadgeClass, type MarkerType } from '../utils/markers'
+import { formatSizeMB } from '../utils/storageSizing'
 
 const props = defineProps<{
   server: ServerView
@@ -287,6 +288,12 @@ function onDetailsToggle(event: Event): void {
             <span>· {{ t('servers.defaultDb') }}: {{ server.default_db || t('servers.defaultDbFallback') }}</span>
             <span>· {{ t('servers.user') }}: {{ server.username || server.auth_mode }}</span>
             <span v-if="server.database_count > 0">· {{ t('servers.catalogedDbs', { count: server.database_count }) }}</span>
+            <span
+              v-if="formatSizeMB(server.total_size_mb)"
+              data-testid="server-total-size"
+              :title="t('storage.serverTotalSizeTooltip')"
+              class="rounded bg-slate-100 px-1.5 py-0 font-mono text-[11px] font-semibold text-slate-700"
+            >{{ formatSizeMB(server.total_size_mb) }}</span>
             <span aria-hidden="true">·</span>
             <span :data-testid="`last-scanned-${server.id}`" class="text-[11px] text-slate-500">
               {{ lastScannedLabel }}

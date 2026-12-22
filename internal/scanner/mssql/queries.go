@@ -458,6 +458,36 @@ INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
 ORDER BY s.name, o.name
 OPTION (MAXDOP 1)`
+
+	queryDatabaseFileSizes = sessionGuardrailsPrefix + `SELECT
+	ISNULL(d.name, '') AS name,
+	ISNULL(SUM(CASE WHEN mf.type = 1 THEN 0.0 ELSE CAST(mf.size AS FLOAT) END), 0.0) * 8.0 / 1024.0 AS data_mb,
+	ISNULL(SUM(CASE WHEN mf.type = 1 THEN CAST(mf.size AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS log_mb
+FROM sys.databases d
+INNER JOIN sys.master_files mf ON mf.database_id = d.database_id
+GROUP BY d.name
+OPTION (MAXDOP 1)`
+
+	queryDBFileSizes = sessionGuardrailsPrefix + `SELECT
+	ISNULL(SUM(CASE WHEN type = 1 THEN 0.0 ELSE CAST(size AS FLOAT) END), 0.0) * 8.0 / 1024.0 AS data_mb,
+	ISNULL(SUM(CASE WHEN type = 1 THEN CAST(size AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS log_mb
+FROM sys.database_files
+OPTION (MAXDOP 1)`
+
+	queryDBObjectSizes = sessionGuardrailsPrefix + `SELECT
+	ISNULL(s.name, '') AS schema_name,
+	ISNULL(t.name, '') AS table_name,
+	ISNULL(SUM(CASE WHEN p.index_id IN (0, 1) AND a.type = 1 THEN CAST(a.used_pages AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS data_mb,
+	ISNULL(SUM(CASE WHEN p.index_id > 1 AND a.type = 1 THEN CAST(a.used_pages AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS index_mb,
+	ISNULL(SUM(CASE WHEN a.type IN (2, 3) THEN CAST(a.used_pages AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS lob_mb,
+	ISNULL(SUM(CAST(a.total_pages AS FLOAT)), 0.0) * 8.0 / 1024.0 AS total_mb
+FROM sys.tables t
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN sys.partitions p ON p.object_id = t.object_id
+INNER JOIN sys.allocation_units a ON (a.type IN (1, 3) AND a.container_id = p.hobt_id) OR (a.type = 2 AND a.container_id = p.partition_id)
+WHERE t.is_ms_shipped = 0
+GROUP BY s.name, t.name
+OPTION (MAXDOP 1)`
 )
 
 func allCatalogQueries() map[string]string {
@@ -490,5 +520,8 @@ func allCatalogQueries() map[string]string {
 		"index_usage_by_db":    queryIndexUsageByDB,
 		"index_usage_by_table": queryIndexUsageByTable,
 		"db_table_ddl_dates":   queryDBTableDDLDates,
+		"database_file_sizes":  queryDatabaseFileSizes,
+		"db_file_sizes":        queryDBFileSizes,
+		"db_object_sizes":      queryDBObjectSizes,
 	}
 }

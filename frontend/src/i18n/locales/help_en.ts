@@ -177,7 +177,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.explorer.b3':
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
   'helpCenter.mod.explorer.b4': 'Lineage & Multi-Hop Cascade: trace chained triggers, stored procedures, and table writes/reads (domino effect), open the graph in the Map, or send it to the AI Context Builder.',
-  'helpCenter.mod.explorer.b5': 'Server activity & DB Matcher: inspect last-use (DML/DDL) by DB and table with cross-off tracking, or paste identifiers from source code to find the exact database and column data types.',
+  'helpCenter.mod.explorer.b5': 'Server activity, storage sizing & DB Matcher: inspect last-use (DML/DDL), estimate DB, table (data/indexes/LOB), and heavy-column weight from engine metadata (0 rows read) with CSV/MD export, or paste source identifiers to find the exact database.',
   'helpCenter.mod.explorer.b6': 'Bookmark groups: organize favorites into named groups, filter by group, move items between folders, or rename entire groups straight from the bookmarks panel.',
   'helpCenter.mod.explorer.b7': 'Grouped permissions: in the Permission Lens, switch between grouped categories (DENY blocks always visible, Admin, Write, Execute, Read-only, Basic) and the detailed table view.',
   'helpCenter.mod.explorer.caption':
@@ -303,7 +303,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.applications.b3':
     '100% offline "Discover suggestions" tab proposes candidate DBs, tables, SPs, and accounts from catalog names, Logbook notes, account custody, and captured sessions.',
   'helpCenter.mod.applications.b4':
-    '"Shared Assets & Coverage" view highlights shared blast radius (2+ apps), surfaces unmapped databases, sends the footprint to AI Context Builder, or exports a Markdown sheet.',
+    '"Shared Assets & Coverage" view highlights shared blast radius (2+ apps), deduplicated estimated storage for migration planning, unmapped databases, sending the footprint to AI Context Builder, or exporting a Markdown sheet.',
   'helpCenter.mod.applications.caption':
     'Applications & Services module with multi-DB portfolio, offline suggestions, and shared-assets coverage matrix.',
 

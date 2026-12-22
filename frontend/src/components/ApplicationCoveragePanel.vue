@@ -7,6 +7,7 @@ import type {
   ApplicationRecord,
   UnmappedDatabaseEntry,
 } from '../types/api'
+import { formatSizeMB } from '../utils/storageSizing'
 
 defineProps<{
   report: ApplicationCoverageReport | null
@@ -170,6 +171,12 @@ function handleAssign(db: UnmappedDatabaseEntry): void {
               <p class="flex items-center gap-1.5 font-mono font-semibold text-slate-900">
                 <Database class="h-3.5 w-3.5 text-slate-500" />
                 {{ db.database_name }}
+                <span
+                  v-if="formatSizeMB(db.size_mb)"
+                  class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
+                >
+                  {{ formatSizeMB(db.size_mb) }}
+                </span>
               </p>
               <p class="text-[11px] text-slate-500">
                 {{ db.server_name }} · {{ db.engine.toUpperCase() }}

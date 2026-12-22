@@ -269,6 +269,11 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 				return fmt.Errorf("update database metadata %s: %w", dbID, err)
 			}
 		}
+		if snap.DatabaseSizeMB > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE databases SET size_mb = ? WHERE id = ?`, snap.DatabaseSizeMB, dbID); err != nil {
+				return fmt.Errorf("update database size %s: %w", dbID, err)
+			}
+		}
 
 		prevConstraints := make(map[string]string)
 		if !snap.PreserveObjects {

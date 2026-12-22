@@ -137,6 +137,8 @@ type DatabaseSnapshot struct {
 	PreserveSecurity     bool
 	Unchanged            bool
 	SchemaFingerprint    string
+	DatabaseSizeMB       float64
+	DatabaseStorage      *storage.DatabaseStorageInfo
 }
 
 // ScanDatabaseOptions tunes single-session database audit+scan pacing, pause/resume,

@@ -135,6 +135,7 @@ func BuildLevel3ER(
 				"name":            obj.Name,
 				"object_type":     obj.ObjectType,
 				"row_estimate":    obj.RowEstimate,
+				"size_mb":         storage.ObjectTotalSizeMB(obj.MetadataJSON),
 				"description":     obj.Description,
 				"columns":         cols,
 				"partition_count": partitionCount[obj.ID],

@@ -9,6 +9,7 @@ import { annotationKeyDatabase } from '../utils/annotations'
 import { provenanceBadgeClass } from '../utils/graphLayout'
 import { enrichAndSortMapDatabases } from '../utils/mapDbDisplay'
 import { buildSelectTableSQL } from '../utils/queryExport'
+import { formatSizeMB } from '../utils/storageSizing'
 import {
   api,
   type AssetApplicationLink,
@@ -73,7 +74,7 @@ watch(
   }
 )
 
-function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state: string }> {
+function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state: string; size_mb?: number }> {
   const raw = node.data?.databases
   if (!Array.isArray(raw)) return []
   return raw
@@ -83,6 +84,7 @@ function nodeDatabases(node: GraphNode): Array<{ id: string; name: string; state
         id: typeof r.id === 'string' ? r.id : '',
         name: typeof r.name === 'string' ? r.name : '',
         state: typeof r.state === 'string' ? r.state : '',
+        size_mb: typeof r.size_mb === 'number' ? r.size_mb : 0,
       }
     })
     .filter((d) => d.id && d.name)
@@ -345,9 +347,23 @@ function querySelectedTable(): void {
 
     <div v-if="selectedNode" class="space-y-3 text-xs">
       <div>
-        <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
-          {{ selectedNode.type }}
-        </span>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+            {{ selectedNode.type }}
+          </span>
+          <span
+            v-if="selectedNode.type === 'server' && formatSizeMB(selectedNode.data?.total_size_mb as number)"
+            class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark"
+          >
+            {{ formatSizeMB(selectedNode.data?.total_size_mb as number) }}
+          </span>
+          <span
+            v-else-if="selectedNode.type !== 'server' && formatSizeMB(selectedNode.data?.size_mb as number)"
+            class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark"
+          >
+            {{ formatSizeMB(selectedNode.data?.size_mb as number) }}
+          </span>
+        </div>
         <h4 class="mt-1 text-sm font-bold text-tejon-navy">{{ selectedNode.label }}</h4>
         <p v-if="selectedNodeNote" class="mt-1 flex items-center gap-1 text-[11px] text-slate-600">
           <BookOpen class="h-3 w-3 shrink-0 text-tejon-emerald-dark" aria-hidden="true" />
@@ -456,6 +472,10 @@ function querySelectedTable(): void {
                 </div>
                 <div class="flex shrink-0 items-center gap-1">
                   <span
+                    v-if="db.sizeLabel"
+                    class="rounded bg-slate-100 px-1 py-0 font-mono text-[9px] font-semibold leading-4 text-slate-600"
+                  >{{ db.sizeLabel }}</span>
+                  <span
                     v-if="db.statusLabel"
                     :data-testid="`inspector-db-status-${db.id}`"
                     class="rounded border px-1 py-0 text-[9px] font-semibold leading-4"
@@ -526,6 +546,10 @@ function querySelectedTable(): void {
                     </div>
                   </div>
                   <div class="flex shrink-0 items-center gap-1">
+                    <span
+                      v-if="db.sizeLabel"
+                      class="rounded bg-slate-100 px-1 py-0 font-mono text-[9px] font-semibold leading-4 text-slate-600"
+                    >{{ db.sizeLabel }}</span>
                     <span
                       v-if="db.statusLabel"
                       :data-testid="`inspector-db-status-${db.id}`"

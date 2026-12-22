@@ -234,8 +234,93 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 			return scanner.DatabaseSnapshot{}, ctx.Err()
 		}
 	}
+	// Attach sizing strictly after scanDBObjects computed ContentHash so consecutive scans stay 0-diff.
+	if err := s.scanDBStorageSizing(ctx, ro, now, &snap); err != nil {
+		if ctx.Err() != nil {
+			return scanner.DatabaseSnapshot{}, ctx.Err()
+		}
+	}
 
 	return snap, nil
+}
+
+func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	var (
+		sumDataMB  float64
+		sumIndexMB float64
+		sumLobMB   float64
+		sawObjects bool
+	)
+
+	objIdxByKey := make(map[string]int, len(snap.Objects))
+	for i := range snap.Objects {
+		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
+	}
+
+	qCtx, cancel := withQueryTimeout(ctx)
+	rows, err := ro.QueryContext(qCtx, queryDBObjectSizes)
+	if err == nil {
+		for rows.Next() {
+			var (
+				schemaName, tableName             string
+				dataMB, indexMB, lobMB, totalMB float64
+			)
+			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
+				break
+			}
+			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
+			if !ok {
+				continue
+			}
+			sawObjects = true
+			if totalMB <= 0 {
+				totalMB = dataMB + indexMB + lobMB
+			}
+			snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, storage.ObjectStorageInfo{
+				TotalMB: totalMB,
+				DataMB:  dataMB,
+				IndexMB: indexMB,
+				LobMB:   lobMB,
+			})
+			sumDataMB += dataMB
+			sumIndexMB += indexMB
+			sumLobMB += lobMB
+		}
+		_ = rows.Err()
+		rows.Close()
+	}
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	var fileDataMB, fileLogMB float64
+	sawFiles := false
+	fCtx, fCancel := withQueryTimeout(ctx)
+	if fErr := ro.QueryRowContext(fCtx, queryDBFileSizes).Scan(&fileDataMB, &fileLogMB); fErr == nil && (fileDataMB > 0 || fileLogMB > 0) {
+		sawFiles = true
+	}
+	fCancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if sawFiles {
+		snap.DatabaseSizeMB = storage.RoundStorageMB(fileDataMB + fileLogMB)
+		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
+			DataMB:     fileDataMB,
+			IndexMB:    sumIndexMB,
+			LogMB:      fileLogMB,
+			MeasuredAt: measuredAt,
+		}
+	} else if sawObjects {
+		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
+			DataMB:     sumDataMB + sumLobMB,
+			IndexMB:    sumIndexMB,
+			MeasuredAt: measuredAt,
+		}
+	}
+	return nil
 }
 
 func (s *Scanner) scanDBTableDDLDates(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, capturedAt string, snap *scanner.DatabaseSnapshot) error {

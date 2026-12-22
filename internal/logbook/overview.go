@@ -43,7 +43,7 @@ func (idx *Index) Overview(serverID, databaseID string) Overview {
 	var activeDetail *DatabaseDetail
 	if activeID != "" {
 		if db, ok := idx.dbByID[activeID]; ok {
-			activeDetail = buildDatabaseDetail(db, findSummaryByID(summaries, activeID), buckets[activeID], colOrdinalByKey)
+			activeDetail = buildDatabaseDetail(db, findSummaryByID(summaries, activeID), buckets[activeID], colOrdinalByKey, idx.objects)
 		}
 	}
 
@@ -144,7 +144,12 @@ func (idx *Index) buildDatabaseSummary(db storage.DatabaseRecord, b *dbDocsBucke
 		DatabaseID:   db.ID,
 		DatabaseName: db.Name,
 		CanonicalKey: storage.AnnotationKeyDatabase(db.ServerID, db.Name),
+		SizeMB:       storage.RoundStorageMB(db.SizeMB),
 		UpdatedAt:    strings.TrimSpace(db.LastSeenAt),
+	}
+	if stInfo, ok := storage.ExtractDatabaseStorage(db.MetadataJSON); ok {
+		infoCopy := stInfo
+		sum.Storage = &infoCopy
 	}
 	if b == nil {
 		return sum
@@ -202,6 +207,7 @@ func buildDatabaseDetail(
 	sum DatabaseSummary,
 	b *dbDocsBucket,
 	colOrdinalByKey map[string]int,
+	allObjects []storage.DBObjectRecord,
 ) *DatabaseDetail {
 	detail := &DatabaseDetail{
 		ServerID:                 sum.ServerID,
@@ -215,6 +221,9 @@ func buildDatabaseDetail(
 		Marker:                   sum.Marker,
 		DBStatus:                 sum.DBStatus,
 		DatabaseState:            sum.DatabaseState,
+		SizeMB:                   sum.SizeMB,
+		Storage:                  sum.Storage,
+		TopObjectsBySize:         buildTopObjectsBySize(db.ID, allObjects, 15),
 		TotalObjects:             sum.ObjectCount,
 		TotalRoutines:            sum.RoutineCount,
 		DocumentedObjectCount:    sum.DocumentedObjects,
@@ -334,6 +343,52 @@ func sortSavedQueries(in []storage.SavedQueryRecord) []storage.SavedQueryRecord 
 		return a.ID < c.ID
 	})
 	return out
+}
+
+func buildTopObjectsBySize(dbID string, allObjects []storage.DBObjectRecord, limit int) []ObjectSizeItem {
+	items := make([]ObjectSizeItem, 0)
+	for _, obj := range allObjects {
+		if obj.DatabaseID != dbID || obj.ParentObjectID != "" {
+			continue
+		}
+		info, ok := storage.ExtractObjectStorage(obj.MetadataJSON)
+		if !ok {
+			continue
+		}
+		totalMB := info.TotalMB
+		if totalMB <= 0 {
+			totalMB = storage.RoundStorageMB(info.DataMB + info.IndexMB + info.LobMB)
+		}
+		if totalMB <= 0 {
+			continue
+		}
+		items = append(items, ObjectSizeItem{
+			ObjectID:    obj.ID,
+			SchemaName:  obj.SchemaName,
+			ObjectName:  obj.Name,
+			ObjectType:  obj.ObjectType,
+			RowEstimate: obj.RowEstimate,
+			TotalMB:     totalMB,
+			DataMB:      info.DataMB,
+			IndexMB:     info.IndexMB,
+			LobMB:       info.LobMB,
+			DataFreeMB:  info.DataFreeMB,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.TotalMB != b.TotalMB {
+			return a.TotalMB > b.TotalMB
+		}
+		if a.RowEstimate != b.RowEstimate {
+			return a.RowEstimate > b.RowEstimate
+		}
+		return compareFoldThenExact(a.SchemaName+"."+a.ObjectName, b.SchemaName+"."+b.ObjectName) < 0
+	})
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items
 }
 
 func buildAnnotatedColumns(colDocs []*docRecord, colOrdinalByKey map[string]int) []DocumentedColumnItem {

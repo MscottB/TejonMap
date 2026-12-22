@@ -429,8 +429,92 @@ func (s *Scanner) scanDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyDB
 			return scanner.DatabaseSnapshot{}, ctx.Err()
 		}
 	}
+	if !cfg.LowImpact {
+		// Attach sizing strictly after scanDBObjects computed ContentHash so consecutive scans stay 0-diff.
+		if err := s.scanDBObjectSizes(ctx, ro, targetDB, seenAt, &snap); err != nil {
+			if ctx.Err() != nil {
+				return scanner.DatabaseSnapshot{}, ctx.Err()
+			}
+		}
+	}
 
 	return snap, nil
+}
+
+func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB, dbName, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	if len(snap.Objects) == 0 {
+		return nil
+	}
+	qCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+
+	rows, err := ro.QueryContext(qCtx, queryDBObjectSizes, dbName)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	idxByExact := make(map[string]int, len(snap.Objects))
+	lowerCount := make(map[string]int, len(snap.Objects))
+	idxByLower := make(map[string]int, len(snap.Objects))
+	for i := range snap.Objects {
+		if snap.Objects[i].ParentObjectID != "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(snap.Objects[i].Name)
+		low := objectMapKey(trimmed)
+		idxByExact[trimmed] = i
+		lowerCount[low]++
+		idxByLower[low] = i
+	}
+
+	var sumData, sumIndex, sumFree float64
+	sawAny := false
+	for rows.Next() {
+		var (
+			tableName                  string
+			dataMB, indexMB, freeMB float64
+		)
+		if scanErr := rows.Scan(&tableName, &dataMB, &indexMB, &freeMB); scanErr != nil {
+			return scanErr
+		}
+		trimmed := strings.TrimSpace(tableName)
+		idx, ok := idxByExact[trimmed]
+		if !ok {
+			low := objectMapKey(trimmed)
+			if lowerCount[low] == 1 {
+				idx, ok = idxByLower[low]
+			}
+		}
+		if !ok {
+			continue
+		}
+		sawAny = true
+		snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, storage.ObjectStorageInfo{
+			TotalMB:    dataMB + indexMB,
+			DataMB:     dataMB,
+			IndexMB:    indexMB,
+			DataFreeMB: freeMB,
+		})
+		sumData += dataMB
+		sumIndex += indexMB
+		sumFree += freeMB
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if sawAny {
+		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
+			DataMB:     sumData,
+			IndexMB:    sumIndex,
+			DataFreeMB: sumFree,
+			MeasuredAt: measuredAt,
+		}
+		if sumData+sumIndex > 0 {
+			snap.DatabaseSizeMB = storage.RoundStorageMB(sumData + sumIndex)
+		}
+	}
+	return nil
 }
 
 func (s *Scanner) scanDBTableTimestamps(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, capturedAt string, snap *scanner.DatabaseSnapshot) error {

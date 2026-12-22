@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { ChevronDown, ChevronRight, Code2, Database, FileText, History, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Code2, Database, Download, FileText, HardDrive, History, Lock, Search, Server, Star, Table2, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
 import CatalogMarkerFilter from './CatalogMarkerFilter.vue'
 import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
+import { useEnterprisePolicy } from '../composables/useEnterprisePolicy'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import { annotationKeyDatabase } from '../utils/annotations'
 import { assetLinkLookupKey, indexAppLinksByAsset, mergeAppAndShortLabels } from '../utils/assetAppLinks'
+import {
+  buildDatabaseSizingCSV,
+  buildDatabaseSizingMarkdown,
+  formatSizeMB,
+  objectTotalSizeMB,
+  parseDatabaseStorage,
+  parseObjectStorage,
+} from '../utils/storageSizing'
 import {
   dbStatusBadgeClass,
   dbStatusBilingualTerms,
@@ -72,6 +81,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const appStore = useAppStore()
 const serversStore = useServersStore()
+const enterprisePolicy = useEnterprisePolicy()
 
 const servers = ref<ServerView[]>([])
 const selectedServerId = ref('')
@@ -81,6 +91,8 @@ const showSystemDbs = ref(false)
 const catalog = ref<DatabaseCatalogView | null>(null)
 const filterText = ref('')
 const dbFilterText = ref('')
+const dbSortBy = ref<'name' | 'size_desc'>('name')
+const objectSortBy = ref<'name' | 'size_desc' | 'rows_desc'>('name')
 const typeFilter = ref<'' | 'table' | 'view' | 'routine'>('')
 const schemaFilter = ref('')
 const markerFilter = ref<MarkerFilter>('')
@@ -88,6 +100,7 @@ const objLimit = ref(PAGE_SIZE)
 const rtLimit = ref(PAGE_SIZE)
 const loading = ref(false)
 const loadError = ref<string | null>(null)
+const exportNotice = ref<string | null>(null)
 
 const bookmarkMap = computed(() => {
   const m = new Map<string, CatalogBookmarkRecord>()
@@ -138,6 +151,8 @@ function dbChipTooltip(db: DatabaseRecord): string {
   const parts = [db.name]
   const apps = dbLinkedAppSuffix(db)
   if (apps) parts.push(`(${apps})`)
+  const sz = formatSizeMB(db.size_mb)
+  if (sz) parts.push(`[${sz}]`)
   const st = dbStatus(db.id)
   if (st) parts.push(`[${t(`logbook.dbStatus_${st}`)}]`)
   const note = dbNotePreview(db)
@@ -167,8 +182,75 @@ let dbsSeq = 0
 let catalogSeq = 0
 
 const sortedDatabases = computed(() =>
-  [...databases.value].sort((a, b) => a.name.localeCompare(b.name))
+  [...databases.value].sort((a, b) => {
+    if (dbSortBy.value === 'size_desc' && (b.size_mb ?? 0) !== (a.size_mb ?? 0)) {
+      return (b.size_mb ?? 0) - (a.size_mb ?? 0)
+    }
+    return a.name.localeCompare(b.name)
+  })
 )
+
+const hasAnyDbSize = computed(() => userDatabases.value.some((d) => (d.size_mb ?? 0) > 0))
+
+const selectedDbStorage = computed(() =>
+  selectedDb.value ? parseDatabaseStorage(selectedDb.value.metadata_json) : null
+)
+
+const selectedServerName = computed(
+  () => servers.value.find((s) => s.id === selectedServerId.value)?.name ?? ''
+)
+
+const hasAnyObjectSize = computed(() =>
+  primaryObjects.value.some((o) => objectTotalSizeMB(o) > 0)
+)
+
+const showDbStorageBar = computed(() =>
+  Boolean(selectedDb.value && ((selectedDb.value.size_mb ?? 0) > 0 || selectedDbStorage.value || hasAnyObjectSize.value))
+)
+
+function objectSizeTooltip(obj: DBObjectRecord): string {
+  const info = parseObjectStorage(obj.metadata_json)
+  if (!info) return ''
+  const parts: string[] = []
+  if ((info.data_mb ?? 0) > 0) parts.push(`${t('storage.data')}: ${formatSizeMB(info.data_mb)}`)
+  if ((info.index_mb ?? 0) > 0) parts.push(`${t('storage.indexes')}: ${formatSizeMB(info.index_mb)}`)
+  if ((info.lob_mb ?? 0) > 0) parts.push(`${t('storage.lob')}: ${formatSizeMB(info.lob_mb)}`)
+  if ((info.data_free_mb ?? 0) > 0) parts.push(`${t('storage.free')}: ${formatSizeMB(info.data_free_mb)}`)
+  return parts.join(' · ')
+}
+
+async function exportSizingReport(format: 'csv' | 'md'): Promise<void> {
+  if (!selectedDb.value) return
+  exportNotice.value = null
+  loadError.value = null
+  const client = getApi()
+  if (typeof client.saveTextExportFile !== 'function') return
+  const payload = {
+    serverName: selectedServerName.value,
+    databaseName: selectedDb.value.name,
+    databaseSizeMB: selectedDb.value.size_mb ?? 0,
+    databaseStorage: selectedDbStorage.value,
+    objects: catalog.value?.objects ?? [],
+  }
+  const opts = { redactHosts: enterprisePolicy.value.enforce_host_redaction }
+  const content = format === 'csv'
+    ? buildDatabaseSizingCSV(payload, opts)
+    : buildDatabaseSizingMarkdown(payload, opts)
+  const safeName = selectedDb.value.name.replace(/[^A-Za-z0-9_-]+/g, '_') || 'database'
+  try {
+    const path = await client.saveTextExportFile(
+      `tejonmap-sizing-${safeName}.${format}`,
+      format === 'csv' ? 'CSV (*.csv)' : 'Markdown (*.md)',
+      `*.${format}`,
+      content
+    )
+    if (path) {
+      exportNotice.value = t('storage.exportSaved', { path })
+    }
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : String(err)
+  }
+}
 
 const userDatabases = computed(() =>
   sortedDatabases.value.filter((d) => !SYSTEM_DB_NAMES.has(d.name.trim().toLowerCase()))
@@ -255,13 +337,28 @@ const hasActiveFilters = computed(() =>
 const filteredObjects = computed(() => {
   if (typeFilter.value === 'routine') return []
   const q = filterText.value.trim().toLowerCase()
-  return primaryObjects.value.filter((o) => {
+  const rows = primaryObjects.value.filter((o) => {
     if (typeFilter.value && (typeFilter.value === 'view') !== isView(o)) return false
     if (schemaFilter.value && o.schema_name !== schemaFilter.value) return false
     if (!matchesMarkerFilter(bookmarkMap.value.get(`object:${o.id}`), markerFilter.value)) return false
     if (!q) return true
     return `${o.schema_name}.${o.name} ${o.description || ''}`.toLowerCase().includes(q)
   })
+  if (objectSortBy.value === 'size_desc') {
+    return [...rows].sort((a, b) => {
+      const diff = objectTotalSizeMB(b) - objectTotalSizeMB(a)
+      if (diff !== 0) return diff
+      if ((b.row_estimate ?? 0) !== (a.row_estimate ?? 0)) return (b.row_estimate ?? 0) - (a.row_estimate ?? 0)
+      return `${a.schema_name}.${a.name}`.localeCompare(`${b.schema_name}.${b.name}`)
+    })
+  }
+  if (objectSortBy.value === 'rows_desc') {
+    return [...rows].sort((a, b) => {
+      if ((b.row_estimate ?? 0) !== (a.row_estimate ?? 0)) return (b.row_estimate ?? 0) - (a.row_estimate ?? 0)
+      return `${a.schema_name}.${a.name}`.localeCompare(`${b.schema_name}.${b.name}`)
+    })
+  }
+  return rows
 })
 
 const filteredRoutines = computed(() => {
@@ -522,15 +619,26 @@ watch(
 
     <div v-else class="space-y-4">
       <div class="space-y-2">
-        <input
-          v-if="userDatabases.length > DB_FILTER_MIN"
-          v-model="dbFilterText"
-          type="text"
-          data-testid="quick-catalog-db-filter-input"
-          :placeholder="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
-          :aria-label="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
-          class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
-        />
+        <div v-if="userDatabases.length > DB_FILTER_MIN || hasAnyDbSize" class="flex flex-wrap items-center gap-2">
+          <input
+            v-if="userDatabases.length > DB_FILTER_MIN"
+            v-model="dbFilterText"
+            type="text"
+            data-testid="quick-catalog-db-filter-input"
+            :placeholder="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
+            :aria-label="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
+            class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
+          />
+          <button
+            v-if="hasAnyDbSize"
+            type="button"
+            data-testid="quick-catalog-db-sort-toggle"
+            class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+            @click="dbSortBy = dbSortBy === 'size_desc' ? 'name' : 'size_desc'"
+          >
+            {{ dbSortBy === 'size_desc' ? t('storage.sortDbBySize') : t('storage.sortDbByName') }}
+          </button>
+        </div>
         <div v-if="userDatabases.length > 0" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
           <button
             v-for="db in visibleUserDatabases"
@@ -553,6 +661,14 @@ watch(
                 :data-testid="`quick-catalog-db-apps-${db.id}`"
                 class="font-normal opacity-80"
               >{{ ` (${dbLinkedAppSuffix(db)})` }}</span>
+            </span>
+            <span
+              v-if="formatSizeMB(db.size_mb)"
+              :data-testid="`quick-catalog-db-size-${db.id}`"
+              class="shrink-0 rounded px-1 py-0 font-mono text-[10px] font-semibold"
+              :class="selectedDbId === db.id ? 'bg-white/20 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'"
+            >
+              {{ formatSizeMB(db.size_mb) }}
             </span>
             <span
               v-if="dbStatus(db.id)"
@@ -643,6 +759,58 @@ watch(
       </div>
 
       <div v-else class="space-y-4">
+        <div
+          v-if="showDbStorageBar && selectedDb"
+          data-testid="quick-catalog-db-storage-bar"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-700"
+          :title="t('storage.readOnlyMetaHint')"
+        >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="inline-flex items-center gap-1.5 font-semibold text-tejon-navy">
+              <HardDrive class="h-3.5 w-3.5 text-tejon-emerald-dark" aria-hidden="true" />
+              {{ t('storage.sizeLabel') }}:
+              <span class="font-mono">{{ formatSizeMB(selectedDb.size_mb) || '—' }}</span>
+            </span>
+            <span v-if="selectedDbStorage?.data_mb" class="font-mono text-slate-600">
+              {{ t('storage.data') }}: {{ formatSizeMB(selectedDbStorage.data_mb) }}
+            </span>
+            <span v-if="selectedDbStorage?.index_mb" class="font-mono text-slate-600">
+              {{ t('storage.indexes') }}: {{ formatSizeMB(selectedDbStorage.index_mb) }}
+            </span>
+            <span v-if="selectedDbStorage?.log_mb" class="font-mono text-slate-600">
+              {{ t('storage.log') }}: {{ formatSizeMB(selectedDbStorage.log_mb) }}
+            </span>
+            <span v-if="selectedDbStorage?.data_free_mb" class="font-mono text-slate-500">
+              {{ t('storage.free') }}: {{ formatSizeMB(selectedDbStorage.data_free_mb) }}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="quick-catalog-export-sizing-csv"
+              :title="t('storage.exportSizingTitle')"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+              @click="exportSizingReport('csv')"
+            >
+              <Download class="h-3 w-3" aria-hidden="true" />
+              {{ t('storage.exportCsv') }}
+            </button>
+            <button
+              type="button"
+              data-testid="quick-catalog-export-sizing-md"
+              :title="t('storage.exportSizingTitle')"
+              class="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+              @click="exportSizingReport('md')"
+            >
+              <Download class="h-3 w-3" aria-hidden="true" />
+              {{ t('storage.exportMd') }}
+            </button>
+          </div>
+        </div>
+        <p v-if="exportNotice" class="rounded-lg bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-800">
+          {{ exportNotice }}
+        </p>
+
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative min-w-[200px] flex-1">
             <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -677,6 +845,16 @@ watch(
             <option v-for="sch in schemaOptions" :key="sch.name" :value="sch.name">
               {{ sch.name }} ({{ sch.count }})
             </option>
+          </select>
+          <select
+            v-model="objectSortBy"
+            data-testid="quick-catalog-sort-select"
+            :aria-label="t('storage.sizeLabel')"
+            class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-tejon-navy focus:border-tejon-emerald focus:outline-none"
+          >
+            <option value="name">{{ t('storage.sortByName') }}</option>
+            <option value="size_desc">{{ t('storage.sortBySize') }}</option>
+            <option value="rows_desc">{{ t('storage.sortByRows') }}</option>
           </select>
           <button
             v-if="hasActiveFilters"
@@ -732,6 +910,14 @@ watch(
                     :class="markerBadgeClass(markerForItem('object', obj.id) as MarkerType)"
                   >
                     {{ markerLabel(markerForItem('object', obj.id) as MarkerType) }}
+                  </span>
+                  <span
+                    v-if="formatSizeMB(objectTotalSizeMB(obj))"
+                    :data-testid="`quick-catalog-obj-size-${obj.id}`"
+                    :title="objectSizeTooltip(obj)"
+                    class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
+                  >
+                    {{ formatSizeMB(objectTotalSizeMB(obj)) }}
                   </span>
                   <span class="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
                     {{ objectTypeLabel(obj.object_type) }}

@@ -2019,3 +2019,54 @@ func TestPostgresSequencePermissionsIncludedF6(t *testing.T) {
 		t.Fatalf("F6 expected USAGE and UPDATE with ScopeType=SEQUENCE on public.orders_id_seq, got %+v (all=%+v)", gotPerms, snap.Permissions)
 	}
 }
+
+func TestPostgresStorageSizingPartitionRollupAndAvgWidth(t *testing.T) {
+	runner := &mockRunner{
+		expectations: []queryExpectation{
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_total_relation_size") },
+				rows: [][]any{
+					{"public", "orders_2026", 40.0, 10.0, 5.0, 55.0},
+					{"public", "orders_2025", 20.0, 5.0, 2.0, 27.0},
+					{"public", "docs", 8.0, 1.0, 12.0, 21.0},
+				},
+			},
+			{
+				match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_stats") },
+				rows: [][]any{
+					{"public", "docs", "body", 512},
+				},
+			},
+		},
+	}
+	snap := scanner.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "parent", SchemaName: "public", Name: "orders", ObjectType: "partitioned_table", ContentHash: "h-parent"},
+			{ID: "p2026", SchemaName: "public", Name: "orders_2026", ObjectType: "partition", ParentObjectID: "parent", ContentHash: "h-2026"},
+			{ID: "p2025", SchemaName: "public", Name: "orders_2025", ObjectType: "partition", ParentObjectID: "parent", ContentHash: "h-2025"},
+			{ID: "docs", SchemaName: "public", Name: "docs", ObjectType: "table", ContentHash: "h-docs"},
+		},
+	}
+	sc := New()
+	if err := sc.scanDBStorageSizing(context.Background(), runner, "2026-12-21T18:00:00Z", &snap); err != nil {
+		t.Fatalf("scanDBStorageSizing: %v", err)
+	}
+	if snap.Objects[0].ContentHash != "h-parent" || snap.Objects[3].ContentHash != "h-docs" {
+		t.Fatalf("ContentHash must stay invariant after sizing")
+	}
+	parentInfo, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
+	if !ok || parentInfo.TotalMB != 82 || parentInfo.DataMB != 60 || parentInfo.IndexMB != 15 || parentInfo.LobMB != 7 {
+		t.Fatalf("expected rolled-up partition parent sizes, got ok=%v info=%+v", ok, parentInfo)
+	}
+	docsInfo, ok := storage.ExtractObjectStorage(snap.Objects[3].MetadataJSON)
+	if !ok || docsInfo.ColumnAvgWidth["body"] != 512 || docsInfo.LobMB != 12 {
+		t.Fatalf("expected TOAST lob_mb and pg_stats avg_width, got ok=%v info=%+v", ok, docsInfo)
+	}
+	// DB total must count only leaf tables (55 + 27 + 21 = 103), never double-count parent.
+	if snap.DatabaseSizeMB != 103 {
+		t.Fatalf("DatabaseSizeMB = %v, want 103 (no partition double-count)", snap.DatabaseSizeMB)
+	}
+	if snap.DatabaseStorage == nil || snap.DatabaseStorage.IndexMB != 16 || snap.DatabaseStorage.DataMB != 87 {
+		t.Fatalf("unexpected DatabaseStorage: %+v", snap.DatabaseStorage)
+	}
+}

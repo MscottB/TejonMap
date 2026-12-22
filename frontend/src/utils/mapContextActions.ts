@@ -8,6 +8,7 @@ type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) =
 export interface ServerDatabaseMenuItem {
   id: string
   name: string
+  sizeLabel?: string
   appSuffix?: string
   statusLabel?: string
   statusBadgeClass?: string
@@ -72,7 +73,7 @@ export function buildNodeContextMenuSections(
         ? cb.serverDatabases.map((db) => ({
             id: `db-${db.id}`,
             label: db.name,
-            sublabel: cb.t('mapMenu.level2Arrow'),
+            sublabel: db.sizeLabel ? `${db.sizeLabel} · ${cb.t('mapMenu.level2Arrow')}` : cb.t('mapMenu.level2Arrow'),
             appSuffix: db.appSuffix,
             badgeLabel: db.statusLabel,
             badgeClass: db.statusBadgeClass,

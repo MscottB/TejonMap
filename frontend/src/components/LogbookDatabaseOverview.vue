@@ -37,6 +37,7 @@ import {
   type DatabaseStatus,
 } from '../utils/dbStatus'
 import { MARKER_TYPES, markerBadgeClass, type MarkerType } from '../utils/markers'
+import { formatSizeMB } from '../utils/storageSizing'
 
 const props = withDefaults(
   defineProps<{
@@ -175,6 +176,21 @@ function isSelected(kind: string, canonicalKey: string): boolean {
   return props.selectedKey.toLowerCase() === `${kind}|${canonicalKey}`.toLowerCase()
 }
 
+function formatDbStorageTooltip(sizeMB?: number, st?: { data_mb?: number; index_mb?: number; log_mb?: number; data_free_mb?: number } | null): string {
+  const parts: string[] = []
+  if (formatSizeMB(sizeMB)) parts.push(`${t('storage.total')}: ${formatSizeMB(sizeMB)}`)
+  if (st?.data_mb) parts.push(`${t('storage.data')}: ${formatSizeMB(st.data_mb)}`)
+  if (st?.index_mb) parts.push(`${t('storage.indexes')}: ${formatSizeMB(st.index_mb)}`)
+  if (st?.log_mb) parts.push(`${t('storage.log')}: ${formatSizeMB(st.log_mb)}`)
+  if (st?.data_free_mb) parts.push(`${t('storage.free')}: ${formatSizeMB(st.data_free_mb)}`)
+  return parts.join(' · ')
+}
+
+const maxTopObjectMB = computed(() => {
+  const items = activeDb.value?.top_objects_by_size ?? []
+  return items.reduce((m, it) => (it.total_mb > m ? it.total_mb : m), 0)
+})
+
 function routineBadge(routineType: string): string {
   const norm = routineType.trim().toLowerCase()
   if (norm.includes('trig')) return 'TRG'
@@ -290,6 +306,14 @@ function routineBadge(routineType: string): string {
                   +{{ dbLinkedApps(db.canonical_key).length - 2 }}
                 </span>
                 <span
+                  v-if="formatSizeMB(db.size_mb)"
+                  :data-testid="`overview-db-size-badge-${db.database_id}`"
+                  :title="formatDbStorageTooltip(db.size_mb, db.storage)"
+                  class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-tejon-emerald-dark"
+                >
+                  {{ formatSizeMB(db.size_mb) }}
+                </span>
+                <span
                   v-if="db.database_state === 'NOT_VISIBLE_IN_LAST_SCAN'"
                   :data-testid="`overview-db-not-visible-badge-${db.database_id}`"
                   class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-900"
@@ -373,6 +397,14 @@ function routineBadge(routineType: string): string {
               <h3 class="text-sm font-bold text-tejon-navy">
                 {{ activeDb.server_name }} / {{ activeDb.database_name }}
               </h3>
+              <span
+                v-if="formatSizeMB(activeDb.size_mb)"
+                data-testid="overview-active-db-size-badge"
+                :title="formatDbStorageTooltip(activeDb.size_mb, activeDb.storage)"
+                class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-tejon-emerald-dark"
+              >
+                {{ formatSizeMB(activeDb.size_mb) }}
+              </span>
               <span
                 v-if="activeDbStatus"
                 data-testid="overview-active-db-status-badge"
@@ -471,6 +503,47 @@ function routineBadge(routineType: string): string {
             >
               <span class="mr-1.5 font-bold">{{ t('explorer.aiDraftBadge') }}</span>
               <span>{{ draft.notes }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="activeDb.top_objects_by_size && activeDb.top_objects_by_size.length > 0"
+          data-testid="overview-heaviest-tables"
+          class="space-y-2 border-t border-slate-100 pt-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              {{ t('storage.heaviestTables') }} ({{ activeDb.top_objects_by_size.length }})
+            </h4>
+            <span class="text-[10px] text-slate-400">{{ t('storage.readOnlyMetaHint') }}</span>
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="item in activeDb.top_objects_by_size.slice(0, 10)"
+              :key="item.object_id"
+              class="rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5"
+            >
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span class="truncate font-mono font-semibold text-tejon-navy">
+                  {{ item.schema_name ? `${item.schema_name}.${item.object_name}` : item.object_name }}
+                </span>
+                <span class="shrink-0 font-mono font-semibold text-tejon-emerald-dark">
+                  {{ formatSizeMB(item.total_mb) }}
+                </span>
+              </div>
+              <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  class="h-full rounded-full bg-tejon-emerald"
+                  :style="{ width: `${maxTopObjectMB > 0 ? Math.max(2, Math.round((item.total_mb / maxTopObjectMB) * 100)) : 0}%` }"
+                />
+              </div>
+              <div class="mt-1 flex flex-wrap gap-x-3 text-[10px] text-slate-500">
+                <span v-if="item.data_mb">{{ t('storage.data') }}: {{ formatSizeMB(item.data_mb) }}</span>
+                <span v-if="item.index_mb">{{ t('storage.indexes') }}: {{ formatSizeMB(item.index_mb) }}</span>
+                <span v-if="item.lob_mb">{{ t('storage.lob') }}: {{ formatSizeMB(item.lob_mb) }}</span>
+                <span v-if="item.row_estimate > 0">{{ t('explorer.rowsEstimate', { count: item.row_estimate }) }}</span>
+              </div>
             </div>
           </div>
         </div>
