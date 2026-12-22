@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.34.1
+
+### Español
+- **Renovación automática de la clave de cifrado al activar la frase maestra:** al activar la frase maestra, TejonMap genera una nueva clave de cifrado interna y re-cifra de forma atómica los datos protegidos de todos los espacios de trabajo y las credenciales guardadas, de modo que cualquier copia previa del archivo de clave local no pueda descifrar tu información.
+- **Documentación de seguridad más precisa:** se aclararon los límites reales de la protección por frase maestra (metadatos estructurales sin cifrar y alcance mientras la bóveda está desbloqueada), la ausencia de firma Authenticode en el ejecutable y el comportamiento del actualizador.
+
+### English
+- **Automatic encryption key rotation when enabling the master passphrase:** enabling the master passphrase now generates a fresh internal encryption key and atomically re-encrypts protected data across all workspaces and saved credentials so any prior local key-file copy cannot decrypt your information.
+- **More accurate security documentation:** clarified real boundaries of master passphrase protection (unencrypted structural catalog metadata and unlocked-state memory behavior), lack of Authenticode signing on the executable, and updater behavior.
+
 ## v2.34.0
 
 ### Español
