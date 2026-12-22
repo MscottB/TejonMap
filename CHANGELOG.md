@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.36.0
+
+### Español
+- **Nuevo módulo Reportes (Fase 1):** permite generar reportes ejecutivos y técnicos 100% offline desde el menú lateral con tres plantillas rápidas (*Inventario Maestro*, *Ficha de Migración / Port* y *Cobertura y Limpieza*) o configuración personalizada.
+- **Alcance y columnas granulares:** filtra por todo el espacio de trabajo, servidores específicos, selección manual de bases de datos (con buscador y paginación), una aplicación o un grupo de favoritos; además puedes combinar estados operativos, bases sin asignar, favoritas, activar o desactivar cada sección y elegir exactamente qué columnas incluir (con atajos *Todas*, *Ejecutivo* y *Técnico*).
+- **Logo de TejonMap embebido y exportación multipropósito:** los reportes HTML autocontenidos muestran el logo oficial de TejonMap (opcional), título y proyecto editables, vista previa en documento lista para imprimir a PDF, y exportación a CSV (UTF-8 con BOM para Excel, según tabla elegida) y Markdown (guardar o copiar).
+- **Privacidad estricta en reportes:** redacta patrones de secretos conocidos, aplica anonimización de hosts, IPs, servidores vinculados y cuentas bajo demanda, y la impone automáticamente cuando la política TI corporativa así lo exige.
+
+### English
+- **New Reports module (Phase 1):** build 100% offline executive and technical reports from the sidebar using three quick templates (*Master Inventory*, *Migration / Port Sheet*, and *Coverage & Cleanup*) or custom configurations.
+- **Granular scope and column selection:** scope by entire workspace, selected servers, manual database picks (searchable and paginated), an application, or a bookmark group; combine operational statuses, unmapped/favorite filters, toggle each section on or off, and choose exact inventory columns (with *All*, *Executive*, and *Technical* presets).
+- **Embedded TejonMap logo & multi-format export:** self-contained HTML reports include the embedded TejonMap logo (toggleable), editable title and project metadata, an in-app document preview ready to print to PDF, plus CSV (UTF-8 with BOM for Excel, per chosen table) and Markdown (save or copy).
+- **Strict report privacy:** redacts known secret patterns, supports on-demand anonymization of hosts, IPs, linked servers, and accounts, and enforces it automatically when corporate IT policy requires it.
+
 ## v2.35.1
 
 ### Español

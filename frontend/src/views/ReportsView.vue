@@ -1,0 +1,317 @@
+<script setup lang="ts">
+import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { FileBarChart2, RefreshCw } from 'lucide-vue-next'
+import ReportConfigPanel from '../components/ReportConfigPanel.vue'
+import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
+import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
+import { useServersStore } from '../stores/servers'
+import { api } from '../types/api'
+import type {
+  ReportCatalogMeta,
+  ReportCSVTarget,
+  ReportFormat,
+  ReportPreview,
+  ReportRequest,
+  ReportTemplate,
+} from '../types/models'
+
+const { locale, t } = useI18n()
+const appStore = useAppStore()
+const serversStore = useServersStore()
+
+function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): ReportRequest {
+  const scope = base?.scope ?? {
+    mode: 'all',
+    server_ids: [],
+    database_ids: [],
+    application_id: '',
+    bookmark_group: '',
+    operational_statuses: [],
+    only_unmapped: false,
+    only_favorites: false,
+    include_system_dbs: false,
+    include_not_visible: false,
+  }
+  const branding = {
+    include_logo: base?.branding.include_logo ?? true,
+    title: base?.branding.title ?? '',
+    subtitle: base?.branding.subtitle ?? '',
+    locale: locale.value,
+    format: base?.branding.format ?? 'html',
+    csv_target: tpl === 'cleanup' ? 'cleanup' : tpl === 'migration' ? 'top_tables' : 'inventory',
+    redact_hosts: base?.branding.redact_hosts ?? false,
+  }
+  if (tpl === 'migration') {
+    return {
+      template: 'migration',
+      scope: { ...scope },
+      sections: {
+        executive_kpis: true,
+        database_inventory: true,
+        inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity'],
+        top_tables: true,
+        top_tables_limit: 25,
+        min_table_size_mb: 0,
+        migration_blockers: true,
+        cross_dependencies: true,
+        access_accounts: true,
+        cleanup_candidates: false,
+      },
+      branding,
+    }
+  }
+  if (tpl === 'cleanup') {
+    return {
+      template: 'cleanup',
+      scope: { ...scope },
+      sections: {
+        executive_kpis: true,
+        database_inventory: true,
+        inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'activity', 'sessions', 'last_scanned'],
+        top_tables: true,
+        top_tables_limit: 25,
+        min_table_size_mb: 0,
+        migration_blockers: false,
+        cross_dependencies: false,
+        access_accounts: false,
+        cleanup_candidates: true,
+      },
+      branding,
+    }
+  }
+  return {
+    template: 'inventory',
+    scope: { ...scope },
+    sections: {
+      executive_kpis: true,
+      database_inventory: true,
+      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'owner', 'description', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'sessions'],
+      top_tables: false,
+      top_tables_limit: 25,
+      min_table_size_mb: 0,
+      migration_blockers: false,
+      cross_dependencies: false,
+      access_accounts: false,
+      cleanup_candidates: false,
+    },
+    branding,
+  }
+}
+
+const request = ref<ReportRequest>(buildTemplateRequest('inventory'))
+const meta = ref<ReportCatalogMeta | null>(null)
+const preview = ref<ReportPreview | null>(null)
+const htmlDoc = ref('')
+const loadingMeta = ref(false)
+const loadingPreview = ref(false)
+const loadingDoc = ref(false)
+const exporting = ref(false)
+const error = ref<string | null>(null)
+const notice = ref<string | null>(null)
+const docTabOpen = ref(false)
+
+let previewSeq = 0
+let docSeq = 0
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+function normalizedPayload(formatOverride?: ReportFormat): ReportRequest {
+  return {
+    ...request.value,
+    branding: {
+      ...request.value.branding,
+      locale: locale.value,
+      format: formatOverride ?? request.value.branding.format,
+      redact_hosts: meta.value?.enforce_host_redaction ? true : request.value.branding.redact_hosts,
+    },
+  }
+}
+
+async function loadMeta(): Promise<void> {
+  if (!api.getReportCatalogMeta) return
+  loadingMeta.value = true
+  error.value = null
+  try {
+    const res = await api.getReportCatalogMeta()
+    meta.value = res
+    if (res.enforce_host_redaction) {
+      request.value = {
+        ...request.value,
+        branding: { ...request.value.branding, redact_hosts: true },
+      }
+    }
+    await runPreview()
+  } catch (err) {
+    error.value = t('reports.errorLoadMeta', { error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    loadingMeta.value = false
+  }
+}
+
+async function runPreview(): Promise<void> {
+  if (!api.previewCustomReport) return
+  const seq = ++previewSeq
+  loadingPreview.value = true
+  error.value = null
+  try {
+    const res = await api.previewCustomReport(normalizedPayload())
+    if (seq !== previewSeq) return
+    preview.value = res
+  } catch (err) {
+    if (seq !== previewSeq) return
+    error.value = t('reports.errorPreview', { error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    if (seq === previewSeq) loadingPreview.value = false
+  }
+}
+
+async function loadHtmlDocument(): Promise<void> {
+  docTabOpen.value = true
+  if (!api.generateCustomReport) return
+  const seq = ++docSeq
+  loadingDoc.value = true
+  error.value = null
+  try {
+    const res = await api.generateCustomReport(normalizedPayload('html'))
+    if (seq !== docSeq) return
+    htmlDoc.value = res.content
+  } catch (err) {
+    if (seq !== docSeq) return
+    error.value = t('reports.errorExport', { error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    if (seq === docSeq) loadingDoc.value = false
+  }
+}
+
+function scheduleRefresh(): void {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    void runPreview()
+    if (docTabOpen.value) void loadHtmlDocument()
+  }, 180)
+}
+
+function selectTemplate(tpl: ReportTemplate): void {
+  request.value = buildTemplateRequest(tpl, request.value)
+}
+
+function updateCSVTarget(target: ReportCSVTarget): void {
+  request.value = {
+    ...request.value,
+    branding: { ...request.value.branding, csv_target: target },
+  }
+}
+
+async function exportFormat(format: ReportFormat): Promise<void> {
+  if (!api.generateCustomReport) return
+  exporting.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const rep = await api.generateCustomReport(normalizedPayload(format))
+    const filterName = format === 'html' ? 'HTML' : format === 'csv' ? 'CSV' : 'Markdown'
+    const filterPattern = format === 'html' ? '*.html' : format === 'csv' ? '*.csv' : '*.md'
+    if (api.saveTextExportFile) {
+      const savedPath = await api.saveTextExportFile(rep.suggested_filename, filterName, filterPattern, rep.content)
+      if (savedPath) {
+        notice.value = t('reports.savedFile', { path: savedPath })
+      }
+    }
+  } catch (err) {
+    error.value = t('reports.errorExport', { error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function copyMarkdown(): Promise<void> {
+  if (!api.generateCustomReport) return
+  exporting.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const rep = await api.generateCustomReport(normalizedPayload('markdown'))
+    if (!navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
+    }
+    await navigator.clipboard.writeText(rep.content)
+    notice.value = t('reports.copiedMarkdown')
+  } catch (err) {
+    error.value = t('common.clipboardCopyFailed') + (err instanceof Error && err.message && err.message !== t('common.clipboardCopyFailed') ? ` (${err.message})` : '')
+  } finally {
+    exporting.value = false
+  }
+}
+
+watch(request, scheduleRefresh, { deep: true })
+watch(locale, scheduleRefresh)
+watch(() => serversStore.catalogVersion, () => {
+  void loadMeta()
+})
+watch(() => appStore.applicationsVersion, () => {
+  void loadMeta()
+})
+
+onMounted(() => {
+  void loadMeta()
+})
+onActivated(() => {
+  void loadMeta()
+})
+onUnmounted(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+})
+</script>
+
+<template>
+  <div class="mx-auto max-w-[1440px] space-y-4 p-5">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 class="flex items-center gap-2 text-xl font-bold text-slate-900">
+          <FileBarChart2 class="h-5 w-5 text-teal-700" />
+          {{ t('reports.title') }}
+        </h1>
+        <p class="mt-0.5 text-xs text-slate-600">{{ t('reports.subtitle') }}</p>
+      </div>
+      <button
+        type="button"
+        data-testid="reports-reload"
+        :disabled="loadingMeta"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        @click="loadMeta"
+      >
+        <RefreshCw class="h-3.5 w-3.5" :class="loadingMeta ? 'animate-spin' : ''" />
+        {{ t('reports.reload') }}
+      </button>
+    </header>
+
+    <div v-if="loadingMeta && !meta" class="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+      {{ t('reports.loadingMeta') }}
+    </div>
+
+    <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
+      <ReportConfigPanel
+        v-model="request"
+        :meta="meta"
+        @select-template="selectTemplate"
+      />
+      <ReportPreviewPanel
+        :request="request"
+        :preview="preview"
+        :html-doc="htmlDoc"
+        :loading-preview="loadingPreview"
+        :loading-doc="loadingDoc"
+        :exporting="exporting"
+        :error="error"
+        :notice="notice"
+        @update:csv-target="updateCSVTarget"
+        @save-html="exportFormat('html')"
+        @save-csv="exportFormat('csv')"
+        @save-md="exportFormat('markdown')"
+        @copy-md="copyMarkdown"
+        @load-doc="loadHtmlDocument"
+        @retry="loadMeta"
+      />
+    </div>
+  </div>
+</template>

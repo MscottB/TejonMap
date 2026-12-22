@@ -1297,6 +1297,116 @@ export function createFallbackMockApi(): TejonApi {
     async resolveCatalogLabels(_req) {
       return {}
     },
+    async getReportCatalogMeta() {
+      const srvById = new Map(servers.map((s) => [s.id, s]))
+      const dbOptions = databases.map((d) => ({
+        id: d.id,
+        server_id: d.server_id,
+        server_name: srvById.get(d.server_id)?.name ?? d.server_id,
+        engine: srvById.get(d.server_id)?.engine ?? 'mssql',
+        name: d.name,
+        state: d.state,
+        operational_status: 'unclassified',
+        size_mb: d.size_mb ?? 0,
+        has_app: false,
+        app_names: '',
+        is_favorite: false,
+        is_system: false,
+      }))
+      return {
+        servers: servers.map((s) => ({
+          id: s.id,
+          name: s.name,
+          engine: s.engine,
+          database_count: databases.filter((d) => d.server_id === s.id).length,
+          total_size_mb: databases
+            .filter((d) => d.server_id === s.id)
+            .reduce((acc, d) => acc + (d.size_mb ?? 0), 0),
+        })),
+        databases: dbOptions,
+        applications: [],
+        bookmark_groups: [],
+        workspace_name: 'Mock',
+        enforce_host_redaction: Boolean(appStatus.enterprise_policy?.enforce_host_redaction),
+      }
+    },
+    async previewCustomReport(req) {
+      return {
+        summary: {
+          servers_count: servers.length,
+          databases_count: databases.length,
+          tables_count: 0,
+          total_size_mb: databases.reduce((acc, d) => acc + (d.size_mb ?? 0), 0),
+          data_mb: 0,
+          index_mb: 0,
+          log_mb: 0,
+          free_mb: 0,
+          identified_db_count: 0,
+          identified_size_mb: 0,
+          unmapped_db_count: databases.length,
+          unmapped_size_mb: databases.reduce((acc, d) => acc + (d.size_mb ?? 0), 0),
+          cleanup_candidate_count: 0,
+          cleanup_candidate_mb: 0,
+          reclaimable_free_and_log_mb: 0,
+          blocker_count: 0,
+          redacted: Boolean(req.branding.redact_hosts || appStatus.enterprise_policy?.enforce_host_redaction),
+          policy_forced_redaction: Boolean(appStatus.enterprise_policy?.enforce_host_redaction),
+          generated_at: new Date().toISOString(),
+        },
+        data: {
+          databases: [],
+          top_tables: [],
+          blockers: [],
+          dependencies: [],
+          accounts: [],
+          cleanup: [],
+          total_databases: 0,
+          total_top_tables: 0,
+          total_blockers: 0,
+          total_dependencies: 0,
+          total_accounts: 0,
+          total_cleanup: 0,
+        },
+        scope_label: 'Mock',
+        preview_limit: 100,
+      }
+    },
+    async generateCustomReport(req) {
+      const format = req.branding.format || 'html'
+      const content =
+        format === 'html'
+          ? '<!DOCTYPE html><html><body><h1>TejonMap Mock Report</h1></body></html>'
+          : format === 'csv'
+            ? '\uFEFFDatabase,Size_MB\r\n'
+            : '# TejonMap Mock Report\n'
+      return {
+        format,
+        content,
+        suggested_filename: `tejonmap-report.${format === 'markdown' ? 'md' : format}`,
+        byte_size: content.length,
+        summary: {
+          servers_count: servers.length,
+          databases_count: databases.length,
+          tables_count: 0,
+          total_size_mb: 0,
+          data_mb: 0,
+          index_mb: 0,
+          log_mb: 0,
+          free_mb: 0,
+          identified_db_count: 0,
+          identified_size_mb: 0,
+          unmapped_db_count: 0,
+          unmapped_size_mb: 0,
+          cleanup_candidate_count: 0,
+          cleanup_candidate_mb: 0,
+          reclaimable_free_and_log_mb: 0,
+          blocker_count: 0,
+          redacted: Boolean(req.branding.redact_hosts || appStatus.enterprise_policy?.enforce_host_redaction),
+          policy_forced_redaction: Boolean(appStatus.enterprise_policy?.enforce_host_redaction),
+          generated_at: new Date().toISOString(),
+        },
+      }
+    },
     eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn {
       let set = listeners.get(eventName)
       if (!set) {

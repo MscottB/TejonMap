@@ -4,6 +4,7 @@ import { helpEs } from './help_es'
 import { accessEs } from './access_es'
 import { historyEs } from './history_es'
 import { applicationsEs } from './applications_es'
+import { reportsEs } from './reports_es'
 
 export const es = {
   // Common
@@ -1447,6 +1448,7 @@ export const es = {
   ...accessEs,
   ...historyEs,
   ...applicationsEs,
+  ...reportsEs,
 } as const
 
 export type MessageKey = keyof typeof es
