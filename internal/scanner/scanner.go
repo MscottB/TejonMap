@@ -54,6 +54,7 @@ type AuditIssue struct {
 	Severity string `json:"severity"`
 	Message  string `json:"message"`
 	Detail   string `json:"detail"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 // AuditReport summarizes the pre-flight read-only permission and version check.

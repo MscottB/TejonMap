@@ -1224,6 +1224,11 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 		s.invalidateAdHocAuditCache(srv.ID)
 		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
 	}
+	report = sanitizeAuditReport(report)
+	if prevDBAmber := extractPerDBAmberIssues(srv.LastAuditJSON); len(prevDBAmber) > 0 {
+		report.Issues = mergeAuditIssues(report.Issues, prevDBAmber)
+		report.Status = computeAuditStatusFromIssues(report.Issues)
+	}
 
 	reportBytes, err := json.Marshal(report)
 	if err != nil {
@@ -1233,7 +1238,7 @@ func (s *Service) TestAndAuditServer(id string, ephemeralPassword string) (scann
 	srv.EngineMajorVersion = report.EngineMajorVersion
 	srv.EngineEdition = report.EngineEdition
 	srv.LastAuditStatus = report.Status
-	srv.LastAuditJSON = scanner.SanitizeSecrets(string(reportBytes))
+	srv.LastAuditJSON = string(reportBytes)
 	if report.Status != storage.AuditAmber && hasAnyROOverrideState(srv) {
 		clearServerROOverrideFields(&srv)
 	}
@@ -1346,7 +1351,88 @@ func (s *Service) TestConnectionDraft(req SaveServerRequest) (scanner.AuditRepor
 	if err != nil {
 		return scanner.AuditReport{}, errors.New(scanner.SanitizeSecrets(err.Error()))
 	}
-	return report, nil
+	return sanitizeAuditReport(report), nil
+}
+
+const auditIssueScopeDBScan = "database_scan"
+
+func sanitizeAuditReport(report scanner.AuditReport) scanner.AuditReport {
+	out := report
+	out.EngineVersion = scanner.SanitizeSecrets(report.EngineVersion)
+	out.EngineEdition = scanner.SanitizeSecrets(report.EngineEdition)
+	out.RecommendedROScript = scanner.SanitizeSecrets(report.RecommendedROScript)
+	if report.Warnings != nil {
+		out.Warnings = make([]string, len(report.Warnings))
+		for i, w := range report.Warnings {
+			out.Warnings[i] = scanner.SanitizeSecrets(w)
+		}
+	}
+	if report.Issues != nil {
+		out.Issues = make([]scanner.AuditIssue, len(report.Issues))
+		for i, iss := range report.Issues {
+			out.Issues[i] = scanner.AuditIssue{
+				Code:     scanner.SanitizeSecrets(iss.Code),
+				Severity: scanner.SanitizeSecrets(iss.Severity),
+				Message:  scanner.SanitizeSecrets(iss.Message),
+				Detail:   scanner.SanitizeSecrets(iss.Detail),
+				Scope:    iss.Scope,
+			}
+		}
+	}
+	return out
+}
+
+func computeAuditStatusFromIssues(issues []scanner.AuditIssue) storage.AuditStatus {
+	hasRed := false
+	for _, iss := range issues {
+		if strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
+			return storage.AuditAmber
+		}
+		if strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditRed)) {
+			hasRed = true
+		}
+	}
+	if hasRed {
+		return storage.AuditRed
+	}
+	return storage.AuditGreen
+}
+
+func extractPerDBAmberIssues(rawJSON string) []scanner.AuditIssue {
+	if strings.TrimSpace(rawJSON) == "" {
+		return nil
+	}
+	var rep scanner.AuditReport
+	if err := json.Unmarshal([]byte(rawJSON), &rep); err != nil {
+		return nil
+	}
+	var out []scanner.AuditIssue
+	for _, iss := range rep.Issues {
+		if iss.Scope == auditIssueScopeDBScan && strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
+			out = append(out, iss)
+		}
+	}
+	return out
+}
+
+func mergeAuditIssues(base, extra []scanner.AuditIssue) []scanner.AuditIssue {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]scanner.AuditIssue, 0, len(base)+len(extra))
+	add := func(iss scanner.AuditIssue) {
+		key := strings.TrimSpace(iss.Code) + "|" + strings.TrimSpace(iss.Message)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, iss)
+	}
+	for _, iss := range base {
+		add(iss)
+	}
+	for _, iss := range extra {
+		add(iss)
+	}
+	return out
 }
 
 // GetReadOnlyScript returns a least-privilege read-only setup script tailored to the server.

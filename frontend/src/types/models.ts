@@ -161,6 +161,7 @@ export interface AuditIssue {
   severity: string
   message: string
   detail: string
+  scope?: string
 }
 
 export interface AuditReport {

@@ -1316,6 +1316,18 @@ export const es = {
   'amberModal.confirmNamePlaceholder': 'Escribe {name}',
   'amberModal.confirmBtn': 'Autorizar excepción temporal',
   'amberModal.submittingBtn': 'Autorizando...',
+  'amberModal.missingFindingsAlert': 'La última auditoría no contiene hallazgos ÁMBAR verificables. Ejecuta «Auditar (RO)» nuevamente antes de autorizar la excepción.',
+  'amberModal.showAllIssues': 'Mostrar los {count} hallazgos',
+  'amberModal.reasonTooShortHint': 'Escribe al menos 8 caracteres ({count}/8).',
+  'amberModal.ticketRequiredHint': 'La política TI exige ingresar un ticket o referencia.',
+  'amberModal.confirmNameMatchOk': 'Nombre confirmado.',
+  'amberModal.confirmNameMismatchHint': 'Debe coincidir exactamente (incluidas mayúsculas y minúsculas) con "{name}".',
+  'amberModal.missingSummaryPrefix': 'Para habilitar el botón falta: {items}.',
+  'amberModal.missingItemAudit': 'hallazgos ÁMBAR verificables',
+  'amberModal.missingItemTicket': 'ticket',
+  'amberModal.missingItemReason': 'motivo (mín. 8 caracteres)',
+  'amberModal.missingItemResponsibility': 'aceptar la responsabilidad',
+  'amberModal.missingItemName': 'nombre exacto del servidor',
 
   // Security audit log modal
   'securityAudit.title': 'Registro de Auditoría de Operaciones',

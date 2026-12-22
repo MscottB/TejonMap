@@ -623,6 +623,14 @@ function onDetailsToggle(event: Event): void {
             {{ t('servers.amberPolicyBlockedBanner') }}
           </p>
 
+          <p
+            v-else-if="!report"
+            :data-testid="`amber-requires-audit-notice-${server.id}`"
+            class="rounded-md border border-amber-300 bg-amber-100/70 px-2.5 py-1.5 text-[11px] font-medium text-amber-950"
+          >
+            {{ t('servers.amberRequiresAudit') }}
+          </p>
+
           <div class="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
