@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -48,6 +49,7 @@ func (s *Service) ListCatalogBookmarks(
 		}
 		out = append(out, bm)
 	}
+	s.enrichBookmarkStorage(s.baseContext(), out)
 	return out, nil
 }
 
@@ -65,12 +67,124 @@ func (s *Service) UpsertCatalogBookmark(rec storage.CatalogBookmarkRecord) (stor
 	if rec.ServerID == "" {
 		return storage.CatalogBookmarkRecord{}, errors.New("server_id is required")
 	}
-	saved, err := s.activeStore().UpsertCatalogBookmark(s.baseContext(), rec)
+	ctx := s.baseContext()
+	saved, err := s.activeStore().UpsertCatalogBookmark(ctx, rec)
 	if err != nil {
 		return storage.CatalogBookmarkRecord{}, err
 	}
 	s.invalidateLogbookCache()
-	return saved, nil
+	enriched := []storage.CatalogBookmarkRecord{saved}
+	s.enrichBookmarkStorage(ctx, enriched)
+	return enriched[0], nil
+}
+
+func (s *Service) enrichBookmarkStorage(ctx context.Context, items []storage.CatalogBookmarkRecord) {
+	if len(items) == 0 {
+		return
+	}
+	needServers := false
+	needDBs := false
+	objIDs := make([]string, 0)
+	for _, bm := range items {
+		switch strings.ToLower(bm.TargetKind) {
+		case "server":
+			needServers = true
+			needDBs = true
+		case "database":
+			needDBs = true
+		case "object":
+			if strings.TrimSpace(bm.TargetID) != "" {
+				objIDs = append(objIDs, bm.TargetID)
+			}
+		}
+	}
+	if !needDBs && len(objIDs) == 0 {
+		return
+	}
+
+	st := s.activeStore()
+	dbByID := map[string]storage.DatabaseRecord{}
+	type srvTotals struct {
+		size, data, index, log, free float64
+	}
+	totalsBySrv := map[string]*srvTotals{}
+	if needDBs {
+		srvEngineByID := map[string]storage.EngineKind{}
+		if needServers {
+			if servers, err := st.ListServers(ctx); err == nil {
+				for _, srv := range servers {
+					srvEngineByID[srv.ID] = srv.Engine
+				}
+			}
+		}
+		if dbs, err := st.ListAllDatabases(ctx); err == nil {
+			for _, db := range dbs {
+				dbByID[strings.ToLower(db.ID)] = db
+				if !needServers || isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
+					continue
+				}
+				acc := totalsBySrv[db.ServerID]
+				if acc == nil {
+					acc = &srvTotals{}
+					totalsBySrv[db.ServerID] = acc
+				}
+				if db.SizeMB > 0 {
+					acc.size += db.SizeMB
+				}
+				if ds, ok := storage.ExtractDatabaseStorage(db.MetadataJSON); ok {
+					acc.data += ds.DataMB
+					acc.index += ds.IndexMB
+					acc.log += ds.LogMB
+					acc.free += ds.DataFreeMB
+				}
+			}
+		}
+	}
+
+	objMetaByID := map[string]string{}
+	if len(objIDs) > 0 {
+		if m, err := st.ListObjectMetadataByIDs(ctx, objIDs); err == nil {
+			objMetaByID = m
+		}
+	}
+
+	for i := range items {
+		bm := &items[i]
+		switch strings.ToLower(bm.TargetKind) {
+		case "server":
+			if acc := totalsBySrv[bm.TargetID]; acc != nil {
+				bm.SizeMB = storage.RoundStorageMB(acc.size)
+				bm.StorageDataMB = storage.RoundStorageMB(acc.data)
+				bm.StorageIndexMB = storage.RoundStorageMB(acc.index)
+				bm.StorageLogMB = storage.RoundStorageMB(acc.log)
+				bm.StorageFreeMB = storage.RoundStorageMB(acc.free)
+			}
+		case "database":
+			if db, ok := dbByID[strings.ToLower(bm.TargetID)]; ok {
+				bm.SizeMB = storage.RoundStorageMB(db.SizeMB)
+				if ds, ok := storage.ExtractDatabaseStorage(db.MetadataJSON); ok {
+					bm.StorageDataMB = storage.RoundStorageMB(ds.DataMB)
+					bm.StorageIndexMB = storage.RoundStorageMB(ds.IndexMB)
+					bm.StorageLogMB = storage.RoundStorageMB(ds.LogMB)
+					bm.StorageFreeMB = storage.RoundStorageMB(ds.DataFreeMB)
+				}
+			}
+		case "object":
+			if meta, ok := objMetaByID[bm.TargetID]; ok {
+				if osInfo, ok := storage.ExtractObjectStorage(meta); ok {
+					total := osInfo.TotalMB
+					if total <= 0 {
+						total = osInfo.DataMB + osInfo.IndexMB + osInfo.LobMB
+					}
+					bm.SizeMB = storage.RoundStorageMB(total)
+					bm.StorageDataMB = storage.RoundStorageMB(osInfo.DataMB)
+					bm.StorageIndexMB = storage.RoundStorageMB(osInfo.IndexMB)
+					bm.StorageLobMB = storage.RoundStorageMB(osInfo.LobMB)
+					bm.StorageFreeMB = storage.RoundStorageMB(osInfo.DataFreeMB)
+				}
+			}
+		}
+	}
 }
 
 // DeleteCatalogBookmark deletes a bookmark identified by (targetKind, targetID).

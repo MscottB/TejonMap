@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 )
@@ -160,4 +162,59 @@ func ObjectTotalSizeMB(metadataJSON string) float64 {
 		return info.TotalMB
 	}
 	return RoundStorageMB(info.DataMB + info.IndexMB + info.LobMB)
+}
+
+// ListObjectMetadataByIDs returns metadata_json values for the requested db_objects IDs in 500-ID chunks.
+func (s *Store) ListObjectMetadataByIDs(ctx context.Context, ids []string) (map[string]string, error) {
+	seen := make(map[string]struct{}, len(ids))
+	uniq := make([]string, 0, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		uniq = append(uniq, trimmed)
+	}
+	out := make(map[string]string, len(uniq))
+	if len(uniq) == 0 {
+		return out, nil
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(uniq); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.exec().QueryContext(ctx, `SELECT id, metadata_json FROM db_objects WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("list object metadata by ids: %w", err)
+		}
+		for rows.Next() {
+			var id, meta string
+			if err := rows.Scan(&id, &meta); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan object metadata: %w", err)
+			}
+			out[id] = meta
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate object metadata: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close object metadata rows: %w", err)
+		}
+	}
+	return out, nil
 }

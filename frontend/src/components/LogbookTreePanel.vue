@@ -47,13 +47,25 @@ import {
   UNMARKED_SORT_RANK,
   type MarkerType,
 } from '../utils/markers'
+import {
+  analyzeColumnSizing,
+  columnWeightBadgeClass,
+  columnWeightLabelKey,
+  formatSizeMB,
+  objectTotalSizeMB,
+  parseDatabaseStorage,
+  parseObjectStorage,
+  type ColumnSizeHint,
+} from '../utils/storageSizing'
 
-type TreeSortMode = 'marked' | 'alpha'
+type TreeSortMode = 'marked' | 'alpha' | 'size'
 const SORT_STORAGE_KEY = 'tejonmap.logbook.treeSort'
 
 function readStoredSort(): TreeSortMode {
   try {
-    return window.localStorage.getItem(SORT_STORAGE_KEY) === 'alpha' ? 'alpha' : 'marked'
+    const raw = window.localStorage.getItem(SORT_STORAGE_KEY)
+    if (raw === 'alpha' || raw === 'size') return raw
+    return 'marked'
   } catch {
     return 'marked'
   }
@@ -276,9 +288,31 @@ function matchesEntityFilters(
   return true
 }
 
+function dbSizeTooltip(db: DatabaseRecord): string {
+  const st = parseDatabaseStorage(db.metadata_json)
+  if (!st) return t('storage.readOnlyMetaHint')
+  const parts: string[] = []
+  if ((st.data_mb ?? 0) > 0) parts.push(`${t('storage.data')}: ${formatSizeMB(st.data_mb)}`)
+  if ((st.index_mb ?? 0) > 0) parts.push(`${t('storage.indexes')}: ${formatSizeMB(st.index_mb)}`)
+  if ((st.log_mb ?? 0) > 0) parts.push(`${t('storage.log')}: ${formatSizeMB(st.log_mb)}`)
+  if ((st.data_free_mb ?? 0) > 0) parts.push(`${t('storage.free')}: ${formatSizeMB(st.data_free_mb)}`)
+  return parts.length > 0 ? parts.join(' · ') : t('storage.readOnlyMetaHint')
+}
+
+function objSizeTooltip(obj: DBObjectRecord): string {
+  const st = parseObjectStorage(obj.metadata_json)
+  const parts: string[] = []
+  if ((st?.data_mb ?? 0) > 0) parts.push(`${t('storage.data')}: ${formatSizeMB(st?.data_mb)}`)
+  if ((st?.index_mb ?? 0) > 0) parts.push(`${t('storage.indexes')}: ${formatSizeMB(st?.index_mb)}`)
+  if ((st?.lob_mb ?? 0) > 0) parts.push(`${t('storage.lob')}: ${formatSizeMB(st?.lob_mb)}`)
+  if ((st?.data_free_mb ?? 0) > 0) parts.push(`${t('storage.free')}: ${formatSizeMB(st?.data_free_mb)}`)
+  if ((obj.row_estimate ?? 0) > 0) parts.push(t('explorer.rowsEstimate', { count: obj.row_estimate }))
+  return parts.length > 0 ? parts.join(' · ') : t('storage.readOnlyMetaHint')
+}
+
 function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] {
   const objs = props.catalogByDb[db.id]?.objects ?? []
-  return sortSiblings('object', objs.filter((obj) => {
+  const filtered = objs.filter((obj) => {
     if (obj.parent_object_id) return false
     const node = buildObjectNode(srv, db, obj)
     const selfOk = matchesEntityFilters('object', node.canonicalKey, node.label, obj.id)
@@ -288,7 +322,14 @@ function filteredObjects(srv: ServerView, db: DatabaseRecord): DBObjectRecord[] 
       const colNode = buildColumnNode(srv, db, obj, col.name)
       return matchesEntityFilters('column', colNode.canonicalKey, `${colNode.label} ${col.data_type || ''}`, colNode.canonicalKey)
     })
-  }))
+  })
+  if (sortMode.value === 'size') {
+    return [...filtered].sort((a, b) => {
+      const diff = objectTotalSizeMB(b) - objectTotalSizeMB(a)
+      return diff !== 0 ? diff : a.name.localeCompare(b.name)
+    })
+  }
+  return sortSiblings('object', filtered)
 }
 
 type ObjectSectionKey = 'tables' | 'views' | 'synonyms'
@@ -331,11 +372,48 @@ interface PrecomputedObjectRow {
   selectKey: string
   displayName: string
   appSuffix: string
+  sizeLabel: string
+  sizeTooltip: string
+  colAvgWidth: Record<string, number>
   marker: MarkerType | ''
   markerTitle: string
   hasNote: boolean
   depCount: number
   typeBadge: string
+}
+
+function columnSizeHint(col: ColumnRecord, row: PrecomputedObjectRow): ColumnSizeHint {
+  return analyzeColumnSizing(col, {
+    rowEstimate: row.obj.row_estimate,
+    pgAvgWidth: row.colAvgWidth[col.name],
+  })
+}
+
+function columnSizeBadgeLabel(hint: ColumnSizeHint): string {
+  if (hint.pgAvgWidth) {
+    const base = t('storage.pgAvgWidthHint', { bytes: hint.pgAvgWidth })
+    if (hint.estimatedColumnMB != null && hint.estimatedColumnMB >= 0.1) {
+      return `${base} · ${formatSizeMB(hint.estimatedColumnMB)}`
+    }
+    return base
+  }
+  if (hint.fixedBytes) {
+    return t('storage.fixedBytesHint', { bytes: hint.fixedBytes })
+  }
+  return ''
+}
+
+function columnSizeBadgeTooltip(hint: ColumnSizeHint): string {
+  if (hint.pgAvgWidth) {
+    return t('storage.pgEstColSize', {
+      bytes: hint.pgAvgWidth,
+      size: formatSizeMB(hint.estimatedColumnMB) || '—',
+    })
+  }
+  if (hint.fixedBytes) {
+    return t('storage.fixedBytesTooltip', { bytes: hint.fixedBytes })
+  }
+  return ''
 }
 
 interface PrecomputedRoutineRow {
@@ -370,12 +448,16 @@ const dbTreeDataByDbId = computed<Record<string, PrecomputedDbTree>>(() => {
         const node = buildObjectNode(srv, db, obj)
         const secKey = objectSectionKey(obj.object_type)
         const marker = nodeMarker('object', obj.id)
+        const objStorage = parseObjectStorage(obj.metadata_json)
         byKey[secKey].push({
           obj,
           node,
           selectKey: `object|${node.canonicalKey}`,
           displayName: obj.schema_name ? `${obj.schema_name}.${obj.name}` : obj.name,
           appSuffix: nodeCombinedAppSuffix('object', obj.id, annotationKeyObject(srv.id, db.name, obj.schema_name, obj.name)),
+          sizeLabel: formatSizeMB(objectTotalSizeMB(obj)),
+          sizeTooltip: objSizeTooltip(obj),
+          colAvgWidth: objStorage?.col_avg_width ?? {},
           marker,
           markerTitle: marker ? t(`bookmarks.marker_${marker}`) : '',
           hasNote: hasNote('object', node.canonicalKey),
@@ -410,11 +492,19 @@ const filteredDbsByServerId = computed<Record<string, DatabaseRecord[]>>(() => {
   const out: Record<string, DatabaseRecord[]> = {}
   for (const srv of props.servers) {
     const dbs = props.databasesByServer[srv.id] ?? []
-    out[srv.id] = sortSiblings('database', dbs.filter((db) => {
+    const matched = dbs.filter((db) => {
       const node = buildDatabaseNode(srv, db)
       if (matchesEntityFilters('database', node.canonicalKey, node.label, db.id)) return true
       return filteredObjects(srv, db).length > 0 || filteredRoutines(srv, db).length > 0
-    }))
+    })
+    if (sortMode.value === 'size') {
+      out[srv.id] = [...matched].sort((a, b) => {
+        const diff = (b.size_mb ?? 0) - (a.size_mb ?? 0)
+        return diff !== 0 ? diff : a.name.localeCompare(b.name)
+      })
+    } else {
+      out[srv.id] = sortSiblings('database', matched)
+    }
   }
   return out
 })
@@ -423,13 +513,20 @@ function filteredDbs(srv: ServerView): DatabaseRecord[] {
   return filteredDbsByServerId.value[srv.id] ?? []
 }
 
-const visibleServers = computed(() =>
-  sortSiblings('server', props.servers.filter((srv) => {
+const visibleServers = computed(() => {
+  const matched = props.servers.filter((srv) => {
     const node = buildServerNode(srv)
     if (matchesEntityFilters('server', node.canonicalKey, node.label, srv.id)) return true
     return (filteredDbsByServerId.value[srv.id] ?? []).length > 0
-  }))
-)
+  })
+  if (sortMode.value === 'size') {
+    return [...matched].sort((a, b) => {
+      const diff = (b.total_size_mb ?? 0) - (a.total_size_mb ?? 0)
+      return diff !== 0 ? diff : a.name.localeCompare(b.name)
+    })
+  }
+  return sortSiblings('server', matched)
+})
 
 function routineShortBadge(routineType: string): string {
   const norm = routineType.trim().toLowerCase()
@@ -452,6 +549,7 @@ function routineShortBadge(routineType: string): string {
         >
           <option value="marked">{{ t('logbook.treeSortMarked') }}</option>
           <option value="alpha">{{ t('logbook.treeSortAlpha') }}</option>
+          <option value="size">{{ t('logbook.treeSortSize') }}</option>
         </select>
       </label>
     </div>
@@ -543,6 +641,19 @@ function routineShortBadge(routineType: string): string {
             </span>
             <span class="flex shrink-0 items-center gap-1">
               <span
+                v-if="formatSizeMB(srv.total_size_mb)"
+                :data-testid="`logbook-tree-srv-size-${srv.id}`"
+                :title="t('storage.serverTotalSizeTooltip')"
+                class="rounded px-1 py-0 font-mono text-[9px] font-semibold"
+                :class="
+                  selectedKey === `server|${srv.id}`
+                    ? 'bg-white/20 text-white'
+                    : 'bg-emerald-50 text-tejon-emerald-dark ring-1 ring-emerald-200'
+                "
+              >
+                {{ formatSizeMB(srv.total_size_mb) }}
+              </span>
+              <span
                 v-if="nodeMarker('server', srv.id)"
                 class="h-2 w-2 rounded-full"
                 :class="markerDotClass(nodeMarker('server', srv.id) as MarkerType)"
@@ -593,6 +704,19 @@ function routineShortBadge(routineType: string): string {
                   </span>
                 </span>
                 <span class="flex shrink-0 items-center gap-1">
+                  <span
+                    v-if="formatSizeMB(db.size_mb)"
+                    :data-testid="`logbook-tree-db-size-${db.id}`"
+                    :title="dbSizeTooltip(db)"
+                    class="rounded px-1 py-0 font-mono text-[9px] font-semibold"
+                    :class="
+                      selectedKey === `database|${srv.id}/${db.name}`
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-50 text-tejon-emerald-dark ring-1 ring-emerald-200'
+                    "
+                  >
+                    {{ formatSizeMB(db.size_mb) }}
+                  </span>
                   <span
                     v-if="nodeDbStatus(db.id)"
                     :data-testid="`logbook-tree-db-status-${db.id}`"
@@ -689,6 +813,19 @@ function routineShortBadge(routineType: string): string {
                         </span>
                         <span class="flex shrink-0 items-center gap-1">
                           <span
+                            v-if="row.sizeLabel"
+                            :data-testid="`logbook-tree-obj-size-${row.obj.id}`"
+                            :title="row.sizeTooltip"
+                            class="rounded px-1 py-0 font-mono text-[9px] font-semibold"
+                            :class="
+                              selectedKey === row.selectKey
+                                ? 'bg-white/20 text-white'
+                                : 'bg-emerald-50 text-tejon-emerald-dark ring-1 ring-emerald-200'
+                            "
+                          >
+                            {{ row.sizeLabel }}
+                          </span>
+                          <span
                             v-if="row.marker"
                             class="rounded border px-1 py-0 text-[9px] font-bold"
                             :class="markerBadgeClass(row.marker)"
@@ -736,6 +873,30 @@ function routineShortBadge(routineType: string): string {
                           <span class="truncate font-mono text-[11px]">{{ col.name }}</span>
                         </span>
                         <span class="flex shrink-0 items-center gap-1">
+                          <span
+                            v-if="columnSizeHint(col, row).category"
+                            :data-testid="`logbook-col-heavy-${col.id}`"
+                            :title="t('storage.heavyColTooltip')"
+                            class="rounded border px-1 py-0 text-[9px] font-semibold"
+                            :class="columnWeightBadgeClass(columnSizeHint(col, row).category!)"
+                          >
+                            {{ t(columnWeightLabelKey(columnSizeHint(col, row).category!)) }}
+                          </span>
+                          <span
+                            v-if="columnSizeBadgeLabel(columnSizeHint(col, row))"
+                            :data-testid="`logbook-col-size-${col.id}`"
+                            :title="columnSizeBadgeTooltip(columnSizeHint(col, row))"
+                            class="rounded px-1 py-0 font-mono text-[9px]"
+                            :class="
+                              selectedKey === `column|${buildColumnNode(srv, db, row.obj, col.name).canonicalKey}`
+                                ? 'bg-white/20 text-slate-100'
+                                : columnSizeHint(col, row).pgAvgWidth
+                                  ? 'bg-emerald-50 font-semibold text-tejon-emerald-dark'
+                                  : 'bg-slate-100 text-slate-500'
+                            "
+                          >
+                            {{ columnSizeBadgeLabel(columnSizeHint(col, row)) }}
+                          </span>
                           <span
                             v-if="col.data_type"
                             :data-testid="`logbook-col-type-${col.id}`"

@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.35.0
+
+### Español
+- **Peso estimado en Favoritos y Marcadores (Explorador):** cada servidor, base de datos y tabla o vista materializada marcada muestra su tamaño en KB, MB, GB o TB con el desglose (datos, índices, log/LOB y espacio libre), además del total deduplicado en la cabecera y por grupo, y una nueva opción para ordenar por `Tamaño ↓`.
+- **Peso en el árbol del catálogo de la Bitácora:** servidores, bases de datos y tablas muestran su tamaño estimado con desglose; las columnas señalan tipos pesados/LOB, el ancho fijo teórico y, en PostgreSQL con estadísticas, el ancho medio por fila y su peso estimado. El selector de orden agrega `Tamaño ↓` (recordado entre sesiones).
+- **Resumen de almacenamiento en el Inspector de la Bitácora:** al seleccionar un servidor, base de datos, tabla o columna se muestra su tarjeta compacta de almacenamiento estimado y las alertas de peso directamente en el panel lateral y en la lista de columnas.
+
+### English
+- **Estimated storage in Favorites & Bookmarks (Explorer):** every bookmarked server, database, table, or materialized view now displays its size in KB, MB, GB, or TB with breakdown tooltips (data, indexes, log/LOB, and free space), deduplicated panel and group totals, and a new `Size ↓` sort option.
+- **Sizing inside the Logbook catalog tree:** servers, databases, and tables display estimated sizes with breakdown tooltips; columns surface heavy/LOB badges, theoretical fixed row widths, and PostgreSQL `avg_width` plus estimated column size when stats are available. The tree sort selector adds `Size ↓` (persisted across sessions).
+- **Storage summary in the Logbook Inspector:** selecting a server, database, table, or column now shows a compact estimated-storage strip and column sizing hints directly in the inspector panel and column list.
+
 ## v2.34.2
 
 ### Español

@@ -791,6 +791,12 @@ export interface CatalogBookmarkRecord {
   notes: string
   created_at: string
   updated_at: string
+  size_mb?: number
+  storage_data_mb?: number
+  storage_index_mb?: number
+  storage_log_mb?: number
+  storage_lob_mb?: number
+  storage_free_mb?: number
 }
 
 export interface SmartContextRequest {

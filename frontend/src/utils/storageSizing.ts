@@ -1,4 +1,5 @@
 import type {
+  CatalogBookmarkRecord,
   ColumnRecord,
   DatabaseStorageInfo,
   DBObjectRecord,
@@ -106,6 +107,65 @@ export function objectTotalSizeMB(obj: Pick<DBObjectRecord, 'metadata_json'>): n
   if (!info) return 0
   if ((info.total_mb ?? 0) > 0) return info.total_mb ?? 0
   return roundMB((info.data_mb ?? 0) + (info.index_mb ?? 0) + (info.lob_mb ?? 0))
+}
+
+export function columnWeightLabelKey(
+  cat: ColumnWeightCategory
+): 'storage.binaryBadge' | 'storage.lobBadge' | 'storage.jsonXmlBadge' | 'storage.complexBadge' {
+  switch (cat) {
+    case 'binary':
+      return 'storage.binaryBadge'
+    case 'large_text':
+      return 'storage.lobBadge'
+    case 'json_xml':
+      return 'storage.jsonXmlBadge'
+    case 'spatial_complex':
+      return 'storage.complexBadge'
+  }
+}
+
+export function columnWeightBadgeClass(cat: ColumnWeightCategory): string {
+  if (cat === 'binary') return 'bg-amber-100 text-amber-900 border-amber-300'
+  if (cat === 'large_text') return 'bg-orange-50 text-orange-900 border-orange-200'
+  if (cat === 'json_xml') return 'bg-indigo-50 text-indigo-800 border-indigo-200'
+  return 'bg-slate-100 text-slate-700 border-slate-300'
+}
+
+// Sums bookmarked storage with server > database > object precedence so nested assets never double-count.
+export function sumDeduplicatedBookmarkSizeMB(
+  items: Pick<CatalogBookmarkRecord, 'target_kind' | 'target_id' | 'server_id' | 'database_id' | 'size_mb'>[]
+): number {
+  const countedServers = new Set<string>()
+  const countedDBs = new Set<string>()
+  let total = 0
+
+  for (const item of items) {
+    if (item.target_kind.toLowerCase() === 'server' && (item.size_mb ?? 0) > 0) {
+      const id = item.target_id.toLowerCase()
+      if (!countedServers.has(id)) {
+        countedServers.add(id)
+        total += item.size_mb ?? 0
+      }
+    }
+  }
+  for (const item of items) {
+    if (item.target_kind.toLowerCase() === 'database' && (item.size_mb ?? 0) > 0) {
+      if (countedServers.has((item.server_id || '').toLowerCase())) continue
+      const id = item.target_id.toLowerCase()
+      if (!countedDBs.has(id)) {
+        countedDBs.add(id)
+        total += item.size_mb ?? 0
+      }
+    }
+  }
+  for (const item of items) {
+    if (item.target_kind.toLowerCase() === 'object' && (item.size_mb ?? 0) > 0) {
+      if (countedServers.has((item.server_id || '').toLowerCase())) continue
+      if (countedDBs.has((item.database_id || '').toLowerCase())) continue
+      total += item.size_mb ?? 0
+    }
+  }
+  return roundMB(total)
 }
 
 function classifyHeavyType(lowerType: string): ColumnWeightCategory | null {

@@ -34,6 +34,7 @@ import {
   type MarkerType,
 } from '../utils/markers'
 import { groupBookmarksByFolder } from '../utils/permissionGroups'
+import { formatSizeMB, sumDeduplicatedBookmarkSizeMB } from '../utils/storageSizing'
 import { getApi, type CatalogBookmarkRecord } from '../types/api'
 
 const props = defineProps<{
@@ -51,6 +52,7 @@ const PAGE_SIZE = 50
 const filterText = ref('')
 const markerFilter = ref<MarkerFilter>('')
 const groupFilter = ref<string>('') // '' = all, '__ungrouped__' = ungrouped, else lowercase group key
+const sortMode = ref<'default' | 'size_desc'>('default')
 const limit = ref(PAGE_SIZE)
 const collapsedGroups = ref<Set<string>>(new Set())
 
@@ -71,6 +73,17 @@ const markerCounts = computed(() => ({ ...countMarkerFilters(props.bookmarks), a
 const allGrouping = computed(() => groupBookmarksByFolder(props.bookmarks))
 const existingGroupNames = computed(() => allGrouping.value.groupNames)
 const hasNamedGroups = computed(() => existingGroupNames.value.length > 0)
+const hasAnySize = computed(() => props.bookmarks.some((b) => (b.size_mb ?? 0) > 0))
+
+function bookmarkSizeTooltip(item: CatalogBookmarkRecord): string {
+  const parts: string[] = []
+  if ((item.storage_data_mb ?? 0) > 0) parts.push(`${t('storage.data')}: ${formatSizeMB(item.storage_data_mb)}`)
+  if ((item.storage_index_mb ?? 0) > 0) parts.push(`${t('storage.indexes')}: ${formatSizeMB(item.storage_index_mb)}`)
+  if ((item.storage_log_mb ?? 0) > 0) parts.push(`${t('storage.log')}: ${formatSizeMB(item.storage_log_mb)}`)
+  if ((item.storage_lob_mb ?? 0) > 0) parts.push(`${t('storage.lob')}: ${formatSizeMB(item.storage_lob_mb)}`)
+  if ((item.storage_free_mb ?? 0) > 0) parts.push(`${t('storage.free')}: ${formatSizeMB(item.storage_free_mb)}`)
+  return parts.length > 0 ? parts.join(' · ') : t('storage.readOnlyMetaHint')
+}
 
 function markerLabel(tier: MarkerType): string {
   switch (tier) {
@@ -105,7 +118,32 @@ const filtered = computed(() => {
   })
 })
 
-const visibleFolders = computed(() => groupBookmarksByFolder(filtered.value.slice(0, limit.value)).folders)
+const filteredTotalSizeMB = computed(() => sumDeduplicatedBookmarkSizeMB(filtered.value))
+
+const sortedFiltered = computed(() => {
+  if (sortMode.value !== 'size_desc') return filtered.value
+  return [...filtered.value].sort((a, b) => (b.size_mb ?? 0) - (a.size_mb ?? 0))
+})
+
+const visibleFolders = computed(() => {
+  const folders = groupBookmarksByFolder(sortedFiltered.value.slice(0, limit.value)).folders.map((folder) => {
+    const items =
+      sortMode.value === 'size_desc'
+        ? [...folder.items].sort((a, b) => (b.size_mb ?? 0) - (a.size_mb ?? 0))
+        : folder.items
+    return {
+      ...folder,
+      items,
+      totalSizeMB: sumDeduplicatedBookmarkSizeMB(folder.items),
+    }
+  })
+  if (sortMode.value !== 'size_desc') return folders
+  return folders.sort((a, b) => {
+    if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1
+    if (b.totalSizeMB !== a.totalSizeMB) return b.totalSizeMB - a.totalSizeMB
+    return a.name.localeCompare(b.name)
+  })
+})
 
 const allCollapsed = computed(
   () =>
@@ -272,7 +310,7 @@ async function applyMoveItem(item: CatalogBookmarkRecord): Promise<void> {
   }
 }
 
-watch([filterText, markerFilter, groupFilter], () => {
+watch([filterText, markerFilter, groupFilter, sortMode], () => {
   limit.value = PAGE_SIZE
 })
 
@@ -293,7 +331,7 @@ watch(
 <template>
   <div data-testid="explorer-bookmarks-panel" class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <h3 class="text-sm font-bold text-tejon-navy">
           {{ t('bookmarks.panelTitle', { count: bookmarks.length }) }}
         </h3>
@@ -303,17 +341,37 @@ watch(
         >
           {{ t('bookmarks.groupCountBadge', { count: existingGroupNames.length }) }}
         </span>
+        <span
+          v-if="formatSizeMB(filteredTotalSizeMB)"
+          data-testid="bookmarks-total-size"
+          :title="t('bookmarks.totalSizeTooltip')"
+          class="rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-tejon-emerald-dark ring-1 ring-emerald-200"
+        >
+          {{ formatSizeMB(filteredTotalSizeMB) }}
+        </span>
       </div>
-      <button
-        v-if="visibleFolders.length > 1"
-        type="button"
-        data-testid="bookmarks-toggle-all-groups"
-        :aria-expanded="!allCollapsed"
-        class="text-[11px] font-semibold text-slate-500 hover:text-tejon-navy"
-        @click="toggleAllGroups"
-      >
-        {{ allCollapsed ? t('bookmarks.expandAll') : t('bookmarks.collapseAll') }}
-      </button>
+      <div class="flex items-center gap-2">
+        <select
+          v-if="hasAnySize"
+          v-model="sortMode"
+          data-testid="bookmarks-sort-select"
+          :aria-label="t('bookmarks.sortDefault')"
+          class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 focus:border-tejon-emerald focus:outline-none"
+        >
+          <option value="default">{{ t('bookmarks.sortDefault') }}</option>
+          <option value="size_desc">{{ t('bookmarks.sortSize') }}</option>
+        </select>
+        <button
+          v-if="visibleFolders.length > 1"
+          type="button"
+          data-testid="bookmarks-toggle-all-groups"
+          :aria-expanded="!allCollapsed"
+          class="text-[11px] font-semibold text-slate-500 hover:text-tejon-navy"
+          @click="toggleAllGroups"
+        >
+          {{ allCollapsed ? t('bookmarks.expandAll') : t('bookmarks.collapseAll') }}
+        </button>
+      </div>
     </div>
 
     <CatalogMarkerFilter v-model="markerFilter" :counts="markerCounts" test-id-prefix="bookmarks" />
@@ -399,6 +457,14 @@ watch(
             <span class="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
               {{ folder.items.length }}
             </span>
+            <span
+              v-if="formatSizeMB(folder.totalSizeMB)"
+              :data-testid="`bookmark-group-size-${folder.key}`"
+              :title="t('bookmarks.groupSizeTooltip')"
+              class="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.2 font-mono text-[10px] font-bold text-tejon-emerald-dark ring-1 ring-emerald-200"
+            >
+              {{ formatSizeMB(folder.totalSizeMB) }}
+            </span>
           </button>
 
           <button
@@ -471,6 +537,14 @@ watch(
                     {{ item.label || item.target_id }}
                   </span>
                   <Star v-if="item.is_favorite" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
+                  <span
+                    v-if="formatSizeMB(item.size_mb)"
+                    :data-testid="`bookmark-size-${item.target_id}`"
+                    :title="bookmarkSizeTooltip(item)"
+                    class="ml-auto shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-tejon-emerald-dark ring-1 ring-emerald-200"
+                  >
+                    {{ formatSizeMB(item.size_mb) }}
+                  </span>
                 </div>
                 <div class="mt-1 flex flex-wrap gap-1">
                   <span

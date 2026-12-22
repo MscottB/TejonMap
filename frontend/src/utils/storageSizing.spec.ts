@@ -3,10 +3,13 @@ import {
   analyzeColumnSizing,
   buildDatabaseSizingCSV,
   buildDatabaseSizingMarkdown,
+  columnWeightBadgeClass,
+  columnWeightLabelKey,
   formatSizeMB,
   objectTotalSizeMB,
   parseDatabaseStorage,
   parseObjectStorage,
+  sumDeduplicatedBookmarkSizeMB,
 } from './storageSizing'
 
 describe('storageSizing', () => {
@@ -143,5 +146,28 @@ describe('storageSizing', () => {
     expect(md).toContain('300.0 MB')
     expect(md).toContain('180.00')
     expect(md.indexOf('=SUM(A1)')).toBeLessThan(md.indexOf('Small'))
+  })
+
+  it('deduplicates bookmarked storage across server, database, and object tiers and maps category badges', () => {
+    const items = [
+      { target_kind: 'server', target_id: 'srv-1', server_id: 'srv-1', database_id: '', size_mb: 2048 },
+      // Nested inside srv-1 -> must NOT double-count.
+      { target_kind: 'database', target_id: 'db-1', server_id: 'srv-1', database_id: 'db-1', size_mb: 1024 },
+      { target_kind: 'object', target_id: 'obj-1', server_id: 'srv-1', database_id: 'db-1', size_mb: 300 },
+      // Standalone DB on srv-2 + object inside it -> only db-2 counts.
+      { target_kind: 'database', target_id: 'db-2', server_id: 'srv-2', database_id: 'db-2', size_mb: 512 },
+      { target_kind: 'object', target_id: 'obj-2', server_id: 'srv-2', database_id: 'db-2', size_mb: 120 },
+      // Standalone object on srv-3 -> counts.
+      { target_kind: 'object', target_id: 'obj-3', server_id: 'srv-3', database_id: 'db-3', size_mb: 64.5 },
+      // Routines never contribute.
+      { target_kind: 'routine', target_id: 'rt-1', server_id: 'srv-3', database_id: 'db-3', size_mb: 999 },
+    ]
+    expect(sumDeduplicatedBookmarkSizeMB(items)).toBe(2624.5)
+    expect(columnWeightLabelKey('binary')).toBe('storage.binaryBadge')
+    expect(columnWeightLabelKey('large_text')).toBe('storage.lobBadge')
+    expect(columnWeightLabelKey('json_xml')).toBe('storage.jsonXmlBadge')
+    expect(columnWeightLabelKey('spatial_complex')).toBe('storage.complexBadge')
+    expect(columnWeightBadgeClass('binary')).toContain('amber')
+    expect(columnWeightBadgeClass('large_text')).toContain('orange')
   })
 })
