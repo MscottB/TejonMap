@@ -104,6 +104,16 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 			snap.SecurityFailed = true
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database security in %q skipped: %v", targetDB, secErr))
 		}
+		if !cfg.LowImpact {
+			seenAt := s.utcNow().Format(time.RFC3339)
+			dbSizeMB, dbStorage, objUpdates, szErr := s.readDBStorageSizing(ctx, ro, seenAt)
+			if szErr != nil {
+				return report, scanner.DatabaseSnapshot{}, szErr
+			}
+			snap.DatabaseSizeMB = dbSizeMB
+			snap.DatabaseStorage = dbStorage
+			snap.ObjectStorageUpdates = objUpdates
+		}
 		return report, snap, nil
 	}
 
@@ -276,18 +286,9 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 	return snap, nil
 }
 
-func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string, snap *scanner.DatabaseSnapshot) error {
-	if len(snap.Objects) == 0 {
-		return nil
-	}
-	objIdxByKey := make(map[string]int, len(snap.Objects))
-	objIdxByID := make(map[string]int, len(snap.Objects))
-	for i := range snap.Objects {
-		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
-		objIdxByID[snap.Objects[i].ID] = i
-	}
-
-	storageByIdx := make(map[int]storage.ObjectStorageInfo)
+func (s *Scanner) readDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, error) {
+	idxByKey := make(map[string]int)
+	var updates []scanner.ObjectStorageUpdate
 	sawSizes := false
 
 	qCtx, cancel := withQueryTimeout(ctx)
@@ -295,25 +296,32 @@ func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measu
 	if err == nil {
 		for rows.Next() {
 			var (
-				schemaName, tableName             string
+				schemaName, tableName           string
 				dataMB, indexMB, lobMB, totalMB float64
 			)
 			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
 				break
 			}
-			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
-			if !ok {
-				continue
-			}
 			sawSizes = true
 			if totalMB <= 0 {
 				totalMB = dataMB + indexMB + lobMB
 			}
-			storageByIdx[idx] = storage.ObjectStorageInfo{
-				TotalMB: totalMB,
-				DataMB:  dataMB,
-				IndexMB: indexMB,
-				LobMB:   lobMB,
+			key := objectMapKey(schemaName, tableName)
+			upd := scanner.ObjectStorageUpdate{
+				SchemaName: schemaName,
+				ObjectName: tableName,
+				Storage: storage.ObjectStorageInfo{
+					TotalMB: totalMB,
+					DataMB:  dataMB,
+					IndexMB: indexMB,
+					LobMB:   lobMB,
+				},
+			}
+			if idx, exists := idxByKey[key]; exists {
+				updates[idx] = upd
+			} else {
+				idxByKey[key] = len(updates)
+				updates = append(updates, upd)
 			}
 		}
 		_ = rows.Err()
@@ -321,7 +329,7 @@ func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measu
 	}
 	cancel()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, nil, nil, ctx.Err()
 	}
 
 	wCtx, wCancel := withQueryTimeout(ctx)
@@ -338,27 +346,81 @@ func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measu
 			if avgWidth <= 0 || strings.TrimSpace(colName) == "" {
 				continue
 			}
-			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
-			if !ok {
-				continue
+			key := objectMapKey(schemaName, tableName)
+			idx, exists := idxByKey[key]
+			if !exists {
+				idx = len(updates)
+				idxByKey[key] = idx
+				updates = append(updates, scanner.ObjectStorageUpdate{
+					SchemaName: schemaName,
+					ObjectName: tableName,
+				})
 			}
-			info := storageByIdx[idx]
-			if info.ColumnAvgWidth == nil {
-				info.ColumnAvgWidth = make(map[string]int)
+			if updates[idx].Storage.ColumnAvgWidth == nil {
+				updates[idx].Storage.ColumnAvgWidth = make(map[string]int)
 			}
-			info.ColumnAvgWidth[colName] = avgWidth
-			storageByIdx[idx] = info
+			updates[idx].Storage.ColumnAvgWidth[colName] = avgWidth
 		}
 		_ = wRows.Err()
 		wRows.Close()
 	}
 	wCancel()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, nil, nil, ctx.Err()
+	}
+
+	if !sawSizes {
+		return 0, nil, updates, nil
+	}
+	// queryDBObjectSizes filters relkind IN ('r','m'), so every row is a leaf table/matview (no relkind='p' double-count).
+	var sumData, sumIndex, sumLob, sumTotal float64
+	for _, upd := range updates {
+		sumData += upd.Storage.DataMB
+		sumIndex += upd.Storage.IndexMB
+		sumLob += upd.Storage.LobMB
+		sumTotal += upd.Storage.TotalMB
+	}
+	var dbSizeMB float64
+	if sumTotal > 0 {
+		dbSizeMB = storage.RoundStorageMB(sumTotal)
+	}
+	return dbSizeMB, &storage.DatabaseStorageInfo{
+		DataMB:     sumData + sumLob,
+		IndexMB:    sumIndex,
+		MeasuredAt: measuredAt,
+	}, updates, nil
+}
+
+func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	if len(snap.Objects) == 0 {
+		return nil
+	}
+	_, _, updates, err := s.readDBStorageSizing(ctx, ro, measuredAt)
+	if err != nil {
+		return err
+	}
+	objIdxByKey := make(map[string]int, len(snap.Objects))
+	objIdxByID := make(map[string]int, len(snap.Objects))
+	for i := range snap.Objects {
+		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
+		objIdxByID[snap.Objects[i].ID] = i
+	}
+
+	storageByIdx := make(map[int]storage.ObjectStorageInfo, len(updates))
+	sawSizes := false
+	for _, upd := range updates {
+		idx, ok := objIdxByKey[objectMapKey(upd.SchemaName, upd.ObjectName)]
+		if !ok {
+			continue
+		}
+		if upd.Storage.TotalMB > 0 || upd.Storage.DataMB > 0 || upd.Storage.IndexMB > 0 || upd.Storage.LobMB > 0 {
+			sawSizes = true
+		}
+		storageByIdx[idx] = upd.Storage
 	}
 
 	if sawSizes {
-		// Roll up child partition sizes into partitioned parent tables without double-counting in DB total.
+		// Roll up leaf partition sizes through all ancestor partitioned_table nodes without double-counting in DB total.
 		parentRollup := make(map[int]storage.ObjectStorageInfo)
 		var sumData, sumIndex, sumLob, sumTotal float64
 		for idx, info := range storageByIdx {
@@ -370,8 +432,22 @@ func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measu
 			sumIndex += info.IndexMB
 			sumLob += info.LobMB
 			sumTotal += info.TotalMB
-			if obj.ParentObjectID != "" {
-				if pIdx, ok := objIdxByID[obj.ParentObjectID]; ok {
+			parentID := obj.ParentObjectID
+			if parentID == "" {
+				continue
+			}
+			visited := map[string]struct{}{obj.ID: {}}
+			for parentID != "" {
+				if _, seen := visited[parentID]; seen {
+					break
+				}
+				visited[parentID] = struct{}{}
+				pIdx, ok := objIdxByID[parentID]
+				if !ok {
+					break
+				}
+				parentObj := snap.Objects[pIdx]
+				if parentObj.ObjectType == "partitioned_table" {
 					acc := parentRollup[pIdx]
 					acc.DataMB += info.DataMB
 					acc.IndexMB += info.IndexMB
@@ -379,6 +455,7 @@ func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measu
 					acc.TotalMB += info.TotalMB
 					parentRollup[pIdx] = acc
 				}
+				parentID = parentObj.ParentObjectID
 			}
 		}
 		for pIdx, acc := range parentRollup {

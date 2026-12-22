@@ -601,10 +601,8 @@ func loadCatalogResolver(ctx context.Context, st *storage.Store) (*catalogResolv
 	for _, db := range dbs {
 		dbNameByID[db.ID] = db.Name
 		res.dbsByKey[strings.ToLower(storage.AnnotationKeyDatabase(db.ServerID, db.Name))] = db
-		if db.SizeMB > 0 {
-			if _, isSys := appSystemDBNames[strings.ToLower(strings.TrimSpace(db.Name))]; !isSys {
-				res.userDBSizeByServer[db.ServerID] += db.SizeMB
-			}
+		if db.SizeMB > 0 && db.State != storage.DatabaseStateNotVisibleInLastScan && !isSystemDatabaseName(res.servers[db.ServerID].Engine, db.Name) {
+			res.userDBSizeByServer[db.ServerID] += db.SizeMB
 		}
 		objs, err := st.ListDBObjects(ctx, db.ID)
 		if err != nil {

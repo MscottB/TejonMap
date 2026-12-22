@@ -327,13 +327,16 @@ FROM information_schema.TABLES
 WHERE TABLE_SCHEMA = ?
 ORDER BY TABLE_NAME`
 
+	queryInnodbFilePerTable = `SELECT COALESCE(@@innodb_file_per_table, 1)`
+
 	queryDBObjectSizes = `
 SELECT
 	TABLE_NAME,
 	COALESCE(DATA_LENGTH, 0) / 1048576.0 AS data_mb,
 	COALESCE(INDEX_LENGTH, 0) / 1048576.0 AS index_mb,
-	COALESCE(DATA_FREE, 0) / 1048576.0 AS data_free_mb
+	COALESCE(DATA_FREE, 0) / 1048576.0 AS data_free_mb,
+	COALESCE(ENGINE, '') AS engine
 FROM information_schema.TABLES
 WHERE TABLE_SCHEMA = ?
-	AND TABLE_TYPE = 'BASE TABLE'`
+	AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')`
 )

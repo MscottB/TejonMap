@@ -1777,6 +1777,14 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 					match: func(s string) bool { return strings.Contains(s, "aclexplode(att.attacl)") },
 					rows:  [][]any{},
 				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_total_relation_size") },
+					rows:  [][]any{{"public", "orders", 1.5, 0.5, 0.0, 2.0}},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_stats") },
+					rows:  [][]any{{"public", "orders", "code", 8}},
+				},
 			},
 		}, nil
 	})
@@ -1792,6 +1800,9 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 	}
 	if rep.Status != storage.AuditGreen || !snap.Unchanged || snap.SchemaFingerprint != "pgv2:12:16500:80:9001:5:9002:3:10:9003:2:9004:1:20:9005:4:30" {
 		t.Fatalf("unexpected unchanged PG result: status=%q snap=%+v", rep.Status, snap)
+	}
+	if snap.DatabaseSizeMB != 2 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 1.5 || len(snap.ObjectStorageUpdates) != 1 || snap.ObjectStorageUpdates[0].Storage.ColumnAvgWidth["code"] != 8 {
+		t.Fatalf("expected unchanged PG scan to refresh sizing, got size=%v storage=%+v updates=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage, snap.ObjectStorageUpdates)
 	}
 }
 
@@ -1863,6 +1874,14 @@ func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
 				},
 				{
 					match: func(s string) bool { return strings.Contains(s, "aclexplode(att.attacl)") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_total_relation_size") },
+					rows:  [][]any{},
+				},
+				{
+					match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_stats") },
 					rows:  [][]any{},
 				},
 			},
@@ -2021,12 +2040,18 @@ func TestPostgresSequencePermissionsIncludedF6(t *testing.T) {
 }
 
 func TestPostgresStorageSizingPartitionRollupAndAvgWidth(t *testing.T) {
+	if !strings.Contains(queryDBObjectSizes, "reltoastrelid") {
+		t.Fatalf("expected queryDBObjectSizes to use reltoastrelid for true TOAST sizing")
+	}
+	if !strings.Contains(queryDBColumnAvgWidths, "null_frac") {
+		t.Fatalf("expected queryDBColumnAvgWidths to weight by (1 - null_frac)")
+	}
 	runner := &mockRunner{
 		expectations: []queryExpectation{
 			{
 				match: func(s string) bool { return strings.Contains(s, "pg_total_relation_size") },
 				rows: [][]any{
-					{"public", "orders_2026", 40.0, 10.0, 5.0, 55.0},
+					{"public", "orders_2026_01", 40.0, 10.0, 0.0, 50.0},
 					{"public", "orders_2025", 20.0, 5.0, 2.0, 27.0},
 					{"public", "docs", 8.0, 1.0, 12.0, 21.0},
 				},
@@ -2041,9 +2066,10 @@ func TestPostgresStorageSizingPartitionRollupAndAvgWidth(t *testing.T) {
 	}
 	snap := scanner.DatabaseSnapshot{
 		Objects: []storage.DBObjectRecord{
-			{ID: "parent", SchemaName: "public", Name: "orders", ObjectType: "partitioned_table", ContentHash: "h-parent"},
-			{ID: "p2026", SchemaName: "public", Name: "orders_2026", ObjectType: "partition", ParentObjectID: "parent", ContentHash: "h-2026"},
-			{ID: "p2025", SchemaName: "public", Name: "orders_2025", ObjectType: "partition", ParentObjectID: "parent", ContentHash: "h-2025"},
+			{ID: "gp", SchemaName: "public", Name: "orders", ObjectType: "partitioned_table", ContentHash: "h-parent"},
+			{ID: "p2026", SchemaName: "public", Name: "orders_2026", ObjectType: "partitioned_table", ParentObjectID: "gp", ContentHash: "h-2026"},
+			{ID: "p2026_01", SchemaName: "public", Name: "orders_2026_01", ObjectType: "partition", ParentObjectID: "p2026", ContentHash: "h-2026-01"},
+			{ID: "p2025", SchemaName: "public", Name: "orders_2025", ObjectType: "partition", ParentObjectID: "gp", ContentHash: "h-2025"},
 			{ID: "docs", SchemaName: "public", Name: "docs", ObjectType: "table", ContentHash: "h-docs"},
 		},
 	}
@@ -2051,22 +2077,26 @@ func TestPostgresStorageSizingPartitionRollupAndAvgWidth(t *testing.T) {
 	if err := sc.scanDBStorageSizing(context.Background(), runner, "2026-12-21T18:00:00Z", &snap); err != nil {
 		t.Fatalf("scanDBStorageSizing: %v", err)
 	}
-	if snap.Objects[0].ContentHash != "h-parent" || snap.Objects[3].ContentHash != "h-docs" {
+	if snap.Objects[0].ContentHash != "h-parent" || snap.Objects[4].ContentHash != "h-docs" {
 		t.Fatalf("ContentHash must stay invariant after sizing")
 	}
-	parentInfo, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
-	if !ok || parentInfo.TotalMB != 82 || parentInfo.DataMB != 60 || parentInfo.IndexMB != 15 || parentInfo.LobMB != 7 {
-		t.Fatalf("expected rolled-up partition parent sizes, got ok=%v info=%+v", ok, parentInfo)
+	gpInfo, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
+	if !ok || gpInfo.TotalMB != 77 || gpInfo.DataMB != 60 || gpInfo.IndexMB != 15 || gpInfo.LobMB != 2 {
+		t.Fatalf("expected 3-level rolled-up grandparent sizes, got ok=%v info=%+v", ok, gpInfo)
 	}
-	docsInfo, ok := storage.ExtractObjectStorage(snap.Objects[3].MetadataJSON)
+	p2026Info, ok := storage.ExtractObjectStorage(snap.Objects[1].MetadataJSON)
+	if !ok || p2026Info.TotalMB != 50 || p2026Info.LobMB != 0 {
+		t.Fatalf("expected mid-level parent rollup with lob_mb=0, got ok=%v info=%+v", ok, p2026Info)
+	}
+	docsInfo, ok := storage.ExtractObjectStorage(snap.Objects[4].MetadataJSON)
 	if !ok || docsInfo.ColumnAvgWidth["body"] != 512 || docsInfo.LobMB != 12 {
 		t.Fatalf("expected TOAST lob_mb and pg_stats avg_width, got ok=%v info=%+v", ok, docsInfo)
 	}
-	// DB total must count only leaf tables (55 + 27 + 21 = 103), never double-count parent.
-	if snap.DatabaseSizeMB != 103 {
-		t.Fatalf("DatabaseSizeMB = %v, want 103 (no partition double-count)", snap.DatabaseSizeMB)
+	// DB total must count only leaf tables (50 + 27 + 21 = 98), never double-count parent or grandparent.
+	if snap.DatabaseSizeMB != 98 {
+		t.Fatalf("DatabaseSizeMB = %v, want 98 (no multi-level partition double-count)", snap.DatabaseSizeMB)
 	}
-	if snap.DatabaseStorage == nil || snap.DatabaseStorage.IndexMB != 16 || snap.DatabaseStorage.DataMB != 87 {
+	if snap.DatabaseStorage == nil || snap.DatabaseStorage.IndexMB != 16 || snap.DatabaseStorage.DataMB != 82 {
 		t.Fatalf("unexpected DatabaseStorage: %+v", snap.DatabaseStorage)
 	}
 }

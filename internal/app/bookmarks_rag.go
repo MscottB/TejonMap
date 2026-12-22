@@ -120,7 +120,7 @@ func (s *Service) enrichBookmarkStorage(ctx context.Context, items []storage.Cat
 		if dbs, err := st.ListAllDatabases(ctx); err == nil {
 			for _, db := range dbs {
 				dbByID[strings.ToLower(db.ID)] = db
-				if !needServers || isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
+				if !needServers || db.State == storage.DatabaseStateNotVisibleInLastScan || isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
 					continue
 				}
 				acc := totalsBySrv[db.ServerID]

@@ -80,9 +80,15 @@ func (s *Scanner) loadDatabaseSizesWithRO(ctx context.Context, ro *scanner.ReadO
 	}
 	defer rows.Close()
 
-	byName := make(map[string]int, len(dbs))
+	byExact := make(map[string]int, len(dbs))
+	byLower := make(map[string]int, len(dbs))
+	lowerCount := make(map[string]int, len(dbs))
 	for i := range dbs {
-		byName[strings.ToLower(strings.TrimSpace(dbs[i].Name))] = i
+		exact := strings.TrimSpace(dbs[i].Name)
+		low := strings.ToLower(exact)
+		byExact[exact] = i
+		lowerCount[low]++
+		byLower[low] = i
 	}
 	sizes := make(map[int]float64, len(dbs))
 	for rows.Next() {
@@ -93,8 +99,16 @@ func (s *Scanner) loadDatabaseSizesWithRO(ctx context.Context, ro *scanner.ReadO
 		if err := rows.Scan(&schema, &sizeMB); err != nil {
 			return err
 		}
-		if idx, ok := byName[strings.ToLower(strings.TrimSpace(schema))]; ok {
+		exact := strings.TrimSpace(schema)
+		if idx, ok := byExact[exact]; ok {
 			sizes[idx] = sizeMB
+			continue
+		}
+		low := strings.ToLower(exact)
+		if lowerCount[low] == 1 {
+			if idx, ok := byLower[low]; ok {
+				sizes[idx] = sizeMB
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -264,6 +278,19 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 			}
 			snap.SecurityFailed = true
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("database permissions in %q skipped: %v", targetDB, secErr))
+		}
+		if !cfg.LowImpact {
+			seenAt := s.utcNow().Format(time.RFC3339)
+			dbSizeMB, dbStorage, objUpdates, szErr := s.readDBObjectSizes(ctx, ro, targetDB, seenAt)
+			if szErr != nil {
+				if ctx.Err() != nil {
+					return report, scanner.DatabaseSnapshot{}, ctx.Err()
+				}
+			} else {
+				snap.DatabaseSizeMB = dbSizeMB
+				snap.DatabaseStorage = dbStorage
+				snap.ObjectStorageUpdates = objUpdates
+			}
 		}
 		return report, snap, nil
 	}
@@ -441,18 +468,89 @@ func (s *Scanner) scanDatabaseWithRO(ctx context.Context, ro *scanner.ReadOnlyDB
 	return snap, nil
 }
 
-func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB, dbName, measuredAt string, snap *scanner.DatabaseSnapshot) error {
-	if len(snap.Objects) == 0 {
-		return nil
+func (s *Scanner) readDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB, dbName, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, error) {
+	filePerTable := true
+	ftCtx, ftCancel := withQueryTimeout(ctx)
+	var ftFlag int
+	if ftErr := ro.QueryRowContext(ftCtx, queryInnodbFilePerTable).Scan(&ftFlag); ftErr == nil {
+		filePerTable = ftFlag != 0
 	}
+	ftCancel()
+	if ctx.Err() != nil {
+		return 0, nil, nil, ctx.Err()
+	}
+
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 
 	rows, err := ro.QueryContext(qCtx, queryDBObjectSizes, dbName)
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
 	defer rows.Close()
+
+	var (
+		sumData, sumIndex, sumFree, maxSharedFree float64
+		sawAny                                    bool
+		updates                                   []scanner.ObjectStorageUpdate
+	)
+	for rows.Next() {
+		var (
+			tableName, engine       string
+			dataMB, indexMB, freeMB float64
+		)
+		if scanErr := rows.Scan(&tableName, &dataMB, &indexMB, &freeMB, &engine); scanErr != nil {
+			return 0, nil, nil, scanErr
+		}
+		sawAny = true
+		tableFree := freeMB
+		if !filePerTable && strings.EqualFold(strings.TrimSpace(engine), "InnoDB") {
+			// When innodb_file_per_table=0, DATA_FREE reports shared ibdata1 free space on every InnoDB table.
+			if freeMB > maxSharedFree {
+				maxSharedFree = freeMB
+			}
+			tableFree = 0
+		} else {
+			sumFree += freeMB
+		}
+		updates = append(updates, scanner.ObjectStorageUpdate{
+			ObjectName: strings.TrimSpace(tableName),
+			Storage: storage.ObjectStorageInfo{
+				TotalMB:    dataMB + indexMB,
+				DataMB:     dataMB,
+				IndexMB:    indexMB,
+				DataFreeMB: tableFree,
+			},
+		})
+		sumData += dataMB
+		sumIndex += indexMB
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, nil, err
+	}
+	if !sawAny {
+		return 0, nil, updates, nil
+	}
+	var dbSizeMB float64
+	if sumData+sumIndex > 0 {
+		dbSizeMB = storage.RoundStorageMB(sumData + sumIndex)
+	}
+	return dbSizeMB, &storage.DatabaseStorageInfo{
+		DataMB:     sumData,
+		IndexMB:    sumIndex,
+		DataFreeMB: sumFree + maxSharedFree,
+		MeasuredAt: measuredAt,
+	}, updates, nil
+}
+
+func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB, dbName, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	if len(snap.Objects) == 0 {
+		return nil
+	}
+	dbSizeMB, dbStorage, updates, err := s.readDBObjectSizes(ctx, ro, dbName, measuredAt)
+	if err != nil {
+		return err
+	}
 
 	idxByExact := make(map[string]int, len(snap.Objects))
 	lowerCount := make(map[string]int, len(snap.Objects))
@@ -468,17 +566,8 @@ func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB,
 		idxByLower[low] = i
 	}
 
-	var sumData, sumIndex, sumFree float64
-	sawAny := false
-	for rows.Next() {
-		var (
-			tableName                  string
-			dataMB, indexMB, freeMB float64
-		)
-		if scanErr := rows.Scan(&tableName, &dataMB, &indexMB, &freeMB); scanErr != nil {
-			return scanErr
-		}
-		trimmed := strings.TrimSpace(tableName)
+	for _, upd := range updates {
+		trimmed := strings.TrimSpace(upd.ObjectName)
 		idx, ok := idxByExact[trimmed]
 		if !ok {
 			low := objectMapKey(trimmed)
@@ -489,30 +578,13 @@ func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB,
 		if !ok {
 			continue
 		}
-		sawAny = true
-		snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, storage.ObjectStorageInfo{
-			TotalMB:    dataMB + indexMB,
-			DataMB:     dataMB,
-			IndexMB:    indexMB,
-			DataFreeMB: freeMB,
-		})
-		sumData += dataMB
-		sumIndex += indexMB
-		sumFree += freeMB
+		snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, upd.Storage)
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	if dbStorage != nil {
+		snap.DatabaseStorage = dbStorage
 	}
-	if sawAny {
-		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
-			DataMB:     sumData,
-			IndexMB:    sumIndex,
-			DataFreeMB: sumFree,
-			MeasuredAt: measuredAt,
-		}
-		if sumData+sumIndex > 0 {
-			snap.DatabaseSizeMB = storage.RoundStorageMB(sumData + sumIndex)
-		}
+	if dbSizeMB > 0 {
+		snap.DatabaseSizeMB = dbSizeMB
 	}
 	return nil
 }

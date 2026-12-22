@@ -18,6 +18,8 @@ describe('storageSizing', () => {
     expect(formatSizeMB(-5)).toBe('')
     expect(formatSizeMB(Number.NaN)).toBe('')
     expect(formatSizeMB(0.0005)).toBe('< 1 KB')
+    expect(formatSizeMB(0.0078)).toBe('8 KB')
+    expect(formatSizeMB(0.0156)).toBe('16 KB')
     expect(formatSizeMB(0.0625)).toBe('64 KB')
     expect(formatSizeMB(3.456)).toBe('3.46 MB')
     expect(formatSizeMB(128.4)).toBe('128.4 MB')
@@ -88,6 +90,39 @@ describe('storageSizing', () => {
     expect(analyzeColumnSizing({ name: 'code', data_type: 'nchar(10)' })).toMatchObject({
       fixedBytes: 20,
     })
+    expect(analyzeColumnSizing({ name: 'bio', data_type: 'character varying' })).toMatchObject({
+      category: 'large_text',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'big_cv', data_type: 'character varying(5000)' })).toMatchObject({
+      category: 'large_text',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'note_u16', data_type: 'nvarchar(2000)' })).toMatchObject({
+      category: 'large_text',
+      isHeavy: true,
+    })
+    expect(analyzeColumnSizing({ name: 'ts_tz', data_type: 'timestamp(6) with time zone' })).toMatchObject({
+      fixedBytes: 8,
+    })
+    expect(analyzeColumnSizing({ name: 't_ntz', data_type: 'time(3) without time zone' })).toMatchObject({
+      fixedBytes: 8,
+    })
+    expect(analyzeColumnSizing({ name: 'dt2', data_type: 'datetime2(2)' })).toMatchObject({
+      fixedBytes: 6,
+    })
+    expect(analyzeColumnSizing({ name: 'dt2_4', data_type: 'datetime2(4)' })).toMatchObject({
+      fixedBytes: 7,
+    })
+    expect(analyzeColumnSizing({ name: 'dto_2', data_type: 'datetimeoffset(2)' })).toMatchObject({
+      fixedBytes: 8,
+    })
+    expect(analyzeColumnSizing({ name: 'f24', data_type: 'float(24)' })).toMatchObject({
+      fixedBytes: 4,
+    })
+    expect(analyzeColumnSizing({ name: 'f53', data_type: 'float(53)' })).toMatchObject({
+      fixedBytes: 8,
+    })
     const pg = analyzeColumnSizing(
       { name: 'payload', data_type: 'bytea' },
       { rowEstimate: 1048576, pgAvgWidth: 256 }
@@ -131,17 +166,50 @@ describe('storageSizing', () => {
           content_hash: '',
           last_seen_at: '',
         },
+        {
+          id: 'v1',
+          database_id: 'd1',
+          schema_name: 'dbo',
+          name: 'vw_EmptyView',
+          object_type: 'view',
+          parent_object_id: '',
+          row_estimate: 0,
+          description: '',
+          is_encrypted: false,
+          metadata_json: '',
+          content_hash: '',
+          last_seen_at: '',
+        },
+        {
+          id: 'v2',
+          database_id: 'd1',
+          schema_name: 'dbo',
+          name: 'vw_IndexedView',
+          object_type: 'view',
+          parent_object_id: '',
+          row_estimate: 100,
+          description: '',
+          is_encrypted: false,
+          metadata_json: JSON.stringify({ storage: { total_mb: 2.5, data_mb: 2.0, index_mb: 0.5 } }),
+          content_hash: '',
+          last_seen_at: '',
+        },
       ],
     }
 
     const csv = buildDatabaseSizingCSV(input, { redactHosts: true })
+    expect(csv.startsWith('\uFEFF')).toBe(true)
     expect(csv).not.toContain('prod-sql-01.corp.local')
+    expect(csv).not.toContain('vw_EmptyView')
+    expect(csv).toContain('vw_IndexedView')
     expect(csv).toContain('HOST_01')
     expect(csv).toContain("'=SUM(A1)")
     expect(csv.indexOf('SUM(A1)')).toBeLessThan(csv.indexOf('Small'))
 
     const md = buildDatabaseSizingMarkdown(input, { redactHosts: true })
     expect(md).not.toContain('prod-sql-01.corp.local')
+    expect(md).not.toContain('vw_EmptyView')
+    expect(md).toContain('vw_IndexedView')
     expect(md).toContain('HOST_01')
     expect(md).toContain('300.0 MB')
     expect(md).toContain('180.00')

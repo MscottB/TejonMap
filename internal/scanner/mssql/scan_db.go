@@ -91,6 +91,16 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		}
 		// D16: always refresh DB principals, role memberships, and permissions even when schema structure is unchanged.
 		s.scanDBSecuritySection(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB, &snap)
+		if !cfg.LowImpact {
+			now := s.utcNow().Format(time.RFC3339)
+			dbSizeMB, dbStorage, objUpdates, szErr := s.readDBStorageSizing(ctx, ro, now)
+			if szErr != nil {
+				return report, scanner.DatabaseSnapshot{}, szErr
+			}
+			snap.DatabaseSizeMB = dbSizeMB
+			snap.DatabaseStorage = dbStorage
+			snap.ObjectStorageUpdates = objUpdates
+		}
 		return report, snap, nil
 	}
 
@@ -244,81 +254,124 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 	return snap, nil
 }
 
-func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, error) {
 	var (
-		sumDataMB  float64
-		sumIndexMB float64
-		sumLobMB   float64
-		sawObjects bool
+		sumDataMB   float64
+		sumIndexMB  float64
+		sumLobMB    float64
+		sumUnusedMB float64
+		sawObjects  bool
+		updates     []scanner.ObjectStorageUpdate
 	)
-
-	objIdxByKey := make(map[string]int, len(snap.Objects))
-	for i := range snap.Objects {
-		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
-	}
 
 	qCtx, cancel := withQueryTimeout(ctx)
 	rows, err := ro.QueryContext(qCtx, queryDBObjectSizes)
 	if err == nil {
 		for rows.Next() {
 			var (
-				schemaName, tableName             string
+				schemaName, tableName           string
 				dataMB, indexMB, lobMB, totalMB float64
 			)
 			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
 				break
 			}
-			idx, ok := objIdxByKey[objectMapKey(schemaName, tableName)]
-			if !ok {
-				continue
-			}
 			sawObjects = true
+			usedSum := dataMB + indexMB + lobMB
 			if totalMB <= 0 {
-				totalMB = dataMB + indexMB + lobMB
+				totalMB = usedSum
 			}
-			snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, storage.ObjectStorageInfo{
-				TotalMB: totalMB,
-				DataMB:  dataMB,
-				IndexMB: indexMB,
-				LobMB:   lobMB,
+			unusedMB := totalMB - usedSum
+			if unusedMB < 0 {
+				unusedMB = 0
+			}
+			updates = append(updates, scanner.ObjectStorageUpdate{
+				SchemaName: schemaName,
+				ObjectName: tableName,
+				Storage: storage.ObjectStorageInfo{
+					TotalMB:    totalMB,
+					DataMB:     dataMB,
+					IndexMB:    indexMB,
+					LobMB:      lobMB,
+					DataFreeMB: unusedMB,
+				},
 			})
 			sumDataMB += dataMB
 			sumIndexMB += indexMB
 			sumLobMB += lobMB
+			sumUnusedMB += unusedMB
 		}
 		_ = rows.Err()
 		rows.Close()
 	}
 	cancel()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, nil, nil, ctx.Err()
 	}
 
-	var fileDataMB, fileLogMB float64
+	var allocDataMB, usedDataMB, logMB float64
 	sawFiles := false
 	fCtx, fCancel := withQueryTimeout(ctx)
-	if fErr := ro.QueryRowContext(fCtx, queryDBFileSizes).Scan(&fileDataMB, &fileLogMB); fErr == nil && (fileDataMB > 0 || fileLogMB > 0) {
+	if fErr := ro.QueryRowContext(fCtx, queryDBFileSizes).Scan(&allocDataMB, &usedDataMB, &logMB); fErr == nil && (allocDataMB > 0 || logMB > 0) {
 		sawFiles = true
 	}
 	fCancel()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, nil, nil, ctx.Err()
 	}
 
 	if sawFiles {
-		snap.DatabaseSizeMB = storage.RoundStorageMB(fileDataMB + fileLogMB)
-		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
-			DataMB:     fileDataMB,
-			IndexMB:    sumIndexMB,
-			LogMB:      fileLogMB,
-			MeasuredAt: measuredAt,
+		if usedDataMB > allocDataMB {
+			usedDataMB = allocDataMB
 		}
-	} else if sawObjects {
-		snap.DatabaseStorage = &storage.DatabaseStorageInfo{
+		if usedDataMB < 0 {
+			usedDataMB = 0
+		}
+		dataFreeMB := allocDataMB - usedDataMB
+		indexMB := sumIndexMB
+		if indexMB > usedDataMB {
+			indexMB = usedDataMB
+		}
+		dataMB := usedDataMB - indexMB
+		return storage.RoundStorageMB(allocDataMB + logMB), &storage.DatabaseStorageInfo{
+			DataMB:     dataMB,
+			IndexMB:    indexMB,
+			LogMB:      logMB,
+			DataFreeMB: dataFreeMB,
+			MeasuredAt: measuredAt,
+		}, updates, nil
+	}
+	if sawObjects {
+		return 0, &storage.DatabaseStorageInfo{
 			DataMB:     sumDataMB + sumLobMB,
 			IndexMB:    sumIndexMB,
+			DataFreeMB: sumUnusedMB,
 			MeasuredAt: measuredAt,
+		}, updates, nil
+	}
+	return 0, nil, updates, nil
+}
+
+func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string, snap *scanner.DatabaseSnapshot) error {
+	dbSizeMB, dbStorage, updates, err := s.readDBStorageSizing(ctx, ro, measuredAt)
+	if err != nil {
+		return err
+	}
+	objIdxByKey := make(map[string]int, len(snap.Objects))
+	for i := range snap.Objects {
+		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
+	}
+	for _, upd := range updates {
+		idx, ok := objIdxByKey[objectMapKey(upd.SchemaName, upd.ObjectName)]
+		if !ok {
+			continue
 		}
+		snap.Objects[idx].MetadataJSON = storage.WithObjectStorage(snap.Objects[idx].MetadataJSON, upd.Storage)
+	}
+	if dbSizeMB > 0 {
+		snap.DatabaseSizeMB = dbSizeMB
+	}
+	if dbStorage != nil {
+		snap.DatabaseStorage = dbStorage
 	}
 	return nil
 }

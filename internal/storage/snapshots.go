@@ -276,7 +276,29 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 		}
 
 		prevConstraints := make(map[string]string)
+		prevObjStorage := make(map[string]ObjectStorageInfo)
 		if !snap.PreserveObjects {
+			if snap.PreserveObjectStorage {
+				sRows, err := tx.QueryContext(ctx, `SELECT id, metadata_json FROM db_objects WHERE database_id = ? AND metadata_json != ''`, dbID)
+				if err != nil {
+					return fmt.Errorf("snapshot previous object storage: %w", err)
+				}
+				for sRows.Next() {
+					var oid, meta string
+					if err := sRows.Scan(&oid, &meta); err != nil {
+						_ = sRows.Close()
+						return fmt.Errorf("scan previous object storage: %w", err)
+					}
+					if info, ok := ExtractObjectStorage(meta); ok {
+						prevObjStorage[oid] = info
+					}
+				}
+				if err := sRows.Err(); err != nil {
+					_ = sRows.Close()
+					return fmt.Errorf("iterate previous object storage: %w", err)
+				}
+				_ = sRows.Close()
+			}
 			if snap.ConstraintsFailed {
 				cRows, err := tx.QueryContext(ctx, `
 					SELECT c.object_id, c.name, c.check_or_enum_values
@@ -346,6 +368,13 @@ func (s *Store) ReplaceDatabaseSnapshot(ctx context.Context, dbID string, snap D
 			for _, obj := range orderDBObjectsForInsert(snap.Objects) {
 				if obj.DatabaseID == "" {
 					obj.DatabaseID = dbID
+				}
+				if snap.PreserveObjectStorage {
+					if _, hasIncoming := ExtractObjectStorage(obj.MetadataJSON); !hasIncoming {
+						if prev, ok := prevObjStorage[obj.ID]; ok {
+							obj.MetadataJSON = WithObjectStorage(obj.MetadataJSON, prev)
+						}
+					}
 				}
 				if _, err := tx.ExecContext(ctx, `
 					INSERT INTO db_objects (

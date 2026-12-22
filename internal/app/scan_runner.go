@@ -52,6 +52,11 @@ func isSystemDatabaseName(engine storage.EngineKind, name string) bool {
 		case "master", "model", "msdb", "tempdb":
 			return true
 		}
+	case storage.EnginePostgres:
+		switch low {
+		case "template0", "template1":
+			return true
+		}
 	case storage.EngineMySQL, storage.EngineMariaDB:
 		switch low {
 		case "information_schema", "mysql", "performance_schema", "sys":
@@ -640,6 +645,19 @@ func (s *Service) runScan(
 			if prevStorage, ok := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); ok {
 				mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
 			}
+		} else if hasPrev {
+			if prevStorage, hasPrevSt := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); hasPrevSt {
+				nextStorage, hasNextSt := storage.ExtractDatabaseStorage(info.MetadataJSON)
+				if !hasNextSt {
+					// Preserve prior DB breakdown when server-level meta lacks one (PostgreSQL, MySQL).
+					mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
+				} else if (prevStorage.IndexMB > 0 || prevStorage.DataFreeMB > 0) &&
+					nextStorage.IndexMB == 0 && nextStorage.DataFreeMB == 0 &&
+					storage.RoundStorageMB(prevRec.SizeMB) == storage.RoundStorageMB(sizeMB) {
+					// Preserve richer per-DB breakdown when server-level file scan only has data+log at the same total size.
+					mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
+				}
+			}
 		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
@@ -882,6 +900,23 @@ func (s *Service) runScan(
 			} else {
 				catalogMutated = true
 			}
+			if snap.DatabaseStorage != nil || len(snap.ObjectStorageUpdates) > 0 || (snap.DatabaseSizeMB > 0 && (db.SizeMB <= 0 || srv.Engine != storage.EnginePostgres)) {
+				objUpdates := make([]storage.ObjectStorageEntry, 0, len(snap.ObjectStorageUpdates))
+				for _, u := range snap.ObjectStorageUpdates {
+					objUpdates = append(objUpdates, storage.ObjectStorageEntry{
+						SchemaName: u.SchemaName,
+						ObjectName: u.ObjectName,
+						Storage:    u.Storage,
+					})
+				}
+				updateSizeMB := 0.0
+				if snap.DatabaseSizeMB > 0 && (db.SizeMB <= 0 || srv.Engine != storage.EnginePostgres) {
+					updateSizeMB = snap.DatabaseSizeMB
+				}
+				if err := targetStore.UpdateDatabaseStorageSizing(scanCtx, db.ID, srv.Engine, updateSizeMB, snap.DatabaseStorage, objUpdates); err != nil {
+					addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
+				}
+			}
 			if snap.SecurityFailed {
 				anyDBPartialFailed = true
 			}
@@ -931,24 +966,32 @@ func (s *Service) runScan(
 			dbSizeMB = snap.DatabaseSizeMB
 		}
 
+		hasObjStorage := false
+		for i := range snap.Objects {
+			if _, ok := storage.ExtractObjectStorage(snap.Objects[i].MetadataJSON); ok {
+				hasObjStorage = true
+				break
+			}
+		}
 		if err := targetStore.ReplaceDatabaseSnapshot(scanCtx, db.ID, storage.DatabaseSnapshot{
-			ServerID:             srv.ID,
-			Objects:              snap.Objects,
-			Columns:              snap.Columns,
-			ForeignKeys:          snap.ForeignKeys,
-			Routines:             snap.Routines,
-			Principals:           snap.Principals,
-			Memberships:          snap.Memberships,
-			Permissions:          snap.Permissions,
-			ExternalLinks:        snap.ExternalLinks,
-			CodeReferences:       snap.CodeReferences,
-			ConstraintsFailed:    snap.ConstraintsFailed,
-			RoutinesFailed:       snap.RoutinesFailed,
-			SecurityFailed:       snap.SecurityFailed,
-			SecurityFallbackOnly: snap.SecurityFallbackOnly,
-			LinksFailed:          snap.LinksFailed,
-			DatabaseMetadataJSON: nextDBMeta,
-			DatabaseSizeMB:       dbSizeMB,
+			ServerID:              srv.ID,
+			Objects:               snap.Objects,
+			Columns:               snap.Columns,
+			ForeignKeys:           snap.ForeignKeys,
+			Routines:              snap.Routines,
+			Principals:            snap.Principals,
+			Memberships:           snap.Memberships,
+			Permissions:           snap.Permissions,
+			ExternalLinks:         snap.ExternalLinks,
+			CodeReferences:        snap.CodeReferences,
+			PreserveObjectStorage: !hasObjStorage,
+			ConstraintsFailed:     snap.ConstraintsFailed,
+			RoutinesFailed:        snap.RoutinesFailed,
+			SecurityFailed:        snap.SecurityFailed,
+			SecurityFallbackOnly:  snap.SecurityFallbackOnly,
+			LinksFailed:           snap.LinksFailed,
+			DatabaseMetadataJSON:  nextDBMeta,
+			DatabaseSizeMB:        dbSizeMB,
 		}); err != nil {
 			if errors.Is(scanCtx.Err(), context.Canceled) {
 				finishRun("cancelled", msg(loc, "scan.cancelled"))
