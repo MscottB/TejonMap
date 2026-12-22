@@ -267,3 +267,133 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestReportsPhase2InactivityAccessRisksAndFailingJobs(t *testing.T) {
+	ds := sampleDataset()
+	ds.ActivityByDBID = map[string]storage.DatabaseActivitySummary{
+		"db-erp": {
+			Verdict:           storage.ActivityVerdictActive,
+			LastActivityAt:    "2026-12-21 10:00:00",
+			DaysSinceActivity: 1,
+			ObservationSince:  "2026-10-01 00:00:00",
+		},
+		"db-old": {
+			Verdict:               storage.ActivityVerdictQuiet,
+			LastActivityAt:        "2026-08-01 08:00:00",
+			DaysSinceActivity:     143,
+			ObservationSince:      "2026-12-20 00:00:00",
+			RestartedAfterLastUse: true,
+			InboundRefs:           1,
+		},
+		"db-pg": {
+			Verdict:           storage.ActivityVerdictShortWindow,
+			DaysSinceActivity: -1,
+			ObservationSince:  "2026-12-21 00:00:00",
+		},
+	}
+	ds.Principals = append(ds.Principals,
+		storage.PrincipalRecord{ID: "p-write", ServerID: "srv-1", DatabaseID: "db-erp", Name: "etl_writer", PrincipalType: "SQL_USER"},
+		storage.PrincipalRecord{ID: "p-disabled", ServerID: "srv-1", Name: "old_sa_clone", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true, IsDisabled: true},
+		storage.PrincipalRecord{ID: "p-role", ServerID: "srv-1", Name: "db_reader_custom", PrincipalType: "DATABASE_ROLE"},
+	)
+	ds.Permissions = append(ds.Permissions,
+		storage.PermissionRecord{ID: "pm-w1", ServerID: "srv-1", DatabaseID: "db-erp", PrincipalID: "p-write", PermissionName: "INSERT", State: "GRANT"},
+	)
+	ds.ActivityStats = []storage.ActivityStatRecord{
+		{
+			ID: "job-1", ServerID: "srv-1", Kind: "job", Name: "=NightlySync", Enabled: true,
+			RunCount: 10, FailCount: 3, LastRunAt: "2026-12-22 02:00:00", LastFailedAt: "2026-12-22 02:00:00",
+			LastStatus: "failed", LastError: "Login failed for 10.20.30.40 password=JobSecret99",
+		},
+		{
+			ID: "job-ok", ServerID: "srv-1", Kind: "job", Name: "HealthyBackup", Enabled: true,
+			RunCount: 10, FailCount: 0, LastStatus: "succeeded",
+		},
+	}
+
+	// 1. MinInactiveDays filter keeps only Legacy_2018 (143d quiet) and excludes ERP_Core (1d active) and analytics_dwh (short_window).
+	prev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Scope:    ReportScope{MinInactiveDays: 60},
+		Sections: ReportSections{
+			ExecutiveKPIs:     true,
+			DatabaseInventory: true,
+			InventoryColumns:  []string{"database", "last_use", "days_inactive"},
+			CleanupCandidates: true,
+			AccessRisks:       true,
+			FailingJobs:       true,
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if prev.Summary.DatabasesCount != 1 || prev.Data.Databases[0].DatabaseName != "Legacy_2018" {
+		t.Fatalf("expected only Legacy_2018 with MinInactiveDays=60, got %+v", prev.Data.Databases)
+	}
+	if prev.Summary.IdleDBCount != 1 || prev.Summary.FailingJobCount != 1 {
+		t.Fatalf("unexpected KPI counts: %+v", prev.Summary)
+	}
+	if len(prev.Data.Cleanup) != 1 || !strings.Contains(prev.Data.Cleanup[0].Reason, "143") || !strings.Contains(prev.Data.Cleanup[0].Reason, "motor reiniciado") {
+		t.Fatalf("unexpected cleanup reason: %+v", prev.Data.Cleanup)
+	}
+
+	// 2. Full scope: short_window DB (analytics_dwh) MUST NOT be flagged as idle cleanup candidate.
+	fullPrev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{CleanupCandidates: true, AccessRisks: true, FailingJobs: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	for _, c := range fullPrev.Data.Cleanup {
+		if c.DatabaseName == "analytics_dwh" {
+			t.Fatalf("short_window DB must not be flagged as cleanup candidate: %+v", c)
+		}
+	}
+	// Access risks: p1 (high, privileged_no_custodian), p-write (medium, write_no_custodian), p-disabled (low, disabled_privileged); pure role skipped.
+	riskCodes := make(map[string]string)
+	for _, r := range fullPrev.Data.AccessRisks {
+		riskCodes[r.PrincipalName] = r.Severity + ":" + r.RiskCode
+	}
+	if riskCodes["CORP\\jperez"] != "high:privileged_no_custodian" {
+		t.Fatalf("expected high privileged_no_custodian for jperez, got %+v", riskCodes)
+	}
+	if riskCodes["etl_writer"] != "medium:write_no_custodian" {
+		t.Fatalf("expected medium write_no_custodian for etl_writer, got %+v", riskCodes)
+	}
+	if riskCodes["old_sa_clone"] != "low:disabled_privileged" {
+		t.Fatalf("expected low disabled_privileged for old_sa_clone, got %+v", riskCodes)
+	}
+	if _, hasRole := riskCodes["db_reader_custom"]; hasRole {
+		t.Fatalf("pure role definition must be excluded from access risks: %+v", riskCodes)
+	}
+	if len(fullPrev.Data.FailingJobs) != 1 || fullPrev.Data.FailingJobs[0].FailRatePct != 30 {
+		t.Fatalf("unexpected failing jobs: %+v", fullPrev.Data.FailingJobs)
+	}
+
+	// 3. Redaction & sanitization in HTML, Markdown, and new CSV targets (including formula neutralization).
+	for _, fmtName := range []string{FormatHTML, FormatMarkdown} {
+		rep := GenerateReport(ds, ReportRequest{
+			Template: TemplateCustom,
+			Sections: ReportSections{DatabaseInventory: true, InventoryColumns: []string{"database", "last_use", "days_inactive"}, CleanupCandidates: true, AccessRisks: true, FailingJobs: true},
+			Branding: ReportBranding{Format: fmtName, RedactHosts: true, Locale: "es"},
+		})
+		for _, tok := range []string{"JobSecret99", "10.20.30.40", "SQL-PROD-01", "jperez"} {
+			if strings.Contains(strings.ToLower(rep.Content), strings.ToLower(tok)) {
+				t.Fatalf("phase2 format=%s leaked %q", fmtName, tok)
+			}
+		}
+	}
+	risksCSV := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{AccessRisks: true},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetAccessRisks, RedactHosts: true},
+	})
+	if !strings.Contains(risksCSV.Content, "Severity,Risk_Code,Server") || strings.Contains(risksCSV.Content, "jperez") {
+		t.Fatalf("unexpected access_risks CSV:\n%s", risksCSV.Content)
+	}
+	jobsCSV := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{FailingJobs: true},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetFailingJobs, RedactHosts: true},
+	})
+	if !strings.Contains(jobsCSV.Content, "'=NightlySync") || strings.Contains(jobsCSV.Content, "JobSecret99") || strings.Contains(jobsCSV.Content, "10.20.30.40") {
+		t.Fatalf("unexpected failing_jobs CSV:\n%s", jobsCSV.Content)
+	}
+}

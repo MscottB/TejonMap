@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.38.0
+
+### Español
+- **Plantillas guardadas en Reportes (Fase 2):** guarda, reutiliza y elimina configuraciones de reporte completas (alcance, secciones, columnas, formato y opciones de privacidad) para emitir informes recurrentes con un clic, respetando siempre la anonimización obligatoria si la política corporativa está activa.
+- **Filtro de inactividad y candidatas a limpieza confiables:** filtra el reporte por un mínimo de días sin uso (30, 60, 90 o 180 días), incluye las columnas *Último uso* y *Días inactiva* en el inventario, y limita las candidatas a limpieza a bases con inactividad observada y confirmada (sin señalar bases con ventana de observación corta o sin datos).
+- **Sección de riesgos de acceso multiservidor:** incorpora un bloque opcional con cuentas y roles que poseen privilegios elevados o acceso de escritura en los servidores analizados, junto con su conteo resumido en el reporte.
+- **Sección de tareas programadas con fallos:** agrega un bloque opcional con los jobs que registran errores recientes, su tasa de fallo y el último mensaje de error con los patrones de secretos conocidos ocultos.
+- **Nuevas tablas CSV exportables:** exporta directamente en CSV (UTF-8 con BOM para Excel) las tablas de *Riesgos de acceso* y *Jobs con fallos*, e incorpora el último uso, los días de inactividad y el inicio de observación en la exportación de candidatas a limpieza.
+
+### English
+- **Saved presets in Reports (Phase 2):** save, reload, and delete full report configurations (scope, sections, columns, format, and privacy options) to produce recurring reports in one click, always honoring mandatory host anonymization when corporate policy requires it.
+- **Inactivity filter and reliable cleanup candidates:** filter reports by minimum idle days (30, 60, 90, or 180 days), add *Last use* and *Idle days* columns to the inventory, and restrict cleanup candidates to databases with confirmed inactivity (never flagging databases with short observation windows or missing data).
+- **Multi-server access risks section:** adds an optional section highlighting accounts with privileged or write access across scanned servers, reflected in the report summary counts.
+- **Failing scheduled jobs section:** adds an optional section listing jobs with recent execution failures, failure rates, and last error messages with known secret patterns redacted.
+- **New exportable CSV tables:** export *Access risks* and *Failing jobs* directly to CSV (UTF-8 with BOM for Excel), and include last activity, idle days, and observation window start in the cleanup candidates CSV.
+
 ## v2.37.0
 
 ### Español

@@ -264,6 +264,16 @@ type ContextPresetRecord struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
+// ReportPresetRecord stores a reusable custom report configuration (scope, sections, columns, branding).
+type ReportPresetRecord struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ConfigJSON  string `json:"config_json"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 // AnnotationRecord stores persistent business context notes for a catalog entity.
 // Notes is encrypted at rest in SQLite.
 type AnnotationRecord struct {

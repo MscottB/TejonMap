@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { FileBarChart2, RefreshCw } from 'lucide-vue-next'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ReportConfigPanel from '../components/ReportConfigPanel.vue'
 import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
 import { useI18n } from '../i18n'
@@ -11,6 +12,7 @@ import type {
   ReportCatalogMeta,
   ReportCSVTarget,
   ReportFormat,
+  ReportPresetRecord,
   ReportPreview,
   ReportRequest,
   ReportTemplate,
@@ -32,6 +34,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
     only_favorites: false,
     include_system_dbs: false,
     include_not_visible: false,
+    min_inactive_days: 0,
   }
   const branding = {
     include_logo: base?.branding.include_logo ?? true,
@@ -56,6 +59,8 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
         migration_blockers: true,
         cross_dependencies: true,
         access_accounts: true,
+        access_risks: true,
+        failing_jobs: false,
         cleanup_candidates: false,
       },
       branding,
@@ -68,13 +73,15 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       sections: {
         executive_kpis: true,
         database_inventory: true,
-        inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'activity', 'sessions', 'last_scanned'],
+        inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'activity', 'last_use', 'days_inactive', 'sessions', 'last_scanned'],
         top_tables: true,
         top_tables_limit: 25,
         min_table_size_mb: 0,
         migration_blockers: false,
         cross_dependencies: false,
         access_accounts: false,
+        access_risks: false,
+        failing_jobs: false,
         cleanup_candidates: true,
       },
       branding,
@@ -93,6 +100,8 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       migration_blockers: false,
       cross_dependencies: false,
       access_accounts: false,
+      access_risks: false,
+      failing_jobs: false,
       cleanup_candidates: false,
     },
     branding,
@@ -101,6 +110,11 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
 
 const request = ref<ReportRequest>(buildTemplateRequest('inventory'))
 const meta = ref<ReportCatalogMeta | null>(null)
+const presets = ref<ReportPresetRecord[]>([])
+const savingPreset = ref(false)
+const deletePresetTarget = ref<ReportPresetRecord | null>(null)
+const deletingPreset = ref(false)
+const deletePresetError = ref<string | null>(null)
 const preview = ref<ReportPreview | null>(null)
 const htmlDoc = ref('')
 const loadingMeta = ref(false)
@@ -138,6 +152,13 @@ async function loadMeta(): Promise<void> {
       request.value = {
         ...request.value,
         branding: { ...request.value.branding, redact_hosts: true },
+      }
+    }
+    if (api.listReportPresets) {
+      try {
+        presets.value = (await api.listReportPresets()) ?? []
+      } catch {
+        presets.value = []
       }
     }
     await runPreview()
@@ -193,6 +214,73 @@ function scheduleRefresh(): void {
 
 function selectTemplate(tpl: ReportTemplate): void {
   request.value = buildTemplateRequest(tpl, request.value)
+}
+
+async function handleSavePreset(payload: { name: string; description: string }): Promise<void> {
+  if (!api.saveReportPreset) return
+  savingPreset.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const saved = await api.saveReportPreset({
+      name: payload.name,
+      description: payload.description,
+      config: normalizedPayload(),
+    })
+    const idx = presets.value.findIndex((p) => p.id === saved.id)
+    if (idx >= 0) {
+      presets.value = presets.value.map((p, i) => (i === idx ? saved : p))
+    } else {
+      presets.value = [...presets.value, saved].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+    }
+    notice.value = t('reports.presetSavedNotice', { name: saved.name })
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    savingPreset.value = false
+  }
+}
+
+function handleApplyPreset(preset: ReportPresetRecord): void {
+  try {
+    const parsed = JSON.parse(preset.config_json) as Partial<ReportRequest>
+    const base = buildTemplateRequest((parsed.template as ReportTemplate) || 'custom')
+    request.value = {
+      template: parsed.template || 'custom',
+      scope: { ...base.scope, ...(parsed.scope ?? {}) },
+      sections: { ...base.sections, ...(parsed.sections ?? {}) },
+      branding: {
+        ...base.branding,
+        ...(parsed.branding ?? {}),
+        redact_hosts: meta.value?.enforce_host_redaction ? true : Boolean(parsed.branding?.redact_hosts),
+      },
+    }
+    notice.value = t('reports.presetLoadedNotice', { name: preset.name })
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function requestDeletePreset(preset: ReportPresetRecord): void {
+  deletePresetError.value = null
+  deletePresetTarget.value = preset
+}
+
+async function confirmDeletePreset(): Promise<void> {
+  const target = deletePresetTarget.value
+  if (!target || !api.deleteReportPreset) return
+  deletingPreset.value = true
+  deletePresetError.value = null
+  try {
+    await api.deleteReportPreset(target.id)
+    presets.value = presets.value.filter((p) => p.id !== target.id)
+    deletePresetTarget.value = null
+    notice.value = t('reports.presetDeletedNotice')
+  } catch (err) {
+    deletePresetError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    deletingPreset.value = false
+  }
 }
 
 function updateCSVTarget(target: ReportCSVTarget): void {
@@ -293,7 +381,12 @@ onUnmounted(() => {
       <ReportConfigPanel
         v-model="request"
         :meta="meta"
+        :presets="presets"
+        :saving-preset="savingPreset"
         @select-template="selectTemplate"
+        @save-preset="handleSavePreset"
+        @apply-preset="handleApplyPreset"
+        @delete-preset="requestDeletePreset"
       />
       <ReportPreviewPanel
         :request="request"
@@ -313,5 +406,18 @@ onUnmounted(() => {
         @retry="loadMeta"
       />
     </div>
+
+    <ConfirmDialog
+      :open="Boolean(deletePresetTarget)"
+      :title="t('reports.presetDeleteConfirmTitle')"
+      :message="t('reports.presetDeleteConfirmMessage', { name: deletePresetTarget?.name ?? '' })"
+      :confirm-label="t('reports.presetDeleteConfirmBtn')"
+      :loading="deletingPreset"
+      :error="deletePresetError"
+      test-id="report-preset-delete-dialog"
+      confirm-test-id="report-preset-delete-confirm"
+      @confirm="confirmDeletePreset"
+      @cancel="deletePresetTarget = null; deletePresetError = null"
+    />
   </div>
 </template>

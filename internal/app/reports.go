@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"tejonmap/internal/buildinfo"
@@ -87,6 +90,24 @@ func (s *Service) buildReportDataset(ctx context.Context, includeObjects bool) (
 		if mems, err := st.ListMemberships(ctx, srv.ID); err == nil {
 			ds.Memberships = append(ds.Memberships, mems...)
 		}
+		if actStats, err := st.ListActivityStats(ctx, srv.ID); err == nil {
+			ds.ActivityStats = append(ds.ActivityStats, actStats...)
+		}
+	}
+	ds.ActivityByDBID = make(map[string]storage.DatabaseActivitySummary, len(dbs))
+	dbsBySrv := make(map[string][]storage.DatabaseRecord, len(servers))
+	for _, db := range dbs {
+		dbsBySrv[db.ServerID] = append(dbsBySrv[db.ServerID], db)
+	}
+	now := s.currentTime()
+	for srvID, srvDBs := range dbsBySrv {
+		byID, _, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
+		if actErr != nil {
+			continue
+		}
+		for dbID, summary := range byID {
+			ds.ActivityByDBID[dbID] = summary
+		}
 	}
 	if len(allObjIDs) > 0 {
 		cols, err := st.ListColumnsByObjectIDs(ctx, allObjIDs)
@@ -159,4 +180,50 @@ func (s *Service) GenerateCustomReport(req reports.ReportRequest) (reports.Gener
 		ds.Redactor = s.buildCatalogRedactor(ctx)
 	}
 	return reports.GenerateReport(ds, req), nil
+}
+
+// SaveReportPresetRequest carries a user-defined report preset to persist in SQLite.
+type SaveReportPresetRequest struct {
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	Description string                `json:"description"`
+	Config      reports.ReportRequest `json:"config"`
+}
+
+// ListReportPresets returns all saved report presets in the active workspace.
+func (s *Service) ListReportPresets() ([]storage.ReportPresetRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.activeStore().ListReportPresets(s.baseContext())
+}
+
+// SaveReportPreset normalizes and persists a reusable custom report configuration.
+func (s *Service) SaveReportPreset(req SaveReportPresetRequest) (storage.ReportPresetRecord, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return storage.ReportPresetRecord{}, err
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return storage.ReportPresetRecord{}, errors.New("preset name is required")
+	}
+	norm := reports.NormalizeRequest(req.Config)
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return storage.ReportPresetRecord{}, fmt.Errorf("marshal report preset config: %w", err)
+	}
+	return s.activeStore().SaveReportPreset(s.baseContext(), storage.ReportPresetRecord{
+		ID:          strings.TrimSpace(req.ID),
+		Name:        name,
+		Description: strings.TrimSpace(req.Description),
+		ConfigJSON:  string(raw),
+	})
+}
+
+// DeleteReportPreset deletes a saved report preset by ID.
+func (s *Service) DeleteReportPreset(id string) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.activeStore().DeleteReportPreset(s.baseContext(), id)
 }

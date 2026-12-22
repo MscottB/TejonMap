@@ -38,6 +38,7 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 		"007_baselines.sql",
 		"008_object_usage_stats.sql",
 		"010_membership_metadata.sql",
+		"011_usage_activity_history.sql",
 	}
 
 	for _, stopAt := range checkpoints {
@@ -148,7 +149,7 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 			}
 			if usg, err := st.ListObjectUsageStats(ctx, "srv-1", "database"); err != nil {
 				t.Fatalf("ListObjectUsageStats: %v", err)
-			} else if stopAt >= "008_object_usage_stats.sql" {
+			} else if stopAt >= "008_object_usage_stats.sql" && stopAt < "011_usage_activity_history.sql" {
 				if len(usg) != 1 || usg[0].LastObservedActivityAt != "2026-06-02 12:00:00" || usg[0].FirstObservedAt != "2026-06-03T00:00:00Z" {
 					t.Fatalf("migration 011 backfill mismatch from %s: %+v", stopAt, usg)
 				}
@@ -161,6 +162,9 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 			}
 			if _, err := st.ListActivityCaptures(ctx, "srv-1"); err != nil {
 				t.Fatalf("ListActivityCaptures: %v", err)
+			}
+			if _, err := st.ListReportPresets(ctx); err != nil {
+				t.Fatalf("ListReportPresets: %v", err)
 			}
 		})
 	}

@@ -1300,6 +1300,21 @@ export function createFallbackMockApi(): TejonApi {
     async listServerDatabaseActivity() {
       return {}
     },
+    async listReportPresets() {
+      return []
+    },
+    async saveReportPreset(req) {
+      const now = new Date().toISOString()
+      return {
+        id: req.id || `mock-rp-${Date.now()}`,
+        name: req.name,
+        description: req.description ?? '',
+        config_json: JSON.stringify(req.config),
+        created_at: now,
+        updated_at: now,
+      }
+    },
+    async deleteReportPreset(_id: string) {},
     async getReportCatalogMeta() {
       const srvById = new Map(servers.map((s) => [s.id, s]))
       const dbOptions = databases.map((d) => ({

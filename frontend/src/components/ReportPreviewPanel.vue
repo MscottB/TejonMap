@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Copy, Download, FileCode2, Printer, Table2 } from 'lucide-vue-next'
 import { useI18n } from '../i18n'
 import type { ReportCSVTarget, ReportDatabaseRow, ReportPreview, ReportRequest } from '../types/models'
+import { formatLocalDateTime } from '../utils/dateFormat'
 import { formatSizeMB } from '../utils/storageSizing'
 
 const props = defineProps<{
@@ -26,7 +27,8 @@ const emit = defineEmits<{
   (e: 'retry'): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const viewTab = ref<'summary' | 'document'>('summary')
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 
@@ -39,6 +41,8 @@ const csvOptions = computed<Array<{ id: ReportCSVTarget; label: string }>>(() =>
   if (s.migration_blockers) opts.push({ id: 'blockers', label: t('reports.secBlockers') })
   if (s.cross_dependencies) opts.push({ id: 'dependencies', label: t('reports.secDependencies') })
   if (s.access_accounts) opts.push({ id: 'accounts', label: t('reports.secAccounts') })
+  if (s.access_risks) opts.push({ id: 'access_risks', label: t('reports.secAccessRisks') })
+  if (s.failing_jobs) opts.push({ id: 'failing_jobs', label: t('reports.secFailingJobs') })
   if (opts.length === 0) opts.push({ id: 'inventory', label: t('reports.secInventory') })
   return opts
 })
@@ -78,6 +82,8 @@ function colHeader(col: string): string {
     case 'objects_count': return t('reports.colObjects')
     case 'routines_count': return t('reports.colRoutines')
     case 'activity': return t('reports.colActivity')
+    case 'last_use': return t('reports.colLastUse')
+    case 'days_inactive': return t('reports.colDaysInactive')
     case 'sessions': return t('reports.colSessions')
     case 'last_scanned': return t('reports.colLastScanned')
     default: return col
@@ -105,6 +111,16 @@ function colCell(row: ReportDatabaseRow, col: string): string {
     case 'objects_count': return String(row.objects_count)
     case 'routines_count': return String(row.routines_count)
     case 'activity': return row.read_ops === 0 && row.write_ops === 0 ? '—' : `${row.read_ops} / ${row.write_ops}`
+    case 'last_use': {
+      const dt = fmtDate(row.last_activity_at)
+      const restart = row.restarted_after_last_use ? ' ↺' : ''
+      if (dt) return `${dt}${restart}`
+      if (row.activity_verdict === 'short_window') return t('activity.verdict.shortWindow')
+      if (row.activity_verdict === 'active_no_date') return t('activity.verdict.activeNoDate')
+      return '—'
+    }
+    case 'days_inactive':
+      return row.days_since_activity !== undefined && row.days_since_activity >= 0 ? String(row.days_since_activity) : '—'
     case 'sessions': return String(row.active_sessions)
     case 'last_scanned': return row.last_scanned_at
     default: return ''
@@ -266,6 +282,14 @@ const identifiedPct = computed(() => {
           <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiReclaimable') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ formatSizeMB(preview.summary.reclaimable_free_and_log_mb) || '0 MB' }}</div>
+            <div
+              v-if="(preview.summary.idle_db_count ?? 0) > 0 || (preview.summary.access_risk_count ?? 0) > 0 || (preview.summary.failing_job_count ?? 0) > 0"
+              class="text-[11px] text-slate-500"
+            >
+              {{ t('reports.kpiIdleDbs', { count: preview.summary.idle_db_count ?? 0 }) }} ·
+              {{ t('reports.kpiAccessRisks', { count: preview.summary.access_risk_count ?? 0 }) }} ·
+              {{ t('reports.kpiFailingJobs', { count: preview.summary.failing_job_count ?? 0 }) }}
+            </div>
           </div>
         </div>
 
@@ -364,13 +388,64 @@ const identifiedPct = computed(() => {
           </ul>
         </section>
 
+        <!-- Access risks preview -->
+        <section
+          v-if="request.sections.access_risks"
+          data-testid="report-preview-access-risks"
+          class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        >
+          <h3 class="mb-2 text-sm font-semibold text-slate-800">
+            {{ t('reports.secAccessRisks') }} ({{ preview.data.total_access_risks ?? 0 }})
+          </h3>
+          <p v-if="!(preview.data.access_risks ?? []).length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
+          <ul v-else class="divide-y divide-slate-100 text-xs">
+            <li v-for="(r, idx) in preview.data.access_risks ?? []" :key="idx" class="flex items-center justify-between gap-2 py-1.5">
+              <span>
+                <strong class="uppercase">{{ r.severity }}</strong> ·
+                {{ r.principal_name }} ({{ r.server_name }}{{ r.database_name ? ` / ${r.database_name}` : '' }}) —
+                {{ r.detail }}
+              </span>
+              <span class="shrink-0 text-[11px] text-slate-500">GRANT {{ r.grant_count }} · DENY {{ r.deny_count }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Failing jobs preview -->
+        <section
+          v-if="request.sections.failing_jobs"
+          data-testid="report-preview-failing-jobs"
+          class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        >
+          <h3 class="mb-2 text-sm font-semibold text-slate-800">
+            {{ t('reports.secFailingJobs') }} ({{ preview.data.total_failing_jobs ?? 0 }})
+          </h3>
+          <p v-if="!(preview.data.failing_jobs ?? []).length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
+          <ul v-else class="divide-y divide-slate-100 text-xs">
+            <li v-for="(r, idx) in preview.data.failing_jobs ?? []" :key="idx" class="space-y-0.5 py-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span>
+                  <strong>{{ r.job_name }}</strong> ({{ r.server_name }}) ·
+                  {{ r.enabled ? t('reports.jobEnabled') : t('reports.jobDisabled') }}
+                </span>
+                <span class="shrink-0 font-semibold text-rose-700">
+                  {{ t('reports.jobFailuresLabel', { fails: r.fail_count, runs: r.run_count, rate: r.fail_rate_pct }) }}
+                </span>
+              </div>
+              <p v-if="r.last_error" class="break-words text-[11px] text-slate-600">{{ r.last_error }}</p>
+            </li>
+          </ul>
+        </section>
+
         <!-- Cleanup preview -->
         <section v-if="request.sections.cleanup_candidates" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-semibold text-slate-800">{{ t('reports.secCleanup') }} ({{ preview.data.total_cleanup }})</h3>
           <p v-if="!preview.data.cleanup.length" class="text-xs text-slate-500">{{ t('reports.emptySection') }}</p>
           <ul v-else class="divide-y divide-slate-100 text-xs">
             <li v-for="(r, idx) in preview.data.cleanup" :key="idx" class="flex items-center justify-between gap-2 py-1.5">
-              <span><strong>{{ r.database_name }}</strong> ({{ r.server_name }}) — {{ r.reason }} · refs: {{ r.inbound_refs }}</span>
+              <span>
+                <strong>{{ r.database_name }}</strong> ({{ r.server_name }}) — {{ r.reason }} · refs: {{ r.inbound_refs }}
+                <template v-if="r.last_activity_at"> · {{ fmtDate(r.last_activity_at) }}</template>
+              </span>
               <span class="shrink-0 tabular-nums text-amber-800">{{ formatSizeMB(r.reclaimable_mb) || '0 MB' }}</span>
             </li>
           </ul>

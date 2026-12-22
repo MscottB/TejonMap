@@ -39,6 +39,8 @@ const (
 	CSVTargetBlockers     = "blockers"
 	CSVTargetDependencies = "dependencies"
 	CSVTargetAccounts     = "accounts"
+	CSVTargetAccessRisks  = "access_risks"
+	CSVTargetFailingJobs  = "failing_jobs"
 )
 
 // Supported database operational status values matching frontend db_status:* tags.
@@ -66,6 +68,8 @@ var AllInventoryColumns = []string{
 	"objects_count",
 	"routines_count",
 	"activity",
+	"last_use",
+	"days_inactive",
 	"sessions",
 	"last_scanned",
 }
@@ -84,7 +88,7 @@ func DefaultInventoryColumns(template string) []string {
 	case TemplateMigration:
 		return []string{"server", "engine", "database", "operational_status", "applications", "size_total", "size_breakdown", "objects_count", "routines_count", "activity"}
 	case TemplateCleanup:
-		return []string{"server", "database", "operational_status", "applications", "size_total", "size_breakdown", "activity", "sessions", "last_scanned"}
+		return []string{"server", "database", "operational_status", "applications", "size_total", "size_breakdown", "activity", "last_use", "days_inactive", "sessions", "last_scanned"}
 	default:
 		return []string{"server", "engine", "database", "operational_status", "applications", "owner", "description", "size_total", "size_breakdown", "objects_count", "routines_count", "activity", "sessions"}
 	}
@@ -102,6 +106,7 @@ type ReportScope struct {
 	OnlyFavorites       bool     `json:"only_favorites"`
 	IncludeSystemDBs    bool     `json:"include_system_dbs"`
 	IncludeNotVisible   bool     `json:"include_not_visible"`
+	MinInactiveDays     int      `json:"min_inactive_days"`
 }
 
 // ReportSections toggles individual sections and granular table options.
@@ -115,6 +120,8 @@ type ReportSections struct {
 	MigrationBlockers bool     `json:"migration_blockers"`
 	CrossDependencies bool     `json:"cross_dependencies"`
 	AccessAccounts    bool     `json:"access_accounts"`
+	AccessRisks       bool     `json:"access_risks"`
+	FailingJobs       bool     `json:"failing_jobs"`
 	CleanupCandidates bool     `json:"cleanup_candidates"`
 }
 
@@ -198,6 +205,9 @@ type ReportSummary struct {
 	CleanupCandidateMB      float64 `json:"cleanup_candidate_mb"`
 	ReclaimableFreeAndLogMB float64 `json:"reclaimable_free_and_log_mb"`
 	BlockerCount            int     `json:"blocker_count"`
+	IdleDBCount             int     `json:"idle_db_count"`
+	AccessRiskCount         int     `json:"access_risk_count"`
+	FailingJobCount         int     `json:"failing_job_count"`
 	Redacted                bool    `json:"redacted"`
 	PolicyForcedRedaction   bool    `json:"policy_forced_redaction"`
 	GeneratedAt             string  `json:"generated_at"`
@@ -224,12 +234,17 @@ type DatabaseRow struct {
 	ObjectsCount      int     `json:"objects_count"`
 	ViewsCount        int     `json:"views_count"`
 	RoutinesCount     int     `json:"routines_count"`
-	ReadOps           int64   `json:"read_ops"`
-	WriteOps          int64   `json:"write_ops"`
-	LastActivityAt    string  `json:"last_activity_at"`
-	ActiveSessions    int     `json:"active_sessions"`
-	LastScannedAt     string  `json:"last_scanned_at"`
-	IsFavorite        bool    `json:"is_favorite"`
+	ReadOps               int64   `json:"read_ops"`
+	WriteOps              int64   `json:"write_ops"`
+	LastActivityAt        string  `json:"last_activity_at"`
+	ActivityVerdict       string  `json:"activity_verdict,omitempty"`
+	DaysSinceActivity     int     `json:"days_since_activity"`
+	ObservationSince      string  `json:"observation_since,omitempty"`
+	RestartedAfterLastUse bool    `json:"restarted_after_last_use,omitempty"`
+	InboundRefs           int     `json:"inbound_refs"`
+	ActiveSessions        int     `json:"active_sessions"`
+	LastScannedAt         string  `json:"last_scanned_at"`
+	IsFavorite            bool    `json:"is_favorite"`
 }
 
 // TableRow represents one heavy table or materialized/indexed view.
@@ -287,16 +302,49 @@ type AccountRow struct {
 
 // CleanupRow identifies a database candidate for deprecation or storage reclamation.
 type CleanupRow struct {
-	ServerName    string  `json:"server_name"`
-	DatabaseName  string  `json:"database_name"`
-	Status        string  `json:"status"`
-	Reason        string  `json:"reason"`
-	InboundRefs   int     `json:"inbound_refs"`
-	SizeMB        float64 `json:"size_mb"`
-	FreeMB        float64 `json:"free_mb"`
-	ExcessLogMB   float64 `json:"excess_log_mb"`
-	ReclaimableMB float64 `json:"reclaimable_mb"`
-	Applications  string  `json:"applications"`
+	ServerName            string  `json:"server_name"`
+	DatabaseName          string  `json:"database_name"`
+	Status                string  `json:"status"`
+	Reason                string  `json:"reason"`
+	InboundRefs           int     `json:"inbound_refs"`
+	SizeMB                float64 `json:"size_mb"`
+	FreeMB                float64 `json:"free_mb"`
+	ExcessLogMB           float64 `json:"excess_log_mb"`
+	ReclaimableMB         float64 `json:"reclaimable_mb"`
+	Applications          string  `json:"applications"`
+	ActivityVerdict       string  `json:"activity_verdict,omitempty"`
+	LastActivityAt        string  `json:"last_activity_at,omitempty"`
+	DaysSinceActivity     int     `json:"days_since_activity"`
+	ObservationSince      string  `json:"observation_since,omitempty"`
+	RestartedAfterLastUse bool    `json:"restarted_after_last_use,omitempty"`
+}
+
+// AccessRiskRow describes a multi-server security or governance finding for a principal.
+type AccessRiskRow struct {
+	Severity      string `json:"severity"`
+	RiskCode      string `json:"risk_code"`
+	ServerName    string `json:"server_name"`
+	DatabaseName  string `json:"database_name"`
+	PrincipalName string `json:"principal_name"`
+	PrincipalType string `json:"principal_type"`
+	Detail        string `json:"detail"`
+	GrantCount    int    `json:"grant_count"`
+	DenyCount     int    `json:"deny_count"`
+	Custodian     string `json:"custodian"`
+}
+
+// FailingJobRow reports a scheduled job with recorded failures across scoped servers.
+type FailingJobRow struct {
+	ServerName   string `json:"server_name"`
+	JobName      string `json:"job_name"`
+	Enabled      bool   `json:"enabled"`
+	RunCount     int64  `json:"run_count"`
+	FailCount    int64  `json:"fail_count"`
+	FailRatePct  int    `json:"fail_rate_pct"`
+	LastRunAt    string `json:"last_run_at"`
+	LastFailedAt string `json:"last_failed_at"`
+	LastStatus   string `json:"last_status"`
+	LastError    string `json:"last_error"`
 }
 
 // ReportData contains all computed rows and their full counts (before preview truncation).
@@ -306,12 +354,16 @@ type ReportData struct {
 	Blockers          []BlockerRow    `json:"blockers"`
 	Dependencies      []DependencyRow `json:"dependencies"`
 	Accounts          []AccountRow    `json:"accounts"`
+	AccessRisks       []AccessRiskRow `json:"access_risks"`
+	FailingJobs       []FailingJobRow `json:"failing_jobs"`
 	Cleanup           []CleanupRow    `json:"cleanup"`
 	TotalDatabases    int             `json:"total_databases"`
 	TotalTopTables    int             `json:"total_top_tables"`
 	TotalBlockers     int             `json:"total_blockers"`
 	TotalDependencies int             `json:"total_dependencies"`
 	TotalAccounts     int             `json:"total_accounts"`
+	TotalAccessRisks  int             `json:"total_access_risks"`
+	TotalFailingJobs  int             `json:"total_failing_jobs"`
 	TotalCleanup      int             `json:"total_cleanup"`
 }
 
@@ -351,6 +403,8 @@ type Dataset struct {
 	Principals            []storage.PrincipalRecord
 	Permissions           []storage.PermissionRecord
 	Memberships           []storage.MembershipRecord
+	ActivityByDBID        map[string]storage.DatabaseActivitySummary
+	ActivityStats         []storage.ActivityStatRecord
 	Redactor              *exporter.Redactor
 	WorkspaceName         string
 	AppVersion            string
@@ -376,6 +430,9 @@ func NormalizeRequest(req ReportRequest) ReportRequest {
 	}
 	out.Scope.ApplicationID = strings.TrimSpace(out.Scope.ApplicationID)
 	out.Scope.BookmarkGroup = strings.TrimSpace(out.Scope.BookmarkGroup)
+	if out.Scope.MinInactiveDays < 0 {
+		out.Scope.MinInactiveDays = 0
+	}
 	if len(out.Scope.OperationalStatuses) > 0 {
 		clean := make([]string, 0, len(out.Scope.OperationalStatuses))
 		seen := make(map[string]bool)
@@ -430,7 +487,7 @@ func NormalizeRequest(req ReportRequest) ReportRequest {
 	}
 	out.Branding.CSVTarget = strings.ToLower(strings.TrimSpace(out.Branding.CSVTarget))
 	switch out.Branding.CSVTarget {
-	case CSVTargetInventory, CSVTargetTopTables, CSVTargetCleanup, CSVTargetBlockers, CSVTargetDependencies, CSVTargetAccounts:
+	case CSVTargetInventory, CSVTargetTopTables, CSVTargetCleanup, CSVTargetBlockers, CSVTargetDependencies, CSVTargetAccounts, CSVTargetAccessRisks, CSVTargetFailingJobs:
 	default:
 		out.Branding.CSVTarget = CSVTargetInventory
 	}

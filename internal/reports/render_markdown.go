@@ -48,6 +48,9 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 		fmt.Fprintf(&b, "| %s | %d / %d (%s) |\n", tern(en, "Identified databases", "Bases identificadas"), summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB))
 		fmt.Fprintf(&b, "| %s | %d (%s) |\n", tern(en, "Cleanup candidates", "Candidatas a limpieza"), summary.CleanupCandidateCount, formatSizeMB(summary.CleanupCandidateMB))
 		fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB))
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Idle databases", "Bases sin uso"), summary.IdleDBCount)
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Access risk findings", "Riesgos de acceso"), summary.AccessRiskCount)
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Failing scheduled jobs", "Jobs con fallos"), summary.FailingJobCount)
 		fmt.Fprintf(&b, "| %s | %d |\n\n", tern(en, "Risk / blocker items", "Riesgos / bloqueadores"), summary.BlockerCount)
 	}
 
@@ -60,7 +63,7 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 			seps := make([]string, 0, len(req.Sections.InventoryColumns))
 			for _, col := range req.Sections.InventoryColumns {
 				headers = append(headers, mdCell(inventoryColLabel(col, en)))
-				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "sessions" {
+				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
 					seps = append(seps, "---:")
 				} else {
 					seps = append(seps, "---")
@@ -139,14 +142,46 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 		}
 	}
 
+	if req.Sections.AccessRisks {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Access Risks", "Riesgos de Acceso"), len(data.AccessRisks))
+		if len(data.AccessRisks) > 0 {
+			b.WriteString("| Severity | Server | Database | Account | Type | Detail | GRANT | DENY | Custodian |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
+			for _, r := range data.AccessRisks {
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %d | %d | %s |\n",
+					strings.ToUpper(r.Severity), mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(r.PrincipalName),
+					mdCell(r.PrincipalType), mdCell(r.Detail), r.GrantCount, r.DenyCount, mdCell(r.Custodian))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.FailingJobs {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Failing Scheduled Jobs", "Jobs Programados con Fallos"), len(data.FailingJobs))
+		if len(data.FailingJobs) > 0 {
+			b.WriteString("| Server | Job | Enabled | Failures | Runs | Fail % | Last Run | Last Failure | Last Error |\n")
+			b.WriteString("| --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |\n")
+			for _, r := range data.FailingJobs {
+				fmt.Fprintf(&b, "| %s | %s | %t | %d | %d | %d%% | %s | %s | %s |\n",
+					mdCell(r.ServerName), mdCell(r.JobName), r.Enabled, r.FailCount, r.RunCount, r.FailRatePct,
+					mdCell(r.LastRunAt), mdCell(r.LastFailedAt), mdCell(r.LastError))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
 	if req.Sections.CleanupCandidates {
 		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Cleanup Candidates", "Candidatas a Limpieza"), len(data.Cleanup))
 		if len(data.Cleanup) > 0 {
-			b.WriteString("| Server | Database | Status | Reason | Inbound | Size | Free | Excess Log | Reclaimable |\n")
-			b.WriteString("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
+			b.WriteString("| Server | Database | Status | Last use / Idle | Reason | Inbound | Size | Free | Excess Log | Reclaimable |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
 			for _, r := range data.Cleanup {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s |\n",
-					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(statusLabel(r.Status, en)), mdCell(r.Reason), r.InboundRefs,
+				lastUse := formatLastUseCell(r.ActivityVerdict, r.LastActivityAt, r.ObservationSince, r.RestartedAfterLastUse, en)
+				if r.DaysSinceActivity >= 0 && lastUse != "—" {
+					lastUse += fmt.Sprintf(" (%d d)", r.DaysSinceActivity)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s | %s |\n",
+					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(statusLabel(r.Status, en)), mdCell(lastUse), mdCell(r.Reason), r.InboundRefs,
 					formatSizeMB(r.SizeMB), formatSizeMB(r.FreeMB), formatSizeMB(r.ExcessLogMB), formatSizeMB(r.ReclaimableMB))
 			}
 			b.WriteByte('\n')

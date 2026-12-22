@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
 import type {
   ReportCatalogMeta,
+  ReportPresetRecord,
   ReportRequest,
   ReportScopeMode,
   ReportTemplate,
@@ -10,20 +12,43 @@ import type {
 import { dbStatusDotClass, isDatabaseStatus } from '../utils/dbStatus'
 import { formatSizeMB } from '../utils/storageSizing'
 
-const props = defineProps<{
-  modelValue: ReportRequest
-  meta: ReportCatalogMeta | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    modelValue: ReportRequest
+    meta: ReportCatalogMeta | null
+    presets?: ReportPresetRecord[]
+    savingPreset?: boolean
+  }>(),
+  {
+    presets: () => [],
+    savingPreset: false,
+  }
+)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', next: ReportRequest): void
   (e: 'select-template', tpl: ReportTemplate): void
+  (e: 'save-preset', payload: { name: string; description: string }): void
+  (e: 'apply-preset', preset: ReportPresetRecord): void
+  (e: 'delete-preset', preset: ReportPresetRecord): void
 }>()
 
 const { t } = useI18n()
 
 const dbSearch = ref('')
 const dbVisibleCap = ref(100)
+const showPresetForm = ref(false)
+const presetName = ref('')
+const presetDesc = ref('')
+
+function submitPreset(): void {
+  const clean = presetName.value.trim()
+  if (!clean) return
+  emit('save-preset', { name: clean, description: presetDesc.value.trim() })
+  presetName.value = ''
+  presetDesc.value = ''
+  showPresetForm.value = false
+}
 
 const ALL_STATUSES = ['active', 'testing', 'backup', 'unused', 'deprecated', 'decommissioned', 'unclassified'] as const
 
@@ -40,6 +65,8 @@ const inventoryColumnDefs = computed(() => [
   { id: 'objects_count', label: t('reports.colObjects') },
   { id: 'routines_count', label: t('reports.colRoutines') },
   { id: 'activity', label: t('reports.colActivity') },
+  { id: 'last_use', label: t('reports.colLastUse') },
+  { id: 'days_inactive', label: t('reports.colDaysInactive') },
   { id: 'sessions', label: t('reports.colSessions') },
   { id: 'last_scanned', label: t('reports.colLastScanned') },
 ])
@@ -150,7 +177,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
     patchSections({ inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total'] })
   } else {
     patchSections({
-      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'sessions'],
+      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use', 'sessions'],
     })
   }
 }
@@ -185,6 +212,72 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           <div class="mt-0.5 text-[11px] text-slate-500">{{ tpl.desc }}</div>
         </button>
       </div>
+    </section>
+
+    <!-- Saved report presets -->
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.presetsTitle') }}</h2>
+        <button
+          type="button"
+          data-testid="report-preset-toggle-save"
+          class="text-[11px] font-semibold text-teal-700 hover:underline"
+          @click="showPresetForm = !showPresetForm"
+        >
+          {{ showPresetForm ? t('reports.presetCancelBtn') : t('reports.presetSaveToggle') }}
+        </button>
+      </div>
+      <form v-if="showPresetForm" class="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5" @submit.prevent="submitPreset">
+        <input
+          v-model="presetName"
+          type="text"
+          data-testid="report-preset-name"
+          :placeholder="t('reports.presetNamePlaceholder')"
+          class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-teal-600 focus:outline-none"
+        />
+        <input
+          v-model="presetDesc"
+          type="text"
+          :placeholder="t('reports.presetDescPlaceholder')"
+          class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:border-teal-600 focus:outline-none"
+        />
+        <button
+          type="submit"
+          data-testid="report-preset-save-btn"
+          :disabled="savingPreset || !presetName.trim()"
+          class="w-full rounded bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+        >
+          {{ t('reports.presetSaveBtn') }}
+        </button>
+      </form>
+      <p v-if="!presets.length" class="text-[11px] text-slate-500">{{ t('reports.presetEmpty') }}</p>
+      <ul v-else class="max-h-40 space-y-1 overflow-y-auto">
+        <li
+          v-for="p in presets"
+          :key="p.id"
+          :data-testid="`report-preset-item-${p.id}`"
+          class="flex items-center justify-between gap-1 rounded-md border border-slate-200 bg-slate-50/70 px-2 py-1"
+        >
+          <button
+            type="button"
+            class="min-w-0 flex-1 text-left"
+            @click="emit('apply-preset', p)"
+          >
+            <div class="truncate text-xs font-semibold text-slate-800 hover:text-teal-800">{{ p.name }}</div>
+            <div v-if="p.description" class="truncate text-[10px] text-slate-500">{{ p.description }}</div>
+          </button>
+          <button
+            type="button"
+            :data-testid="`report-preset-delete-${p.id}`"
+            :aria-label="t('reports.presetDeleteAria', { name: p.name })"
+            :title="t('reports.presetDeleteAria', { name: p.name })"
+            class="shrink-0 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+            @click="emit('delete-preset', p)"
+          >
+            <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
     </section>
 
     <!-- Granular scope -->
@@ -344,6 +437,21 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
           <input type="checkbox" :checked="modelValue.scope.include_not_visible" class="rounded border-slate-300 text-teal-600" @change="patchScope({ include_not_visible: ($event.target as HTMLInputElement).checked })" />
           {{ t('reports.filterIncludeNotVisible') }}
         </label>
+        <label class="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-600">
+          <span>{{ t('reports.minInactiveLabel') }}</span>
+          <select
+            data-testid="report-min-inactive-days"
+            :value="modelValue.scope.min_inactive_days ?? 0"
+            class="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+            @change="patchScope({ min_inactive_days: Number(($event.target as HTMLSelectElement).value) || 0 })"
+          >
+            <option :value="0">{{ t('reports.minInactiveAny') }}</option>
+            <option :value="30">{{ t('reports.minInactiveDays', { days: 30 }) }}</option>
+            <option :value="60">{{ t('reports.minInactiveDays', { days: 60 }) }}</option>
+            <option :value="90">{{ t('reports.minInactiveDays', { days: 90 }) }}</option>
+            <option :value="180">{{ t('reports.minInactiveDays', { days: 180 }) }}</option>
+          </select>
+        </label>
       </div>
     </section>
 
@@ -374,6 +482,14 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
         <label class="flex cursor-pointer items-center gap-2">
           <input type="checkbox" :checked="modelValue.sections.access_accounts" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_accounts: ($event.target as HTMLInputElement).checked })" />
           {{ t('reports.secAccounts') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" data-testid="report-sec-access-risks" :checked="Boolean(modelValue.sections.access_risks)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_risks: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secAccessRisks') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" data-testid="report-sec-failing-jobs" :checked="Boolean(modelValue.sections.failing_jobs)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ failing_jobs: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secFailingJobs') }}
         </label>
         <label class="flex cursor-pointer items-center gap-2">
           <input type="checkbox" :checked="modelValue.sections.cleanup_candidates" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cleanup_candidates: ($event.target as HTMLInputElement).checked })" />

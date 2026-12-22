@@ -2260,7 +2260,15 @@ export interface ApplicationCoverageReport {
 export type ReportTemplate = 'inventory' | 'migration' | 'cleanup' | 'custom'
 export type ReportScopeMode = 'all' | 'servers' | 'databases' | 'application' | 'bookmark_group'
 export type ReportFormat = 'html' | 'csv' | 'markdown'
-export type ReportCSVTarget = 'inventory' | 'top_tables' | 'cleanup' | 'blockers' | 'dependencies' | 'accounts'
+export type ReportCSVTarget =
+  | 'inventory'
+  | 'top_tables'
+  | 'cleanup'
+  | 'blockers'
+  | 'dependencies'
+  | 'accounts'
+  | 'access_risks'
+  | 'failing_jobs'
 
 export interface ReportScope {
   mode: ReportScopeMode | string
@@ -2273,6 +2281,7 @@ export interface ReportScope {
   only_favorites: boolean
   include_system_dbs: boolean
   include_not_visible: boolean
+  min_inactive_days?: number
 }
 
 export interface ReportSections {
@@ -2285,6 +2294,8 @@ export interface ReportSections {
   migration_blockers: boolean
   cross_dependencies: boolean
   access_accounts: boolean
+  access_risks?: boolean
+  failing_jobs?: boolean
   cleanup_candidates: boolean
 }
 
@@ -2361,6 +2372,9 @@ export interface ReportSummary {
   cleanup_candidate_mb: number
   reclaimable_free_and_log_mb: number
   blocker_count: number
+  idle_db_count?: number
+  access_risk_count?: number
+  failing_job_count?: number
   redacted: boolean
   policy_forced_redaction: boolean
   generated_at: string
@@ -2389,6 +2403,11 @@ export interface ReportDatabaseRow {
   read_ops: number
   write_ops: number
   last_activity_at: string
+  activity_verdict?: string
+  days_since_activity?: number
+  observation_since?: string
+  restarted_after_last_use?: boolean
+  inbound_refs?: number
   active_sessions: number
   last_scanned_at: string
   is_favorite: boolean
@@ -2443,6 +2462,48 @@ export interface ReportAccountRow {
   custodian: string
 }
 
+export interface ReportAccessRiskRow {
+  severity: string
+  risk_code: string
+  server_name: string
+  database_name: string
+  principal_name: string
+  principal_type: string
+  detail: string
+  grant_count: number
+  deny_count: number
+  custodian: string
+}
+
+export interface ReportFailingJobRow {
+  server_name: string
+  job_name: string
+  enabled: boolean
+  run_count: number
+  fail_count: number
+  fail_rate_pct: number
+  last_run_at: string
+  last_failed_at: string
+  last_status: string
+  last_error: string
+}
+
+export interface ReportPresetRecord {
+  id: string
+  name: string
+  description: string
+  config_json: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SaveReportPresetRequest {
+  id?: string
+  name: string
+  description?: string
+  config: ReportRequest
+}
+
 export interface ReportCleanupRow {
   server_name: string
   database_name: string
@@ -2454,6 +2515,11 @@ export interface ReportCleanupRow {
   excess_log_mb: number
   reclaimable_mb: number
   applications: string
+  activity_verdict?: string
+  last_activity_at?: string
+  days_since_activity?: number
+  observation_since?: string
+  restarted_after_last_use?: boolean
 }
 
 export interface ReportData {
@@ -2462,12 +2528,16 @@ export interface ReportData {
   blockers: ReportBlockerRow[]
   dependencies: ReportDependencyRow[]
   accounts: ReportAccountRow[]
+  access_risks?: ReportAccessRiskRow[]
+  failing_jobs?: ReportFailingJobRow[]
   cleanup: ReportCleanupRow[]
   total_databases: number
   total_top_tables: number
   total_blockers: number
   total_dependencies: number
   total_accounts: number
+  total_access_risks?: number
+  total_failing_jobs?: number
   total_cleanup: number
 }
 

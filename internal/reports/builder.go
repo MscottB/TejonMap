@@ -28,15 +28,24 @@ var (
 	varcharLenRe   = regexp.MustCompile(`\b(n?varchar2?)\s*\(\s*(\d+)\s*\)`)
 
 	privilegedRoleSet = map[string]bool{
-		"sysadmin":         true,
-		"securityadmin":    true,
-		"serveradmin":      true,
-		"setupadmin":       true,
-		"db_owner":         true,
-		"db_securityadmin": true,
-		"db_accessadmin":   true,
-		"db_ddladmin":      true,
-		"rds_superuser":    true,
+		"sysadmin":                  true,
+		"securityadmin":             true,
+		"serveradmin":               true,
+		"setupadmin":                true,
+		"db_owner":                  true,
+		"db_securityadmin":          true,
+		"db_accessadmin":            true,
+		"db_ddladmin":               true,
+		"rds_superuser":             true,
+		"cloudsqlsuperuser":         true,
+		"pg_execute_server_program": true,
+		"pg_read_server_files":      true,
+		"pg_write_server_files":     true,
+	}
+
+	writePermissionKeywords = []string{
+		"INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL", "CREATE", "DROP",
+		"EXECUTE", "ALL", "SUPER", "FILE", "SHUTDOWN", "RELOAD", "TRUNCATE", "TRIGGER",
 	}
 )
 
@@ -377,6 +386,8 @@ func BuildReportPreview(ds Dataset, req ReportRequest) ReportPreview {
 	data.TotalBlockers = len(data.Blockers)
 	data.TotalDependencies = len(data.Dependencies)
 	data.TotalAccounts = len(data.Accounts)
+	data.TotalAccessRisks = len(data.AccessRisks)
+	data.TotalFailingJobs = len(data.FailingJobs)
 	data.TotalCleanup = len(data.Cleanup)
 
 	limit := DefaultPreviewLimit
@@ -394,6 +405,12 @@ func BuildReportPreview(ds Dataset, req ReportRequest) ReportPreview {
 	}
 	if len(data.Accounts) > limit {
 		data.Accounts = data.Accounts[:limit]
+	}
+	if len(data.AccessRisks) > limit {
+		data.AccessRisks = data.AccessRisks[:limit]
+	}
+	if len(data.FailingJobs) > limit {
+		data.FailingJobs = data.FailingJobs[:limit]
 	}
 	if len(data.Cleanup) > limit {
 		data.Cleanup = data.Cleanup[:limit]
@@ -416,6 +433,8 @@ func GenerateReport(ds Dataset, req ReportRequest) GeneratedReport {
 	data.TotalBlockers = len(data.Blockers)
 	data.TotalDependencies = len(data.Dependencies)
 	data.TotalAccounts = len(data.Accounts)
+	data.TotalAccessRisks = len(data.AccessRisks)
+	data.TotalFailingJobs = len(data.FailingJobs)
 	data.TotalCleanup = len(data.Cleanup)
 
 	title := norm.Branding.Title
@@ -539,25 +558,12 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	if genAt == "" {
 		genAt = time.Now().Format(time.RFC3339)
 	}
-
-	scopedDBs, scopeLabel := filterDatabases(ds, ic, req.Scope, en)
-	scopedDBSet := make(map[string]bool, len(scopedDBs))
-	scopedSrvSet := make(map[string]bool)
-	for _, db := range scopedDBs {
-		scopedDBSet[db.ID] = true
-		scopedSrvSet[db.ServerID] = true
+	nowTime, okNow := storage.ParseUsageTimestamp(genAt)
+	if !okNow {
+		nowTime = time.Now().UTC()
 	}
 
-	data := ReportData{
-		Databases:    []DatabaseRow{},
-		TopTables:    []TableRow{},
-		Blockers:     []BlockerRow{},
-		Dependencies: []DependencyRow{},
-		Accounts:     []AccountRow{},
-		Cleanup:      []CleanupRow{},
-	}
-
-	// Build inbound cross-reference counts (used by cleanup candidates and dependencies).
+	// Build inbound cross-reference counts early so both activity verdicts and cleanup candidates share them.
 	inboundCount := make(map[string]int)
 	dbByLowerName := make(map[string][]storage.DatabaseRecord)
 	for _, d := range ds.Databases {
@@ -583,6 +589,30 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		if lnk.ResolvedDatabaseID != "" && lnk.ResolvedDatabaseID != lnk.SourceDatabaseID {
 			inboundCount[lnk.ResolvedDatabaseID]++
 		}
+	}
+
+	activityByDBID := make(map[string]storage.DatabaseActivitySummary, len(ds.Databases))
+	for _, db := range ds.Databases {
+		activityByDBID[db.ID] = resolveDBActivity(ds, ic, inboundCount, db, nowTime)
+	}
+
+	scopedDBs, scopeLabel := filterDatabases(ds, ic, req.Scope, activityByDBID, en)
+	scopedDBSet := make(map[string]bool, len(scopedDBs))
+	scopedSrvSet := make(map[string]bool)
+	for _, db := range scopedDBs {
+		scopedDBSet[db.ID] = true
+		scopedSrvSet[db.ServerID] = true
+	}
+
+	data := ReportData{
+		Databases:    []DatabaseRow{},
+		TopTables:    []TableRow{},
+		Blockers:     []BlockerRow{},
+		Dependencies: []DependencyRow{},
+		Accounts:     []AccountRow{},
+		AccessRisks:  []AccessRiskRow{},
+		FailingJobs:  []FailingJobRow{},
+		Cleanup:      []CleanupRow{},
 	}
 
 	summary := ReportSummary{
@@ -790,37 +820,49 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		summary.ReclaimableFreeAndLogMB += stInfo.DataFreeMB + excessLog
 
 		opStatus := ic.dbStatusByID[db.ID]
-		lastAct := storage.MaxUsageTimestamp(usage.LastWriteAt, usage.LastReadAt, usage.LastObservedActivityAt)
+		act := activityByDBID[db.ID]
+		if act.Verdict == storage.ActivityVerdictQuiet {
+			summary.IdleDBCount++
+		}
+		lastAct := act.LastActivityAt
+		if lastAct == "" {
+			lastAct = storage.MaxUsageTimestamp(usage.LastWriteAt, usage.LastReadAt, usage.LastObservedActivityAt)
+		}
 		dbNoteKey := strings.ToLower(storage.AnnotationKeyDatabase(db.ServerID, db.Name))
 		data.Databases = append(data.Databases, DatabaseRow{
-			ServerID:          db.ServerID,
-			ServerName:        srv.Name,
-			Engine:            string(srv.Engine),
-			EngineVersion:     srv.EngineVersion,
-			DatabaseID:        db.ID,
-			DatabaseName:      db.Name,
-			State:             db.State,
-			OperationalStatus: opStatus,
-			Applications:      strings.Join(ic.appRefsByDBID[db.ID], ", "),
-			Owner:             db.Owner,
-			Description:       ic.noteByDBKey[dbNoteKey],
-			SizeMB:            sz,
-			DataMB:            storage.RoundStorageMB(stInfo.DataMB),
-			IndexMB:           storage.RoundStorageMB(stInfo.IndexMB),
-			LogMB:             storage.RoundStorageMB(stInfo.LogMB),
-			FreeMB:            storage.RoundStorageMB(stInfo.DataFreeMB),
-			ObjectsCount:      tblCount,
-			ViewsCount:        viewCount,
-			RoutinesCount:     len(rts),
-			ReadOps:           usage.ReadOps,
-			WriteOps:          usage.WriteOps,
-			LastActivityAt:    lastAct,
-			ActiveSessions:    sessions,
-			LastScannedAt:     db.LastSeenAt,
-			IsFavorite:        ic.favDBIDs[db.ID],
+			ServerID:              db.ServerID,
+			ServerName:            srv.Name,
+			Engine:                string(srv.Engine),
+			EngineVersion:         srv.EngineVersion,
+			DatabaseID:            db.ID,
+			DatabaseName:          db.Name,
+			State:                 db.State,
+			OperationalStatus:     opStatus,
+			Applications:          strings.Join(ic.appRefsByDBID[db.ID], ", "),
+			Owner:                 db.Owner,
+			Description:           ic.noteByDBKey[dbNoteKey],
+			SizeMB:                sz,
+			DataMB:                storage.RoundStorageMB(stInfo.DataMB),
+			IndexMB:               storage.RoundStorageMB(stInfo.IndexMB),
+			LogMB:                 storage.RoundStorageMB(stInfo.LogMB),
+			FreeMB:                storage.RoundStorageMB(stInfo.DataFreeMB),
+			ObjectsCount:          tblCount,
+			ViewsCount:            viewCount,
+			RoutinesCount:         len(rts),
+			ReadOps:               usage.ReadOps,
+			WriteOps:              usage.WriteOps,
+			LastActivityAt:        lastAct,
+			ActivityVerdict:       act.Verdict,
+			DaysSinceActivity:     act.DaysSinceActivity,
+			ObservationSince:      act.ObservationSince,
+			RestartedAfterLastUse: act.RestartedAfterLastUse,
+			InboundRefs:           act.InboundRefs,
+			ActiveSessions:        sessions,
+			LastScannedAt:         db.LastSeenAt,
+			IsFavorite:            ic.favDBIDs[db.ID],
 		})
 
-		// Cleanup candidates
+		// Cleanup candidates (honest verdict: never flag short_window/unknown as idle).
 		var reasons []string
 		isStatusCandidate := opStatus == "unused" || opStatus == "deprecated" || opStatus == "decommissioned"
 		if isStatusCandidate {
@@ -830,12 +872,26 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 				reasons = append(reasons, "estado:"+opStatus)
 			}
 		}
-		if usage.CapturedAt != "" && usage.ReadOps == 0 && usage.WriteOps == 0 && sessions == 0 {
+		if act.Verdict == storage.ActivityVerdictQuiet {
+			reason := fmt.Sprintf("sin uso hace %d d", act.DaysSinceActivity)
 			if en {
-				reasons = append(reasons, "no recorded DML activity")
-			} else {
-				reasons = append(reasons, "sin actividad DML registrada")
+				reason = fmt.Sprintf("idle for %dd", act.DaysSinceActivity)
 			}
+			if act.ObservationSince != "" {
+				if en {
+					reason += " since " + act.ObservationSince
+				} else {
+					reason += " desde " + act.ObservationSince
+				}
+			}
+			if act.RestartedAfterLastUse {
+				if en {
+					reason += " (engine restarted)"
+				} else {
+					reason += " (motor reiniciado)"
+				}
+			}
+			reasons = append(reasons, reason)
 		}
 		if db.State == storage.DatabaseStateNotVisibleInLastScan {
 			if en {
@@ -860,16 +916,21 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			summary.CleanupCandidateMB += sz
 			if req.Sections.CleanupCandidates {
 				data.Cleanup = append(data.Cleanup, CleanupRow{
-					ServerName:    srv.Name,
-					DatabaseName:  db.Name,
-					Status:        opStatus,
-					Reason:        strings.Join(reasons, " · "),
-					InboundRefs:   inboundCount[db.ID],
-					SizeMB:        sz,
-					FreeMB:        storage.RoundStorageMB(stInfo.DataFreeMB),
-					ExcessLogMB:   storage.RoundStorageMB(excessLog),
-					ReclaimableMB: storage.RoundStorageMB(reclaim),
-					Applications:  strings.Join(ic.appsByDBID[db.ID], ", "),
+					ServerName:            srv.Name,
+					DatabaseName:          db.Name,
+					Status:                opStatus,
+					Reason:                strings.Join(reasons, " · "),
+					InboundRefs:           act.InboundRefs,
+					SizeMB:                sz,
+					FreeMB:                storage.RoundStorageMB(stInfo.DataFreeMB),
+					ExcessLogMB:           storage.RoundStorageMB(excessLog),
+					ReclaimableMB:         storage.RoundStorageMB(reclaim),
+					Applications:          strings.Join(ic.appsByDBID[db.ID], ", "),
+					ActivityVerdict:       act.Verdict,
+					LastActivityAt:        act.LastActivityAt,
+					DaysSinceActivity:     act.DaysSinceActivity,
+					ObservationSince:      act.ObservationSince,
+					RestartedAfterLastUse: act.RestartedAfterLastUse,
 				})
 			}
 		}
@@ -926,6 +987,18 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	if req.Sections.AccessAccounts {
 		buildAccounts(ds, ic, scopedDBSet, scopedSrvSet, &data.Accounts)
 	}
+	var allRisks []AccessRiskRow
+	buildAccessRisks(ds, ic, scopedDBSet, scopedSrvSet, en, &allRisks)
+	summary.AccessRiskCount = len(allRisks)
+	if req.Sections.AccessRisks {
+		data.AccessRisks = allRisks
+	}
+	var allFailingJobs []FailingJobRow
+	buildFailingJobs(ds, ic, scopedSrvSet, &allFailingJobs)
+	summary.FailingJobCount = len(allFailingJobs)
+	if req.Sections.FailingJobs {
+		data.FailingJobs = allFailingJobs
+	}
 	if req.Sections.CleanupCandidates {
 		sort.Slice(data.Cleanup, func(i, j int) bool {
 			if data.Cleanup[i].ReclaimableMB != data.Cleanup[j].ReclaimableMB {
@@ -969,6 +1042,12 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	}
 	if !req.Sections.AccessAccounts {
 		data.Accounts = []AccountRow{}
+	}
+	if !req.Sections.AccessRisks {
+		data.AccessRisks = []AccessRiskRow{}
+	}
+	if !req.Sections.FailingJobs {
+		data.FailingJobs = []FailingJobRow{}
 	}
 	if !req.Sections.CleanupCandidates {
 		data.Cleanup = []CleanupRow{}
@@ -1122,7 +1201,225 @@ func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map
 	})
 }
 
-func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, en bool) ([]storage.DatabaseRecord, string) {
+func resolveDBActivity(ds Dataset, ic *indexedContext, inboundCount map[string]int, db storage.DatabaseRecord, now time.Time) storage.DatabaseActivitySummary {
+	if act, ok := ds.ActivityByDBID[db.ID]; ok {
+		if inboundCount[db.ID] > act.InboundRefs {
+			act.InboundRefs = inboundCount[db.ID]
+		}
+		return act
+	}
+	key := strings.ToLower(db.ServerID + "|" + strings.TrimSpace(db.Name))
+	var usagePtr *storage.ObjectUsageStatRecord
+	if u, ok := ic.usageByDBKey[key]; ok {
+		copyU := u
+		usagePtr = &copyU
+	}
+	capturedAt := ""
+	if usagePtr != nil {
+		capturedAt = usagePtr.CapturedAt
+	}
+	return storage.ClassifyDatabaseActivity(now, usagePtr, storage.ActivityClassifyOptions{
+		UsageCapturedAt: capturedAt,
+		ActiveSessions:  ic.sessByDBKey[key],
+		InboundRefs:     inboundCount[db.ID],
+	})
+}
+
+func isPureRoleDefinition(p storage.PrincipalRecord) bool {
+	pt := strings.ToUpper(strings.TrimSpace(p.PrincipalType))
+	if pt != "SERVER_ROLE" && pt != "DATABASE_ROLE" && pt != "ROLE" {
+		return false
+	}
+	if p.IsSuperuserOrSysadmin {
+		return false
+	}
+	meta := strings.ToLower(p.MetadataJSON)
+	return !strings.Contains(meta, `"can_login":true`) && !strings.Contains(meta, `"rolcanlogin":true`) && !strings.Contains(meta, `"login":true`)
+}
+
+func isWritePermissionName(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return false
+	}
+	for _, kw := range writePermissionKeywords {
+		if strings.Contains(upper, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildAccessRisks(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map[string]bool, en bool, out *[]AccessRiskRow) {
+	grantsByPr := make(map[string]int)
+	deniesByPr := make(map[string]int)
+	writeByPr := make(map[string]bool)
+	for _, perm := range ds.Permissions {
+		if strings.EqualFold(strings.TrimSpace(perm.State), "DENY") {
+			deniesByPr[perm.PrincipalID]++
+		} else {
+			grantsByPr[perm.PrincipalID]++
+			if isWritePermissionName(perm.PermissionName) {
+				writeByPr[perm.PrincipalID] = true
+			}
+		}
+	}
+	prByID := make(map[string]storage.PrincipalRecord, len(ds.Principals))
+	for _, p := range ds.Principals {
+		prByID[p.ID] = p
+	}
+	privViaRole := make(map[string]bool)
+	for _, m := range ds.Memberships {
+		if role, ok := prByID[m.RolePrincipalID]; ok && privilegedRoleSet[strings.ToLower(strings.TrimSpace(role.Name))] {
+			privViaRole[m.MemberPrincipalID] = true
+		}
+	}
+
+	for _, p := range ds.Principals {
+		if isPureRoleDefinition(p) {
+			continue
+		}
+		if p.DatabaseID != "" && !scopedDBSet[p.DatabaseID] {
+			continue
+		}
+		if p.DatabaseID == "" && !scopedSrvSet[p.ServerID] {
+			continue
+		}
+		srv := ic.srvByID[p.ServerID]
+		dbName := ""
+		if p.DatabaseID != "" {
+			dbName = ic.dbByID[p.DatabaseID].Name
+		}
+		isPriv := p.IsSuperuserOrSysadmin || privViaRole[p.ID] || privilegedRoleSet[strings.ToLower(strings.TrimSpace(p.Name))]
+		cKey := strings.ToLower(storage.AnnotationKeyPrincipal(p.ServerID, dbName, p.Name))
+		custodian := ic.custodianByPK[cKey]
+		denies := deniesByPr[p.ID]
+		var sev, code, detail string
+		switch {
+		case p.IsDisabled && isPriv:
+			sev, code = "low", "disabled_privileged"
+			detail = tern(en, "Disabled account still holds privileged role/flags", "Cuenta deshabilitada que aún conserva privilegios elevados")
+		case isPriv && custodian == "":
+			sev, code = "high", "privileged_no_custodian"
+			detail = tern(en, "Privileged account without assigned custodian", "Cuenta privilegiada sin responsable asignado")
+		case isPriv:
+			sev, code = "medium", "privileged_account"
+			detail = tern(en, "Privileged account (custodian recorded)", "Cuenta privilegiada (con responsable registrado)")
+		case writeByPr[p.ID] && custodian == "":
+			sev, code = "medium", "write_no_custodian"
+			detail = tern(en, "Write/DDL permissions without assigned custodian", "Permisos de escritura/DDL sin responsable asignado")
+		case denies > 0:
+			sev, code = "medium", "deny_override"
+			detail = tern(en, fmt.Sprintf("%d explicit DENY rule(s) active", denies), fmt.Sprintf("%d regla(s) DENY explícita(s) activa(s)", denies))
+		default:
+			continue
+		}
+		if code != "deny_override" && denies > 0 {
+			detail += tern(en, fmt.Sprintf(" · %d DENY", denies), fmt.Sprintf(" · %d DENY", denies))
+		}
+		*out = append(*out, AccessRiskRow{
+			Severity:      sev,
+			RiskCode:      code,
+			ServerName:    srv.Name,
+			DatabaseName:  dbName,
+			PrincipalName: p.Name,
+			PrincipalType: p.PrincipalType,
+			Detail:        detail,
+			GrantCount:    grantsByPr[p.ID],
+			DenyCount:     denies,
+			Custodian:     custodian,
+		})
+	}
+	sevRank := map[string]int{"high": 0, "medium": 1, "low": 2}
+	sort.Slice(*out, func(i, j int) bool {
+		a, b := (*out)[i], (*out)[j]
+		if sevRank[a.Severity] != sevRank[b.Severity] {
+			return sevRank[a.Severity] < sevRank[b.Severity]
+		}
+		if a.ServerName != b.ServerName {
+			return strings.ToLower(a.ServerName) < strings.ToLower(b.ServerName)
+		}
+		return strings.ToLower(a.PrincipalName) < strings.ToLower(b.PrincipalName)
+	})
+}
+
+func buildFailingJobs(ds Dataset, ic *indexedContext, scopedSrvSet map[string]bool, out *[]FailingJobRow) {
+	for _, a := range ds.ActivityStats {
+		if !strings.EqualFold(strings.TrimSpace(a.Kind), "job") {
+			continue
+		}
+		if !scopedSrvSet[a.ServerID] {
+			continue
+		}
+		if a.FailCount <= 0 && !strings.EqualFold(strings.TrimSpace(a.LastStatus), "failed") {
+			continue
+		}
+		rate := 0
+		if a.RunCount > 0 {
+			rate = int((a.FailCount*100 + a.RunCount/2) / a.RunCount)
+			if rate > 100 {
+				rate = 100
+			}
+		}
+		*out = append(*out, FailingJobRow{
+			ServerName:   ic.srvByID[a.ServerID].Name,
+			JobName:      a.Name,
+			Enabled:      a.Enabled,
+			RunCount:     a.RunCount,
+			FailCount:    a.FailCount,
+			FailRatePct:  rate,
+			LastRunAt:    a.LastRunAt,
+			LastFailedAt: a.LastFailedAt,
+			LastStatus:   a.LastStatus,
+			LastError:    a.LastError,
+		})
+	}
+	sort.Slice(*out, func(i, j int) bool {
+		a, b := (*out)[i], (*out)[j]
+		if a.FailCount != b.FailCount {
+			return a.FailCount > b.FailCount
+		}
+		if a.LastFailedAt != b.LastFailedAt {
+			return a.LastFailedAt > b.LastFailedAt
+		}
+		if a.ServerName != b.ServerName {
+			return strings.ToLower(a.ServerName) < strings.ToLower(b.ServerName)
+		}
+		return strings.ToLower(a.JobName) < strings.ToLower(b.JobName)
+	})
+}
+
+func formatLastUseCell(verdict, lastAt, obsSince string, restarted, en bool) string {
+	switch verdict {
+	case storage.ActivityVerdictActive:
+		if lastAt != "" {
+			if restarted {
+				return lastAt + " ↺"
+			}
+			return lastAt
+		}
+		return tern(en, "Active", "Activa")
+	case storage.ActivityVerdictQuiet:
+		label := tern(en, "Idle", "Sin uso")
+		if lastAt != "" {
+			label = lastAt
+		} else if obsSince != "" {
+			label = tern(en, "Idle since ", "Sin uso desde ") + obsSince
+		}
+		if restarted {
+			label += " ↺"
+		}
+		return label
+	case storage.ActivityVerdictActiveNoDate:
+		return tern(en, "Activity seen", "Con actividad")
+	case storage.ActivityVerdictShortWindow:
+		return tern(en, "Short window", "Ventana corta")
+	default:
+		return "—"
+	}
+}
+
+func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activityByDBID map[string]storage.DatabaseActivitySummary, en bool) ([]storage.DatabaseRecord, string) {
 	srvSet := toSet(scope.ServerIDs)
 	dbSet := toSet(scope.DatabaseIDs)
 	statusSet := toSet(scope.OperationalStatuses)
@@ -1161,6 +1458,13 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, en bool)
 			label = "Grupo de favoritos: " + scope.BookmarkGroup
 		}
 	}
+	if scope.MinInactiveDays > 0 {
+		if en {
+			label += fmt.Sprintf(" · Idle ≥ %dd", scope.MinInactiveDays)
+		} else {
+			label += fmt.Sprintf(" · Sin uso ≥ %d d", scope.MinInactiveDays)
+		}
+	}
 
 	out := make([]storage.DatabaseRecord, 0, len(ds.Databases))
 	for _, db := range ds.Databases {
@@ -1197,6 +1501,12 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, en bool)
 		}
 		if scope.OnlyFavorites && !ic.favDBIDs[db.ID] {
 			continue
+		}
+		if scope.MinInactiveDays > 0 {
+			act := activityByDBID[db.ID]
+			if act.Verdict != storage.ActivityVerdictQuiet || act.DaysSinceActivity < scope.MinInactiveDays {
+				continue
+			}
 		}
 		out = append(out, db)
 	}
@@ -1247,6 +1557,20 @@ func scrubReport(ds Dataset, redact bool, scopeLabel *string, data *ReportData) 
 		r.DatabaseName = scrubText(red, r.DatabaseName)
 		r.PrincipalName = scrubLogin(red, r.PrincipalName)
 		r.Custodian = scrubText(red, r.Custodian)
+	}
+	for i := range data.AccessRisks {
+		r := &data.AccessRisks[i]
+		r.ServerName = scrubHost(red, r.ServerName)
+		r.DatabaseName = scrubText(red, r.DatabaseName)
+		r.PrincipalName = scrubLogin(red, r.PrincipalName)
+		r.Detail = scrubText(red, r.Detail)
+		r.Custodian = scrubText(red, r.Custodian)
+	}
+	for i := range data.FailingJobs {
+		r := &data.FailingJobs[i]
+		r.ServerName = scrubHost(red, r.ServerName)
+		r.JobName = scrubText(red, r.JobName)
+		r.LastError = scrubText(red, r.LastError)
 	}
 	for i := range data.Cleanup {
 		r := &data.Cleanup[i]
@@ -1456,6 +1780,16 @@ func inventoryColLabel(col string, en bool) string {
 			return "Activity (R/W)"
 		}
 		return "Actividad (L/E)"
+	case "last_use":
+		if en {
+			return "Last use"
+		}
+		return "Último uso"
+	case "days_inactive":
+		if en {
+			return "Idle days"
+		}
+		return "Días sin uso"
 	case "sessions":
 		if en {
 			return "Sessions"
@@ -1500,6 +1834,13 @@ func inventoryColValue(row DatabaseRow, col string, en bool) string {
 			return "—"
 		}
 		return fmt.Sprintf("%d / %d", row.ReadOps, row.WriteOps)
+	case "last_use":
+		return formatLastUseCell(row.ActivityVerdict, row.LastActivityAt, row.ObservationSince, row.RestartedAfterLastUse, en)
+	case "days_inactive":
+		if row.DaysSinceActivity < 0 {
+			return "—"
+		}
+		return strconv.Itoa(row.DaysSinceActivity)
 	case "sessions":
 		return strconv.Itoa(row.ActiveSessions)
 	case "last_scanned":
