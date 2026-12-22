@@ -1154,6 +1154,31 @@ export interface LogbookObjectSizeItem {
   data_free_mb?: number
 }
 
+export type DatabaseActivityVerdict =
+  | 'active'
+  | 'quiet'
+  | 'active_no_date'
+  | 'short_window'
+  | 'unknown'
+
+export interface DatabaseActivitySummary {
+  verdict: DatabaseActivityVerdict
+  last_activity_at?: string
+  last_read_at?: string
+  last_write_at?: string
+  ddl_modified_at?: string
+  activity_source?: 'native' | 'delta' | 'sessions' | 'counters' | string
+  days_since_activity: number
+  observation_since?: string
+  observation_days: number
+  stats_since?: string
+  restarted_after_last_use?: boolean
+  read_ops: number
+  write_ops: number
+  active_sessions: number
+  inbound_refs: number
+}
+
 export interface LogbookDatabaseSummary {
   server_id: string
   server_name: string
@@ -1177,6 +1202,7 @@ export interface LogbookDatabaseSummary {
   outgoing_dep_count: number
   incoming_dep_count: number
   updated_at: string
+  activity?: DatabaseActivitySummary
 }
 
 export interface LogbookDocumentedColumnItem {
@@ -1263,6 +1289,7 @@ export interface LogbookDatabaseDetail {
   database_dependencies: LogbookDependencySummary[]
   incoming_dependencies: LogbookDependencySummary[]
   saved_queries: SavedQueryRecord[]
+  activity?: DatabaseActivitySummary
 }
 
 export interface LogbookOverview {
@@ -1494,6 +1521,8 @@ export interface ObjectUsageStat {
   created_at: string
   stats_since: string
   captured_at: string
+  last_observed_activity_at?: string
+  first_observed_at?: string
 }
 
 export interface ServerActivity {
@@ -1508,6 +1537,7 @@ export interface ServerActivity {
   usage_captured_at?: string
   usage_notes?: string[] | null
   server_started_at?: string
+  database_activity?: Record<string, DatabaseActivitySummary>
 }
 
 export interface MatchDatabasesRequest {

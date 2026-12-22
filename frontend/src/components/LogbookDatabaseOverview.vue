@@ -29,6 +29,13 @@ import type {
   SavedQueryRecord,
 } from '../types/api'
 import { appCriticalityPillClass, assetLinkLookupKey, indexAppLinksByAsset } from '../utils/assetAppLinks'
+import { formatLocalDateTime } from '../utils/dateFormat'
+import {
+  activityBadgeClass,
+  compareActivityIdleFirst,
+  formatActivityShortLabel,
+  formatActivityTooltip,
+} from '../utils/dbActivity'
 import {
   DATABASE_STATUSES,
   dbStatusBadgeClass,
@@ -69,11 +76,13 @@ const emit = defineEmits<{
   (e: 'navigate-key', payload: { kind: string; key: string }): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const appStore = useAppStore()
 
 const dbQuickFilter = ref('')
 const dbStatusFilter = ref<'all' | 'unclassified' | DatabaseStatus>('all')
+const dbSortMode = ref<'default' | 'idle' | 'size'>('default')
 
 const appLinksByAsset = computed(() => indexAppLinksByAsset(props.assetAppLinks ?? []))
 
@@ -114,7 +123,7 @@ const filteredDatabases = computed<LogbookDatabaseSummary[]>(() => {
 const visibleDatabases = computed<LogbookDatabaseSummary[]>(() => {
   const needle = dbQuickFilter.value.trim().toLowerCase()
   const statusFilter = dbStatusFilter.value
-  return filteredDatabases.value.filter((db) => {
+  const list = filteredDatabases.value.filter((db) => {
     if (needle) {
       const hay = `${db.database_name} ${db.server_name}`.toLowerCase()
       if (!hay.includes(needle)) return false
@@ -129,6 +138,18 @@ const visibleDatabases = computed<LogbookDatabaseSummary[]>(() => {
     }
     return true
   })
+  if (dbSortMode.value === 'idle') {
+    return [...list].sort((a, b) =>
+      compareActivityIdleFirst(a.activity, b.activity, a.database_name, b.database_name)
+    )
+  }
+  if (dbSortMode.value === 'size') {
+    return [...list].sort((a, b) => {
+      const diff = (b.size_mb ?? 0) - (a.size_mb ?? 0)
+      return diff !== 0 ? diff : a.database_name.localeCompare(b.database_name)
+    })
+  }
+  return list
 })
 
 const activeDbStatus = computed<DatabaseStatus | ''>(() => {
@@ -243,6 +264,16 @@ function routineBadge(routineType: string): string {
                 {{ dbStatusLabel(st) }}
               </option>
             </select>
+            <select
+              v-model="dbSortMode"
+              data-testid="overview-db-sort"
+              :aria-label="t('logbook.overviewDbSortAria')"
+              class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-700 focus:border-tejon-emerald focus:outline-none"
+            >
+              <option value="default">{{ t('logbook.overviewDbSortDefault') }}</option>
+              <option value="idle">{{ t('logbook.overviewDbSortIdle') }}</option>
+              <option value="size">{{ t('logbook.overviewDbSortSize') }}</option>
+            </select>
           </div>
         </div>
 
@@ -327,6 +358,15 @@ function routineBadge(routineType: string): string {
                   :class="dbStatusBadgeClass(resolveDbStatus(db.database_id, db.db_status) as DatabaseStatus)"
                 >
                   {{ dbStatusLabel(resolveDbStatus(db.database_id, db.db_status) as DatabaseStatus) }}
+                </span>
+                <span
+                  v-if="db.activity && formatActivityShortLabel(db.activity, t)"
+                  :data-testid="`overview-db-activity-badge-${db.database_id}`"
+                  :title="formatActivityTooltip(db.activity, t, locale)"
+                  class="rounded border px-1.5 py-0.5 text-[9px] font-bold"
+                  :class="activityBadgeClass(db.activity)"
+                >
+                  {{ formatActivityShortLabel(db.activity, t) }}
                 </span>
                 <span
                   v-if="db.marker"
@@ -484,6 +524,38 @@ function routineBadge(routineType: string): string {
           data-testid="overview-sheet-scroll"
           class="space-y-4 overflow-y-auto p-4 pt-3 lg:min-h-0 lg:flex-1"
         >
+        <div
+          v-if="activeDb.activity && (activeDb.activity.verdict !== 'unknown' || activeDb.activity.inbound_refs > 0)"
+          data-testid="overview-active-db-activity-strip"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-[11px] text-slate-700"
+        >
+          <span
+            v-if="formatActivityShortLabel(activeDb.activity, t)"
+            class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+            :class="activityBadgeClass(activeDb.activity)"
+          >
+            {{ formatActivityShortLabel(activeDb.activity, t) }}
+          </span>
+          <span v-if="activeDb.activity.last_activity_at">
+            {{
+              activeDb.activity.activity_source === 'delta'
+                ? t('activity.verdict.lastUseDelta', { at: fmtDate(activeDb.activity.last_activity_at) })
+                : t('activity.verdict.lastUseAt', { at: fmtDate(activeDb.activity.last_activity_at) })
+            }}
+          </span>
+          <span v-if="activeDb.activity.observation_since" class="text-slate-500">
+            {{ t('activity.verdict.observedSince', { since: fmtDate(activeDb.activity.observation_since) }) }}
+          </span>
+          <span v-if="activeDb.activity.restarted_after_last_use" class="text-amber-800">
+            ↺ {{ t('activity.verdict.restartedCaveat') }}
+          </span>
+          <span
+            v-if="activeDb.activity.inbound_refs > 0"
+            class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+          >
+            {{ t('activity.verdict.inboundRefsWarn', { count: activeDb.activity.inbound_refs }) }}
+          </span>
+        </div>
 
         <div class="space-y-2">
           <h4 class="text-[11px] font-bold uppercase tracking-wide text-slate-500">

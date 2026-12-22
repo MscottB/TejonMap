@@ -261,14 +261,30 @@ func (s *Service) buildLogbookDataset(ctx context.Context) (logbook.Dataset, err
 	}
 
 	ds := logbook.Dataset{
-		Servers:           servers,
-		Databases:         dbs,
-		Annotations:       anns,
-		Dependencies:      deps,
-		Bookmarks:         bookmarks,
-		SavedQueries:      savedQueries,
-		Applications:      apps,
-		ApplicationAssets: appAssets,
+		Servers:              servers,
+		Databases:            dbs,
+		Annotations:          anns,
+		Dependencies:         deps,
+		Bookmarks:            bookmarks,
+		SavedQueries:         savedQueries,
+		Applications:         apps,
+		ApplicationAssets:    appAssets,
+		DatabaseActivityByID: make(map[string]storage.DatabaseActivitySummary, len(dbs)),
+	}
+
+	dbsBySrv := make(map[string][]storage.DatabaseRecord, len(servers))
+	for _, db := range dbs {
+		dbsBySrv[db.ServerID] = append(dbsBySrv[db.ServerID], db)
+	}
+	now := s.currentTime()
+	for srvID, srvDBs := range dbsBySrv {
+		byID, _, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
+		if actErr != nil {
+			continue
+		}
+		for dbID, summary := range byID {
+			ds.DatabaseActivityByID[dbID] = summary
+		}
 	}
 
 	allObjIDs := make([]string, 0)

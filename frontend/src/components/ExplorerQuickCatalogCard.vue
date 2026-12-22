@@ -17,6 +17,13 @@ import {
   parseDatabaseStorage,
   parseObjectStorage,
 } from '../utils/storageSizing'
+import { formatLocalDateTime } from '../utils/dateFormat'
+import {
+  activityBadgeClass,
+  compareActivityIdleFirst,
+  formatActivityShortLabel,
+  formatActivityTooltip,
+} from '../utils/dbActivity'
 import {
   dbStatusBadgeClass,
   dbStatusBilingualTerms,
@@ -37,6 +44,7 @@ import {
   getApi,
   type AssetApplicationLink,
   type CatalogBookmarkRecord,
+  type DatabaseActivitySummary,
   type DatabaseCatalogView,
   type DatabaseRecord,
   type DBObjectRecord,
@@ -78,7 +86,8 @@ const emit = defineEmits<{
   ): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 const appStore = useAppStore()
 const serversStore = useServersStore()
 const enterprisePolicy = useEnterprisePolicy()
@@ -86,12 +95,13 @@ const enterprisePolicy = useEnterprisePolicy()
 const servers = ref<ServerView[]>([])
 const selectedServerId = ref('')
 const databases = ref<DatabaseRecord[]>([])
+const dbActivityById = ref<Record<string, DatabaseActivitySummary>>({})
 const selectedDbId = ref('')
 const showSystemDbs = ref(false)
 const catalog = ref<DatabaseCatalogView | null>(null)
 const filterText = ref('')
 const dbFilterText = ref('')
-const dbSortBy = ref<'name' | 'size_desc'>('name')
+const dbSortBy = ref<'name' | 'size_desc' | 'idle_desc'>('name')
 const objectSortBy = ref<'name' | 'size_desc' | 'rows_desc'>('name')
 const typeFilter = ref<'' | 'table' | 'view' | 'routine'>('')
 const schemaFilter = ref('')
@@ -155,6 +165,8 @@ function dbChipTooltip(db: DatabaseRecord): string {
   if (sz) parts.push(`[${sz}]`)
   const st = dbStatus(db.id)
   if (st) parts.push(`[${t(`logbook.dbStatus_${st}`)}]`)
+  const actTip = formatActivityTooltip(dbActivityById.value[db.id], t, locale.value)
+  if (actTip) parts.push(`(${actTip})`)
   const note = dbNotePreview(db)
   if (note) parts.push(`— ${note}`)
   return parts.join(' ')
@@ -183,6 +195,9 @@ let catalogSeq = 0
 
 const sortedDatabases = computed(() =>
   [...databases.value].sort((a, b) => {
+    if (dbSortBy.value === 'idle_desc') {
+      return compareActivityIdleFirst(dbActivityById.value[a.id], dbActivityById.value[b.id], a.name, b.name)
+    }
     if (dbSortBy.value === 'size_desc' && (b.size_mb ?? 0) !== (a.size_mb ?? 0)) {
       return (b.size_mb ?? 0) - (a.size_mb ?? 0)
     }
@@ -191,6 +206,15 @@ const sortedDatabases = computed(() =>
 )
 
 const hasAnyDbSize = computed(() => userDatabases.value.some((d) => (d.size_mb ?? 0) > 0))
+const hasAnyDbActivity = computed(() =>
+  userDatabases.value.some((d) => {
+    const v = dbActivityById.value[d.id]?.verdict
+    return Boolean(v && v !== 'unknown')
+  })
+)
+const selectedDbActivity = computed<DatabaseActivitySummary | null>(() =>
+  selectedDb.value ? (dbActivityById.value[selectedDb.value.id] ?? null) : null
+)
 
 const selectedDbStorage = computed(() =>
   selectedDb.value ? parseDatabaseStorage(selectedDb.value.metadata_json) : null
@@ -438,6 +462,7 @@ async function loadDatabases(
   const client = getApi()
   if (!serverId || typeof client.listServerDatabases !== 'function') {
     databases.value = []
+    dbActivityById.value = {}
     selectedDbId.value = ''
     catalog.value = null
     return
@@ -445,10 +470,21 @@ async function loadDatabases(
   const seq = ++dbsSeq
   loading.value = true
   loadError.value = null
+  dbActivityById.value = {}
   try {
     const list = (await client.listServerDatabases(serverId)) ?? []
     if (seq !== dbsSeq) return
     databases.value = list
+    if (typeof client.listServerDatabaseActivity === 'function') {
+      client
+        .listServerDatabaseActivity(serverId)
+        .then((res) => {
+          if (seq === dbsSeq) dbActivityById.value = res ?? {}
+        })
+        .catch(() => {
+          if (seq === dbsSeq) dbActivityById.value = {}
+        })
+    }
     let targetDb: DatabaseRecord | undefined
     if (preferredDbId) {
       targetDb = list.find((d) => d.id === preferredDbId)
@@ -517,6 +553,7 @@ async function loadServers(): Promise<void> {
 
 function handleServerChange(): void {
   selectedDbId.value = ''
+  dbActivityById.value = {}
   dbFilterText.value = ''
   clearFilters()
   void loadDatabases(selectedServerId.value)
@@ -619,7 +656,7 @@ watch(
 
     <div v-else class="space-y-4">
       <div class="space-y-2">
-        <div v-if="userDatabases.length > DB_FILTER_MIN || hasAnyDbSize" class="flex flex-wrap items-center gap-2">
+        <div v-if="userDatabases.length > DB_FILTER_MIN || hasAnyDbSize || hasAnyDbActivity" class="flex flex-wrap items-center gap-2">
           <input
             v-if="userDatabases.length > DB_FILTER_MIN"
             v-model="dbFilterText"
@@ -629,15 +666,17 @@ watch(
             :aria-label="t('explorer.quickCatalogDbFilterPlaceholder', { count: userDatabases.length })"
             class="w-full max-w-xs rounded-lg border border-slate-300 px-2.5 py-1 text-xs focus:border-tejon-emerald focus:outline-none"
           />
-          <button
-            v-if="hasAnyDbSize"
-            type="button"
-            data-testid="quick-catalog-db-sort-toggle"
-            class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-            @click="dbSortBy = dbSortBy === 'size_desc' ? 'name' : 'size_desc'"
+          <select
+            v-if="hasAnyDbSize || hasAnyDbActivity"
+            v-model="dbSortBy"
+            data-testid="quick-catalog-db-sort"
+            :aria-label="t('activity.usage.sortLabel')"
+            class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 focus:border-tejon-emerald focus:outline-none"
           >
-            {{ dbSortBy === 'size_desc' ? t('storage.sortDbBySize') : t('storage.sortDbByName') }}
-          </button>
+            <option value="name">{{ t('storage.sortDbByName') }}</option>
+            <option v-if="hasAnyDbSize" value="size_desc">{{ t('storage.sortDbBySize') }}</option>
+            <option v-if="hasAnyDbActivity" value="idle_desc">{{ t('activity.verdict.sortIdleFirst') }}</option>
+          </select>
         </div>
         <div v-if="userDatabases.length > 0" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
           <button
@@ -669,6 +708,14 @@ watch(
               :class="selectedDbId === db.id ? 'bg-white/20 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200'"
             >
               {{ formatSizeMB(db.size_mb) }}
+            </span>
+            <span
+              v-if="dbActivityById[db.id]?.verdict === 'quiet'"
+              :data-testid="`quick-catalog-db-activity-${db.id}`"
+              class="shrink-0 rounded border px-1 py-0 text-[9px] font-bold"
+              :class="activityBadgeClass(dbActivityById[db.id]!)"
+            >
+              {{ formatActivityShortLabel(dbActivityById[db.id], t) }}
             </span>
             <span
               v-if="dbStatus(db.id)"
@@ -759,6 +806,39 @@ watch(
       </div>
 
       <div v-else class="space-y-4">
+        <div
+          v-if="selectedDb && selectedDbActivity && (selectedDbActivity.verdict !== 'unknown' || selectedDbActivity.inbound_refs > 0)"
+          data-testid="quick-catalog-db-activity-bar"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-1.5 text-[11px] text-slate-700"
+        >
+          <span class="font-semibold text-tejon-navy">{{ t('activity.verdict.title') }}:</span>
+          <span
+            v-if="formatActivityShortLabel(selectedDbActivity, t)"
+            class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+            :class="activityBadgeClass(selectedDbActivity)"
+          >
+            {{ formatActivityShortLabel(selectedDbActivity, t) }}
+          </span>
+          <span v-if="selectedDbActivity.last_activity_at">
+            {{
+              selectedDbActivity.activity_source === 'delta'
+                ? t('activity.verdict.lastUseDelta', { at: fmtDate(selectedDbActivity.last_activity_at) })
+                : t('activity.verdict.lastUseAt', { at: fmtDate(selectedDbActivity.last_activity_at) })
+            }}
+          </span>
+          <span v-if="selectedDbActivity.observation_since" class="text-[10px] text-slate-500">
+            {{ t('activity.verdict.observedSince', { since: fmtDate(selectedDbActivity.observation_since) }) }}
+          </span>
+          <span v-if="selectedDbActivity.restarted_after_last_use" class="text-[10px] text-amber-800">
+            ↺ {{ t('activity.verdict.restartedCaveat') }}
+          </span>
+          <span
+            v-if="selectedDbActivity.inbound_refs > 0"
+            class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+          >
+            {{ t('activity.verdict.inboundRefsWarn', { count: selectedDbActivity.inbound_refs }) }}
+          </span>
+        </div>
         <div
           v-if="showDbStorageBar && selectedDb"
           data-testid="quick-catalog-db-storage-bar"

@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.37.0
+
+### Español
+- **Historial de último uso resistente a reinicios:** TejonMap conserva la fecha más reciente de lectura, escritura y actividad observada de cada base de datos y tabla aunque el servidor se reinicie y ponga sus estadísticas en cero.
+- **Detección de actividad por variación entre escaneos:** en motores sin fecha nativa de último uso (como PostgreSQL anterior a 16 y MySQL/MariaDB), ahora detecta actividad comparando el crecimiento de contadores entre escaneos consecutivos y la muestra como última actividad observada.
+- **Estado de inactividad confiable y advertencias previas a la baja:** cada base de datos muestra una clasificación clara (*Activa*, *Sin uso · N días*, *Con actividad*, *Ventana corta* o *Sin datos*) junto con la fecha desde la cual se observa, aviso si el servidor se reinició después del último uso y conteo de referencias entrantes desde procedimientos almacenados o jobs.
+- **Visible y ordenable en Bitácora, Explorador y Actividad:** ahora puedes ver el estado de último uso y ordenar las bases de datos por *Más tiempo sin uso* desde *Servidores → Actividad*, la *Bitácora* (vista general, árbol e inspector) y el catálogo rápido del *Explorador*.
+
+### English
+- **Restart-resilient last-use history:** TejonMap now preserves the latest known read, write, and observed activity timestamps for each database and table even after a server restart clears engine statistics.
+- **Activity detection from scan-to-scan counter deltas:** on engines without native last-use dates (such as PostgreSQL < 16 and MySQL/MariaDB), activity is now detected when operation counters grow between consecutive scans and surfaced as the last observed activity date.
+- **Confidence-graded inactivity status & decommission warnings:** each database displays an honest status (*Active*, *Idle · Nd*, *Activity seen*, *Short window*, or *No data*) alongside the observation window, a notice when the engine restarted after the last recorded use, and the count of inbound references from stored procedures or jobs.
+- **Visible and sortable in Logbook, Explorer, and Activity:** view last-use details and sort databases by *Longest unused* directly in *Servers → Activity*, *Logbook* (overview, tree, and inspector), and the *Explorer* quick catalog.
+
 ## v2.36.0
 
 ### Español

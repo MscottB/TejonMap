@@ -199,3 +199,178 @@ func TestF33MySQLStatsSinceDriftTolerance(t *testing.T) {
 		t.Fatalf("F33 real restart should reset counters and update stats_since: %+v", got)
 	}
 }
+
+func TestUsageHistoryPreservesLastUseAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "srv-r", Name: "SQL-1", Engine: EngineMSSQL, Host: "10.0.0.2", Port: 1433, Username: "ro"}
+	if err := st.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	initial := ObjectUsageStatRecord{
+		ID:           "usgdb-erp",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "ERP",
+		LastReadAt:   "2026-12-01 12:00:00",
+		LastWriteAt:  "2026-12-02 09:30:00",
+		ReadOps:      500,
+		WriteOps:     80,
+		StatsSince:   "2026-11-01 00:00:00",
+		CapturedAt:   "2026-12-02T10:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ERP", []ObjectUsageStatRecord{initial}); err != nil {
+		t.Fatalf("initial upsert: %v", err)
+	}
+
+	// Engine restarts on Dec 6: counters reset to 0 and native timestamps come back empty.
+	afterRestart := ObjectUsageStatRecord{
+		ID:           "usgdb-erp",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "ERP",
+		ReadOps:      0,
+		WriteOps:     0,
+		StatsSince:   "2026-12-06 00:00:00",
+		CapturedAt:   "2026-12-06T08:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ERP", []ObjectUsageStatRecord{afterRestart}); err != nil {
+		t.Fatalf("restart upsert: %v", err)
+	}
+
+	list, err := st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListObjectUsageStats: %+v err=%v", list, err)
+	}
+	got := list[0]
+	if got.ReadOps != 0 || got.WriteOps != 0 || got.StatsSince != "2026-12-06 00:00:00" {
+		t.Fatalf("expected counters reset and stats_since updated: %+v", got)
+	}
+	if got.LastReadAt != "2026-12-01 12:00:00" || got.LastWriteAt != "2026-12-02 09:30:00" {
+		t.Fatalf("expected native last_read/last_write preserved across restart: %+v", got)
+	}
+	if got.LastObservedActivityAt != "2026-12-02 09:30:00" {
+		t.Fatalf("expected last_observed_activity_at preserved, got %q", got.LastObservedActivityAt)
+	}
+	if got.FirstObservedAt != "2026-12-02T10:00:00Z" {
+		t.Fatalf("expected first_observed_at preserved, got %q", got.FirstObservedAt)
+	}
+
+	// Scan with higher ReadOps AND newer native LastReadAt must preserve the native date (not CapturedAt).
+	nativeNewer := ObjectUsageStatRecord{
+		ID:           "usgdb-erp",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "ERP",
+		LastReadAt:   "2026-12-11 09:00:00",
+		ReadOps:      25,
+		WriteOps:     0,
+		StatsSince:   "2026-12-06 00:00:00",
+		CapturedAt:   "2026-12-21T12:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "ERP", []ObjectUsageStatRecord{nativeNewer}); err != nil {
+		t.Fatalf("nativeNewer upsert: %v", err)
+	}
+	list, err = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListObjectUsageStats after nativeNewer: %+v err=%v", list, err)
+	}
+	if list[0].LastObservedActivityAt != "2026-12-11 09:00:00" {
+		t.Fatalf("expected native LastReadAt over CapturedAt, got %q", list[0].LastObservedActivityAt)
+	}
+}
+
+func TestUsageScanDeltaDetectsActivityWithoutNativeTimestamps(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "srv-pg", Name: "PG-15", Engine: EnginePostgres, Host: "10.0.0.3", Port: 5432, Username: "ro"}
+	if err := st.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	// Scan 1: pre-existing counters without timestamps must NOT stamp LastObservedActivityAt.
+	scan1 := ObjectUsageStatRecord{
+		ID:           "usgdb-pg-app",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "appdb",
+		ReadOps:      500,
+		WriteOps:     50,
+		StatsSince:   "2026-10-01 00:00:00",
+		CapturedAt:   "2026-12-01T10:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "appdb", []ObjectUsageStatRecord{scan1}); err != nil {
+		t.Fatalf("scan1: %v", err)
+	}
+	list, _ := st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if len(list) != 1 || list[0].LastObservedActivityAt != "" {
+		t.Fatalf("scan1 should not stamp last_observed_activity_at from initial totals: %+v", list)
+	}
+
+	// Scan 2: unchanged counters must leave LastObservedActivityAt empty.
+	scan2 := scan1
+	scan2.CapturedAt = "2026-12-02T10:00:00Z"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "appdb", []ObjectUsageStatRecord{scan2}); err != nil {
+		t.Fatalf("scan2: %v", err)
+	}
+	list, _ = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].LastObservedActivityAt != "" {
+		t.Fatalf("scan2 unchanged should not stamp last_observed_activity_at: %+v", list[0])
+	}
+
+	// Scan 3: counter growth stamps CapturedAt as LastObservedActivityAt.
+	scan3 := scan1
+	scan3.ReadOps = 620
+	scan3.CapturedAt = "2026-12-03T10:00:00Z"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "appdb", []ObjectUsageStatRecord{scan3}); err != nil {
+		t.Fatalf("scan3: %v", err)
+	}
+	list, _ = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].LastObservedActivityAt != "2026-12-03T10:00:00Z" {
+		t.Fatalf("scan3 growth should stamp last_observed_activity_at, got %q", list[0].LastObservedActivityAt)
+	}
+
+	// DDL-only upsert must not clobber delta timestamp.
+	ddlOnly := ObjectUsageStatRecord{
+		ID:            "usgdb-pg-app",
+		ServerID:      srv.ID,
+		Scope:         "database",
+		DatabaseName:  "appdb",
+		DDLModifiedAt: "2026-12-04 09:00:00",
+		CapturedAt:    "2026-12-04T10:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "appdb", []ObjectUsageStatRecord{ddlOnly}); err != nil {
+		t.Fatalf("ddlOnly: %v", err)
+	}
+	list, _ = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].LastObservedActivityAt != "2026-12-03T10:00:00Z" || list[0].ReadOps != 620 {
+		t.Fatalf("ddlOnly clobbered delta/counters: %+v", list[0])
+	}
+
+	// Post-restart scan with non-zero ops stamps CapturedAt as new LastObservedActivityAt.
+	postRestart := ObjectUsageStatRecord{
+		ID:           "usgdb-pg-app",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "appdb",
+		ReadOps:      5,
+		WriteOps:     0,
+		StatsSince:   "2026-12-05 00:00:00",
+		CapturedAt:   "2026-12-05T12:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "appdb", []ObjectUsageStatRecord{postRestart}); err != nil {
+		t.Fatalf("postRestart: %v", err)
+	}
+	list, _ = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].LastObservedActivityAt != "2026-12-05T12:00:00Z" || list[0].ReadOps != 5 {
+		t.Fatalf("postRestart should stamp activity and reset counter: %+v", list[0])
+	}
+	if list[0].FirstObservedAt != "2026-12-01T10:00:00Z" {
+		t.Fatalf("first_observed_at drifted: %+v", list[0])
+	}
+}

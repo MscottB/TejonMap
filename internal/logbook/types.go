@@ -13,8 +13,9 @@ type Dataset struct {
 	Dependencies      []storage.CatalogDependencyRecord
 	Bookmarks         []storage.CatalogBookmarkRecord
 	SavedQueries      []storage.SavedQueryRecord
-	Applications      []storage.ApplicationRecord
-	ApplicationAssets []storage.ApplicationAssetRecord
+	Applications         []storage.ApplicationRecord
+	ApplicationAssets    []storage.ApplicationAssetRecord
+	DatabaseActivityByID map[string]storage.DatabaseActivitySummary
 }
 
 // SearchRequest configures an offline full-text and faceted search across the active workspace logbook.
@@ -146,7 +147,8 @@ type DatabaseSummary struct {
 	SavedQueryCount    int                          `json:"saved_query_count"`
 	OutgoingDepCount   int                          `json:"outgoing_dep_count"`
 	IncomingDepCount   int                          `json:"incoming_dep_count"`
-	UpdatedAt          string                       `json:"updated_at"`
+	UpdatedAt          string                           `json:"updated_at"`
+	Activity           *storage.DatabaseActivitySummary `json:"activity,omitempty"`
 }
 
 // DocumentedColumnItem describes an annotated, marked, or dependency-linked column shown inline under its table.
@@ -237,7 +239,8 @@ type DatabaseDetail struct {
 	DocumentedRoutines       []DocumentedRoutineItem    `json:"documented_routines"`
 	DatabaseDependencies     []DependencySummary        `json:"database_dependencies"`
 	IncomingDependencies     []DependencySummary        `json:"incoming_dependencies"`
-	SavedQueries             []storage.SavedQueryRecord `json:"saved_queries"`
+	SavedQueries             []storage.SavedQueryRecord       `json:"saved_queries"`
+	Activity                 *storage.DatabaseActivitySummary `json:"activity,omitempty"`
 }
 
 // Overview bundles all workspace database summaries and the consolidated sheet for the active database.

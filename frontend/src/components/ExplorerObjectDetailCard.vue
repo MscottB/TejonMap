@@ -59,7 +59,13 @@ const hasUsageData = computed(() => {
   const u = props.detail.usage
   if (!u) return false
   return Boolean(
-    u.last_write_at || u.last_read_at || u.ddl_modified_at || u.created_at || u.read_ops > 0 || u.write_ops > 0
+    u.last_write_at ||
+      u.last_read_at ||
+      u.last_observed_activity_at ||
+      u.ddl_modified_at ||
+      u.created_at ||
+      u.read_ops > 0 ||
+      u.write_ops > 0
   )
 })
 
@@ -240,6 +246,10 @@ watch(
         <span>
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.ddlModified') }}:</strong>
           {{ fmtDate(detail.usage.ddl_modified_at) || '—' }}
+        </span>
+        <span v-if="!detail.usage.last_write_at && !detail.usage.last_read_at && detail.usage.last_observed_activity_at" data-testid="explorer-object-usage-delta">
+          <strong class="font-semibold text-sky-800">{{ t('explorer.usage.lastObservedDelta') }}:</strong>
+          {{ fmtDate(detail.usage.last_observed_activity_at) }}
         </span>
         <span v-if="detail.usage.created_at">
           <strong class="font-semibold text-slate-700">{{ t('explorer.usage.created') }}:</strong>

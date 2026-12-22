@@ -5,10 +5,16 @@ import ExplorerShowMoreButton from './ExplorerShowMoreButton.vue'
 import { useI18n } from '../i18n'
 import { useServersStore } from '../stores/servers'
 import { getApi } from '../types/api'
-import type { ActivityStat, ObjectUsageStat, ServerActivity, ServerView } from '../types/api'
+import type { ActivityStat, DatabaseActivitySummary, ObjectUsageStat, ServerActivity, ServerView } from '../types/api'
 import type { MessageKey } from '../i18n'
 import { describeFrequency, parseActivityNotes, statusLabel } from '../utils/activity'
 import { formatLocalDateTime } from '../utils/dateFormat'
+import {
+  activityBadgeClass,
+  compareActivityIdleFirst,
+  formatActivityShortLabel,
+  formatActivityTooltip,
+} from '../utils/dbActivity'
 import { useDiscardedDbs } from '../utils/discardedDbs'
 
 const PAGE_SIZE = 50
@@ -170,18 +176,33 @@ const isUsageDMLUnknown = computed(() => {
   return c.has('mysql_usage_perf_schema_off') || c.has('mysql_usage_table_io_unavailable')
 })
 
+function dbActivityFor(u: ObjectUsageStat): DatabaseActivitySummary | undefined {
+  if (u.scope !== 'database') return undefined
+  return activity.value?.database_activity?.[u.database_name.toLowerCase()]
+}
+
 function isUnusedStat(u: ObjectUsageStat): boolean {
+  const act = dbActivityFor(u)
+  if (act) return act.verdict === 'quiet'
   if (isUsageDMLUnknown.value) return false
   return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
 }
 
 function isUnknownStat(u: ObjectUsageStat): boolean {
+  const act = dbActivityFor(u)
+  if (act) return act.verdict === 'unknown'
   if (!isUsageDMLUnknown.value) return false
   return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
 }
 
 function maxDMLDate(u: ObjectUsageStat): string {
-  return u.last_write_at >= u.last_read_at ? u.last_write_at : u.last_read_at
+  const native = u.last_write_at >= u.last_read_at ? u.last_write_at : u.last_read_at
+  const obs = u.last_observed_activity_at ?? ''
+  return obs > native ? obs : native
+}
+
+function hasDeltaOnlyActivity(u: ObjectUsageStat): boolean {
+  return Boolean(!u.last_write_at && !u.last_read_at && u.last_observed_activity_at)
 }
 
 const usageRows = computed(() => {
@@ -205,6 +226,11 @@ const usageRows = computed(() => {
     const aDml = maxDMLDate(a)
     const bDml = maxDMLDate(b)
     if (usageSort.value === 'unused_first') {
+      const actA = dbActivityFor(a)
+      const actB = dbActivityFor(b)
+      if (actA || actB) {
+        return compareActivityIdleFirst(actA, actB, usageTargetLabel(a), usageTargetLabel(b))
+      }
       const aEmpty = isUnusedStat(a)
       const bEmpty = isUnusedStat(b)
       if (aEmpty !== bEmpty) return aEmpty ? -1 : 1
@@ -437,7 +463,16 @@ function drillIntoDatabaseTables(dbName: string): void {
                       {{ usageTargetLabel(u) }}
                     </span>
                     <span
-                      v-if="isUnusedStat(u)"
+                      v-if="dbActivityFor(u) && formatActivityShortLabel(dbActivityFor(u), t)"
+                      data-testid="server-activity-verdict-badge"
+                      class="ml-1.5 inline-flex items-center rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold"
+                      :class="activityBadgeClass(dbActivityFor(u)!)"
+                      :title="formatActivityTooltip(dbActivityFor(u), t, locale)"
+                    >
+                      {{ formatActivityShortLabel(dbActivityFor(u), t) }}
+                    </span>
+                    <span
+                      v-else-if="isUnusedStat(u)"
                       class="ml-1.5 rounded bg-slate-100 px-1 py-0.5 font-sans text-[10px] text-slate-500"
                     >
                       {{ t('activity.usage.noActivityBadge') }}
@@ -449,8 +484,31 @@ function drillIntoDatabaseTables(dbName: string): void {
                     >
                       {{ t('activity.usage.unknownBadge') }}
                     </span>
+                    <span
+                      v-if="dbActivityFor(u)?.inbound_refs"
+                      data-testid="server-activity-inbound-refs"
+                      class="ml-1 rounded border border-indigo-200 bg-indigo-50 px-1 py-0.5 font-sans text-[10px] font-semibold text-indigo-800"
+                      :title="t('activity.verdict.inboundRefsWarn', { count: dbActivityFor(u)!.inbound_refs })"
+                    >
+                      {{ t('activity.usage.inboundRefsShort', { count: dbActivityFor(u)!.inbound_refs }) }}
+                    </span>
+                    <span
+                      v-if="dbActivityFor(u)?.restarted_after_last_use"
+                      data-testid="server-activity-restart-flag"
+                      class="ml-1 rounded border border-amber-200 bg-amber-50 px-1 py-0.5 font-sans text-[10px] text-amber-800"
+                      :title="t('activity.verdict.restartedCaveat')"
+                    >
+                      ↺
+                    </span>
                   </td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.last_write_at) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                    <template v-if="u.last_write_at">{{ fmtDate(u.last_write_at) }}</template>
+                    <span v-else-if="hasDeltaOnlyActivity(u)" data-testid="server-activity-delta-ts" class="text-sky-800">
+                      {{ fmtDate(u.last_observed_activity_at) }}
+                      <span class="ml-0.5 rounded bg-sky-50 px-1 text-[9px] font-semibold text-sky-700">({{ t('activity.usage.deltaHint') }})</span>
+                    </span>
+                    <template v-else>—</template>
+                  </td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.last_read_at) || '—' }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">{{ fmtDate(u.ddl_modified_at) || '—' }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-slate-500">{{ fmtDate(u.created_at) || '—' }}</td>

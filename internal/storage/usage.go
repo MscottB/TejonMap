@@ -48,6 +48,20 @@ type MatcherCatalog struct {
 	Routines []MatcherRoutineRow
 }
 
+func maxTsSQL(a, b string) string {
+	return fmt.Sprintf(
+		`CASE WHEN (%[1]s) = '' THEN (%[2]s) WHEN (%[2]s) = '' THEN (%[1]s) WHEN julianday(%[2]s) IS NOT NULL AND julianday(%[1]s) IS NOT NULL THEN CASE WHEN julianday(%[2]s) >= julianday(%[1]s) THEN (%[2]s) ELSE (%[1]s) END WHEN (%[2]s) >= (%[1]s) THEN (%[2]s) ELSE (%[1]s) END`,
+		a, b,
+	)
+}
+
+func minTsSQL(a, b string) string {
+	return fmt.Sprintf(
+		`CASE WHEN (%[1]s) = '' THEN (%[2]s) WHEN (%[2]s) = '' THEN (%[1]s) WHEN julianday(%[2]s) IS NOT NULL AND julianday(%[1]s) IS NOT NULL THEN CASE WHEN julianday(%[2]s) <= julianday(%[1]s) THEN (%[2]s) ELSE (%[1]s) END WHEN (%[2]s) <= (%[1]s) THEN (%[2]s) ELSE (%[1]s) END`,
+		a, b,
+	)
+}
+
 func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string, rec ObjectUsageStatRecord) error {
 	if strings.TrimSpace(rec.ID) == "" || strings.TrimSpace(rec.Scope) == "" {
 		return nil
@@ -58,53 +72,67 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 	if rec.CapturedAt == "" {
 		rec.CapturedAt = nowUTC()
 	}
+	if rec.FirstObservedAt == "" {
+		rec.FirstObservedAt = rec.CapturedAt
+	}
+	// Do not stamp CapturedAt on initial insert solely from pre-existing counter totals.
+	rec.LastObservedActivityAt = MaxUsageTimestamp(rec.LastObservedActivityAt, rec.LastReadAt, rec.LastWriteAt)
 	const (
 		newerPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 > 60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since > object_usage_stats.stats_since))`
 		olderPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 < -60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since < object_usage_stats.stats_since))`
+		hasBaselineCond      = `(object_usage_stats.stats_since <> '' OR object_usage_stats.read_ops > 0 OR object_usage_stats.write_ops > 0)`
+		readDeltaNoNative    = `(excluded.read_ops > object_usage_stats.read_ops AND (excluded.last_read_at = '' OR excluded.last_read_at = object_usage_stats.last_read_at))`
+		writeDeltaNoNative   = `(excluded.write_ops > object_usage_stats.write_ops AND (excluded.last_write_at = '' OR excluded.last_write_at = object_usage_stats.last_write_at))`
+		restartDeltaNoNative = `((excluded.read_ops > 0 AND excluded.last_read_at = '') OR (excluded.write_ops > 0 AND excluded.last_write_at = ''))`
+		deltaCond            = `((` + hasBaselineCond + ` AND NOT (` + newerPeriodCond + `) AND NOT (` + olderPeriodCond + `) AND (` + readDeltaNoNative + ` OR ` + writeDeltaNoNative + `)) OR ((` + newerPeriodCond + `) AND ` + restartDeltaNoNative + `))`
+	)
+	lastReadExpr := maxTsSQL("object_usage_stats.last_read_at", "excluded.last_read_at")
+	lastWriteExpr := maxTsSQL("object_usage_stats.last_write_at", "excluded.last_write_at")
+	deltaTsExpr := `CASE WHEN ` + deltaCond + ` THEN excluded.captured_at ELSE '' END`
+	lastObservedExpr := maxTsSQL(
+		maxTsSQL("object_usage_stats.last_observed_activity_at", "excluded.last_observed_activity_at"),
+		deltaTsExpr,
+	)
+	firstObservedExpr := minTsSQL(
+		minTsSQL("object_usage_stats.first_observed_at", "object_usage_stats.captured_at"),
+		"excluded.first_observed_at",
 	)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO object_usage_stats (
 			id, server_id, scope, database_name, schema_name, object_name,
 			last_read_at, last_write_at, ddl_modified_at, created_at,
-			read_ops, write_ops, stats_since, captured_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			read_ops, write_ops, stats_since, captured_at,
+			last_observed_activity_at, first_observed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			database_name   = excluded.database_name,
-			schema_name     = excluded.schema_name,
-			object_name     = excluded.object_name,
-			last_read_at    = CASE
-				WHEN `+newerPeriodCond+` THEN excluded.last_read_at
-				WHEN excluded.last_read_at <> '' AND excluded.last_read_at >= object_usage_stats.last_read_at THEN excluded.last_read_at
-				ELSE object_usage_stats.last_read_at
-			END,
-			last_write_at   = CASE
-				WHEN `+newerPeriodCond+` THEN excluded.last_write_at
-				WHEN excluded.last_write_at <> '' AND excluded.last_write_at >= object_usage_stats.last_write_at THEN excluded.last_write_at
-				ELSE object_usage_stats.last_write_at
-			END,
-			ddl_modified_at = CASE
-				WHEN excluded.ddl_modified_at <> '' AND excluded.ddl_modified_at >= object_usage_stats.ddl_modified_at THEN excluded.ddl_modified_at
-				ELSE object_usage_stats.ddl_modified_at
-			END,
-			created_at      = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
-			read_ops        = CASE
+			database_name             = excluded.database_name,
+			schema_name               = excluded.schema_name,
+			object_name               = excluded.object_name,
+			last_read_at              = `+lastReadExpr+`,
+			last_write_at             = `+lastWriteExpr+`,
+			ddl_modified_at           = `+maxTsSQL("object_usage_stats.ddl_modified_at", "excluded.ddl_modified_at")+`,
+			created_at                = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
+			read_ops                  = CASE
 				WHEN `+newerPeriodCond+` THEN excluded.read_ops
 				WHEN `+olderPeriodCond+` THEN object_usage_stats.read_ops
 				ELSE MAX(object_usage_stats.read_ops, excluded.read_ops)
 			END,
-			write_ops       = CASE
+			write_ops                 = CASE
 				WHEN `+newerPeriodCond+` THEN excluded.write_ops
 				WHEN `+olderPeriodCond+` THEN object_usage_stats.write_ops
 				ELSE MAX(object_usage_stats.write_ops, excluded.write_ops)
 			END,
-			stats_since     = CASE
+			stats_since               = CASE
 				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR (`+newerPeriodCond+`)) THEN excluded.stats_since
 				ELSE object_usage_stats.stats_since
 			END,
-			captured_at     = excluded.captured_at`,
+			captured_at               = excluded.captured_at,
+			last_observed_activity_at = `+lastObservedExpr+`,
+			first_observed_at         = `+firstObservedExpr,
 		rec.ID, rec.ServerID, rec.Scope, rec.DatabaseName, rec.SchemaName, rec.ObjectName,
 		rec.LastReadAt, rec.LastWriteAt, rec.DDLModifiedAt, rec.CreatedAt,
 		rec.ReadOps, rec.WriteOps, rec.StatsSince, rec.CapturedAt,
+		rec.LastObservedActivityAt, rec.FirstObservedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert object usage stat %s: %w", rec.ID, err)
@@ -148,7 +176,8 @@ func (s *Store) ListObjectUsageStats(ctx context.Context, serverID, scope string
 	query := `
 		SELECT id, server_id, scope, database_name, schema_name, object_name,
 		       last_read_at, last_write_at, ddl_modified_at, created_at,
-		       read_ops, write_ops, stats_since, captured_at
+		       read_ops, write_ops, stats_since, captured_at,
+		       last_observed_activity_at, first_observed_at
 		FROM object_usage_stats
 		WHERE server_id = ?`
 	args := []any{serverID}
@@ -171,6 +200,7 @@ func (s *Store) ListObjectUsageStats(ctx context.Context, serverID, scope string
 			&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
 			&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
 			&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+			&r.LastObservedActivityAt, &r.FirstObservedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan object usage stat: %w", err)
 		}
@@ -185,7 +215,8 @@ func (s *Store) GetObjectUsageStat(ctx context.Context, serverID, dbName, schema
 	err := s.exec().QueryRowContext(ctx, `
 		SELECT id, server_id, scope, database_name, schema_name, object_name,
 		       last_read_at, last_write_at, ddl_modified_at, created_at,
-		       read_ops, write_ops, stats_since, captured_at
+		       read_ops, write_ops, stats_since, captured_at,
+		       last_observed_activity_at, first_observed_at
 		FROM object_usage_stats
 		WHERE server_id = ?
 		  AND scope = 'table'
@@ -198,6 +229,7 @@ func (s *Store) GetObjectUsageStat(ctx context.Context, serverID, dbName, schema
 		&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
 		&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
 		&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+		&r.LastObservedActivityAt, &r.FirstObservedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -213,7 +245,8 @@ func (s *Store) ListAllDatabaseUsageStats(ctx context.Context) ([]ObjectUsageSta
 	rows, err := s.exec().QueryContext(ctx, `
 		SELECT id, server_id, scope, database_name, schema_name, object_name,
 		       last_read_at, last_write_at, ddl_modified_at, created_at,
-		       read_ops, write_ops, stats_since, captured_at
+		       read_ops, write_ops, stats_since, captured_at,
+		       last_observed_activity_at, first_observed_at
 		FROM object_usage_stats
 		WHERE scope = 'database'
 		ORDER BY server_id ASC, LOWER(database_name) ASC`)
@@ -229,6 +262,7 @@ func (s *Store) ListAllDatabaseUsageStats(ctx context.Context) ([]ObjectUsageSta
 			&r.ID, &r.ServerID, &r.Scope, &r.DatabaseName, &r.SchemaName, &r.ObjectName,
 			&r.LastReadAt, &r.LastWriteAt, &r.DDLModifiedAt, &r.CreatedAt,
 			&r.ReadOps, &r.WriteOps, &r.StatsSince, &r.CapturedAt,
+			&r.LastObservedActivityAt, &r.FirstObservedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan database usage stat: %w", err)
 		}

@@ -537,6 +537,7 @@ export const en: Record<MessageKey, string> = {
   'explorer.rowsEstimate': '~{count} rows',
   'explorer.usage.lastWrite': 'Last write',
   'explorer.usage.lastRead': 'Last read',
+  'explorer.usage.lastObservedDelta': 'Last observed activity (delta)',
   'explorer.usage.ddlModified': 'DDL change',
   'explorer.usage.created': 'Created',
   'explorer.usage.opsSummary': '{reads} reads / {writes} writes',

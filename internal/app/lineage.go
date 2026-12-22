@@ -66,8 +66,9 @@ type ServerActivity struct {
 	DatabaseUsage     []storage.ObjectUsageStatRecord `json:"database_usage"`
 	TableUsage        []storage.ObjectUsageStatRecord `json:"table_usage"`
 	UsageCapturedAt   string                          `json:"usage_captured_at"`
-	UsageNotes        []string                        `json:"usage_notes"`
-	ServerStartedAt   string                          `json:"server_started_at"`
+	UsageNotes        []string                                   `json:"usage_notes"`
+	ServerStartedAt   string                                     `json:"server_started_at"`
+	DatabaseActivity  map[string]storage.DatabaseActivitySummary `json:"database_activity,omitempty"`
 }
 
 // GetServerActivity returns how often routines ran, which scheduled jobs failed, and
@@ -99,57 +100,38 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 		return ServerActivity{}, err
 	}
 
-	var serverStartedAt string
-	usageNotes := make([]string, 0, len(caps["usage"].Notes))
-	for _, note := range caps["usage"].Notes {
-		if strings.HasPrefix(note, "server_started_at|") {
-			serverStartedAt = strings.TrimSpace(strings.TrimPrefix(note, "server_started_at|"))
-			continue
-		}
-		usageNotes = append(usageNotes, note)
+	usageCapturedAt, serverStartedAt, usageNotes, usageUnavailable := parseUsageCaptureMeta(caps, dbUsage)
+	dbs, dbErr := st.ListDatabases(ctx, id)
+	if dbErr != nil {
+		dbs = nil
 	}
-
-	usageUnavailable := false
-	for _, note := range usageNotes {
-		switch note {
-		case "mssql_usage_needs_view_server_state", "mssql_usage_unavailable", "mysql_usage_unavailable", "pg_usage_unavailable":
-			usageUnavailable = true
-		}
-	}
-
-	usageCapturedAt := caps["usage"].CapturedAt
-	if usageCapturedAt == "" && !usageUnavailable && len(dbUsage) > 0 {
-		usageCapturedAt = dbUsage[0].CapturedAt
-	}
+	_, dbActivityByLower := buildServerDatabaseActivityFromLoaded(ctx, st, id, dbs, dbUsage, caps, s.currentTime())
 
 	// Ensure every cataloged database appears in DatabaseUsage when DML usage capture actually succeeded,
 	// so databases with zero recorded reads/writes are explicitly visible for discarding.
-	if usageCapturedAt != "" && !usageUnavailable {
-		dbs, dbErr := st.ListDatabases(ctx, id)
-		if dbErr == nil && len(dbs) > 0 {
-			seen := make(map[string]bool, len(dbUsage))
-			for _, u := range dbUsage {
-				seen[strings.ToLower(strings.TrimSpace(u.DatabaseName))] = true
+	if usageCapturedAt != "" && !usageUnavailable && len(dbs) > 0 {
+		seen := make(map[string]bool, len(dbUsage))
+		for _, u := range dbUsage {
+			seen[strings.ToLower(strings.TrimSpace(u.DatabaseName))] = true
+		}
+		for _, db := range dbs {
+			low := strings.ToLower(strings.TrimSpace(db.Name))
+			if low == "" || seen[low] {
+				continue
 			}
-			for _, db := range dbs {
-				low := strings.ToLower(strings.TrimSpace(db.Name))
-				if low == "" || seen[low] {
-					continue
-				}
-				seen[low] = true
-				dbUsage = append(dbUsage, storage.ObjectUsageStatRecord{
-					ID:           "usgdb-empty-" + db.ID,
-					ServerID:     id,
-					Scope:        "database",
-					DatabaseName: db.Name,
-					StatsSince:   serverStartedAt,
-					CapturedAt:   usageCapturedAt,
-				})
-			}
-			sort.Slice(dbUsage, func(i, j int) bool {
-				return strings.ToLower(dbUsage[i].DatabaseName) < strings.ToLower(dbUsage[j].DatabaseName)
+			seen[low] = true
+			dbUsage = append(dbUsage, storage.ObjectUsageStatRecord{
+				ID:           "usgdb-empty-" + db.ID,
+				ServerID:     id,
+				Scope:        "database",
+				DatabaseName: db.Name,
+				StatsSince:   serverStartedAt,
+				CapturedAt:   usageCapturedAt,
 			})
 		}
+		sort.Slice(dbUsage, func(i, j int) bool {
+			return strings.ToLower(dbUsage[i].DatabaseName) < strings.ToLower(dbUsage[j].DatabaseName)
+		})
 	}
 
 	if dbUsage == nil {
@@ -170,6 +152,7 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 		UsageCapturedAt:   usageCapturedAt,
 		UsageNotes:        usageNotes,
 		ServerStartedAt:   serverStartedAt,
+		DatabaseActivity:  dbActivityByLower,
 	}, nil
 }
 

@@ -13,7 +13,7 @@ import { useAppStore, type LogbookTargetIntent } from '../stores/app'
 import { useServersStore } from '../stores/servers'
 import {
   api, getApi, type AnnotationRecord, type ApplicationRecord, type AssetApplicationLink, type CatalogBookmarkRecord,
-  type CatalogDependencyRecord, type ColumnRecord, type DatabaseCatalogView, type DatabaseRecord,
+  type CatalogDependencyRecord, type ColumnRecord, type DatabaseActivitySummary, type DatabaseCatalogView, type DatabaseRecord,
   type DBObjectRecord, type LogbookDatabaseDetail, type LogbookOverview, type LogbookSearchHit, type LogbookSearchResult,
   type SavedQueryRecord, type ServerView,
 } from '../types/api'
@@ -130,6 +130,18 @@ const selectedObjectRecord = computed<DBObjectRecord | null>(() => {
 const selectedObjectColumns = computed<ColumnRecord[]>(() =>
   selectedNode.value?.kind === 'object' && selectedNode.value.objectId ? (columnsByObj[selectedNode.value.objectId] ?? []) : []
 )
+const activityByDbId = computed<Record<string, DatabaseActivitySummary>>(() => {
+  const out: Record<string, DatabaseActivitySummary> = {}
+  for (const d of overview.value?.databases ?? []) {
+    if (d.activity) out[d.database_id] = d.activity
+  }
+  return out
+})
+const selectedDbActivity = computed<DatabaseActivitySummary | null>(() => {
+  const cur = selectedNode.value
+  if (!cur || cur.kind !== 'database' || !cur.databaseId) return null
+  return activityByDbId.value[cur.databaseId] ?? null
+})
 
 const isDescDirty = () => Boolean(selectedNode.value && descDraft.value !== savedDescText.value)
 const setErr = (err: unknown) => { error.value = err instanceof Error ? err.message : String(err) }
@@ -986,6 +998,7 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
             :dependencies="dependencies"
             :bookmarks="bookmarks"
             :asset-app-links="assetAppLinks"
+            :activity-by-db-id="activityByDbId"
             :expanded-servers="expandedServers"
             :expanded-dbs="expandedDbs"
             :expanded-objs="expandedObjs"
@@ -1019,6 +1032,7 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
           :asset-app-links="assetAppLinks"
           :selected-column-record="selectedColumnRecord"
           :selected-object-record="selectedObjectRecord"
+          :selected-db-activity="selectedDbActivity"
           :selected-object-columns="selectedObjectColumns"
           :loading-object-columns="Boolean(selectedNode?.objectId && loadingObjs[selectedNode.objectId])"
           :desc-draft="descDraft"
