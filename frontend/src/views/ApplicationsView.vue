@@ -677,10 +677,10 @@ onActivated(() => {
     <!-- Mode 1: Split-pane Application Catalog -->
     <div
       v-if="viewMode === 'catalog'"
-      class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[330px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
+      class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[330px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
     >
       <!-- Left pane: filters + application list -->
-      <aside class="flex min-h-0 flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <aside class="flex min-h-0 min-w-0 flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         <div class="flex shrink-0 gap-1.5">
           <div class="relative flex-1">
             <Search class="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -703,7 +703,7 @@ onActivated(() => {
         </div>
 
         <div class="grid shrink-0 grid-cols-3 gap-1.5 text-[11px]">
-          <select v-model="filterKind" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+          <select v-model="filterKind" class="min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
             <option value="">{{ t('apps.filter.allKinds') }}</option>
             <option value="application">{{ t('apps.kind.application') }}</option>
             <option value="platform">{{ t('apps.kind.platform') }}</option>
@@ -712,7 +712,7 @@ onActivated(() => {
             <option value="reporting">{{ t('apps.kind.reporting') }}</option>
             <option value="other">{{ t('apps.kind.other') }}</option>
           </select>
-          <select v-model="filterEnv" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+          <select v-model="filterEnv" class="min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
             <option value="">{{ t('apps.filter.allEnvs') }}</option>
             <option value="production">{{ t('apps.env.production') }}</option>
             <option value="staging">{{ t('apps.env.staging') }}</option>
@@ -720,7 +720,7 @@ onActivated(() => {
             <option value="legacy">{{ t('apps.env.legacy') }}</option>
             <option value="shared">{{ t('apps.env.shared') }}</option>
           </select>
-          <select v-model="filterCriticality" class="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+          <select v-model="filterCriticality" class="min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
             <option value="">{{ t('apps.filter.allCriticalities') }}</option>
             <option value="critical">{{ t('apps.criticality.critical') }}</option>
             <option value="high">{{ t('apps.criticality.high') }}</option>
@@ -798,7 +798,7 @@ onActivated(() => {
       </aside>
 
       <!-- Right pane: detail & sub-tabs -->
-      <section class="flex min-h-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section class="flex min-h-0 min-w-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div v-if="loadingDetail" class="py-12 text-center text-xs text-slate-500">
           {{ t('common.searching') }}
         </div>

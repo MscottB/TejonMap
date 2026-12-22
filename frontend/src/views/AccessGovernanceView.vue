@@ -1109,7 +1109,7 @@ onMounted(async () => {
       </div>
 
       <!-- KPI Filter Cards -->
-      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7">
         <button
           v-for="card in [
             { id: 'all' as KpiFilter, label: activeListMode === 'roles' ? t('access.kpiTotalRoles') : t('access.kpiTotal'), val: activeKpis.total, tone: 'text-tejon-navy' },
@@ -1134,7 +1134,7 @@ onMounted(async () => {
       <!-- Search & Controls -->
       <div class="space-y-2.5">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="relative min-w-[260px] flex-1 max-w-md">
+          <div class="relative min-w-[200px] flex-1 max-w-md">
             <Search class="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
               v-model="searchQuery"
@@ -1281,7 +1281,7 @@ onMounted(async () => {
       <!-- Master-Detail Split -->
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <!-- Left: Accounts / Roles Table -->
-        <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-7">
+        <div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-7">
           <div class="max-h-[620px] overflow-auto">
             <table class="w-full border-collapse text-left text-xs">
               <thead class="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -1469,7 +1469,7 @@ onMounted(async () => {
         </div>
 
         <!-- Right: Account Detail & Custody Panel -->
-        <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5 lg:max-h-[620px] lg:overflow-y-auto">
+        <div class="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5 lg:max-h-[620px] lg:overflow-y-auto">
           <div v-if="!selectedPrincipalId" class="py-12 text-center text-xs text-slate-500">
             {{ t('access.selectAccountHint') }}
           </div>
@@ -1485,7 +1485,7 @@ onMounted(async () => {
           <div v-else-if="detail" class="space-y-4">
             <div class="border-b border-slate-200 pb-3">
               <div class="flex flex-wrap items-center gap-2">
-                <h3 class="font-mono text-base font-bold text-tejon-navy">
+                <h3 class="break-all font-mono text-base font-bold text-tejon-navy">
                   {{ detail.account.principal.name }}
                 </h3>
                 <span

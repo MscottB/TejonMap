@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { FileBarChart2, RefreshCw } from 'lucide-vue-next'
+import { FileBarChart2, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-vue-next'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ReportConfigPanel from '../components/ReportConfigPanel.vue'
 import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
@@ -140,6 +140,7 @@ const exporting = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const docTabOpen = ref(false)
+const showConfigPanel = ref(true)
 
 let previewSeq = 0
 let docSeq = 0
@@ -372,59 +373,81 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-[1440px] space-y-4 p-5">
-    <header class="flex flex-wrap items-start justify-between gap-3">
-      <div>
+  <section data-testid="reports-view" class="flex min-w-0 flex-col gap-3 xl:h-[calc(100vh-4rem)] xl:min-h-[620px] xl:overflow-hidden">
+    <header class="flex shrink-0 flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
         <h1 class="flex items-center gap-2 text-xl font-bold text-slate-900">
-          <FileBarChart2 class="h-5 w-5 text-teal-700" />
+          <FileBarChart2 class="h-5 w-5 shrink-0 text-teal-700" />
           {{ t('reports.title') }}
         </h1>
         <p class="mt-0.5 text-xs text-slate-600">{{ t('reports.subtitle') }}</p>
       </div>
-      <button
-        type="button"
-        data-testid="reports-reload"
-        :disabled="loadingMeta"
-        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        @click="loadMeta"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="loadingMeta ? 'animate-spin' : ''" />
-        {{ t('reports.reload') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="reports-toggle-config"
+          :aria-expanded="showConfigPanel"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          @click="showConfigPanel = !showConfigPanel"
+        >
+          <PanelLeftClose v-if="showConfigPanel" class="h-3.5 w-3.5" aria-hidden="true" />
+          <PanelLeftOpen v-else class="h-3.5 w-3.5" aria-hidden="true" />
+          {{ showConfigPanel ? t('reports.hideConfigBtn') : t('reports.showConfigBtn') }}
+        </button>
+        <button
+          type="button"
+          data-testid="reports-reload"
+          :disabled="loadingMeta"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          @click="loadMeta"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="loadingMeta ? 'animate-spin' : ''" />
+          {{ t('reports.reload') }}
+        </button>
+      </div>
     </header>
 
     <div v-if="loadingMeta && !meta" class="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
       {{ t('reports.loadingMeta') }}
     </div>
 
-    <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
-      <ReportConfigPanel
-        v-model="request"
-        :meta="meta"
-        :presets="presets"
-        :saving-preset="savingPreset"
-        @select-template="selectTemplate"
-        @save-preset="handleSavePreset"
-        @apply-preset="handleApplyPreset"
-        @delete-preset="requestDeletePreset"
-      />
-      <ReportPreviewPanel
-        :request="request"
-        :preview="preview"
-        :html-doc="htmlDoc"
-        :loading-preview="loadingPreview"
-        :loading-doc="loadingDoc"
-        :exporting="exporting"
-        :error="error"
-        :notice="notice"
-        @update:csv-target="updateCSVTarget"
-        @save-html="exportFormat('html')"
-        @save-csv="exportFormat('csv')"
-        @save-md="exportFormat('markdown')"
-        @copy-md="copyMarkdown"
-        @load-doc="loadHtmlDocument"
-        @retry="loadMeta"
-      />
+    <div
+      v-else
+      data-testid="reports-layout-grid"
+      class="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 xl:grid-rows-[minmax(0,1fr)]"
+      :class="showConfigPanel ? 'xl:grid-cols-[360px_minmax(0,1fr)]' : 'xl:grid-cols-1'"
+    >
+      <div v-show="showConfigPanel" class="min-w-0 xl:h-full xl:min-h-0 xl:overflow-y-auto xl:pr-1">
+        <ReportConfigPanel
+          v-model="request"
+          :meta="meta"
+          :presets="presets"
+          :saving-preset="savingPreset"
+          @select-template="selectTemplate"
+          @save-preset="handleSavePreset"
+          @apply-preset="handleApplyPreset"
+          @delete-preset="requestDeletePreset"
+        />
+      </div>
+      <div class="min-w-0 xl:h-full xl:min-h-0 xl:overflow-y-auto xl:pr-1">
+        <ReportPreviewPanel
+          :request="request"
+          :preview="preview"
+          :html-doc="htmlDoc"
+          :loading-preview="loadingPreview"
+          :loading-doc="loadingDoc"
+          :exporting="exporting"
+          :error="error"
+          :notice="notice"
+          @update:csv-target="updateCSVTarget"
+          @save-html="exportFormat('html')"
+          @save-csv="exportFormat('csv')"
+          @save-md="exportFormat('markdown')"
+          @copy-md="copyMarkdown"
+          @load-doc="loadHtmlDocument"
+          @retry="loadMeta"
+        />
+      </div>
     </div>
 
     <ConfirmDialog
@@ -439,5 +462,5 @@ onUnmounted(() => {
       @confirm="confirmDeletePreset"
       @cancel="deletePresetTarget = null; deletePresetError = null"
     />
-  </div>
+  </section>
 </template>

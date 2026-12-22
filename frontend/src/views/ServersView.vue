@@ -614,7 +614,7 @@ function addServerToBasket(srv: ServerView): void {
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <div class="relative">
+        <div class="relative min-w-[180px] flex-1 sm:flex-initial">
           <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <!-- type="search" gives a native clear button and Esc-to-clear -->
           <input
@@ -623,7 +623,7 @@ function addServerToBasket(srv: ServerView): void {
             data-testid="servers-search-input"
             :placeholder="t('servers.searchPlaceholder')"
             :aria-label="t('servers.searchPlaceholder')"
-            class="w-56 rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none sm:w-72"
+            class="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none sm:w-64"
           />
         </div>
 

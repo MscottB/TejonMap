@@ -564,4 +564,15 @@ describe('App shell', () => {
 
     wrapper.unmount()
   })
+
+  it('keeps main content container min-w-0 and overflow-x-hidden to prevent horizontal shell cutoff', async () => {
+    const wrapper = mount(App)
+    await flushPromises()
+
+    const main = wrapper.get('main')
+    expect(main.classes()).toContain('min-w-0')
+    expect(main.classes()).toContain('overflow-x-hidden')
+
+    wrapper.unmount()
+  })
 })
