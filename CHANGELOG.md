@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.34.2
+
+### Español
+- **Sitio web y Centro de Ayuda actualizados (ES/EN):** se incorporó la documentación del cálculo de peso estimado de bases de datos, tablas y columnas (sin leer filas de usuario) en la página principal, la tabla de capacidades, las guías de módulos (Servidores, Mapa, Explorador, Bitácora y Aplicaciones & Servicios), las preguntas frecuentes y el glosario.
+- **Información de seguridad y actualizador al día:** el sitio y el Centro de Ayuda ahora describen la renovación de la clave interna al activar la frase maestra, los límites reales de la bóveda (metadatos estructurales sin cifrar y alcance con la bóveda bloqueada), la protección anti-reenvío del actualizador y que los ejecutables aún no cuentan con firma Authenticode de Microsoft.
+
+### English
+- **Updated website and Help Center (ES/EN):** added documentation for metadata-only database, table, and column storage sizing (0 user rows read) across the landing page, capabilities table, module guides (Servers, Map, Explorer, Logbook, and Applications & Services), FAQ, and glossary.
+- **Up-to-date security and updater details:** the website and Help Center now explain encryption key rotation when enabling the master passphrase, real vault boundaries (unencrypted structural metadata and locked-state memory scope), updater anti-replay checks, and that executables are not yet Microsoft Authenticode-signed.
+
 ## v2.34.1
 
 ### Español
