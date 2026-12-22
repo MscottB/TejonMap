@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.38.1</code>
+          <code id="header-version-pill" class="brand-ver">v2.38.2</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -167,7 +167,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.38.1</code>
+                <code id="site-version-badge">2.38.2</code>
               </span>
             </div>
 
@@ -671,10 +671,46 @@
                 </button>
               </div>
             </article>
+
+            <!-- Spotlight 9 (Offline Reports) -->
+            <article class="spotlight-row reveal">
+              <div class="spotlight-copy">
+                <span class="spotlight-tag" data-i18n="tour.s9Tag">REPORTES EJECUTIVOS Y TÉCNICOS</span>
+                <h3 data-i18n="tour.s9Title">Genera reportes personalizables 100 % offline con logo, alcance granular y privacidad</h3>
+                <p data-i18n="tour.s9Body">
+                  Convierte tu catálogo en informes HTML listos para imprimir a PDF, CSV (UTF-8 con BOM para Excel) y Markdown desde tres plantillas rápidas o tus propios reportes guardados, con desglose real de almacenamiento, inactividad confiable, riesgos de acceso y tareas con fallos.
+                </p>
+                <ul class="spotlight-bullets">
+                  <li data-i18n="tour.s9B1">Alcance combinado: todo el espacio, uno o varios servidores (con endpoint y conteo de BDs), bases exactas multiservidor, aplicación o grupo de favoritos, más filtros de estado, sin dueño y días sin uso.</li>
+                  <li data-i18n="tour.s9B2">Columnas y criterios configurables: elige Host / IP, Puerto e Instancia por separado, Último uso, Días sin uso, Lecturas / Escrituras, Rutinas y Sesiones, y ajusta qué reglas marcan una candidata a limpieza.</li>
+                  <li data-i18n="tour.s9B3">Privacidad integrada y diseño adaptable: oculta patrones de secretos conocidos, anonimiza hosts, IPs y cuentas (obligatorio si la política TI lo exige) y usa paneles desplegables con barra fija y ocultamiento de configuración.</li>
+                </ul>
+              </div>
+              <div class="spotlight-media">
+                <div class="why-cards-grid">
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s9Card1Title">Plantillas y reportes guardados</h3>
+                    <p data-i18n="tour.s9Card1Body">Arranca con Inventario Maestro, Ficha de Migración / Port o Cobertura y Limpieza, y guarda tus configuraciones completas para emitir informes recurrentes en un clic.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s9Card2Title">Desglose de peso y limpieza</h3>
+                    <p data-i18n="tour.s9Card2Body">Muestra Datos · Índices · Log · Libre bajo el peso total y personaliza reglas de baja, inactividad confirmada, sin aplicación, no visible y umbral MB de libre/log excesivo.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s9Card3Title">Riesgos de acceso y jobs con fallos</h3>
+                    <p data-i18n="tour.s9Card3Body">Incluye bloques opcionales con cuentas privilegiadas o de escritura multiservidor y tareas programadas con errores recientes, tasa de fallo y último error redactado.</p>
+                  </div>
+                  <div class="why-card">
+                    <h3 data-i18n="tour.s9Card4Title">HTML con logo, CSV y Markdown</h3>
+                    <p data-i18n="tour.s9Card4Body">HTML autocontenido con logo de TejonMap opcional y tooltips explicativos, CSV por tabla (incluye riesgos, jobs e inactividad) y Markdown listo para copiar o guardar.</p>
+                  </div>
+                </div>
+              </div>
+            </article>
           </div>
 
           <div class="tour-footer-banner reveal">
-            <p data-i18n="tour.allModulesTitle">¿Quieres ver los 11 módulos, procesos paso a paso y el glosario A–Z?</p>
+            <p data-i18n="tour.allModulesTitle">¿Quieres ver los 12 módulos, procesos paso a paso y el glosario A–Z?</p>
             <a class="btn btn-primary btn-sm" href="ayuda.html" data-i18n="tour.allModulesBtn">
               Abrir Centro de Ayuda completo →
             </a>
@@ -825,15 +861,21 @@
               </p>
             </details>
             <details class="faq-item">
-              <summary data-i18n="faq.q8">¿Cómo mide TejonMap el último uso (DML/DDL) de una BD sin leer filas de negocio?</summary>
+              <summary data-i18n="faq.q8">¿Cómo mide TejonMap el último uso e inactividad de una BD sin leer filas de negocio?</summary>
               <p data-i18n="faq.a8">
-                Consulta exclusivamente catálogos y vistas de estadísticas del motor (sys.dm_db_index_usage_stats y sys.objects en SQL Server, pg_stat_database y pg_stat_user_tables en PostgreSQL, information_schema y performance_schema en MySQL/MariaDB), siempre con 0 filas de negocio leídas, mostrando la ventana desde el último arranque del servidor y permitiendo tachar BDs inactivas e identificar la BD correcta desde nombres de tu código fuente.
+                Consulta exclusivamente catálogos y vistas de estadísticas del motor (sys.dm_db_index_usage_stats y sys.objects en SQL Server, pg_stat_database y pg_stat_user_tables en PostgreSQL, information_schema y performance_schema en MySQL/MariaDB), con 0 filas de negocio leídas. Conserva la fecha más reciente aunque el servidor se reinicie, detecta actividad por variación de contadores entre escaneos en motores sin fecha nativa y clasifica cada BD en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos, avisando si hubo reinicios o referencias entrantes antes de darla de baja.
               </p>
             </details>
             <details class="faq-item">
               <summary data-i18n="faq.q9">¿Cómo calcula TejonMap el peso de bases de datos, tablas y columnas sin leer datos de usuario?</summary>
               <p data-i18n="faq.a9">
-                Usa únicamente metadatos del motor (sys.master_files y sys.allocation_units en SQL Server, pg_database_size, pg_total_relation_size y pg_stats.avg_width en PostgreSQL, e information_schema.TABLES en MySQL/MariaDB), con 0 filas leídas. Muestra el desglose de datos, índices, log y espacio libre, señala columnas pesadas/LOB y ancho fijo teórico por fila, y acumula el peso deduplicado en Servidores, Mapa y Aplicaciones para planificar migraciones.
+                Usa únicamente metadatos del motor (espacio ocupado real y sin usar en sys.master_files/sys.allocation_units e índices/vistas indexadas en SQL Server; pg_database_size, pg_total_relation_size con TOAST separado, particiones multinivel y pg_stats.avg_width ponderado en PostgreSQL; e information_schema.TABLES incluyendo tablas versionadas y resguardo de innodb_file_per_table en MySQL/MariaDB), con 0 filas leídas. Conserva hasta 4 decimales (~0,1 KB), actualiza tamaños sin falsos cambios de esquema, excluye bases no visibles en totales y exporta CSV con BOM UTF-8.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary data-i18n="faq.q10">¿Qué incluyen los Reportes offline y cómo protegen mis datos sensibles?</summary>
+              <p data-i18n="faq.a10">
+                Permiten generar informes HTML autocontenidos con logo de TejonMap opcional (listos para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown, guardando tus configuraciones recurrentes. Puedes combinar servidores, bases exactas, columnas separadas (Host / IP, Puerto, Instancia, Último uso, Días sin uso), criterios ajustables de limpieza, riesgos de acceso y jobs con fallos. Todo corre 100 % offline, oculta patrones de secretos conocidos y anonimiza hosts, IPs y cuentas bajo demanda o por política corporativa.
               </p>
             </details>
           </div>
@@ -913,7 +955,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.38.1</code>
+              <code id="footer-version-meta">2.38.2</code>
             </p>
           </div>
           <div class="footer-brand">

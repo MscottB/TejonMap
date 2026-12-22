@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.38.2
+
+### Español
+- **Sitio web y Centro de Ayuda actualizados (ES/EN):** se agregó la guía completa del módulo *Reportes* (plantillas rápidas, reportes guardados, alcance granular, columnas separadas, criterios de limpieza, riesgos de acceso, tareas con fallos, exportación HTML/CSV/Markdown con logo opcional y controles de privacidad) tanto en el sitio público como en el Centro de Ayuda de la aplicación.
+- **Documentación al día sobre inactividad y peso estimado:** actualiza las secciones de capacidades, recorrido, preguntas frecuentes, procesos paso a paso y glosario con el último uso resistente a reinicios, la detección de actividad entre escaneos y las mejoras de precisión en almacenamiento de SQL Server, PostgreSQL y MySQL/MariaDB.
+- **Diseño limpio en guías sin captura:** la nueva guía de *Reportes* en el Centro de Ayuda ahora aprovecha todo el ancho disponible cuando un módulo aún no incluye captura de pantalla.
+
+### English
+- **Updated website and Help Center (ES/EN):** added full documentation for the *Reports* module (quick templates, saved presets, granular scope, separate columns, cleanup criteria, access risks, failing scheduled tasks, HTML/CSV/Markdown exports with optional logo, and privacy controls) across both the public website and the in-app Help Center.
+- **Up-to-date inactivity and storage sizing docs:** refreshes capabilities, product tour, FAQ, step-by-step workflows, and glossary with restart-resilient last use, scan-to-scan activity detection, and storage sizing accuracy improvements for SQL Server, PostgreSQL, and MySQL/MariaDB.
+- **Cleaner layout for screenshot-less guides:** the new *Reports* guide inside the Help Center now spans the full card width when a module has no screenshot attached.
+
 ## v2.38.1
 
 ### Español

@@ -26,3 +26,11 @@ Cada versión publicada en [`VERSION`](./VERSION) **debe** tener una sección `#
 1. **Solo orientado al usuario final:** Viñetas breves, precisas y claras sobre cambios visibles para el usuario.
 2. **Sin detalles internos:** Prohibido incluir commits técnicos, números de PR, nombres de archivos internos, refactors o decisiones internas del equipo.
 3. **Verificación obligatoria:** Ejecutar `node scripts/extract-release-notes.mjs --validate-current` antes de commitear y etiquetar un release.
+
+## Política de Sitio Web y Centro de Ayuda
+
+Cada PR que agregue o cambie funcionalidades visibles para el usuario **debe** actualizar en paralelo el sitio web público y el Centro de Ayuda interno (en español e inglés):
+
+1. **Sitio público:** [`site/index.html`](./site/index.html), [`site/ayuda.html`](./site/ayuda.html), [`site/i18n/es.json`](./site/i18n/es.json) y [`site/i18n/en.json`](./site/i18n/en.json), manteniendo paridad exacta de claves ES/EN.
+2. **Centro de Ayuda in-app:** [`frontend/src/data/helpContent.ts`](./frontend/src/data/helpContent.ts), [`frontend/src/i18n/locales/help_es.ts`](./frontend/src/i18n/locales/help_es.ts) y [`frontend/src/i18n/locales/help_en.ts`](./frontend/src/i18n/locales/help_en.ts).
+3. **Verificación obligatoria:** Ejecutar `node scripts/validate-site.mjs` antes de commitear.
