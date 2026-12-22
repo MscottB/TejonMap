@@ -13,7 +13,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tocTitle': 'Quick index',
   'helpCenter.tocStart': 'Getting started',
   'helpCenter.tocCapabilities': 'What it can do and what to consider',
-  'helpCenter.tocModules': 'Modules (11 guides)',
+  'helpCenter.tocModules': 'Modules (12 guides)',
   'helpCenter.tocProcesses': 'Step-by-step processes',
   'helpCenter.tocGlossary': 'A–Z Glossary',
   'helpCenter.tocShortcuts': 'Keyboard shortcuts',
@@ -45,6 +45,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.tasks.t15': 'Trace a multi-hop SQL cascade and domino effect (triggers, SPs, and tables)',
   'helpCenter.tasks.t16': 'Rule out unused DBs and identify a database from source code',
   'helpCenter.tasks.t17': 'Categorize which DBs, tables, SPs, and accounts each application or service uses',
+  'helpCenter.tasks.t18': 'Build and save an executive or technical report (HTML, CSV, and Markdown)',
   'helpCenter.tasks.t12': 'Understand a technical term',
   'helpCenter.tasks.t13': 'Fix a common problem',
 
@@ -90,12 +91,18 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.lineage.pg': 'Yes, within the same database (triggers, functions, and procedures).',
   'helpCenter.caps.lineage.mysql': 'Yes. Follows triggers, routines, cross-database references on the same server (other_db.table), and scheduled events.',
   'helpCenter.caps.lineage.limits': 'Statically deduced from scanned routine bodies. Flags cycles and warns about dynamic SQL (EXEC/EXECUTE) or encrypted routines; does not trace external app/ETL loads.',
-  'helpCenter.caps.activity.name': 'Server activity & last use (DML / DDL)',
-  'helpCenter.caps.activity.what': 'Shows routine frequency, scheduled jobs, and last-use (DML read/write) + structural change (DDL) timestamps and counters by DB and table.',
-  'helpCenter.caps.activity.sql': 'Yes. Frequency and DML dates (sys.dm_db_index_usage_stats) need VIEW SERVER STATE; DDL dates come from sys.objects; SQL Agent jobs need SELECT on msdb.',
-  'helpCenter.caps.activity.pg': 'Yes. DML counters from pg_stat_database / pg_stat_user_tables (plus last scan timestamps on PostgreSQL 16+); PostgreSQL does not store DDL timestamps in catalogs. Frequency uses track_functions and jobs use pg_cron.',
-  'helpCenter.caps.activity.mysql': 'Yes. CREATE_TIME/UPDATE_TIME/LAST_ALTERED from information_schema and table read/write counters from performance_schema (when enabled). Events from information_schema.EVENTS.',
-  'helpCenter.caps.activity.limits': '100% read-only (0 business rows read). Shows the window since the last server restart and lets you cross off inactive DBs to rule them out.',
+  'helpCenter.caps.activity.name': 'Server activity, last use & inactivity',
+  'helpCenter.caps.activity.what': 'Shows routine frequency, scheduled jobs, and restart-resilient last-use/inactivity verdicts (DML/DDL) by DB and table.',
+  'helpCenter.caps.activity.sql': 'Yes. Frequency and DML dates (sys.dm_db_index_usage_stats) need VIEW SERVER STATE; DDL dates come from sys.objects; SQL Agent jobs need SELECT on msdb. Preserves latest timestamps across restarts.',
+  'helpCenter.caps.activity.pg': 'Yes. DML counters from pg_stat_database / pg_stat_user_tables (last scan timestamps on PostgreSQL 16+ and scan-to-scan counter deltas on older versions); PostgreSQL does not store DDL timestamps in catalogs. Frequency uses track_functions and jobs use pg_cron.',
+  'helpCenter.caps.activity.mysql': 'Yes. CREATE_TIME/UPDATE_TIME/LAST_ALTERED from information_schema and table read/write counters from performance_schema (when enabled), detecting activity via scan-to-scan deltas. Events from information_schema.EVENTS.',
+  'helpCenter.caps.activity.limits': '100% read-only (0 business rows read). Classifies each DB as Active, Idle · Nd, Activity seen, Short window, or No data while flagging restarts and inbound references before decommissioning.',
+  'helpCenter.caps.sizing.name': 'Estimated storage (databases, tables & columns)',
+  'helpCenter.caps.sizing.what': 'Estimates storage in KB, MB, GB, or TB for migration and port planning strictly from metadata (0 rows read).',
+  'helpCenter.caps.sizing.sql': 'Yes. Uses true used and unused space (sys.master_files and sys.allocation_units), avoiding index double-counting and including indexed views.',
+  'helpCenter.caps.sizing.pg': 'Yes. Uses pg_database_size, pg_total_relation_size (TOAST separated from page maps), multi-level partitions, and non-null weighted pg_stats.avg_width.',
+  'helpCenter.caps.sizing.mysql': 'Yes. Uses information_schema.TABLES including system-versioned tables and avoids multiplying shared free space when innodb_file_per_table is off.',
+  'helpCenter.caps.sizing.limits': 'Retains 4 decimals (~0.1 KB), refreshes on normal scans without false diffs, preserves prior sizes on low-impact scans, and excludes non-visible DBs from totals. Exports UTF-8 BOM CSV honoring host redaction.',
   'helpCenter.caps.access.name': 'Access & Accounts',
   'helpCenter.caps.access.what': 'Lists accounts, roles, access level, and custody (who is responsible for each account). The "By object" mode shows who can access a given table, view, or procedure.',
   'helpCenter.caps.access.pg': 'Yes. Schema USAGE (the permission to enter a schema) is not captured.',
@@ -112,6 +119,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.applications.name': 'Applications & Services',
   'helpCenter.caps.applications.what': 'Maps which databases, tables, views, routines, accounts, and external services belong to each application or platform, suggests assets offline from notes/custody/sessions, and highlights shared assets and unmapped databases.',
   'helpCenter.caps.applications.limits': '100% offline and encrypted at rest. Asset references use stable canonical keys that survive rescans and automatically remap when importing .tejonmap team bundles.',
+  'helpCenter.caps.reports.name': 'Executive & technical reports',
+  'helpCenter.caps.reports.what': 'Generates 100% offline HTML (with optional logo), per-table CSV, and Markdown reports from quick templates or saved presets.',
+  'helpCenter.caps.reports.limits': 'Combined scope (servers, exact databases, application, or bookmark group), separate connection and activity columns, configurable cleanup criteria, access risks, and failing scheduled tasks. Redacts known secret patterns and anonymizes hosts, IPs, and accounts on demand or under IT policy.',
   'helpCenter.caps.queries.name': 'SQL Queries',
   'helpCenter.caps.queries.what': 'Runs strictly read-only queries.',
   'helpCenter.caps.queries.sql': 'Yes. Accepts local variables (DECLARE @x / SET @x) before the SELECT.',
@@ -177,7 +187,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.explorer.b3':
     'Privilege auditing: answer "What can this login access?" or "Who can access this table?" including inherited roles.',
   'helpCenter.mod.explorer.b4': 'Lineage & Multi-Hop Cascade: trace chained triggers, stored procedures, and table writes/reads (domino effect), open the graph in the Map, or send it to the AI Context Builder.',
-  'helpCenter.mod.explorer.b5': 'Server activity, storage sizing & DB Matcher: inspect last-use (DML/DDL), estimate DB, table (data/indexes/LOB), and heavy-column weight from engine metadata (0 rows read) with CSV/MD export, or paste source identifiers to find the exact database.',
+  'helpCenter.mod.explorer.b5': 'Activity, inactivity, sizing & DB Matcher: review restart-resilient last use (sortable by "Longest unused"), estimate DB, table, and heavy-column weight (4 decimals, no double counting, TOAST/partitions, UTF-8 BOM CSV; 0 rows read), or paste source identifiers to find the exact database.',
   'helpCenter.mod.explorer.b6': 'Bookmark groups: organize favorites into named groups, filter by group, move items between folders, or rename entire groups straight from the bookmarks panel.',
   'helpCenter.mod.explorer.b7': 'Grouped permissions: in the Permission Lens, switch between grouped categories (DENY blocks always visible, Admin, Write, Execute, Read-only, Basic) and the detailed table view.',
   'helpCenter.mod.explorer.caption':
@@ -198,6 +208,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.logbook.b6': 'The catalog tree lists "Tables" and "Views" separately (on PostgreSQL, materialized views carry the "MAT" badge) and every object or routine has a "Who has access" section.',
   'helpCenter.mod.logbook.b7': 'Applications linked from Logbook: link existing applications or create new ones directly in the inspector panel as a single source of truth synced with Applications & Services.',
   'helpCenter.mod.logbook.b8': 'Label conversion: promote a legacy short label into a formal application in one click, or use the "Unify now" banner to migrate older labels without losing roles or notes.',
+  'helpCenter.mod.logbook.b9': 'Sizing & inactivity in Logbook: tree and inspector show estimated storage (heaviest-tables ranking with proportional bars), restart-resilient last use, and "Size ↓" or "Longest unused" sorting.',
   'helpCenter.mod.logbook.caption':
     'Catalog Logbook showing database documentation coverage, note editor, and importance markers.',
 
@@ -306,6 +317,23 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     '"Shared Assets & Coverage" view highlights shared blast radius (2+ apps), deduplicated estimated storage for migration planning, unmapped databases, sending the footprint to AI Context Builder, or exporting a Markdown sheet.',
   'helpCenter.mod.applications.caption':
     'Applications & Services module with multi-DB portfolio, offline suggestions, and shared-assets coverage matrix.',
+
+  'helpCenter.mod.reports.title': '12. Reports',
+  'helpCenter.mod.reports.badge': 'HTML · CSV · Markdown · Presets',
+  'helpCenter.mod.reports.summary':
+    'Build 100% offline executive and technical reports with quick templates, saved presets, granular scope, configurable cleanup criteria, and strict privacy controls.',
+  'helpCenter.mod.reports.b1':
+    'Three built-in templates (Master Inventory, Migration / Port Sheet, and Coverage & Cleanup) plus saved report presets to regenerate recurring reports in one click.',
+  'helpCenter.mod.reports.b2':
+    'Combined scope: entire workspace, one or several servers (with endpoint and DB count), exact cross-server databases, an application, or a bookmark group, plus status, unmapped, and idle-day filters (30, 60, 90, or 180).',
+  'helpCenter.mod.reports.b3':
+    'Configurable columns and cleanup rules: separate Host / IP, Port, and Instance columns, Last use, Idle days, Reads / Writes, Routines, and Sessions; Data · Indexes · Log · Free breakdown and tunable cleanup candidate rules without flagging short-window or unknown DBs.',
+  'helpCenter.mod.reports.b4':
+    'Optional multi-server access risks and failing scheduled tasks sections, exporting self-contained HTML (optional TejonMap logo, print-ready to PDF), per-table UTF-8 BOM CSV, and Markdown.',
+  'helpCenter.mod.reports.b5':
+    'Responsive workspace with collapsible panels, sticky action bar, Hide / Show config toggle, sticky table headers, dynamic scope label, and secret redaction / anonymization on demand or under IT policy.',
+  'helpCenter.mod.reports.caption':
+    'Offline Reports module with templates, granular scope, and HTML/CSV/Markdown preview.',
 
   // Step-by-step processes
   'helpCenter.processes.title': 'Step-by-step processes',
@@ -423,6 +451,13 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.proc.14.s3': 'Switch to "Discover suggestions" and click "Analyze catalog" to import matches from your Logbook notes, account custody, and captured sessions.',
   'helpCenter.proc.14.s4': 'Switch to "Shared Assets & Coverage" to review tables/DBs shared by 2+ applications and databases still missing an owner.',
   'helpCenter.proc.14.s5': 'Click "+ AI Context" to load the full application footprint into AI Context Builder or "Export MD" to save its technical sheet.',
+  'helpCenter.proc.15.title': 'Process 15: Build and save an executive or technical report',
+  'helpCenter.proc.15.goal': 'Goal: produce clear inventory, migration, cleanup, or risk reports in a few clicks and 100% offline.',
+  'helpCenter.proc.15.s1': 'Open "Reports" in the sidebar and choose a quick template (Master Inventory, Migration / Port Sheet, or Coverage & Cleanup) or load a saved preset.',
+  'helpCenter.proc.15.s2': 'Under "Scope", pick the entire workspace, one or more servers, exact databases across servers, an application, or a bookmark group; add status, unmapped, or minimum idle-day filters.',
+  'helpCenter.proc.15.s3': 'Under "Sections & columns", toggle desired blocks (including access risks or failing scheduled tasks), choose columns like Host / IP, Port, Instance, or Last use, and tune cleanup candidate criteria as needed.',
+  'helpCenter.proc.15.s4': 'Under "Branding & privacy", edit title or project metadata, toggle the TejonMap logo, and enable host, IP, and account anonymization (enforced when IT policy requires it).',
+  'helpCenter.proc.15.s5': 'Hide the config panel for full-width preview, save the preset for future runs, and export to HTML (print-ready to PDF), CSV (select target table), or Markdown.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'A–Z Glossary',
@@ -478,6 +513,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.appFootprint.term': 'Application footprint',
   'helpCenter.gloss.appFootprint.def':
     'The set of servers, databases, tables, views, routines, accounts, and external systems mapped to an application or service in TejonMap, including visibility into assets shared with other apps.',
+  'helpCenter.gloss.inactivity.term': 'Inactivity / Last use',
+  'helpCenter.gloss.inactivity.def':
+    'Reliable database usage assessment with 0 rows read: preserves latest timestamps across restarts, detects activity via scan-to-scan counter deltas, and classifies as Active, Idle · Nd, Activity seen, Short window, or No data before recommending decommissioning.',
   'helpCenter.gloss.lineage.term': 'Lineage',
   'helpCenter.gloss.lineage.def': 'Explorer view showing which routines build a table (write to it), where they take their data from, and what the table feeds. Deduced from the code of the scanned routines.',
   'helpCenter.gloss.baseline.term': 'Baseline',
@@ -506,6 +544,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.gloss.virtualFk.term': 'Virtual / inferred relationship',
   'helpCenter.gloss.virtualFk.def':
     'Offline-discovered table relationship inferred by TejonMap from JOINs in SPs, views, or saved queries, shared PKs, or key-name matches on databases without declared FKs. Can be confirmed to persist in the catalog and travel in .tejonmap team bundles.',
+  'helpCenter.gloss.reports.term': 'Offline Reports (Presets)',
+  'helpCenter.gloss.reports.def':
+    '100% local HTML, CSV, and Markdown reports with granular scope, optional logo, configurable cleanup criteria, access risks, failing scheduled tasks, and one-click saved presets.',
   'helpCenter.gloss.rojo.term': 'RED (Strict block)',
   'helpCenter.gloss.rojo.def':
     'Audit status assigned to top-privilege accounts (sysadmin, superuser, global db_owner). TejonMap blocks scanning with zero exceptions to protect production.',

@@ -651,8 +651,8 @@ describe('PR 6 UI, Performance, A11y, Help & Site (D27-D29, C1-C10, N15-N16)', (
     expect(es['context.basketEmpty']).not.toContain('paso 1')
     expect(en['context.summaryEmpty']).not.toContain('step 1')
     expect(en['context.emptyGuideStep3']).not.toContain('step 4')
-    expect(es['helpCenter.tocModules']).toContain('11')
-    expect(en['helpCenter.tocModules']).toContain('11')
+    expect(es['helpCenter.tocModules']).toContain('12')
+    expect(en['helpCenter.tocModules']).toContain('12')
     expect(es['helpCenter.proc.7.s3']).toContain('Actividad')
     expect(en['helpCenter.proc.7.s3']).toContain('Activity')
 

@@ -12,10 +12,12 @@ describe('HelpView', () => {
     setLocale('es')
   })
 
-  it('renders all 11 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
+  it('renders all 12 module guides, processes, glossary, shortcuts, and troubleshooting', () => {
     const wrapper = mount(HelpView)
     expect(wrapper.find('[data-testid="help-view"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(11)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(12)
+    expect(wrapper.find('[data-testid="help-module-reports"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="help-capability-reports"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="help-shot-applications"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="help-glossary-item"]').length).toBeGreaterThanOrEqual(23)
     expect(wrapper.text()).toContain('tejonmap_ro')
@@ -37,7 +39,7 @@ describe('HelpView', () => {
     expect(wrapper.find('[data-testid="help-search-empty"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="help-search-clear"]').trigger('click')
-    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(11)
+    expect(wrapper.findAll('[data-testid^="help-module-"]')).toHaveLength(12)
     wrapper.unmount()
   })
 
@@ -67,7 +69,7 @@ describe('HelpView', () => {
     }
     const wrapper = mount(HelpView, { attachTo: document.body })
     try {
-      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(14)
+      expect(wrapper.findAll('[data-testid^="help-process-"]')).toHaveLength(15)
       expect(wrapper.findAll('[data-testid^="help-task-t"]')).toHaveLength(HELP_TASKS.length)
       for (const task of HELP_TASKS) {
         expect(document.getElementById(`help-section-${task.target}`), task.target).not.toBeNull()
@@ -109,6 +111,9 @@ describe('HelpView', () => {
 
     await wrapper.find('[data-testid="help-goto-updates"]').trigger('click')
     expect(appStore.showUpdateModal).toBe(true)
+
+    await wrapper.find('[data-testid="help-goto-reports"]').trigger('click')
+    expect(appStore.activeTab).toBe('reports')
     wrapper.unmount()
   })
 })

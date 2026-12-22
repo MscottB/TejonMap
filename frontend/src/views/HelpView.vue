@@ -457,7 +457,10 @@ watch(
               </button>
             </div>
 
-            <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+            <div
+              class="mt-4 grid grid-cols-1 gap-4"
+              :class="mod.screenshot ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]' : ''"
+            >
               <ul class="space-y-2 text-xs leading-relaxed text-slate-700">
                 <li
                   v-for="bKey in mod.bulletKeys"

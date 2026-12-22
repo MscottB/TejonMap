@@ -11,7 +11,7 @@ export const helpEs = {
   'helpCenter.tocTitle': 'Índice rápido',
   'helpCenter.tocStart': 'Primeros pasos',
   'helpCenter.tocCapabilities': 'Qué puede hacer y qué considerar',
-  'helpCenter.tocModules': 'Módulos (11 guías)',
+  'helpCenter.tocModules': 'Módulos (12 guías)',
   'helpCenter.tocProcesses': 'Procesos paso a paso',
   'helpCenter.tocGlossary': 'Glosario A–Z',
   'helpCenter.tocShortcuts': 'Atajos de teclado',
@@ -43,6 +43,7 @@ export const helpEs = {
   'helpCenter.tasks.t15': 'Trazar una cascada SQL multi-salto y efecto dominó (triggers, SPs y tablas)',
   'helpCenter.tasks.t16': 'Descartar BDs sin uso e identificar una BD desde el código fuente',
   'helpCenter.tasks.t17': 'Categorizar qué BDs, tablas, SPs y cuentas usa cada aplicación o servicio',
+  'helpCenter.tasks.t18': 'Generar y guardar un reporte ejecutivo o técnico (HTML, CSV y Markdown)',
   'helpCenter.tasks.t12': 'Entender un término técnico',
   'helpCenter.tasks.t13': 'Resolver un problema frecuente',
 
@@ -88,12 +89,18 @@ export const helpEs = {
   'helpCenter.caps.lineage.pg': 'Sí, dentro de la misma base de datos (triggers, funciones y procedimientos).',
   'helpCenter.caps.lineage.mysql': 'Sí. Sigue triggers, rutinas, referencias entre bases del mismo servidor (otra_bd.tabla) y eventos programados.',
   'helpCenter.caps.lineage.limits': 'Se deduce estáticamente del código de las rutinas escaneadas. Marca ciclos y avisa cuando hay SQL dinámico (EXEC/EXECUTE) o rutinas cifradas; no sigue cargas externas (apps/ETL).',
-  'helpCenter.caps.activity.name': 'Actividad del servidor y último uso (DML / DDL)',
-  'helpCenter.caps.activity.what': 'Muestra frecuencia de rutinas, jobs programados y fechas/conteos de último uso (lecturas/escrituras DML) y cambios estructurales (DDL) por BD y tabla.',
-  'helpCenter.caps.activity.sql': 'Sí. Frecuencia y fechas DML (sys.dm_db_index_usage_stats) requieren VIEW SERVER STATE; fechas DDL provienen de sys.objects; jobs de SQL Agent requieren SELECT en msdb.',
-  'helpCenter.caps.activity.pg': 'Sí. Conteos DML desde pg_stat_database / pg_stat_user_tables (y fecha de último escaneo en PostgreSQL 16+); PostgreSQL no guarda fechas DDL en catálogo. Frecuencia usa track_functions y jobs usan pg_cron.',
-  'helpCenter.caps.activity.mysql': 'Sí. Fechas CREATE_TIME/UPDATE_TIME/LAST_ALTERED desde information_schema y conteos de lecturas/escrituras desde performance_schema (si está activo). Eventos desde information_schema.EVENTS.',
-  'helpCenter.caps.activity.limits': '100 % solo lectura (0 filas de negocio leídas). Muestra la ventana desde el último arranque del servidor y permite tachar BDs sin actividad para descartarlas.',
+  'helpCenter.caps.activity.name': 'Actividad del servidor, último uso e inactividad',
+  'helpCenter.caps.activity.what': 'Muestra frecuencia de rutinas, jobs programados y último uso/inactividad resistente a reinicios (DML/DDL) por BD y tabla.',
+  'helpCenter.caps.activity.sql': 'Sí. Frecuencia y fechas DML (sys.dm_db_index_usage_stats) requieren VIEW SERVER STATE; fechas DDL provienen de sys.objects; jobs de SQL Agent requieren SELECT en msdb. Conserva las fechas más recientes tras reinicios.',
+  'helpCenter.caps.activity.pg': 'Sí. Conteos DML desde pg_stat_database / pg_stat_user_tables (fecha de último escaneo en PostgreSQL 16+ y variación de contadores entre escaneos en versiones anteriores); no guarda fechas DDL en catálogo. Frecuencia usa track_functions y jobs usan pg_cron.',
+  'helpCenter.caps.activity.mysql': 'Sí. Fechas CREATE_TIME/UPDATE_TIME/LAST_ALTERED desde information_schema y conteos de lecturas/escrituras desde performance_schema (si está activo), detectando actividad por variación entre escaneos. Eventos desde information_schema.EVENTS.',
+  'helpCenter.caps.activity.limits': '100 % solo lectura (0 filas de negocio leídas). Clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos, avisando reinicios o referencias entrantes antes de dar de baja.',
+  'helpCenter.caps.sizing.name': 'Peso estimado (bases, tablas y columnas)',
+  'helpCenter.caps.sizing.what': 'Estima almacenamiento en KB, MB, GB o TB para planificar migraciones y ports usando solo metadatos (0 filas leídas).',
+  'helpCenter.caps.sizing.sql': 'Sí. Espacio ocupado real y sin usar (sys.master_files y sys.allocation_units), evitando doble conteo de índices e incluyendo vistas indexadas.',
+  'helpCenter.caps.sizing.pg': 'Sí. pg_database_size, pg_total_relation_size (TOAST separado de mapas de página), particiones multinivel y pg_stats.avg_width ponderado por filas no nulas.',
+  'helpCenter.caps.sizing.mysql': 'Sí. information_schema.TABLES incluyendo tablas versionadas del sistema y resguardo ante innodb_file_per_table desactivado.',
+  'helpCenter.caps.sizing.limits': 'Conserva hasta 4 decimales (~0,1 KB), actualiza en escaneos normales sin falsos diffs, preserva tamaños previos en bajo impacto y excluye BDs no visibles en totales. Exporta CSV con BOM UTF-8 respetando anonimización.',
   'helpCenter.caps.access.name': 'Accesos & Cuentas',
   'helpCenter.caps.access.what': 'Lista cuentas, roles, nivel de acceso y custodia (quién es responsable de cada cuenta). El modo «Por objeto» muestra quién puede acceder a una tabla, vista o procedimiento.',
   'helpCenter.caps.access.pg': 'Sí. No se capta el USAGE de los esquemas (el permiso para entrar a un esquema).',
@@ -110,6 +117,9 @@ export const helpEs = {
   'helpCenter.caps.applications.name': 'Aplicaciones & Servicios',
   'helpCenter.caps.applications.what': 'Mapea qué BDs, tablas, vistas, rutinas, cuentas y servicios externos utiliza cada aplicación o plataforma, descubre activos offline desde notas/custodia/sesiones y detecta activos compartidos y BDs sin dueño.',
   'helpCenter.caps.applications.limits': '100 % offline y cifrado en reposo. Las referencias usan claves canónicas que sobreviven a re-escaneos y se remapean automáticamente al importar paquetes .tejonmap.',
+  'helpCenter.caps.reports.name': 'Reportes ejecutivos y técnicos',
+  'helpCenter.caps.reports.what': 'Genera informes 100 % offline en HTML (con logo opcional), CSV por tabla y Markdown usando plantillas rápidas o configuraciones guardadas.',
+  'helpCenter.caps.reports.limits': 'Alcance combinado (servidores, bases exactas, aplicación o grupo de favoritos), columnas separadas de conexión y uso, criterios ajustables de limpieza, riesgos de acceso y tareas programadas con fallos. Oculta patrones de secretos conocidos y anonimiza hosts, IPs y cuentas bajo demanda o por política TI.',
   'helpCenter.caps.queries.name': 'Consultas SQL',
   'helpCenter.caps.queries.what': 'Ejecuta consultas estrictamente de solo lectura.',
   'helpCenter.caps.queries.sql': 'Sí. Admite variables locales (DECLARE @x / SET @x) antes del SELECT.',
@@ -175,7 +185,7 @@ export const helpEs = {
   'helpCenter.mod.explorer.b3':
     'Auditoría de privilegios: consulta «¿A qué accede este login?» o «¿Quién tiene acceso a esta tabla?» incluyendo herencia de roles.',
   'helpCenter.mod.explorer.b4': 'Linaje y Cascada multi-salto: traza qué triggers, procedimientos y funciones leen o escriben una tabla en cadena (efecto dominó) y ábrelo en el Mapa o envíalo al Constructor IA.',
-  'helpCenter.mod.explorer.b5': 'Actividad del servidor, peso y coincidencia de BD: revisa último uso (DML/DDL), estima el peso de BDs, tablas (datos/índices/LOB) y columnas pesadas desde metadatos (0 filas leídas) con exportación CSV/MD, o pega identificadores de tu código para hallar la BD exacta.',
+  'helpCenter.mod.explorer.b5': 'Actividad, inactividad, peso y coincidencia de BD: revisa último uso resistente a reinicios (ordenable por «Más tiempo sin uso»), estima el peso de BDs, tablas y columnas pesadas (4 decimales, sin doble conteo, TOAST/particiones y CSV con BOM UTF-8; 0 filas leídas) o pega identificadores de tu código para hallar la BD exacta.',
   'helpCenter.mod.explorer.b6': 'Grupos de favoritos: organiza tus marcadores en grupos con nombre, filtra por grupo, cambia elementos de carpeta o renombra grupos completos desde el panel de favoritos.',
   'helpCenter.mod.explorer.b7': 'Permisos agrupados: en la Lente de Permisos alterna entre vista agrupada por categoría (Bloqueos DENY siempre visibles, Administración, Escritura, Ejecución, Lectura y Básico) y tabla detallada.',
   'helpCenter.mod.explorer.caption':
@@ -196,6 +206,7 @@ export const helpEs = {
   'helpCenter.mod.logbook.b6': 'El árbol del catálogo lista «Tablas» y «Vistas» por separado (en PostgreSQL las vistas materializadas llevan la marca «MAT») y cada objeto o rutina tiene una sección «Quién tiene acceso».',
   'helpCenter.mod.logbook.b7': 'Aplicaciones vinculadas desde la Bitácora: asocia o crea aplicaciones directamente en la ficha del elemento con sincronización única hacia Aplicaciones & Servicios.',
   'helpCenter.mod.logbook.b8': 'Conversión de etiquetas: convierte una etiqueta corta antigua en una aplicación formal con un clic o usa el aviso «Unificar ahora» para migrar etiquetas previas sin perder roles ni notas.',
+  'helpCenter.mod.logbook.b9': 'Peso e inactividad en la base: el árbol y el inspector muestran almacenamiento estimado (ranking de tablas más pesadas con barras proporcionales), último uso resistente a reinicios y orden «Tamaño ↓» o «Más tiempo sin uso».',
   'helpCenter.mod.logbook.caption':
     'Bitácora de Catálogo con resumen por base de datos, editor de notas y etiquetas de importancia.',
 
@@ -304,6 +315,23 @@ export const helpEs = {
     'Vista «Activos compartidos & Cobertura» para ver el radio de impacto compartido (2+ apps), el peso estimado deduplicado para planificar migraciones, detectar BDs sin aplicación, enviar la huella al Constructor IA o exportar ficha Markdown.',
   'helpCenter.mod.applications.caption':
     'Módulo Aplicaciones & Servicios con portafolio multi-BD, sugerencias offline y matriz de activos compartidos.',
+
+  'helpCenter.mod.reports.title': '12. Reportes',
+  'helpCenter.mod.reports.badge': 'HTML · CSV · Markdown · Presets',
+  'helpCenter.mod.reports.summary':
+    'Genera informes ejecutivos y técnicos 100 % offline con plantillas rápidas, reportes guardados, alcance granular, criterios configurables de limpieza y controles estrictos de privacidad.',
+  'helpCenter.mod.reports.b1':
+    'Tres plantillas integradas (Inventario Maestro, Ficha de Migración / Port y Cobertura y Limpieza) más reportes guardados para emitir informes recurrentes en un clic.',
+  'helpCenter.mod.reports.b2':
+    'Alcance combinado: todo el espacio, uno o varios servidores (con endpoint y conteo de BDs), bases exactas multiservidor, aplicación o grupo de favoritos, más filtros de estado, sin dueño y días sin uso (30, 60, 90 o 180).',
+  'helpCenter.mod.reports.b3':
+    'Columnas y criterios ajustables: incluye Host / IP, Puerto e Instancia por separado, Último uso, Días sin uso, Lecturas / Escrituras, Rutinas y Sesiones; desglosa Datos · Índices · Log · Libre y personaliza reglas de candidatas a limpieza sin marcar ventanas cortas o desconocidas.',
+  'helpCenter.mod.reports.b4':
+    'Bloques opcionales de riesgos de acceso multiservidor y tareas programadas con fallos, con exportación a HTML autocontenido (logo de TejonMap opcional y listo para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown.',
+  'helpCenter.mod.reports.b5':
+    'Interfaz adaptable con paneles desplegables, barra de acciones fija, botón Ocultar / Mostrar configuración, tablas con encabezados fijos, alcance dinámico y ocultamiento de secretos / anonimización bajo demanda o por política TI.',
+  'helpCenter.mod.reports.caption':
+    'Módulo Reportes offline con plantillas, alcance granular y vista previa HTML/CSV/Markdown.',
 
   // Step-by-step processes
   'helpCenter.processes.title': 'Procesos paso a paso',
@@ -421,6 +449,13 @@ export const helpEs = {
   'helpCenter.proc.14.s3': 'Abre la pestaña «Descubrir sugerencias» y pulsa «Analizar catálogo» para importar coincidencias desde tus notas de Bitácora, custodia de cuentas y sesiones.',
   'helpCenter.proc.14.s4': 'Cambia a «Activos compartidos & Cobertura» para revisar qué tablas/BDs son usadas por 2 o más aplicaciones y qué BDs aún no tienen dueño.',
   'helpCenter.proc.14.s5': 'Pulsa «+ Contexto IA» para cargar la huella completa de la aplicación en el Constructor IA o «Exportar MD» para generar su ficha técnica.',
+  'helpCenter.proc.15.title': 'Proceso 15: Generar y guardar un reporte ejecutivo o técnico',
+  'helpCenter.proc.15.goal': 'Meta: producir informes claros de inventario, migración, limpieza o riesgos en pocos clics y 100 % offline.',
+  'helpCenter.proc.15.s1': 'Abre «Reportes» en la barra lateral y elige una plantilla rápida (Inventario Maestro, Ficha de Migración / Port o Cobertura y Limpieza) o carga un reporte guardado.',
+  'helpCenter.proc.15.s2': 'En «Alcance», selecciona todo el espacio, uno o varios servidores, bases exactas combinadas entre servidores, una aplicación o un grupo de favoritos; añade filtros de estado, sin dueño o días mínimos sin uso.',
+  'helpCenter.proc.15.s3': 'En «Secciones y columnas», activa los bloques necesarios (incluido riesgos de acceso o tareas con fallos), marca columnas como Host / IP, Puerto, Instancia o Último uso y ajusta los criterios de candidatas a limpieza si aplica.',
+  'helpCenter.proc.15.s4': 'En «Identidad y privacidad», edita título o proyecto, decide si incluyes el logo de TejonMap y activa la anonimización de hosts, IPs y cuentas (obligatoria si tu política TI lo exige).',
+  'helpCenter.proc.15.s5': 'Oculta la configuración si necesitas vista previa a ancho completo, guarda el preset para reutilizarlo y exporta en HTML (listo para imprimir a PDF), CSV (elige la tabla) o Markdown.',
 
   // Glossary A-Z
   'helpCenter.glossary.title': 'Glosario A–Z',
@@ -476,6 +511,9 @@ export const helpEs = {
   'helpCenter.gloss.appFootprint.term': 'Huella de aplicación',
   'helpCenter.gloss.appFootprint.def':
     'Conjunto de servidores, bases de datos, tablas, vistas, rutinas, cuentas y sistemas externos vinculados a una aplicación o servicio en TejonMap, con visibilidad de activos compartidos con otras apps.',
+  'helpCenter.gloss.inactivity.term': 'Inactividad / Último uso',
+  'helpCenter.gloss.inactivity.def':
+    'Evaluación confiable del uso real de cada BD sin leer filas: conserva las fechas más recientes tras reinicios, detecta actividad por variación de contadores entre escaneos y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.',
   'helpCenter.gloss.lineage.term': 'Linaje',
   'helpCenter.gloss.lineage.def': 'Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.',
   'helpCenter.gloss.baseline.term': 'Línea base (Baseline)',
@@ -504,6 +542,9 @@ export const helpEs = {
   'helpCenter.gloss.virtualFk.term': 'Relación virtual / inferida',
   'helpCenter.gloss.virtualFk.def':
     'Vínculo entre tablas detectado offline por TejonMap a partir de JOINs en SPs, vistas o consultas guardadas, PKs compartidas o coincidencia de claves en bases sin FKs declaradas. Puede confirmarse para persistir en el catálogo y viajar en paquetes .tejonmap.',
+  'helpCenter.gloss.reports.term': 'Reportes offline (Presets)',
+  'helpCenter.gloss.reports.def':
+    'Informes HTML, CSV y Markdown generados 100 % en local con alcance granular, logo opcional, criterios ajustables de limpieza, riesgos de acceso, tareas con fallos y configuraciones guardables en un clic.',
   'helpCenter.gloss.rojo.term': 'ROJO (Bloqueo estricto)',
   'helpCenter.gloss.rojo.def':
     'Estado de auditoría asignado a cuentas con privilegios máximos (sysadmin, superuser, db_owner global). TejonMap bloquea el escaneo sin excepción para proteger producción.',

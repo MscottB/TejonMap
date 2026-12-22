@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.38.1</code>
+          <code id="header-version-pill" class="brand-ver">v2.38.2</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -142,7 +142,7 @@
             <ul class="help-toc-list">
               <li><a href="#start" data-i18n="help.toc.start">Primeros pasos</a></li>
               <li><a href="#capabilities" data-i18n="help.toc.capabilities">Qué puede hacer y qué considerar</a></li>
-              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (11 guías)</a></li>
+              <li><a href="#modules" data-i18n="help.toc.modules">Módulos (12 guías)</a></li>
               <li class="help-toc-sub"><a href="#mod-1" data-i18n="help.mod.1.title">1. Servidores & Seguridad</a></li>
               <li class="help-toc-sub"><a href="#mod-2" data-i18n="help.mod.2.title">2. Mapa de Arquitectura</a></li>
               <li class="help-toc-sub"><a href="#mod-3" data-i18n="help.mod.3.title">3. Explorador & Permisos</a></li>
@@ -154,6 +154,7 @@
               <li class="help-toc-sub"><a href="#mod-9" data-i18n="help.mod.9.title">9. Accesos &amp; Cuentas</a></li>
               <li class="help-toc-sub"><a href="#mod-10" data-i18n="help.mod.10.title">10. Historial &amp; Cambios</a></li>
               <li class="help-toc-sub"><a href="#mod-11" data-i18n="help.mod.11.title">11. Aplicaciones &amp; Servicios</a></li>
+              <li class="help-toc-sub"><a href="#mod-12" data-i18n="help.mod.12.title">12. Reportes</a></li>
               <li><a href="#processes" data-i18n="help.toc.processes">Procesos paso a paso</a></li>
               <li><a href="#glossary" data-i18n="help.toc.glossary">Glosario A–Z</a></li>
               <li><a href="#shortcuts" data-i18n="help.toc.shortcuts">Atajos de teclado</a></li>
@@ -192,6 +193,7 @@
                     <li data-help-item><a href="#proc-10" data-i18n="help.tasks.t11">Encontrar una cuenta entre miles</a></li>
                     <li data-help-item><a href="#proc-11" data-i18n="help.tasks.t14">Congelar una línea base y comparar cambios (o cruzar DESA vs. PROD)</a></li>
                     <li data-help-item><a href="#proc-14" data-i18n="help.tasks.t15">Categorizar aplicaciones, activos compartidos y cobertura</a></li>
+                    <li data-help-item><a href="#proc-15" data-i18n="help.tasks.t18">Generar reportes personalizables (HTML, CSV y Markdown)</a></li>
                     <li data-help-item><a href="#glossary" data-i18n="help.tasks.t12">Entender un término técnico</a></li>
                     <li data-help-item><a href="#troubleshooting" data-i18n="help.tasks.t13">Resolver un problema frecuente</a></li>
                   </ul>
@@ -340,6 +342,16 @@
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.yes">Sí</td>
                       <td data-i18n="help.caps.applications.limits">100 % local y cifrado. Sugiere activos automáticamente a partir de nombres, Bitácora, custodia y sesiones, exporta fichas a Markdown/JSON y viaja en paquetes .tejonmap.</td>
+                    </tr>
+                    <tr data-help-item>
+                      <th scope="row">
+                        <strong data-i18n="help.caps.reports.name">Reportes ejecutivos y técnicos</strong>
+                        <span data-i18n="help.caps.reports.what">Genera informes 100 % offline en HTML (con logo opcional), CSV por tabla y Markdown usando plantillas rápidas o configuraciones guardadas.</span>
+                      </th>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.yes">Sí</td>
+                      <td data-i18n="help.caps.reports.limits">Alcance combinado (servidores, bases exactas, aplicación o grupo de favoritos), columnas separadas de conexión y uso, criterios ajustables de limpieza, riesgos de acceso y jobs con fallos. Oculta patrones de secretos conocidos y anonimiza hosts, IPs y cuentas bajo demanda o por política TI.</td>
                     </tr>
                     <tr data-help-item>
                       <th scope="row">
@@ -727,6 +739,41 @@
                     </figure>
                   </div>
                 </article>
+
+                <article id="mod-12" class="help-mod-card" data-help-item>
+                  <div class="help-mod-head">
+                    <h3 data-i18n="help.mod.12.title">12. Reportes</h3>
+                    <span class="help-badge" data-i18n="help.mod.12.badge">HTML · CSV · Markdown · Presets</span>
+                  </div>
+                  <p class="help-mod-summary" data-i18n="help.mod.12.summary">Genera informes ejecutivos y técnicos 100 % offline con plantillas rápidas, reportes guardados, alcance granular, criterios configurables de limpieza y controles estrictos de privacidad.</p>
+                  <div class="help-mod-grid">
+                    <ul class="help-bullets">
+                      <li data-i18n="help.mod.12.b1">Tres plantillas integradas (Inventario Maestro, Ficha de Migración / Port y Cobertura y Limpieza) más reportes guardados para regenerar configuraciones recurrentes en un clic.</li>
+                      <li data-i18n="help.mod.12.b2">Alcance combinado: todo el espacio, uno o varios servidores (con endpoint y conteo de BDs), bases exactas multiservidor, aplicación o grupo de favoritos, junto con filtros de estado, sin dueño y días sin uso (30, 60, 90 o 180).</li>
+                      <li data-i18n="help.mod.12.b3">Columnas y criterios ajustables: incluye Host / IP, Puerto e Instancia por separado, Último uso, Días sin uso, Lecturas / Escrituras, Rutinas y Sesiones; desglosa Datos · Índices · Log · Libre y personaliza reglas de candidatas a limpieza sin marcar ventanas cortas o desconocidas.</li>
+                      <li data-i18n="help.mod.12.b4">Secciones opcionales de riesgos de acceso multiservidor y jobs con fallos, con exportación a HTML autocontenido (logo de TejonMap opcional y listo para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown.</li>
+                      <li data-i18n="help.mod.12.b5">Interfaz adaptable con paneles desplegables, barra de acciones fija, botón Ocultar / Mostrar configuración, tablas con encabezados fijos, alcance dinámico y ocultamiento de secretos / anonimización bajo demanda o por política TI.</li>
+                    </ul>
+                    <div class="why-cards-grid">
+                      <div class="why-card">
+                        <h3 data-i18n="tour.s9Card1Title">Plantillas y reportes guardados</h3>
+                        <p data-i18n="tour.s9Card1Body">Arranca con Inventario Maestro, Ficha de Migración / Port o Cobertura y Limpieza, y guarda tus configuraciones completas para emitir informes recurrentes en un clic.</p>
+                      </div>
+                      <div class="why-card">
+                        <h3 data-i18n="tour.s9Card2Title">Desglose de peso y limpieza</h3>
+                        <p data-i18n="tour.s9Card2Body">Muestra Datos · Índices · Log · Libre bajo el peso total y personaliza reglas de baja, inactividad confirmada, sin aplicación, no visible y umbral MB de libre/log excesivo.</p>
+                      </div>
+                      <div class="why-card">
+                        <h3 data-i18n="tour.s9Card3Title">Riesgos de acceso y jobs con fallos</h3>
+                        <p data-i18n="tour.s9Card3Body">Incluye bloques opcionales con cuentas privilegiadas o de escritura multiservidor y tareas programadas con errores recientes, tasa de fallo y último error redactado.</p>
+                      </div>
+                      <div class="why-card">
+                        <h3 data-i18n="tour.s9Card4Title">HTML con logo, CSV y Markdown</h3>
+                        <p data-i18n="tour.s9Card4Body">HTML autocontenido con logo de TejonMap opcional y tooltips explicativos, CSV por tabla (incluye riesgos, jobs e inactividad) y Markdown listo para copiar o guardar.</p>
+                      </div>
+                    </div>
+                  </div>
+                </article>
               </div>
             </section>
 
@@ -906,6 +953,18 @@
                     <li data-i18n="help.proc.14.s5">Exporta la huella completa de una aplicación a Markdown/JSON, envíala al Constructor IA o compártela en un paquete cifrado .tejonmap.</li>
                   </ol>
                 </article>
+
+                <article id="proc-15" class="help-process-card" data-help-item>
+                  <h3 data-i18n="help.proc.15.title">Proceso 15: Generar y guardar un reporte ejecutivo o técnico</h3>
+                  <p class="help-proc-goal" data-i18n="help.proc.15.goal">Meta: producir informes claros de inventario, migración, limpieza o riesgos en pocos clics y 100 % offline.</p>
+                  <ol class="help-steps">
+                    <li data-i18n="help.proc.15.s1">Abre «Reportes» en la barra lateral y elige una plantilla rápida (Inventario Maestro, Ficha de Migración / Port o Cobertura y Limpieza) o carga un reporte guardado.</li>
+                    <li data-i18n="help.proc.15.s2">En «Alcance», selecciona todo el espacio, uno o varios servidores, bases exactas combinadas entre servidores, una aplicación o un grupo de favoritos; añade filtros de estado, sin dueño o días mínimos sin uso.</li>
+                    <li data-i18n="help.proc.15.s3">En «Secciones y columnas», activa los bloques necesarios (incluido riesgos de acceso o jobs con fallos), marca columnas como Host / IP, Puerto, Instancia o Último uso y ajusta los criterios de candidatas a limpieza si aplica.</li>
+                    <li data-i18n="help.proc.15.s4">En «Identidad y privacidad», edita título o proyecto, decide si incluyes el logo de TejonMap y activa la anonimización de hosts, IPs y cuentas (obligatoria si tu política TI lo exige).</li>
+                    <li data-i18n="help.proc.15.s5">Oculta la configuración si necesitas vista previa a ancho completo, guarda el preset para reutilizarlo y exporta en HTML (listo para imprimir a PDF), CSV (elige la tabla) o Markdown.</li>
+                  </ol>
+                </article>
               </div>
             </section>
 
@@ -924,6 +983,7 @@
                   <button type="button" class="help-letter-btn" data-glossary-letter="E">E</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="F">F</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="G">G</button>
+                  <button type="button" class="help-letter-btn" data-glossary-letter="I">I</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="L">L</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="M">M</button>
                   <button type="button" class="help-letter-btn" data-glossary-letter="O">O</button>
@@ -989,6 +1049,10 @@
                   <dt data-i18n="help.gloss.graphrag.t">Graph-RAG (Contexto Inteligente)</dt>
                   <dd data-i18n="help.gloss.graphrag.d">Búsqueda local sobre SQLite que combina texto + vecinos FK a 1 salto + rutinas referenciadas dentro de un presupuesto de tokens.</dd>
                 </div>
+                <div class="help-gloss-card" data-help-item data-letter="I">
+                  <dt data-i18n="help.gloss.inactivity.t">Inactividad / Último uso</dt>
+                  <dd data-i18n="help.gloss.inactivity.d">Evaluación confiable del uso real de cada BD sin leer filas: conserva las fechas más recientes tras reinicios, detecta actividad por variación de contadores entre escaneos y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.</dd>
+                </div>
                 <div class="help-gloss-card" data-help-item data-letter="L">
                   <dt data-i18n="help.gloss.lineage.t">Linaje</dt>
                   <dd data-i18n="help.gloss.lineage.d">Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.</dd>
@@ -1032,6 +1096,10 @@
                 <div class="help-gloss-card" data-help-item data-letter="R">
                   <dt data-i18n="help.gloss.virtualfk.t">Relación virtual / inferida</dt>
                   <dd data-i18n="help.gloss.virtualfk.d">Vínculo entre tablas inferido offline desde JOINs en SPs, vistas o consultas guardadas, PKs compartidas o coincidencia de claves en bases sin FKs declaradas. Puede confirmarse y compartirse en paquetes .tejonmap.</dd>
+                </div>
+                <div class="help-gloss-card" data-help-item data-letter="R">
+                  <dt data-i18n="help.gloss.reports.t">Reportes offline (Presets)</dt>
+                  <dd data-i18n="help.gloss.reports.d">Informes HTML, CSV y Markdown generados 100 % en local con alcance granular, logo opcional, criterios ajustables de limpieza, riesgos de acceso, jobs con fallos y configuraciones guardables en un clic.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="R">
                   <dt data-i18n="help.gloss.rojo.t">ROJO (Bloqueo estricto)</dt>
@@ -1157,7 +1225,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.38.1</code>
+              <code id="footer-version-meta">2.38.2</code>
             </p>
           </div>
           <div class="footer-brand">
