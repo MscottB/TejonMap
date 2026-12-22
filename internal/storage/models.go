@@ -436,4 +436,11 @@ type CatalogBookmarkRecord struct {
 	Notes              string   `json:"notes"`
 	CreatedAt          string   `json:"created_at"`
 	UpdatedAt          string   `json:"updated_at"`
+	// Transient read-time storage metrics populated by Service; not stored in SQLite or exported in .tejonmap bundles.
+	SizeMB         float64 `json:"size_mb,omitempty"`
+	StorageDataMB  float64 `json:"storage_data_mb,omitempty"`
+	StorageIndexMB float64 `json:"storage_index_mb,omitempty"`
+	StorageLogMB   float64 `json:"storage_log_mb,omitempty"`
+	StorageLobMB   float64 `json:"storage_lob_mb,omitempty"`
+	StorageFreeMB  float64 `json:"storage_free_mb,omitempty"`
 }

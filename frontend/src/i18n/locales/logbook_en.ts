@@ -289,6 +289,7 @@ export const logbookEn: Record<LogbookKey, string> = {
   'logbook.treeSortLabel': 'Order',
   'logbook.treeSortMarked': 'Favorites and marked first',
   'logbook.treeSortAlpha': 'Alphabetical',
+  'logbook.treeSortSize': 'Size ↓',
   'logbook.appLabelLabel': 'Short label (optional)',
   'logbook.appLabelPlaceholder': 'E.g. Billing, LEGACY, v2. Press Enter to save',
   'logbook.shortLabelHint': 'Optional local alias shown next to the name (does not create a formal application).',

@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
-import type { ColumnRecord } from '../types/api'
+import type { ColumnRecord, ObjectStorageInfo } from '../types/api'
+import {
+  analyzeColumnSizing,
+  columnWeightBadgeClass,
+  columnWeightLabelKey,
+  formatSizeMB,
+} from '../utils/storageSizing'
 
 const props = defineProps<{
   columns: ColumnRecord[]
@@ -10,7 +16,16 @@ const props = defineProps<{
   title?: string
   testId?: string
   maxHeightClass?: string
+  objectStorage?: ObjectStorageInfo | null
+  rowEstimate?: number
 }>()
+
+function colSizing(col: ColumnRecord) {
+  return analyzeColumnSizing(col, {
+    rowEstimate: props.rowEstimate,
+    pgAvgWidth: props.objectStorage?.col_avg_width?.[col.name],
+  })
+}
 
 const emit = defineEmits<{
   (e: 'select', col: ColumnRecord): void
@@ -86,6 +101,33 @@ const filteredColumns = computed<ColumnRecord[]>(() => {
             <span class="truncate font-mono font-semibold text-tejon-navy">{{ col.name }}</span>
           </span>
           <span class="flex shrink-0 items-center gap-1 font-mono text-[10px]">
+            <span
+              v-if="colSizing(col).category"
+              :title="t('storage.heavyColTooltip')"
+              class="rounded border px-1 py-0 font-sans text-[9px] font-semibold"
+              :class="columnWeightBadgeClass(colSizing(col).category!)"
+            >
+              {{ t(columnWeightLabelKey(colSizing(col).category!)) }}
+            </span>
+            <span
+              v-if="colSizing(col).pgAvgWidth"
+              :title="
+                t('storage.pgEstColSize', {
+                  bytes: colSizing(col).pgAvgWidth!,
+                  size: formatSizeMB(colSizing(col).estimatedColumnMB) || '—',
+                })
+              "
+              class="rounded bg-emerald-50 px-1 py-0 text-[9px] font-semibold text-tejon-emerald-dark"
+            >
+              {{ t('storage.pgAvgWidthHint', { bytes: colSizing(col).pgAvgWidth! }) }}<template v-if="(colSizing(col).estimatedColumnMB ?? 0) >= 0.1"> · {{ formatSizeMB(colSizing(col).estimatedColumnMB) }}</template>
+            </span>
+            <span
+              v-else-if="colSizing(col).fixedBytes"
+              :title="t('storage.fixedBytesTooltip', { bytes: colSizing(col).fixedBytes! })"
+              class="rounded bg-slate-100 px-1 py-0 text-[9px] text-slate-500"
+            >
+              {{ t('storage.fixedBytesHint', { bytes: colSizing(col).fixedBytes! }) }}
+            </span>
             <span v-if="col.data_type" class="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
               {{ col.data_type }}
             </span>

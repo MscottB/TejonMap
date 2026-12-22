@@ -10,6 +10,7 @@ import {
   FilePenLine,
   FolderTree,
   GitFork,
+  HardDrive,
   KeyRound,
   Plus,
   Save,
@@ -33,6 +34,7 @@ import {
   type CatalogDependencyRecord,
   type ColumnRecord,
   type DatabaseRecord,
+  type DBObjectRecord,
   type SavedQueryRecord,
   type ServerView,
 } from '../types/api'
@@ -58,6 +60,15 @@ import {
   type LogbookNodeSelection,
 } from '../utils/logbook'
 import { applyAppLabel, extractAppLabel } from '../utils/markers'
+import {
+  analyzeColumnSizing,
+  columnWeightBadgeClass,
+  columnWeightLabelKey,
+  formatSizeMB,
+  objectTotalSizeMB,
+  parseDatabaseStorage,
+  parseObjectStorage,
+} from '../utils/storageSizing'
 import CatalogBookmarkControl from './CatalogBookmarkControl.vue'
 import CatalogColumnMetaList from './CatalogColumnMetaList.vue'
 import LogbookAskAIPanel from './LogbookAskAIPanel.vue'
@@ -81,6 +92,7 @@ const props = withDefaults(
     applications?: ApplicationRecord[]
     assetAppLinks?: AssetApplicationLink[]
     selectedColumnRecord?: ColumnRecord | null
+    selectedObjectRecord?: DBObjectRecord | null
     selectedObjectColumns?: ColumnRecord[]
     loadingObjectColumns?: boolean
     descDraft: string
@@ -94,6 +106,7 @@ const props = withDefaults(
     applications: () => [],
     assetAppLinks: () => [],
     selectedColumnRecord: null,
+    selectedObjectRecord: null,
     selectedObjectColumns: () => [],
     loadingObjectColumns: false,
     activeTab: undefined,
@@ -282,6 +295,75 @@ const selectedDatabaseRecord = computed<DatabaseRecord | null>(() => {
   const cur = props.selected
   if (!cur || cur.kind !== 'database' || !cur.serverId || !cur.databaseId) return null
   return (props.databasesByServer[cur.serverId] ?? []).find((d) => d.id === cur.databaseId) ?? null
+})
+
+const selectedServerRecord = computed<ServerView | null>(() => {
+  const cur = props.selected
+  if (!cur || cur.kind !== 'server' || !cur.serverId) return null
+  return props.servers.find((s) => s.id === cur.serverId) ?? null
+})
+
+const selectedDatabaseStorage = computed(() =>
+  parseDatabaseStorage(selectedDatabaseRecord.value?.metadata_json)
+)
+
+const selectedObjectStorage = computed(() =>
+  parseObjectStorage(props.selectedObjectRecord?.metadata_json)
+)
+
+const selectedObjectTotalMB = computed(() =>
+  props.selectedObjectRecord ? objectTotalSizeMB(props.selectedObjectRecord) : 0
+)
+
+const selectedObjectHeavyColCount = computed(() => {
+  if (props.selected?.kind !== 'object') return 0
+  let count = 0
+  for (const col of props.selectedObjectColumns) {
+    if (analyzeColumnSizing(col).isHeavy) count++
+  }
+  return count
+})
+
+const selectedColumnSizing = computed(() => {
+  if (props.selected?.kind !== 'column' || !props.selectedColumnRecord) return null
+  return analyzeColumnSizing(props.selectedColumnRecord, {
+    rowEstimate: props.selectedObjectRecord?.row_estimate,
+    pgAvgWidth: selectedObjectStorage.value?.col_avg_width?.[props.selectedColumnRecord.name],
+  })
+})
+
+const inspectorStorageSummary = computed(() => {
+  const cur = props.selected
+  if (!cur) return null
+  if (cur.kind === 'server') {
+    const total = formatSizeMB(selectedServerRecord.value?.total_size_mb)
+    if (!total) return null
+    return { total, chips: [] as string[], heavyCount: 0 }
+  }
+  if (cur.kind === 'database') {
+    const st = selectedDatabaseStorage.value
+    const total = formatSizeMB(selectedDatabaseRecord.value?.size_mb)
+    if (!total && !st) return null
+    const chips: string[] = []
+    if ((st?.data_mb ?? 0) > 0) chips.push(`${t('storage.data')}: ${formatSizeMB(st?.data_mb)}`)
+    if ((st?.index_mb ?? 0) > 0) chips.push(`${t('storage.indexes')}: ${formatSizeMB(st?.index_mb)}`)
+    if ((st?.log_mb ?? 0) > 0) chips.push(`${t('storage.log')}: ${formatSizeMB(st?.log_mb)}`)
+    if ((st?.data_free_mb ?? 0) > 0) chips.push(`${t('storage.free')}: ${formatSizeMB(st?.data_free_mb)}`)
+    return { total: total || '—', chips, heavyCount: 0 }
+  }
+  if (cur.kind === 'object') {
+    const st = selectedObjectStorage.value
+    const total = formatSizeMB(selectedObjectTotalMB.value)
+    const heavyCount = selectedObjectHeavyColCount.value
+    if (!total && !st && heavyCount === 0) return null
+    const chips: string[] = []
+    if ((st?.data_mb ?? 0) > 0) chips.push(`${t('storage.data')}: ${formatSizeMB(st?.data_mb)}`)
+    if ((st?.index_mb ?? 0) > 0) chips.push(`${t('storage.indexes')}: ${formatSizeMB(st?.index_mb)}`)
+    if ((st?.lob_mb ?? 0) > 0) chips.push(`${t('storage.lob')}: ${formatSizeMB(st?.lob_mb)}`)
+    if ((st?.data_free_mb ?? 0) > 0) chips.push(`${t('storage.free')}: ${formatSizeMB(st?.data_free_mb)}`)
+    return { total: total || '', chips, heavyCount }
+  }
+  return null
 })
 
 const selectedDbNotVisible = computed(() => selectedDatabaseRecord.value?.state === 'NOT_VISIBLE_IN_LAST_SCAN')
@@ -849,6 +931,37 @@ function openSavedQueryInQueries(): void {
           </div>
 
           <div
+            v-if="inspectorStorageSummary"
+            data-testid="inspector-storage-summary"
+            :title="t('storage.readOnlyMetaHint')"
+            class="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5 text-[11px]"
+          >
+            <span class="inline-flex items-center gap-1 font-bold text-tejon-emerald-dark">
+              <HardDrive class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {{ t('storage.inspectorSummaryTitle') }}
+            </span>
+            <span
+              v-if="inspectorStorageSummary.total"
+              class="rounded bg-white px-1.5 py-0.5 font-mono font-bold text-tejon-navy ring-1 ring-emerald-200"
+            >
+              {{ inspectorStorageSummary.total }}
+            </span>
+            <span
+              v-for="chip in inspectorStorageSummary.chips"
+              :key="chip"
+              class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200"
+            >
+              {{ chip }}
+            </span>
+            <span
+              v-if="inspectorStorageSummary.heavyCount > 0"
+              class="rounded border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900"
+            >
+              {{ t('storage.lobColumnsAlert', { count: inspectorStorageSummary.heavyCount }) }}
+            </span>
+          </div>
+
+          <div
             v-if="selectedDbNotVisible && selected.databaseId"
             data-testid="inspector-db-not-visible-banner"
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-amber-950"
@@ -1055,6 +1168,40 @@ function openSavedQueryInQueries(): void {
                 {{ selectedColumnRecord.is_nullable ? 'NULL' : 'NOT NULL' }}
               </span>
             </div>
+            <div
+              v-if="selectedColumnSizing && (selectedColumnSizing.category || selectedColumnSizing.pgAvgWidth || selectedColumnSizing.fixedBytes)"
+              data-testid="inspector-column-sizing"
+              class="flex flex-wrap items-center gap-1.5 pt-0.5"
+            >
+              <span class="text-slate-500">{{ t('storage.colSizingTitle') }}:</span>
+              <span
+                v-if="selectedColumnSizing.category"
+                :title="t('storage.heavyColTooltip')"
+                class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                :class="columnWeightBadgeClass(selectedColumnSizing.category)"
+              >
+                {{ t(columnWeightLabelKey(selectedColumnSizing.category)) }}
+              </span>
+              <span
+                v-if="selectedColumnSizing.pgAvgWidth"
+                :title="
+                  t('storage.pgEstColSize', {
+                    bytes: selectedColumnSizing.pgAvgWidth,
+                    size: formatSizeMB(selectedColumnSizing.estimatedColumnMB) || '—',
+                  })
+                "
+                class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
+              >
+                {{ t('storage.pgAvgWidthHint', { bytes: selectedColumnSizing.pgAvgWidth }) }}<template v-if="formatSizeMB(selectedColumnSizing.estimatedColumnMB)"> · {{ formatSizeMB(selectedColumnSizing.estimatedColumnMB) }}</template>
+              </span>
+              <span
+                v-else-if="selectedColumnSizing.fixedBytes"
+                :title="t('storage.fixedBytesTooltip', { bytes: selectedColumnSizing.fixedBytes })"
+                class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200"
+              >
+                {{ t('storage.fixedBytesHint', { bytes: selectedColumnSizing.fixedBytes }) }}
+              </span>
+            </div>
             <p v-if="selectedColumnRecord.default_expr" class="font-mono text-slate-600">
               <span class="font-sans font-semibold text-slate-500">{{ t('logbook.defaultLabel') }}:</span>
               {{ selectedColumnRecord.default_expr }}
@@ -1081,6 +1228,8 @@ function openSavedQueryInQueries(): void {
               v-else
               :columns="selectedObjectColumns"
               :loading="loadingObjectColumns"
+              :object-storage="selectedObjectStorage"
+              :row-estimate="selectedObjectRecord?.row_estimate"
               :title="t('logbook.tableColumnsTitle', { count: selectedObjectColumns.length })"
               selectable
               test-id="logbook-object-columns"

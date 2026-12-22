@@ -14,7 +14,7 @@ import { useServersStore } from '../stores/servers'
 import {
   api, getApi, type AnnotationRecord, type ApplicationRecord, type AssetApplicationLink, type CatalogBookmarkRecord,
   type CatalogDependencyRecord, type ColumnRecord, type DatabaseCatalogView, type DatabaseRecord,
-  type LogbookDatabaseDetail, type LogbookOverview, type LogbookSearchHit, type LogbookSearchResult,
+  type DBObjectRecord, type LogbookDatabaseDetail, type LogbookOverview, type LogbookSearchHit, type LogbookSearchResult,
   type SavedQueryRecord, type ServerView,
 } from '../types/api'
 import { matchesParsedTarget, parseAnnotationKey } from '../utils/annotations'
@@ -54,6 +54,7 @@ const servers = ref<ServerView[]>([])
 const databasesByServer = reactive<Record<string, DatabaseRecord[]>>({})
 const catalogByDb = reactive<Record<string, DatabaseCatalogView>>({})
 const columnsByObj = reactive<Record<string, ColumnRecord[]>>({})
+const objectRecordsById = reactive<Record<string, DBObjectRecord>>({})
 const annotations = ref<AnnotationRecord[]>([])
 const dependencies = ref<CatalogDependencyRecord[]>([])
 const bookmarks = ref<CatalogBookmarkRecord[]>([])
@@ -119,6 +120,13 @@ const treeExternalFilters = computed<LogbookTreeExternalFilters>(() => ({
   markerFilter: (filters.marker || 'all') as 'all' | 'any' | MarkerType,
 }))
 const selectedColumnRecord = computed(() => resolveSelectedColumnMeta(selectedNode.value, columnsByObj))
+const selectedObjectRecord = computed<DBObjectRecord | null>(() => {
+  const cur = selectedNode.value
+  if (!cur || !cur.objectId) return null
+  if (objectRecordsById[cur.objectId]) return objectRecordsById[cur.objectId] ?? null
+  if (!cur.databaseId) return null
+  return (catalogByDb[cur.databaseId]?.objects ?? []).find((o) => o.id === cur.objectId) ?? null
+})
 const selectedObjectColumns = computed<ColumnRecord[]>(() =>
   selectedNode.value?.kind === 'object' && selectedNode.value.objectId ? (columnsByObj[selectedNode.value.objectId] ?? []) : []
 )
@@ -205,6 +213,7 @@ async function ensureObjectDetailLoaded(objectId: string): Promise<void> {
   try {
     const detail = await api.getObjectDetail(objectId)
     columnsByObj[objectId] = detail.columns ?? []
+    if (detail.object?.id) objectRecordsById[detail.object.id] = detail.object
     if (selectedNode.value?.kind === 'object' && selectedNode.value.objectId === objectId) {
       selectedNode.value = { ...selectedNode.value, foreignKeys: detail.foreign_keys ?? [] }
     }
@@ -1009,6 +1018,7 @@ async function confirmDeleteMissingDatabase(): Promise<void> {
           :applications="applications"
           :asset-app-links="assetAppLinks"
           :selected-column-record="selectedColumnRecord"
+          :selected-object-record="selectedObjectRecord"
           :selected-object-columns="selectedObjectColumns"
           :loading-object-columns="Boolean(selectedNode?.objectId && loadingObjs[selectedNode.objectId])"
           :desc-draft="descDraft"

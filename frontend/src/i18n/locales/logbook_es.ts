@@ -285,6 +285,7 @@ export const logbookEs = {
   'logbook.treeSortLabel': 'Orden',
   'logbook.treeSortMarked': 'Favoritas y marcadas primero',
   'logbook.treeSortAlpha': 'Alfabético',
+  'logbook.treeSortSize': 'Tamaño ↓',
   'logbook.appLabelLabel': 'Etiqueta corta (opcional)',
   'logbook.appLabelPlaceholder': 'Ej.: Facturación, LEGACY, v2. Enter para guardar',
   'logbook.shortLabelHint': 'Alias local opcional junto al nombre (no crea una aplicación formal).',

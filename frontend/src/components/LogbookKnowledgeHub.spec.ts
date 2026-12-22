@@ -1776,5 +1776,178 @@ describe('Logbook Knowledge Hub components & helpers', () => {
       await flushPromises()
       expect(unlinkApplicationAsset).toHaveBeenCalledWith('app-erp', 'database', 'srv-1/CoreERP')
     })
+
+    it('shows storage sizing on servers, DBs, tables, and columns in LogbookTreePanel and sorts by size descending', async () => {
+      window.localStorage.removeItem(SORT_KEY)
+      const sSmall = { ...makeServer(), id: 'srv-s', name: 'SmallSrv', total_size_mb: 256 }
+      const sBig = { ...makeServer(), id: 'srv-b', name: 'BigSrv', total_size_mb: 2048 }
+      const dbSmall = { ...makeDatabase('db-s', 'srv-b', 'Tiny'), size_mb: 12.5 }
+      const dbBig = {
+        ...makeDatabase('db-b', 'srv-b', 'Huge'),
+        size_mb: 1536,
+        metadata_json: JSON.stringify({ storage: { data_mb: 1200, index_mb: 200, log_mb: 136 } }),
+      }
+      const tblSmall = {
+        id: 'obj-s',
+        database_id: 'db-b',
+        schema_name: 'dbo',
+        name: 'Lookup',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 50,
+        description: '',
+        is_encrypted: false,
+        metadata_json: JSON.stringify({ storage: { total_mb: 2, data_mb: 1.5, index_mb: 0.5 } }),
+        content_hash: '',
+        last_seen_at: '',
+      }
+      const tblBig = {
+        id: 'obj-b',
+        database_id: 'db-b',
+        schema_name: 'dbo',
+        name: 'Documents',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 1048576,
+        description: '',
+        is_encrypted: false,
+        metadata_json: JSON.stringify({
+          storage: { total_mb: 640, data_mb: 300, index_mb: 40, lob_mb: 300, col_avg_width: { payload: 128 } },
+        }),
+        content_hash: '',
+        last_seen_at: '',
+      }
+
+      const wrapper = mount(LogbookTreePanel, {
+        props: treeProps({
+          servers: [sSmall, sBig],
+          databasesByServer: { 'srv-b': [dbSmall, dbBig], 'srv-s': [] },
+          catalogByDb: { 'db-b': { objects: [tblSmall, tblBig], routines: [] } as never },
+          columnsByObj: {
+            'obj-b': [
+              { id: 'c-id', object_id: 'obj-b', ordinal_pos: 1, name: 'id', data_type: 'bigint', is_nullable: false, is_pk: true, default_expr: '', description: '', check_or_enum_values: '' },
+              { id: 'c-pay', object_id: 'obj-b', ordinal_pos: 2, name: 'payload', data_type: 'bytea', is_nullable: true, is_pk: false, default_expr: '', description: '', check_or_enum_values: '' },
+            ],
+          },
+          expandedServers: { 'srv-b': true },
+          expandedDbs: { 'db-b': true },
+          expandedObjs: { 'obj-b': true },
+        }),
+      })
+
+      expect(wrapper.get('[data-testid="logbook-tree-srv-size-srv-b"]').text()).toBe('2.00 GB')
+      expect(wrapper.get('[data-testid="logbook-tree-db-size-db-b"]').text()).toBe('1.50 GB')
+      expect(wrapper.get('[data-testid="logbook-tree-obj-size-obj-b"]').text()).toBe('640.0 MB')
+      expect(wrapper.get('[data-testid="logbook-col-size-c-id"]').text()).toBe('~8 B')
+      expect(wrapper.get('[data-testid="logbook-col-heavy-c-pay"]').text()).toBe('Binario/LOB')
+      expect(wrapper.get('[data-testid="logbook-col-size-c-pay"]').text()).toContain('128 B/fila')
+      expect(wrapper.get('[data-testid="logbook-col-size-c-pay"]').text()).toContain('128.0 MB')
+
+      await wrapper.get('[data-testid="logbook-tree-sort"]').setValue('size')
+      expect(window.localStorage.getItem(SORT_KEY)).toBe('size')
+      expect(wrapper.findAll('[data-testid^="logbook-node-server-"]').map((n) => n.attributes('data-testid'))).toEqual([
+        'logbook-node-server-srv-b',
+        'logbook-node-server-srv-s',
+      ])
+      expect(wrapper.findAll('[data-testid^="logbook-node-database-"]').map((n) => n.attributes('data-testid'))).toEqual([
+        'logbook-node-database-db-b',
+        'logbook-node-database-db-s',
+      ])
+      expect(wrapper.findAll('[data-testid^="logbook-node-object-"]').map((n) => n.attributes('data-testid'))).toEqual([
+        'logbook-node-object-obj-b',
+        'logbook-node-object-obj-s',
+      ])
+      window.localStorage.removeItem(SORT_KEY)
+    })
+
+    it('renders storage summary in LogbookInspectorPanel for DB, table, and column nodes', () => {
+      const dbWithSize = {
+        ...makeDatabase('db-1', 'srv-1', 'CoreERP'),
+        size_mb: 1024,
+        metadata_json: JSON.stringify({ storage: { data_mb: 800, index_mb: 124, log_mb: 100 } }),
+      }
+      const objWithSize = {
+        id: 'obj-doc',
+        database_id: 'db-1',
+        schema_name: 'dbo',
+        name: 'Documents',
+        object_type: 'table',
+        parent_object_id: '',
+        row_estimate: 1048576,
+        description: '',
+        is_encrypted: false,
+        metadata_json: JSON.stringify({
+          storage: { total_mb: 512, data_mb: 300, index_mb: 12, lob_mb: 200, col_avg_width: { body: 64 } },
+        }),
+        content_hash: '',
+        last_seen_at: '',
+      }
+      const colBody = {
+        id: 'col-body',
+        object_id: 'obj-doc',
+        ordinal_pos: 1,
+        name: 'body',
+        data_type: 'bytea',
+        is_nullable: true,
+        is_pk: false,
+        default_expr: '',
+        description: '',
+        check_or_enum_values: '',
+      }
+
+      const dbWrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: dbSelection,
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [dbWithSize] },
+          annotations: [],
+          dependencies: [],
+          bookmarks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+      expect(dbWrapper.get('[data-testid="inspector-storage-summary"]').text()).toContain('1.00 GB')
+      expect(dbWrapper.get('[data-testid="inspector-storage-summary"]').text()).toContain('800.0 MB')
+
+      const tblWrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: { ...dbSelection, kind: 'object', objectId: 'obj-doc', schemaName: 'dbo', objectName: 'Documents', label: 'dbo.Documents' },
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [dbWithSize] },
+          selectedObjectRecord: objWithSize,
+          selectedObjectColumns: [colBody],
+          annotations: [],
+          dependencies: [],
+          bookmarks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+      expect(tblWrapper.get('[data-testid="inspector-storage-summary"]').text()).toContain('512.0 MB')
+      expect(tblWrapper.get('[data-testid="inspector-storage-summary"]').text()).toContain('200.0 MB')
+      expect(tblWrapper.get('[data-testid="logbook-object-columns-item-body"]').text()).toContain('Binario/LOB')
+
+      const colWrapper = mount(LogbookInspectorPanel, {
+        props: {
+          selected: { ...dbSelection, kind: 'column', objectId: 'obj-doc', schemaName: 'dbo', objectName: 'Documents', columnName: 'body', label: 'dbo.Documents.body' },
+          servers: [makeServer()],
+          databasesByServer: { 'srv-1': [dbWithSize] },
+          selectedObjectRecord: objWithSize,
+          selectedColumnRecord: colBody,
+          annotations: [],
+          dependencies: [],
+          bookmarks: [],
+          descDraft: '',
+          savingDesc: false,
+          savingDep: false,
+        },
+      })
+      expect(colWrapper.get('[data-testid="inspector-column-sizing"]').text()).toContain('Binario/LOB')
+      expect(colWrapper.get('[data-testid="inspector-column-sizing"]').text()).toContain('64 B/fila')
+      expect(colWrapper.get('[data-testid="inspector-column-sizing"]').text()).toContain('64.0 MB')
+    })
   })
 })

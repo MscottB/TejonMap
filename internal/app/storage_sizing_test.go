@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -247,5 +248,101 @@ func TestLogbookTopObjectsAndApplicationSizeDeduplication(t *testing.T) {
 	}
 	if !strings.Contains(md, "575.50 MB") || strings.Contains(md, "sql-erp-prod") || strings.Contains(md, "10.0.0.50") {
 		t.Fatalf("unexpected redacted markdown report:\n%s", md)
+	}
+}
+
+func TestCatalogBookmarksEnrichStorageSizes(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SizingSrv", Engine: storage.EngineMSSQL, Host: "10.0.0.60", Port: 1433, AuthMode: storage.AuthSQL,
+		Username: "tejon_ro", Password: "pw", TLSMode: storage.TLSTrue, SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	userDB := storage.DatabaseRecord{
+		ID: "db-user", ServerID: srv.ID, Name: "Billing", State: "ONLINE", Accessible: true, SizeMB: 1024,
+		MetadataJSON: storage.WithDatabaseStorage("", storage.DatabaseStorageInfo{DataMB: 700, IndexMB: 200, LogMB: 100, DataFreeMB: 24}),
+	}
+	sysDB := storage.DatabaseRecord{
+		ID: "db-master", ServerID: srv.ID, Name: "master", State: "ONLINE", Accessible: true, SizeMB: 500,
+		MetadataJSON: storage.WithDatabaseStorage("", storage.DatabaseStorageInfo{DataMB: 400, LogMB: 100}),
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{userDB, sysDB},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if err := h.store.ReplaceDatabaseSnapshot(ctx, userDB.ID, storage.DatabaseSnapshot{
+		ServerID: srv.ID,
+		Objects: []storage.DBObjectRecord{
+			{
+				ID: "obj-inv", DatabaseID: userDB.ID, SchemaName: "dbo", Name: "Invoices", ObjectType: "table",
+				MetadataJSON: storage.WithObjectStorage("", storage.ObjectStorageInfo{DataMB: 250, IndexMB: 50, LobMB: 100, DataFreeMB: 10}),
+			},
+		},
+		Routines: []storage.RoutineRecord{
+			{ID: "rt-close", DatabaseID: userDB.ID, SchemaName: "dbo", Name: "usp_Close", RoutineType: "procedure"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceDatabaseSnapshot: %v", err)
+	}
+
+	upSrv, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "server", TargetID: srv.ID, ServerID: srv.ID, Label: srv.Name, IsFavorite: true,
+	})
+	if err != nil {
+		t.Fatalf("Upsert server bookmark: %v", err)
+	}
+	if upSrv.SizeMB != 1024 || upSrv.StorageDataMB != 700 || upSrv.StorageIndexMB != 200 || upSrv.StorageLogMB != 100 || upSrv.StorageFreeMB != 24 {
+		t.Fatalf("expected server bookmark to sum user DBs only, got %+v", upSrv)
+	}
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "database", TargetID: userDB.ID, ServerID: srv.ID, DatabaseID: userDB.ID, Label: "Billing",
+	}); err != nil {
+		t.Fatalf("Upsert database bookmark: %v", err)
+	}
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "object", TargetID: "obj-inv", ServerID: srv.ID, DatabaseID: userDB.ID, Label: "dbo.Invoices",
+	}); err != nil {
+		t.Fatalf("Upsert object bookmark: %v", err)
+	}
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "routine", TargetID: "rt-close", ServerID: srv.ID, DatabaseID: userDB.ID, Label: "dbo.usp_Close",
+	}); err != nil {
+		t.Fatalf("Upsert routine bookmark: %v", err)
+	}
+
+	raw, err := h.store.ListCatalogBookmarks(ctx)
+	if err != nil {
+		t.Fatalf("Store.ListCatalogBookmarks: %v", err)
+	}
+	for _, r := range raw {
+		if r.SizeMB != 0 {
+			t.Fatalf("expected raw Store bookmark SizeMB=0 (transient only), got %+v", r)
+		}
+	}
+
+	list, err := h.svc.ListCatalogBookmarks("", "", "", false, "")
+	if err != nil {
+		t.Fatalf("Service.ListCatalogBookmarks: %v", err)
+	}
+	byKind := map[string]storage.CatalogBookmarkRecord{}
+	for _, item := range list {
+		byKind[item.TargetKind] = item
+	}
+	if got := byKind["server"]; got.SizeMB != 1024 || got.StorageLogMB != 100 {
+		t.Fatalf("unexpected server bookmark sizing: %+v", got)
+	}
+	if got := byKind["database"]; got.SizeMB != 1024 || got.StorageDataMB != 700 || got.StorageFreeMB != 24 {
+		t.Fatalf("unexpected database bookmark sizing: %+v", got)
+	}
+	if got := byKind["object"]; got.SizeMB != 400 || got.StorageDataMB != 250 || got.StorageIndexMB != 50 || got.StorageLobMB != 100 || got.StorageFreeMB != 10 {
+		t.Fatalf("unexpected object bookmark sizing: %+v", got)
+	}
+	if got := byKind["routine"]; got.SizeMB != 0 {
+		t.Fatalf("expected routine bookmark SizeMB=0, got %+v", got)
 	}
 }
