@@ -537,6 +537,7 @@ export const es = {
   'explorer.rowsEstimate': '~{count} filas',
   'explorer.usage.lastWrite': 'Última escritura',
   'explorer.usage.lastRead': 'Última lectura',
+  'explorer.usage.lastObservedDelta': 'Última actividad observada (delta)',
   'explorer.usage.ddlModified': 'Cambio DDL',
   'explorer.usage.created': 'Creada',
   'explorer.usage.opsSummary': '{reads} lect. / {writes} escr.',

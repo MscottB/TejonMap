@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import type {
   AccessGovernanceReport,
+  DatabaseActivitySummary,
   LineageRoutine,
   ObjectLineage,
   ServerActivity,
@@ -225,6 +226,7 @@ export interface TejonApi {
   openReleasePage?(rawURL: string): Promise<void>
   getServerAccessGovernance?(serverID: string): Promise<AccessGovernanceReport>
   getServerActivity?(serverID: string): Promise<ServerActivity>
+  listServerDatabaseActivity?(serverID: string): Promise<Record<string, DatabaseActivitySummary>>
   getObjectLineage?(objectID: string): Promise<ObjectLineage>
   getRoutineLineage?(routineID: string): Promise<LineageRoutine>
   getExecutionCascade?(req: CascadeRequest): Promise<CascadeResult>
@@ -377,6 +379,7 @@ interface WailsServiceProxy {
   OpenReleasePage(rawURL: string): Promise<void>
   GetServerAccessGovernance(serverID: string): Promise<AccessGovernanceReport>
   GetServerActivity(serverID: string): Promise<ServerActivity>
+  ListServerDatabaseActivity(serverID: string): Promise<Record<string, DatabaseActivitySummary>>
   GetObjectLineage(objectID: string): Promise<ObjectLineage>
   GetRoutineLineage(routineID: string): Promise<LineageRoutine>
   GetExecutionCascade(req: CascadeRequest): Promise<CascadeResult>
@@ -552,6 +555,7 @@ function wailsApi(): TejonApi | null {
     openReleasePage: (rawURL) => svc.OpenReleasePage(rawURL),
     getServerAccessGovernance: (serverID) => svc.GetServerAccessGovernance(serverID),
     getServerActivity: (serverID) => svc.GetServerActivity(serverID),
+    listServerDatabaseActivity: (serverID) => svc.ListServerDatabaseActivity(serverID),
     getObjectLineage: (objectID) => svc.GetObjectLineage(objectID),
     getRoutineLineage: (routineID) => svc.GetRoutineLineage(routineID),
     getExecutionCascade: (req) => svc.GetExecutionCascade(req),
@@ -794,6 +798,10 @@ export const api: Required<TejonApi> = {
   openReleasePage: (rawURL) => requireMethod('openReleasePage')(rawURL),
   getServerAccessGovernance: (serverID) => requireMethod('getServerAccessGovernance')(serverID),
   getServerActivity: (serverID) => requireMethod('getServerActivity')(serverID),
+  listServerDatabaseActivity: (serverID) => {
+    const fn = getApi().listServerDatabaseActivity
+    return typeof fn === 'function' ? fn(serverID) : Promise.resolve({})
+  },
   getObjectLineage: (objectID) => requireMethod('getObjectLineage')(objectID),
   getRoutineLineage: (routineID) => requireMethod('getRoutineLineage')(routineID),
   getExecutionCascade: (req) => requireMethod('getExecutionCascade')(req),

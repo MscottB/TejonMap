@@ -9,6 +9,7 @@ import type {
   CatalogBookmarkRecord,
   CatalogDependencyRecord,
   ColumnRecord,
+  DatabaseActivitySummary,
   DatabaseCatalogView,
   DatabaseRecord,
   DBObjectRecord,
@@ -32,6 +33,12 @@ import {
   type LogbookNodeSelection,
   type LogbookTreeExternalFilters,
 } from '../utils/logbook'
+import {
+  activityBadgeClass,
+  compareActivityIdleFirst,
+  formatActivityShortLabel,
+  formatActivityTooltip,
+} from '../utils/dbActivity'
 import {
   dbStatusBadgeClass,
   extractDatabaseStatus,
@@ -58,13 +65,13 @@ import {
   type ColumnSizeHint,
 } from '../utils/storageSizing'
 
-type TreeSortMode = 'marked' | 'alpha' | 'size'
+type TreeSortMode = 'marked' | 'alpha' | 'size' | 'idle'
 const SORT_STORAGE_KEY = 'tejonmap.logbook.treeSort'
 
 function readStoredSort(): TreeSortMode {
   try {
     const raw = window.localStorage.getItem(SORT_STORAGE_KEY)
-    if (raw === 'alpha' || raw === 'size') return raw
+    if (raw === 'alpha' || raw === 'size' || raw === 'idle') return raw
     return 'marked'
   } catch {
     return 'marked'
@@ -80,6 +87,7 @@ const props = defineProps<{
   dependencies: CatalogDependencyRecord[]
   bookmarks: CatalogBookmarkRecord[]
   assetAppLinks?: AssetApplicationLink[]
+  activityByDbId?: Record<string, DatabaseActivitySummary>
   expandedServers: Record<string, boolean>
   expandedDbs: Record<string, boolean>
   expandedObjs: Record<string, boolean>
@@ -98,7 +106,11 @@ const emit = defineEmits<{
   (e: 'toggle-object', objectId: string): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+
+function dbActivity(dbId: string): DatabaseActivitySummary | undefined {
+  return props.activityByDbId?.[dbId]
+}
 
 const searchText = ref('')
 const withoutDescOnly = ref(false)
@@ -502,6 +514,10 @@ const filteredDbsByServerId = computed<Record<string, DatabaseRecord[]>>(() => {
         const diff = (b.size_mb ?? 0) - (a.size_mb ?? 0)
         return diff !== 0 ? diff : a.name.localeCompare(b.name)
       })
+    } else if (sortMode.value === 'idle') {
+      out[srv.id] = [...matched].sort((a, b) =>
+        compareActivityIdleFirst(dbActivity(a.id), dbActivity(b.id), a.name, b.name)
+      )
     } else {
       out[srv.id] = sortSiblings('database', matched)
     }
@@ -550,6 +566,7 @@ function routineShortBadge(routineType: string): string {
           <option value="marked">{{ t('logbook.treeSortMarked') }}</option>
           <option value="alpha">{{ t('logbook.treeSortAlpha') }}</option>
           <option value="size">{{ t('logbook.treeSortSize') }}</option>
+          <option value="idle">{{ t('logbook.treeSortIdle') }}</option>
         </select>
       </label>
     </div>
@@ -716,6 +733,15 @@ function routineShortBadge(routineType: string): string {
                     "
                   >
                     {{ formatSizeMB(db.size_mb) }}
+                  </span>
+                  <span
+                    v-if="dbActivity(db.id)?.verdict === 'quiet'"
+                    :data-testid="`logbook-tree-db-activity-${db.id}`"
+                    :title="formatActivityTooltip(dbActivity(db.id), t, locale)"
+                    class="rounded border px-1 py-0 text-[9px] font-bold"
+                    :class="activityBadgeClass(dbActivity(db.id)!)"
+                  >
+                    {{ formatActivityShortLabel(dbActivity(db.id), t) }}
                   </span>
                   <span
                     v-if="nodeDbStatus(db.id)"

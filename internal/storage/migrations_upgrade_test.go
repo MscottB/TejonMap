@@ -36,6 +36,8 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 		"004_security_governance.sql",
 		"005_activity_stats.sql",
 		"007_baselines.sql",
+		"008_object_usage_stats.sql",
+		"010_membership_metadata.sql",
 	}
 
 	for _, stopAt := range checkpoints {
@@ -98,6 +100,13 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 					t.Fatalf("seed bookmark: %v", err)
 				}
 			}
+			if stopAt >= "008_object_usage_stats.sql" {
+				if _, err := rawDB.ExecContext(ctx, `
+					INSERT INTO object_usage_stats (id, server_id, scope, database_name, last_read_at, last_write_at, captured_at)
+					VALUES ('usg-old', 'srv-1', 'database', 'Ventas', '2026-06-01 10:00:00', '2026-06-02 12:00:00', '2026-06-03T00:00:00Z')`); err != nil {
+					t.Fatalf("seed object_usage_stats: %v", err)
+				}
+			}
 			if err := rawDB.Close(); err != nil {
 				t.Fatalf("close raw db: %v", err)
 			}
@@ -137,8 +146,12 @@ func TestNonSequentialMigrationJumps(t *testing.T) {
 			if _, err := st.ListCatalogBookmarks(ctx); err != nil {
 				t.Fatalf("ListCatalogBookmarks: %v", err)
 			}
-			if _, err := st.ListObjectUsageStats(ctx, "srv-1", "database"); err != nil {
+			if usg, err := st.ListObjectUsageStats(ctx, "srv-1", "database"); err != nil {
 				t.Fatalf("ListObjectUsageStats: %v", err)
+			} else if stopAt >= "008_object_usage_stats.sql" {
+				if len(usg) != 1 || usg[0].LastObservedActivityAt != "2026-06-02 12:00:00" || usg[0].FirstObservedAt != "2026-06-03T00:00:00Z" {
+					t.Fatalf("migration 011 backfill mismatch from %s: %+v", stopAt, usg)
+				}
 			}
 			if _, err := st.ListMatcherCatalog(ctx, ""); err != nil {
 				t.Fatalf("ListMatcherCatalog: %v", err)

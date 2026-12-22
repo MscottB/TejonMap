@@ -330,8 +330,10 @@ type ObjectUsageStatRecord struct {
 	CreatedAt     string `json:"created_at"`
 	ReadOps       int64  `json:"read_ops"`
 	WriteOps      int64  `json:"write_ops"`
-	StatsSince    string `json:"stats_since"`
-	CapturedAt    string `json:"captured_at"`
+	StatsSince             string `json:"stats_since"`
+	CapturedAt             string `json:"captured_at"`
+	LastObservedActivityAt string `json:"last_observed_activity_at"`
+	FirstObservedAt        string `json:"first_observed_at"`
 }
 
 type ServerMetaSnapshot struct {

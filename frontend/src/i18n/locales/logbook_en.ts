@@ -284,12 +284,17 @@ export const logbookEn: Record<LogbookKey, string> = {
   'logbook.overviewDbStatusAll': 'All statuses',
   'logbook.overviewDbStatusUnclassified': 'Unclassified',
   'logbook.overviewFilteredEmpty': 'No databases match the quick filter.',
+  'logbook.overviewDbSortAria': 'Sort databases',
+  'logbook.overviewDbSortDefault': 'Default order',
+  'logbook.overviewDbSortIdle': 'Longest unused',
+  'logbook.overviewDbSortSize': 'Size ↓',
 
   // Catalog tree order, application label and quicker descriptions
   'logbook.treeSortLabel': 'Order',
   'logbook.treeSortMarked': 'Favorites and marked first',
   'logbook.treeSortAlpha': 'Alphabetical',
   'logbook.treeSortSize': 'Size ↓',
+  'logbook.treeSortIdle': 'Longest unused',
   'logbook.appLabelLabel': 'Short label (optional)',
   'logbook.appLabelPlaceholder': 'E.g. Billing, LEGACY, v2. Press Enter to save',
   'logbook.shortLabelHint': 'Optional local alias shown next to the name (does not create a formal application).',

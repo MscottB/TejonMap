@@ -280,12 +280,17 @@ export const logbookEs = {
   'logbook.overviewDbStatusAll': 'Todos los estados',
   'logbook.overviewDbStatusUnclassified': 'Sin clasificar',
   'logbook.overviewFilteredEmpty': 'Ninguna base coincide con el filtro rápido.',
+  'logbook.overviewDbSortAria': 'Ordenar bases de datos',
+  'logbook.overviewDbSortDefault': 'Orden habitual',
+  'logbook.overviewDbSortIdle': 'Más tiempo sin uso',
+  'logbook.overviewDbSortSize': 'Tamaño ↓',
 
   // Catalog tree order, application label and quicker descriptions
   'logbook.treeSortLabel': 'Orden',
   'logbook.treeSortMarked': 'Favoritas y marcadas primero',
   'logbook.treeSortAlpha': 'Alfabético',
   'logbook.treeSortSize': 'Tamaño ↓',
+  'logbook.treeSortIdle': 'Más tiempo sin uso',
   'logbook.appLabelLabel': 'Etiqueta corta (opcional)',
   'logbook.appLabelPlaceholder': 'Ej.: Facturación, LEGACY, v2. Enter para guardar',
   'logbook.shortLabelHint': 'Alias local opcional junto al nombre (no crea una aplicación formal).',

@@ -151,6 +151,10 @@ func (idx *Index) buildDatabaseSummary(db storage.DatabaseRecord, b *dbDocsBucke
 		infoCopy := stInfo
 		sum.Storage = &infoCopy
 	}
+	if act, ok := idx.dbActivityByID[db.ID]; ok {
+		actCopy := act
+		sum.Activity = &actCopy
+	}
 	if b == nil {
 		return sum
 	}
@@ -223,6 +227,7 @@ func buildDatabaseDetail(
 		DatabaseState:            sum.DatabaseState,
 		SizeMB:                   sum.SizeMB,
 		Storage:                  sum.Storage,
+		Activity:                 sum.Activity,
 		TopObjectsBySize:         buildTopObjectsBySize(db.ID, allObjects, 15),
 		TotalObjects:             sum.ObjectCount,
 		TotalRoutines:            sum.RoutineCount,

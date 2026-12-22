@@ -190,6 +190,7 @@ type Index struct {
 	columnsByObjID map[string][]storage.ColumnRecord
 	routinesByDBID map[string][]storage.RoutineRecord
 	savedQueries   []storage.SavedQueryRecord
+	dbActivityByID map[string]storage.DatabaseActivitySummary
 	docs           []*docRecord
 	byDocKey       map[string]*docRecord
 }
@@ -212,8 +213,12 @@ func NewIndex(ctx context.Context, ds Dataset) (*Index, error) {
 		columnsByObjID: make(map[string][]storage.ColumnRecord),
 		routinesByDBID: make(map[string][]storage.RoutineRecord),
 		savedQueries:   append([]storage.SavedQueryRecord(nil), ds.SavedQueries...),
+		dbActivityByID: make(map[string]storage.DatabaseActivitySummary, len(ds.DatabaseActivityByID)),
 		docs:           make([]*docRecord, 0),
 		byDocKey:       make(map[string]*docRecord),
+	}
+	for k, v := range ds.DatabaseActivityByID {
+		idx.dbActivityByID[k] = v
 	}
 
 	b := newIndexBuilder(idx, ds)
@@ -323,6 +328,7 @@ func (idx *Index) Close() error {
 	idx.columnsByObjID = nil
 	idx.routinesByDBID = nil
 	idx.savedQueries = nil
+	idx.dbActivityByID = nil
 	idx.docs = nil
 	idx.byDocKey = nil
 	return closeErr

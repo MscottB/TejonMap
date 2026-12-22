@@ -33,6 +33,7 @@ import {
   type CatalogBookmarkRecord,
   type CatalogDependencyRecord,
   type ColumnRecord,
+  type DatabaseActivitySummary,
   type DatabaseRecord,
   type DBObjectRecord,
   type SavedQueryRecord,
@@ -45,6 +46,12 @@ import {
   mergeAppAndShortLabels,
   normalizeApplicationSlug,
 } from '../utils/assetAppLinks'
+import { formatLocalDateTime } from '../utils/dateFormat'
+import {
+  activityBadgeClass,
+  formatActivityShortLabel,
+  formatActivityTooltip,
+} from '../utils/dbActivity'
 import {
   applyDatabaseStatusTag,
   DATABASE_STATUSES,
@@ -93,6 +100,7 @@ const props = withDefaults(
     assetAppLinks?: AssetApplicationLink[]
     selectedColumnRecord?: ColumnRecord | null
     selectedObjectRecord?: DBObjectRecord | null
+    selectedDbActivity?: DatabaseActivitySummary | null
     selectedObjectColumns?: ColumnRecord[]
     loadingObjectColumns?: boolean
     descDraft: string
@@ -107,6 +115,7 @@ const props = withDefaults(
     assetAppLinks: () => [],
     selectedColumnRecord: null,
     selectedObjectRecord: null,
+    selectedDbActivity: null,
     selectedObjectColumns: () => [],
     loadingObjectColumns: false,
     activeTab: undefined,
@@ -134,7 +143,8 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 const enterprisePolicy = useEnterprisePolicy()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const fmtDate = (raw: string | null | undefined): string => formatLocalDateTime(raw, locale.value)
 
 const adHocDisabled = computed(() => enterprisePolicy.value.disable_adhoc_queries)
 
@@ -958,6 +968,46 @@ function openSavedQueryInQueries(): void {
               class="rounded border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900"
             >
               {{ t('storage.lobColumnsAlert', { count: inspectorStorageSummary.heavyCount }) }}
+            </span>
+          </div>
+
+          <div
+            v-if="selected.kind === 'database' && selectedDbActivity"
+            data-testid="inspector-activity-summary"
+            :title="formatActivityTooltip(selectedDbActivity, t, locale)"
+            class="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 text-[11px] text-slate-700"
+          >
+            <span class="font-bold text-tejon-navy">{{ t('activity.verdict.title') }}</span>
+            <span
+              class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+              :class="activityBadgeClass(selectedDbActivity)"
+            >
+              {{ formatActivityShortLabel(selectedDbActivity, t) || t('activity.verdict.unknown') }}
+            </span>
+            <span v-if="selectedDbActivity.last_activity_at">
+              {{
+                selectedDbActivity.activity_source === 'delta'
+                  ? t('activity.verdict.lastUseDelta', { at: fmtDate(selectedDbActivity.last_activity_at) })
+                  : t('activity.verdict.lastUseAt', { at: fmtDate(selectedDbActivity.last_activity_at) })
+              }}
+            </span>
+            <span v-if="selectedDbActivity.observation_since" class="text-[10px] text-slate-500">
+              {{ t('activity.verdict.observedSince', { since: fmtDate(selectedDbActivity.observation_since) }) }}
+            </span>
+            <span v-if="selectedDbActivity.last_read_at" class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200">
+              {{ t('explorer.usage.lastRead') }}: {{ fmtDate(selectedDbActivity.last_read_at) }}
+            </span>
+            <span v-if="selectedDbActivity.last_write_at" class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200">
+              {{ t('explorer.usage.lastWrite') }}: {{ fmtDate(selectedDbActivity.last_write_at) }}
+            </span>
+            <span v-if="selectedDbActivity.restarted_after_last_use" class="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-900">
+              ↺ {{ t('activity.verdict.restartedCaveat') }}
+            </span>
+            <span
+              v-if="selectedDbActivity.inbound_refs > 0"
+              class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800"
+            >
+              {{ t('activity.verdict.inboundRefsWarn', { count: selectedDbActivity.inbound_refs }) }}
             </span>
           </div>
 

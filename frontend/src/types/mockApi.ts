@@ -1297,6 +1297,9 @@ export function createFallbackMockApi(): TejonApi {
     async resolveCatalogLabels(_req) {
       return {}
     },
+    async listServerDatabaseActivity() {
+      return {}
+    },
     async getReportCatalogMeta() {
       const srvById = new Map(servers.map((s) => [s.id, s]))
       const dbOptions = databases.map((d) => ({

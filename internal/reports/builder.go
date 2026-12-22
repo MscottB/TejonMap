@@ -790,10 +790,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		summary.ReclaimableFreeAndLogMB += stInfo.DataFreeMB + excessLog
 
 		opStatus := ic.dbStatusByID[db.ID]
-		lastAct := usage.LastWriteAt
-		if usage.LastReadAt > lastAct {
-			lastAct = usage.LastReadAt
-		}
+		lastAct := storage.MaxUsageTimestamp(usage.LastWriteAt, usage.LastReadAt, usage.LastObservedActivityAt)
 		dbNoteKey := strings.ToLower(storage.AnnotationKeyDatabase(db.ServerID, db.Name))
 		data.Databases = append(data.Databases, DatabaseRow{
 			ServerID:          db.ServerID,
