@@ -970,7 +970,7 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	dbSizeTotals := make(map[string]float64, len(servers))
 	for _, db := range dbs {
 		dbCounts[db.ServerID]++
-		if db.SizeMB > 0 && !isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
+		if db.SizeMB > 0 && db.State != storage.DatabaseStateNotVisibleInLastScan && !isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
 			dbSizeTotals[db.ServerID] += db.SizeMB
 		}
 	}

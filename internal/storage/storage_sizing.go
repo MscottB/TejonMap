@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -29,12 +30,19 @@ type ObjectStorageInfo struct {
 	ColumnAvgWidth map[string]int `json:"col_avg_width,omitempty"`
 }
 
-// RoundStorageMB clamps non-finite or non-positive values to 0 and rounds to 2 decimal places.
+// RoundStorageMB clamps non-finite or non-positive values to 0 and rounds to 4 decimal places (~0.1 KB precision).
 func RoundStorageMB(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return 0
 	}
-	return math.Round(v*100) / 100
+	return math.Round(v*10000) / 10000
+}
+
+// ObjectStorageEntry identifies a database object by schema/name for incremental sizing updates.
+type ObjectStorageEntry struct {
+	SchemaName string
+	ObjectName string
+	Storage    ObjectStorageInfo
 }
 
 func normalizeDatabaseStorage(info DatabaseStorageInfo) DatabaseStorageInfo {
@@ -217,4 +225,173 @@ func (s *Store) ListObjectMetadataByIDs(ctx context.Context, ids []string) (map[
 		}
 	}
 	return out, nil
+}
+
+// UpdateDatabaseStorageSizing refreshes database and object storage metadata in place without altering content_hash.
+func (s *Store) UpdateDatabaseStorageSizing(
+	ctx context.Context,
+	dbID string,
+	engine EngineKind,
+	dbSizeMB float64,
+	dbStorage *DatabaseStorageInfo,
+	updates []ObjectStorageEntry,
+) error {
+	if dbID == "" {
+		return errors.New("dbID must not be empty")
+	}
+	if dbStorage == nil && dbSizeMB <= 0 && len(updates) == 0 {
+		return nil
+	}
+	return s.withTx(ctx, "UpdateDatabaseStorageSizing", func(tx sqlExecutor) error {
+		if dbStorage != nil {
+			var existingMeta string
+			if err := tx.QueryRowContext(ctx, `SELECT metadata_json FROM databases WHERE id = ?`, dbID).Scan(&existingMeta); err != nil {
+				return fmt.Errorf("read database metadata %s: %w", dbID, err)
+			}
+			nextMeta := WithDatabaseStorage(existingMeta, *dbStorage)
+			if nextMeta != existingMeta {
+				if _, err := tx.ExecContext(ctx, `UPDATE databases SET metadata_json = ? WHERE id = ?`, nextMeta, dbID); err != nil {
+					return fmt.Errorf("update database storage metadata %s: %w", dbID, err)
+				}
+			}
+		}
+		if dbSizeMB > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE databases SET size_mb = ? WHERE id = ?`, RoundStorageMB(dbSizeMB), dbID); err != nil {
+				return fmt.Errorf("update database size %s: %w", dbID, err)
+			}
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+
+		type objRow struct {
+			id             string
+			schemaName     string
+			name           string
+			objectType     string
+			parentObjectID string
+			metadataJSON   string
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, schema_name, name, object_type, COALESCE(parent_object_id, ''), metadata_json
+			FROM db_objects
+			WHERE database_id = ?`, dbID)
+		if err != nil {
+			return fmt.Errorf("list db_objects for sizing %s: %w", dbID, err)
+		}
+		var objs []objRow
+		byID := make(map[string]int)
+		exactIdx := make(map[string]int)
+		lowerIdx := make(map[string]int)
+		lowerCount := make(map[string]int)
+		for rows.Next() {
+			var o objRow
+			if err := rows.Scan(&o.id, &o.schemaName, &o.name, &o.objectType, &o.parentObjectID, &o.metadataJSON); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan db_object for sizing: %w", err)
+			}
+			idx := len(objs)
+			objs = append(objs, o)
+			byID[o.id] = idx
+			exactKey := strings.TrimSpace(o.schemaName) + "\x00" + strings.TrimSpace(o.name)
+			exactIdx[exactKey] = idx
+			if engine != EnginePostgres {
+				lowKey := strings.ToLower(exactKey)
+				lowerCount[lowKey]++
+				lowerIdx[lowKey] = idx
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate db_objects for sizing: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close db_objects for sizing: %w", err)
+		}
+		if len(objs) == 0 {
+			return nil
+		}
+
+		storageByID := make(map[string]ObjectStorageInfo, len(updates))
+		for _, upd := range updates {
+			norm := normalizeObjectStorage(upd.Storage)
+			if norm.isEmpty() {
+				continue
+			}
+			exactKey := strings.TrimSpace(upd.SchemaName) + "\x00" + strings.TrimSpace(upd.ObjectName)
+			idx, ok := exactIdx[exactKey]
+			if !ok && engine != EnginePostgres {
+				lowKey := strings.ToLower(exactKey)
+				if lowerCount[lowKey] == 1 {
+					idx, ok = lowerIdx[lowKey]
+				}
+			}
+			if !ok {
+				continue
+			}
+			storageByID[objs[idx].id] = norm
+		}
+		if len(storageByID) == 0 {
+			return nil
+		}
+
+		// Roll up leaf partition sizes through the entire ancestor chain without double-counting.
+		parentRollup := make(map[string]ObjectStorageInfo)
+		for _, o := range objs {
+			if strings.EqualFold(o.objectType, "partitioned_table") {
+				continue
+			}
+			leafInfo, ok := storageByID[o.id]
+			if !ok {
+				continue
+			}
+			parentID := o.parentObjectID
+			if parentID == "" {
+				continue
+			}
+			visited := map[string]struct{}{o.id: {}}
+			for parentID != "" {
+				if _, seen := visited[parentID]; seen {
+					break
+				}
+				visited[parentID] = struct{}{}
+				pIdx, exists := byID[parentID]
+				if !exists {
+					break
+				}
+				parentObj := objs[pIdx]
+				if strings.EqualFold(parentObj.objectType, "partitioned_table") {
+					acc := parentRollup[parentObj.id]
+					acc.DataMB += leafInfo.DataMB
+					acc.IndexMB += leafInfo.IndexMB
+					acc.LobMB += leafInfo.LobMB
+					acc.DataFreeMB += leafInfo.DataFreeMB
+					acc.TotalMB += leafInfo.TotalMB
+					parentRollup[parentObj.id] = acc
+				}
+				parentID = parentObj.parentObjectID
+			}
+		}
+		for pID, acc := range parentRollup {
+			existing := storageByID[pID]
+			existing.DataMB = acc.DataMB
+			existing.IndexMB = acc.IndexMB
+			existing.LobMB = acc.LobMB
+			existing.DataFreeMB = acc.DataFreeMB
+			existing.TotalMB = acc.TotalMB
+			storageByID[pID] = existing
+		}
+
+		for id, info := range storageByID {
+			o := objs[byID[id]]
+			nextMeta := WithObjectStorage(o.metadataJSON, info)
+			if nextMeta == o.metadataJSON {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE db_objects SET metadata_json = ? WHERE id = ?`, nextMeta, id); err != nil {
+				return fmt.Errorf("update db_object sizing %s: %w", id, err)
+			}
+		}
+		return nil
+	})
 }

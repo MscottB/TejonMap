@@ -114,21 +114,29 @@ func (m *ServerMeta) AddActivityNote(kind, code string) {
 }
 
 // DatabaseSnapshot holds database-level schema, routine, security, and reference data.
+// ObjectStorageUpdate carries per-object storage metadata collected during an incremental scan.
+type ObjectStorageUpdate struct {
+	SchemaName string
+	ObjectName string
+	Storage    storage.ObjectStorageInfo
+}
+
+// DatabaseSnapshot is the full catalog and security state captured for one database.
 type DatabaseSnapshot struct {
-	Activity          []storage.ActivityStatRecord // routine run counts, filled even when Unchanged
-	ActivityCaptured  bool
-	UsageStats        []storage.ObjectUsageStatRecord // DB/table last-use & DDL stats
-	UsageCaptured     bool
-	Objects           []storage.DBObjectRecord
-	Columns           []storage.ColumnRecord
-	ForeignKeys       []storage.ForeignKeyRecord
-	Routines          []storage.RoutineRecord
-	Principals        []storage.PrincipalRecord
-	Memberships       []storage.MembershipRecord
-	Permissions       []storage.PermissionRecord
-	ExternalLinks     []storage.ExternalLinkRecord
-	CodeReferences    []storage.CodeReferenceRecord
-	Warnings          []string
+	Activity             []storage.ActivityStatRecord // routine run counts, filled even when Unchanged
+	ActivityCaptured     bool
+	UsageStats           []storage.ObjectUsageStatRecord // DB/table last-use & DDL stats
+	UsageCaptured        bool
+	Objects              []storage.DBObjectRecord
+	Columns              []storage.ColumnRecord
+	ForeignKeys          []storage.ForeignKeyRecord
+	Routines             []storage.RoutineRecord
+	Principals           []storage.PrincipalRecord
+	Memberships          []storage.MembershipRecord
+	Permissions          []storage.PermissionRecord
+	ExternalLinks        []storage.ExternalLinkRecord
+	CodeReferences       []storage.CodeReferenceRecord
+	Warnings             []string
 	ConstraintsFailed    bool
 	RoutinesFailed       bool
 	SecurityFailed       bool
@@ -139,6 +147,7 @@ type DatabaseSnapshot struct {
 	SchemaFingerprint    string
 	DatabaseSizeMB       float64
 	DatabaseStorage      *storage.DatabaseStorageInfo
+	ObjectStorageUpdates []ObjectStorageUpdate
 }
 
 // ScanDatabaseOptions tunes single-session database audit+scan pacing, pause/resume,

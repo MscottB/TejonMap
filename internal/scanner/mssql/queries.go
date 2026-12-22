@@ -469,7 +469,8 @@ GROUP BY d.name
 OPTION (MAXDOP 1)`
 
 	queryDBFileSizes = sessionGuardrailsPrefix + `SELECT
-	ISNULL(SUM(CASE WHEN type = 1 THEN 0.0 ELSE CAST(size AS FLOAT) END), 0.0) * 8.0 / 1024.0 AS data_mb,
+	ISNULL(SUM(CASE WHEN type = 1 THEN 0.0 ELSE CAST(size AS FLOAT) END), 0.0) * 8.0 / 1024.0 AS alloc_data_mb,
+	ISNULL(SUM(CASE WHEN type = 1 THEN 0.0 ELSE CAST(ISNULL(FILEPROPERTY(name, 'SpaceUsed'), size) AS FLOAT) END), 0.0) * 8.0 / 1024.0 AS used_data_mb,
 	ISNULL(SUM(CASE WHEN type = 1 THEN CAST(size AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS log_mb
 FROM sys.database_files
 OPTION (MAXDOP 1)`
@@ -481,11 +482,11 @@ OPTION (MAXDOP 1)`
 	ISNULL(SUM(CASE WHEN p.index_id > 1 AND a.type = 1 THEN CAST(a.used_pages AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS index_mb,
 	ISNULL(SUM(CASE WHEN a.type IN (2, 3) THEN CAST(a.used_pages AS FLOAT) ELSE 0.0 END), 0.0) * 8.0 / 1024.0 AS lob_mb,
 	ISNULL(SUM(CAST(a.total_pages AS FLOAT)), 0.0) * 8.0 / 1024.0 AS total_mb
-FROM sys.tables t
+FROM sys.objects t
 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
 INNER JOIN sys.partitions p ON p.object_id = t.object_id
 INNER JOIN sys.allocation_units a ON (a.type IN (1, 3) AND a.container_id = p.hobt_id) OR (a.type = 2 AND a.container_id = p.partition_id)
-WHERE t.is_ms_shipped = 0
+WHERE t.type IN ('U', 'V') AND t.is_ms_shipped = 0
 GROUP BY s.name, t.name
 OPTION (MAXDOP 1)`
 )

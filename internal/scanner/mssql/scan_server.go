@@ -660,7 +660,9 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 		dataMB float64
 		logMB  float64
 	}
-	byDB := make(map[string]fileSizes, len(meta.Databases))
+	byExact := make(map[string]fileSizes, len(meta.Databases))
+	byLower := make(map[string]fileSizes, len(meta.Databases))
+	lowerCount := make(map[string]int, len(meta.Databases))
 	for rows.Next() {
 		var (
 			name          string
@@ -672,9 +674,13 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 			}
 			return nil
 		}
-		key := strings.ToLower(strings.TrimSpace(name))
-		if key != "" {
-			byDB[key] = fileSizes{dataMB: dataMB, logMB: logMB}
+		exact := strings.TrimSpace(name)
+		if exact != "" {
+			fs := fileSizes{dataMB: dataMB, logMB: logMB}
+			byExact[exact] = fs
+			low := strings.ToLower(exact)
+			lowerCount[low]++
+			byLower[low] = fs
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -686,7 +692,14 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 
 	measuredAt := s.utcNow().Format(time.RFC3339)
 	for i := range meta.Databases {
-		fs, ok := byDB[strings.ToLower(strings.TrimSpace(meta.Databases[i].Name))]
+		exact := strings.TrimSpace(meta.Databases[i].Name)
+		fs, ok := byExact[exact]
+		if !ok {
+			low := strings.ToLower(exact)
+			if lowerCount[low] == 1 {
+				fs, ok = byLower[low]
+			}
+		}
 		if !ok {
 			continue
 		}

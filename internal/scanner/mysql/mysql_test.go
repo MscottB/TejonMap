@@ -463,6 +463,11 @@ func TestAuditAndScanDatabaseFullAndIncremental(t *testing.T) {
 		mock.ExpectQuery(`FROM mysql\.columns_priv`).
 			WithArgs("sales").
 			WillReturnRows(sqlmock.NewRows([]string{"h", "u", "t", "c", "p"}))
+		mock.ExpectQuery(`@@innodb_file_per_table`).
+			WillReturnRows(sqlmock.NewRows([]string{"fpt"}).AddRow(1))
+		mock.ExpectQuery(`FROM information_schema\.TABLES`).
+			WithArgs("sales").
+			WillReturnRows(sqlmock.NewRows([]string{"table_name", "data_mb", "index_mb", "data_free_mb", "engine"}).AddRow("orders", 10.0, 2.0, 0.5, "InnoDB"))
 
 		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
 		_, snap, err := sc.AuditAndScanDatabase(context.Background(), scanner.ServerConfig{
@@ -1057,6 +1062,7 @@ func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 		"mysql_perf_table_io":     queryMySQLPerfSchemaTableIO,
 		"mysql_db_table_ts":       queryMySQLDBTableTimestamps,
 		"db_object_sizes":         queryDBObjectSizes,
+		"innodb_file_per_table":   queryInnodbFilePerTable,
 	}
 	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
 		for name, q := range queries {
@@ -1344,16 +1350,22 @@ func TestF35aMySQLViewDefinitionHashNormalization(t *testing.T) {
 }
 
 func TestMySQLObjectSizesPreservesContentHash(t *testing.T) {
+	if !strings.Contains(queryDBObjectSizes, "SYSTEM VERSIONED") {
+		t.Fatalf("expected SYSTEM VERSIONED in queryDBObjectSizes: %s", queryDBObjectSizes)
+	}
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New: %v", err)
 	}
 	defer db.Close()
 
+	mock.ExpectQuery(`@@innodb_file_per_table`).WillReturnRows(
+		sqlmock.NewRows([]string{"fpt"}).AddRow(1),
+	)
 	mock.ExpectQuery(`FROM information_schema\.TABLES`).WithArgs("ventas").WillReturnRows(
-		sqlmock.NewRows([]string{"table_name", "data_mb", "index_mb", "data_free_mb"}).
-			AddRow("orders", 80.25, 19.75, 4.5).
-			AddRow("items", 12.0, 3.0, 0.5),
+		sqlmock.NewRows([]string{"table_name", "data_mb", "index_mb", "data_free_mb", "engine"}).
+			AddRow("orders", 80.25, 19.75, 4.5, "InnoDB").
+			AddRow("items", 12.0, 3.0, 0.5, "InnoDB"),
 	)
 	ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
 	sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
@@ -1375,6 +1387,45 @@ func TestMySQLObjectSizesPreservesContentHash(t *testing.T) {
 	}
 	if snap.DatabaseSizeMB != 115 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 92.25 || snap.DatabaseStorage.IndexMB != 22.75 || snap.DatabaseStorage.DataFreeMB != 5 {
 		t.Fatalf("unexpected DB storage rollup: size=%v info=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage)
+	}
+
+	// innodb_file_per_table=0 must NOT multiply shared ibdata1 DATA_FREE across every InnoDB table.
+	mock.ExpectQuery(`@@innodb_file_per_table`).WillReturnRows(
+		sqlmock.NewRows([]string{"fpt"}).AddRow(0),
+	)
+	mock.ExpectQuery(`FROM information_schema\.TABLES`).WithArgs("ventas").WillReturnRows(
+		sqlmock.NewRows([]string{"table_name", "data_mb", "index_mb", "data_free_mb", "engine"}).
+			AddRow("orders", 10.0, 2.0, 512.0, "InnoDB").
+			AddRow("items", 5.0, 1.0, 512.0, "InnoDB"),
+	)
+	snapShared := scanner.DatabaseSnapshot{
+		Objects: []storage.DBObjectRecord{
+			{ID: "o1", Name: "orders", ObjectType: "TABLE"},
+			{ID: "o2", Name: "items", ObjectType: "TABLE"},
+		},
+	}
+	if err := sc.scanDBObjectSizes(context.Background(), ro, "ventas", "2026-12-21T18:00:00Z", &snapShared); err != nil {
+		t.Fatalf("scanDBObjectSizes shared: %v", err)
+	}
+	if snapShared.DatabaseStorage == nil || snapShared.DatabaseStorage.DataFreeMB != 512 {
+		t.Fatalf("expected shared ibdata1 free counted once (512), got %+v", snapShared.DatabaseStorage)
+	}
+	if sharedOrd, ok := storage.ExtractObjectStorage(snapShared.Objects[0].MetadataJSON); !ok || sharedOrd.DataFreeMB != 0 {
+		t.Fatalf("expected table DataFreeMB=0 when file_per_table=0, got ok=%v info=%+v", ok, sharedOrd)
+	}
+
+	// Case-sensitive Linux schema match in loadDatabaseSizesWithRO.
+	mock.ExpectQuery(`FROM information_schema\.TABLES`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema", "size_mb"}).
+			AddRow("App", 10.0).
+			AddRow("app", 99.0),
+	)
+	dbs := []scanner.DatabaseInfo{{Name: "App"}, {Name: "app"}}
+	if err := sc.loadDatabaseSizesWithRO(context.Background(), ro, dbs); err != nil {
+		t.Fatalf("loadDatabaseSizesWithRO: %v", err)
+	}
+	if dbs[0].SizeMB != 10.0 || dbs[1].SizeMB != 99.0 {
+		t.Fatalf("expected exact-case schema sizes 10 and 99, got %+v", dbs)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock: %v", err)

@@ -709,9 +709,9 @@ ORDER BY t.schemaname, t.relname`
 	queryDBObjectSizes = `SELECT
 	n.nspname::text AS schema_name,
 	c.relname::text AS table_name,
-	COALESCE(pg_catalog.pg_relation_size(c.oid), 0)::double precision / 1048576.0 AS data_mb,
+	GREATEST(COALESCE(pg_catalog.pg_table_size(c.oid), 0) - COALESCE(pg_catalog.pg_total_relation_size(NULLIF(c.reltoastrelid, 0)), 0), 0)::double precision / 1048576.0 AS data_mb,
 	COALESCE(pg_catalog.pg_indexes_size(c.oid), 0)::double precision / 1048576.0 AS index_mb,
-	GREATEST(COALESCE(pg_catalog.pg_table_size(c.oid), 0) - COALESCE(pg_catalog.pg_relation_size(c.oid), 0), 0)::double precision / 1048576.0 AS lob_mb,
+	COALESCE(pg_catalog.pg_total_relation_size(NULLIF(c.reltoastrelid, 0)), 0)::double precision / 1048576.0 AS lob_mb,
 	COALESCE(pg_catalog.pg_total_relation_size(c.oid), 0)::double precision / 1048576.0 AS total_mb
 FROM pg_catalog.pg_class c
 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -725,11 +725,12 @@ WHERE c.relkind IN ('r', 'm')
 	COALESCE(schemaname::text, '') AS schema_name,
 	COALESCE(tablename::text, '') AS table_name,
 	COALESCE(attname::text, '') AS column_name,
-	COALESCE(avg_width, 0)::int AS avg_width
+	GREATEST(ROUND(COALESCE(avg_width, 0)::double precision * (1.0 - LEAST(GREATEST(COALESCE(null_frac, 0.0), 0.0), 1.0)))::int, 1) AS avg_width
 FROM pg_catalog.pg_stats
 WHERE schemaname <> 'pg_catalog'
   AND schemaname <> 'information_schema'
-  AND avg_width > 0`
+  AND avg_width > 0
+  AND COALESCE(null_frac, 0.0) < 1.0`
 )
 
 func allCatalogQueries() map[string]string {

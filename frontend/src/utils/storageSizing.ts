@@ -18,7 +18,7 @@ export interface ColumnSizeHint {
 
 export function roundMB(value: number | null | undefined): number {
   if (value == null || !Number.isFinite(value) || value <= 0) return 0
-  return Math.round(value * 100) / 100
+  return Math.round(value * 10000) / 10000
 }
 
 export function formatSizeMB(mb: number | null | undefined): string {
@@ -190,19 +190,29 @@ function classifyHeavyType(lowerType: string): ColumnWeightCategory | null {
   }
   if (
     /\b(ntext|text|longtext|mediumtext|clob|nclob)\b/.test(lowerType) ||
-    /\bn?varchar2?\s*\(\s*(?:max|-1)\s*\)/.test(lowerType)
+    /\bn?varchar2?\s*\(\s*(?:max|-1)\s*\)/.test(lowerType) ||
+    /^character varying(?:\s*\(\s*max\s*\))?$/.test(lowerType)
   ) {
     return 'large_text'
   }
-  const varcharMatch = lowerType.match(/\b(n?varchar2?)\s*\(\s*(\d+)\s*\)/)
-  if (varcharMatch?.[2]) {
-    const len = Number.parseInt(varcharMatch[2], 10)
+  const charVaryingMatch = lowerType.match(/^character varying\s*\(\s*(\d+)\s*\)$/)
+  if (charVaryingMatch?.[1]) {
+    const len = Number.parseInt(charVaryingMatch[1], 10)
     if (Number.isFinite(len) && len >= 4000) return 'large_text'
+  }
+  const varcharMatch = lowerType.match(/\b(n?varchar2?)\s*\(\s*(\d+)\s*\)/)
+  if (varcharMatch?.[1] && varcharMatch?.[2]) {
+    const len = Number.parseInt(varcharMatch[2], 10)
+    const threshold = varcharMatch[1] === 'nvarchar' ? 2000 : 4000
+    if (Number.isFinite(len) && len >= threshold) return 'large_text'
   }
   return null
 }
 
 function computeFixedBytes(lowerType: string): number | null {
+  if (/^(?:timestamp|time)(?:\s*\(\s*\d+\s*\))?(?:\s+(?:with|without)\s+time\s+zone)?$/.test(lowerType)) {
+    return 8
+  }
   const baseMatch = lowerType.match(/^([a-z0-9_ ]+?)(?:\s*\(\s*([^)]*)\s*\))?(?:\s+unsigned)?$/)
   if (!baseMatch?.[1]) return null
   const base = baseMatch[1].replace(/\s+/g, ' ').trim()
@@ -228,14 +238,19 @@ function computeFixedBytes(lowerType: string): number | null {
     case 'smalldatetime':
     case 'smallmoney':
       return 4
+    case 'float': {
+      if (arg) {
+        const p = Number.parseInt(arg, 10)
+        if (Number.isFinite(p) && p >= 1 && p <= 24) return 4
+      }
+      return 8
+    }
     case 'bigint':
     case 'int8':
-    case 'float':
     case 'float8':
     case 'double':
     case 'double precision':
     case 'datetime':
-    case 'datetime2':
     case 'timestamp':
     case 'timestamptz':
     case 'timestamp without time zone':
@@ -246,8 +261,28 @@ function computeFixedBytes(lowerType: string): number | null {
     case 'time without time zone':
     case 'time with time zone':
       return 8
-    case 'datetimeoffset':
+    case 'datetime2': {
+      if (arg) {
+        const p = Number.parseInt(arg, 10)
+        if (Number.isFinite(p) && p >= 0) {
+          if (p <= 2) return 6
+          if (p <= 4) return 7
+          return 8
+        }
+      }
+      return 8
+    }
+    case 'datetimeoffset': {
+      if (arg) {
+        const p = Number.parseInt(arg, 10)
+        if (Number.isFinite(p) && p >= 0) {
+          if (p <= 2) return 8
+          if (p <= 4) return 9
+          return 10
+        }
+      }
       return 10
+    }
     case 'uniqueidentifier':
     case 'uuid':
       return 16
@@ -393,6 +428,10 @@ function buildSortedExportRows(objects: DBObjectRecord[]): ExportTableRow[] {
         dataFreeMB,
       }
     })
+    .filter((r) => {
+      const t = r.objectType.toLowerCase()
+      return !((t === 'view' || t === 'synonym') && r.totalMB <= 0)
+    })
     .sort((a, b) => {
       if (b.totalMB !== a.totalMB) return b.totalMB - a.totalMB
       if (b.rowEstimate !== a.rowEstimate) return b.rowEstimate - a.rowEstimate
@@ -433,7 +472,7 @@ export function buildDatabaseSizingCSV(
         .join(',')
     )
   }
-  return `${lines.join('\r\n')}\r\n`
+  return `\uFEFF${lines.join('\r\n')}\r\n`
 }
 
 export function buildDatabaseSizingMarkdown(

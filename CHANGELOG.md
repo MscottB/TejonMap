@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.35.1
+
+### Español
+- **Cálculo de almacenamiento más preciso en SQL Server:** se corrigió el doble conteo de índices en el desglose de archivos de base de datos usando el espacio realmente ocupado, se agregó el espacio sin usar por tabla y base de datos, y se incluyeron las vistas indexadas.
+- **Tamaños reales en PostgreSQL y MySQL/MariaDB:** PostgreSQL ahora separa el espacio real de columnas TOAST de los mapas de página, pondera el ancho estimado de cada columna según sus valores no nulos y suma correctamente tablas particionadas multinivel. MySQL/MariaDB incluye tablas versionadas del sistema y evita multiplicar el espacio libre compartido cuando `innodb_file_per_table` está desactivado.
+- **Mayor exactitud y actualización continua sin falsos cambios:** el redondeo ahora conserva hasta 4 decimales (~0,1 KB) para tablas pequeñas, los escaneos normales refrescan y preservan los pesos aunque el esquema no haya cambiado (sin generar diferencias falsas), los escaneos de bajo impacto mantienen los tamaños previos y los totales excluyen bases no visibles en el último escaneo.
+- **Mejoras en exportación y clasificación de columnas:** las exportaciones CSV de tamaños ahora incluyen BOM UTF-8 para abrir tildes correctamente en Excel y excluyen vistas o sinónimos vacíos; además se mejoró la detección de tipos pesados y anchos fijos para `character varying`, `nvarchar`, `timestamp`, `datetime2`, `datetimeoffset` y `float`.
+
+### English
+- **More accurate SQL Server storage sizing:** fixed index double-counting in the database file breakdown by reading actual used space, added unused space per table and database, and included indexed views.
+- **Accurate PostgreSQL and MySQL/MariaDB sizing:** PostgreSQL now separates true TOAST storage from page maps, weights estimated column widths by non-null rows, and rolls up multi-level partitioned tables properly. MySQL/MariaDB includes system-versioned tables and avoids multiplying shared free space when `innodb_file_per_table` is disabled.
+- **Higher precision and ongoing updates without false diffs:** rounding now preserves 4 decimals (~0.1 KB) for small tables, standard scans refresh and keep sizing even when schemas are unchanged (with zero false diffs), low-impact scans preserve previously captured table sizes, and server totals exclude databases not visible in the latest scan.
+- **Improved sizing exports and column hints:** sizing CSV exports now include a UTF-8 BOM for clean Excel accents and omit zero-size views or synonyms; heavy-type detection and fixed row-width estimates now cover `character varying`, `nvarchar`, `timestamp`, `datetime2`, `datetimeoffset`, and `float`.
+
 ## v2.35.0
 
 ### Español

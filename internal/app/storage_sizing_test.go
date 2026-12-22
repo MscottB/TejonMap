@@ -346,3 +346,216 @@ func TestCatalogBookmarksEnrichStorageSizes(t *testing.T) {
 		t.Fatalf("expected routine bookmark SizeMB=0, got %+v", got)
 	}
 }
+
+type sizingSingleSessionFakeScanner struct {
+	singleSessionFakeScanner
+	unchangedSizing map[string]scanner.DatabaseSnapshot
+}
+
+func (f *sizingSingleSessionFakeScanner) AuditAndScanDatabase(
+	ctx context.Context,
+	cfg scanner.ServerConfig,
+	dbName string,
+	opts scanner.ScanDatabaseOptions,
+) (scanner.AuditReport, scanner.DatabaseSnapshot, error) {
+	rep, snap, err := f.singleSessionFakeScanner.AuditAndScanDatabase(ctx, cfg, dbName, opts)
+	if err != nil || !snap.Unchanged {
+		return rep, snap, err
+	}
+	if upd, ok := f.unchangedSizing[dbName]; ok {
+		snap.DatabaseSizeMB = upd.DatabaseSizeMB
+		snap.DatabaseStorage = upd.DatabaseStorage
+		snap.ObjectStorageUpdates = upd.ObjectStorageUpdates
+	}
+	return rep, snap, nil
+}
+
+func TestStorageSizingUnchangedRefreshLowImpactAndHiddenDBs(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		engine         storage.EngineKind
+		dbName         string
+		metaSize1      float64
+		snapSize1      float64
+		metaSize2      float64
+		snapSize2      float64
+		wantSize2      float64
+		metaHasStorage bool
+	}{
+		{name: "mssql", engine: storage.EngineMSSQL, dbName: "ERP", metaSize1: 100, snapSize1: 100, metaSize2: 120, snapSize2: 120, wantSize2: 120, metaHasStorage: true},
+		{name: "postgres", engine: storage.EnginePostgres, dbName: "analytics", metaSize1: 50, snapSize1: 42, metaSize2: 55, snapSize2: 44, wantSize2: 55},
+		{name: "mysql", engine: storage.EngineMySQL, dbName: "ventas", metaSize1: 80, snapSize1: 80, metaSize2: 90, snapSize2: 90, wantSize2: 90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metaJSON1 := `{}`
+			if tc.metaHasStorage {
+				metaJSON1 = storage.WithDatabaseStorage("", storage.DatabaseStorageInfo{DataMB: 80, LogMB: 20})
+			}
+			sc := &sizingSingleSessionFakeScanner{
+				singleSessionFakeScanner: singleSessionFakeScanner{
+					fakeScanner: fakeScanner{
+						engine:      tc.engine,
+						serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+						meta: scanner.ServerMeta{
+							Databases: []scanner.DatabaseInfo{
+								{Name: tc.dbName, State: "ONLINE", Accessible: true, SizeMB: tc.metaSize1, MetadataJSON: metaJSON1},
+							},
+						},
+						dbSnaps: map[string]scanner.DatabaseSnapshot{
+							tc.dbName: {
+								DatabaseSizeMB: tc.snapSize1,
+								DatabaseStorage: &storage.DatabaseStorageInfo{
+									DataMB: 30, IndexMB: 10, LogMB: 20, DataFreeMB: 5, MeasuredAt: "2026-12-22T10:00:00Z",
+								},
+								Objects: []storage.DBObjectRecord{
+									{
+										ID: "obj-1", SchemaName: "public", Name: "orders", ObjectType: "table", ContentHash: "h-stable",
+										MetadataJSON: storage.WithObjectStorage("", storage.ObjectStorageInfo{TotalMB: 25, DataMB: 20, IndexMB: 5}),
+									},
+								},
+							},
+						},
+					},
+					fingerprints: map[string]string{tc.dbName: "fp-v1"},
+				},
+				unchangedSizing: map[string]scanner.DatabaseSnapshot{
+					tc.dbName: {
+						DatabaseSizeMB: tc.snapSize2,
+						DatabaseStorage: &storage.DatabaseStorageInfo{
+							DataMB: 35, IndexMB: 12, LogMB: 20, DataFreeMB: 6, MeasuredAt: "2026-12-22T11:00:00Z",
+						},
+						ObjectStorageUpdates: []scanner.ObjectStorageUpdate{
+							{SchemaName: "public", ObjectName: "orders", Storage: storage.ObjectStorageInfo{TotalMB: 31.5, DataMB: 25, IndexMB: 6.5}},
+						},
+					},
+				},
+			}
+			h := newTestHarness(t, sc)
+			srv, err := h.svc.SaveServer(SaveServerRequest{
+				Name: "srv-" + tc.name, Engine: tc.engine, Host: "10.0.0.70", Port: 5432,
+				AuthMode: storage.AuthSQL, Username: "ro", Password: "pw", TLSMode: storage.TLSDisable,
+			})
+			if err != nil {
+				t.Fatalf("SaveServer: %v", err)
+			}
+			run1, err := h.svc.StartScan(srv.ID, "")
+			if err != nil {
+				t.Fatalf("StartScan 1: %v", err)
+			}
+			if done := waitForScanDoneByID(t, h, run1, 5*time.Second); done.Status != "completed" {
+				t.Fatalf("scan 1 status=%q warnings=%v err=%s", done.Status, done.Warnings, done.ErrorMessage)
+			}
+
+			// 2nd normal scan: schema unchanged, sizing updated incrementally without mutating ContentHash.
+			sc.fakeScanner.mu.Lock()
+			metaJSON2 := `{}`
+			if tc.metaHasStorage {
+				metaJSON2 = storage.WithDatabaseStorage("", storage.DatabaseStorageInfo{DataMB: 100, LogMB: 20})
+			}
+			sc.fakeScanner.meta.Databases = []scanner.DatabaseInfo{
+				{Name: tc.dbName, State: "ONLINE", Accessible: true, SizeMB: tc.metaSize2, MetadataJSON: metaJSON2},
+			}
+			sc.fakeScanner.mu.Unlock()
+			run2, err := h.svc.StartScan(srv.ID, "")
+			if err != nil {
+				t.Fatalf("StartScan 2: %v", err)
+			}
+			if done := waitForScanDoneByID(t, h, run2, 5*time.Second); done.Status != "completed" {
+				t.Fatalf("scan 2 status=%q warnings=%v err=%s", done.Status, done.Warnings, done.ErrorMessage)
+			}
+			dbs, err := h.store.ListDatabases(h.svc.baseContext(), srv.ID)
+			if err != nil || len(dbs) != 1 {
+				t.Fatalf("ListDatabases: %v len=%d", err, len(dbs))
+			}
+			if dbs[0].SizeMB != tc.wantSize2 {
+				t.Fatalf("unchanged scan SizeMB = %v, want %v", dbs[0].SizeMB, tc.wantSize2)
+			}
+			dbSt, ok := storage.ExtractDatabaseStorage(dbs[0].MetadataJSON)
+			if !ok || dbSt.DataMB != 35 || dbSt.IndexMB != 12 {
+				t.Fatalf("unchanged scan lost/failed to refresh DatabaseStorage: ok=%v info=%+v", ok, dbSt)
+			}
+			objs, err := h.store.ListDBObjects(h.svc.baseContext(), dbs[0].ID)
+			if err != nil || len(objs) != 1 {
+				t.Fatalf("ListDBObjects: %v len=%d", err, len(objs))
+			}
+			if objs[0].ContentHash != "h-stable" {
+				t.Fatalf("ContentHash mutated: %q", objs[0].ContentHash)
+			}
+			objSt, ok := storage.ExtractObjectStorage(objs[0].MetadataJSON)
+			if !ok || objSt.TotalMB != 31.5 {
+				t.Fatalf("expected refreshed object sizing 31.5 MB, got ok=%v info=%+v", ok, objSt)
+			}
+
+			// 3rd scan: LowImpact + ForceFullScan with objects lacking storage must preserve prior 31.5 MB sizing.
+			sc.fakeScanner.mu.Lock()
+			sc.fakeScanner.dbSnaps[tc.dbName] = scanner.DatabaseSnapshot{
+				Objects: []storage.DBObjectRecord{
+					{ID: "obj-1", SchemaName: "public", Name: "orders", ObjectType: "table", ContentHash: "h-stable"},
+				},
+			}
+			sc.fakeScanner.mu.Unlock()
+			run3, err := h.svc.StartScanWithOptions(StartScanRequest{
+				ServerID: srv.ID, LoadProfile: ScanLoadProfileUltraLow, ForceFullScan: true,
+			})
+			if err != nil {
+				t.Fatalf("StartScanWithOptions low impact: %v", err)
+			}
+			if done := waitForScanDoneByID(t, h, run3, 5*time.Second); done.Status != "completed" {
+				t.Fatalf("scan 3 status=%q warnings=%v err=%s", done.Status, done.Warnings, done.ErrorMessage)
+			}
+			objsAfter, err := h.store.ListDBObjects(h.svc.baseContext(), dbs[0].ID)
+			if err != nil || len(objsAfter) != 1 {
+				t.Fatalf("ListDBObjects after low-impact: %v len=%d", err, len(objsAfter))
+			}
+			objStAfter, ok := storage.ExtractObjectStorage(objsAfter[0].MetadataJSON)
+			if !ok || objStAfter.TotalMB != 31.5 {
+				t.Fatalf("LowImpact full scan lost prior object sizing: ok=%v info=%+v", ok, objStAfter)
+			}
+		})
+	}
+
+	// Verify NOT_VISIBLE_IN_LAST_SCAN DBs are excluded from server totals across ListServers, bookmarks, and applications.
+	h := newTestHarness(t)
+	ctx := h.svc.baseContext()
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "pg-totals", Engine: storage.EnginePostgres, Host: "10.0.0.80", Port: 5432,
+		AuthMode: storage.AuthPGPassword, Username: "ro", Password: "pw", TLSMode: storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-visible", ServerID: srv.ID, Name: "analytics", State: "ONLINE", Accessible: true, SizeMB: 120},
+			{ID: "db-hidden", ServerID: srv.ID, Name: "dropped_db", State: storage.DatabaseStateNotVisibleInLastScan, Accessible: false, SizeMB: 500},
+			{ID: "db-pg", ServerID: srv.ID, Name: "postgres", State: "ONLINE", Accessible: true, SizeMB: 7.5},
+			{ID: "db-tmpl", ServerID: srv.ID, Name: "template1", State: "ONLINE", Accessible: true, SizeMB: 7.5},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	views, err := h.svc.ListServers()
+	if err != nil || len(views) != 1 || views[0].TotalSizeMB != 127.5 {
+		t.Fatalf("ListServers TotalSizeMB = %v, want 127.5 (analytics + postgres, excluding dropped_db and template1)", views)
+	}
+	bm, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "server", TargetID: srv.ID, ServerID: srv.ID, Label: srv.Name,
+	})
+	if err != nil || bm.SizeMB != 127.5 {
+		t.Fatalf("bookmark server SizeMB = %v, want 127.5 (err=%v)", bm.SizeMB, err)
+	}
+	appRec, err := h.svc.SaveApplication(SaveApplicationRequest{Name: "Data Platform", Kind: "application", Criticality: "high", Lifecycle: "active"})
+	if err != nil {
+		t.Fatalf("SaveApplication: %v", err)
+	}
+	if _, err := h.svc.SaveApplicationAssets(SaveApplicationAssetsRequest{
+		ApplicationID: appRec.ID,
+		Items:         []ApplicationAssetInput{{AssetKind: "server", AssetKey: storage.AnnotationKeyServer(srv.ID), DisplayName: srv.Name, UsageRole: "owner"}},
+	}); err != nil {
+		t.Fatalf("SaveApplicationAssets: %v", err)
+	}
+	detail, err := h.svc.GetApplicationDetail(appRec.ID)
+	if err != nil || detail.Summary.EstimatedSizeMB != 127.5 {
+		t.Fatalf("application EstimatedSizeMB = %v, want 127.5 (err=%v)", detail.Summary.EstimatedSizeMB, err)
+	}
+}

@@ -1523,6 +1523,14 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
 			AddRow(5, "COLUMN", "dbo.Personas.rut", "SELECT", "DENY"),
 	)
+	mock.ExpectQuery(`JOIN sys\.allocation_units`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "data_mb", "index_mb", "lob_mb", "total_mb"}).
+			AddRow("dbo", "Personas", 10.0, 2.0, 0.0, 12.5),
+	)
+	mock.ExpectQuery(`FROM sys\.database_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"alloc_data_mb", "used_data_mb", "log_mb"}).
+			AddRow(20.0, 12.0, 8.0),
+	)
 
 	openCount := 0
 	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
@@ -1544,6 +1552,9 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 	}
 	if len(snap.Principals) != 1 || snap.Principals[0].MetadataJSON != `{"sid":"0x05"}` || len(snap.Permissions) != 1 || snap.Permissions[0].ScopeType != "COLUMN" || snap.Permissions[0].ObjectName != "dbo.Personas.rut" {
 		t.Fatalf("expected unchanged DB to still refresh security with SID and column perm, got principals=%+v perms=%+v", snap.Principals, snap.Permissions)
+	}
+	if snap.DatabaseSizeMB != 28 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 10 || snap.DatabaseStorage.IndexMB != 2 || snap.DatabaseStorage.DataFreeMB != 8 || snap.DatabaseStorage.LogMB != 8 || len(snap.ObjectStorageUpdates) != 1 {
+		t.Fatalf("expected unchanged DB to refresh storage sizing, got size=%v storage=%+v objs=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage, snap.ObjectStorageUpdates)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
@@ -1804,8 +1815,8 @@ func TestMSSQLStorageSizingPreservesContentHash(t *testing.T) {
 			AddRow("dbo", "Orders", 120.5, 25.25, 10.0, 160.0),
 	)
 	mock.ExpectQuery(`FROM sys\.database_files`).WillReturnRows(
-		sqlmock.NewRows([]string{"data_mb", "log_mb"}).
-			AddRow(200.0, 48.5),
+		sqlmock.NewRows([]string{"alloc_data_mb", "used_data_mb", "log_mb"}).
+			AddRow(200.0, 160.0, 48.5),
 	)
 
 	ro := scanner.WrapReadOnlyDB(db)
@@ -1823,11 +1834,17 @@ func TestMSSQLStorageSizingPreservesContentHash(t *testing.T) {
 		t.Fatalf("ContentHash mutated by sizing metadata: got %q, want %q", snap.Objects[0].ContentHash, origHash)
 	}
 	objInfo, ok := storage.ExtractObjectStorage(snap.Objects[0].MetadataJSON)
-	if !ok || objInfo.TotalMB != 160 || objInfo.DataMB != 120.5 || objInfo.IndexMB != 25.25 || objInfo.LobMB != 10 {
+	if !ok || objInfo.TotalMB != 160 || objInfo.DataMB != 120.5 || objInfo.IndexMB != 25.25 || objInfo.LobMB != 10 || objInfo.DataFreeMB != 4.25 {
 		t.Fatalf("unexpected ObjectStorageInfo: ok=%v info=%+v", ok, objInfo)
 	}
-	if snap.DatabaseSizeMB != 248.5 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 200 || snap.DatabaseStorage.LogMB != 48.5 || snap.DatabaseStorage.IndexMB != 25.25 {
+	if snap.DatabaseSizeMB != 248.5 || snap.DatabaseStorage == nil || snap.DatabaseStorage.DataMB != 134.75 || snap.DatabaseStorage.IndexMB != 25.25 || snap.DatabaseStorage.DataFreeMB != 40 || snap.DatabaseStorage.LogMB != 48.5 {
 		t.Fatalf("unexpected database sizing: size=%v storage=%+v", snap.DatabaseSizeMB, snap.DatabaseStorage)
+	}
+	if sum := snap.DatabaseStorage.DataMB + snap.DatabaseStorage.IndexMB + snap.DatabaseStorage.DataFreeMB + snap.DatabaseStorage.LogMB; sum != snap.DatabaseSizeMB {
+		t.Fatalf("breakdown sum %v != DatabaseSizeMB %v", sum, snap.DatabaseSizeMB)
+	}
+	if !strings.Contains(queryDBObjectSizes, "t.type IN ('U', 'V')") {
+		t.Fatalf("expected indexed views in queryDBObjectSizes: %s", queryDBObjectSizes)
 	}
 
 	// Verify server-level file breakdown enrichment.
