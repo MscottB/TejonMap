@@ -62,6 +62,10 @@ import type {
   PreviewBundleRequest,
   PrincipalAccessDetail,
   PrincipalAccessView,
+  GeneratedReport,
+  ReportCatalogMeta,
+  ReportPreview,
+  ReportRequest,
   PrincipalCustody,
   PrincipalRecord,
   ReadOnlyQueryResult,
@@ -248,6 +252,9 @@ export interface TejonApi {
   suggestApplicationAssets?(appID: string): Promise<ApplicationAssetSuggestion[]>
   getApplicationCoverageMatrix?(): Promise<ApplicationCoverageReport>
   formatApplicationReport?(appID: string, format: string): Promise<string>
+  getReportCatalogMeta?(): Promise<ReportCatalogMeta>
+  previewCustomReport?(req: ReportRequest): Promise<ReportPreview>
+  generateCustomReport?(req: ReportRequest): Promise<GeneratedReport>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -397,6 +404,9 @@ interface WailsServiceProxy {
   SuggestApplicationAssets(appID: string): Promise<ApplicationAssetSuggestion[]>
   GetApplicationCoverageMatrix(): Promise<ApplicationCoverageReport>
   FormatApplicationReport(appID: string, format: string): Promise<string>
+  GetReportCatalogMeta(): Promise<ReportCatalogMeta>
+  PreviewCustomReport(req: ReportRequest): Promise<ReportPreview>
+  GenerateCustomReport(req: ReportRequest): Promise<GeneratedReport>
   DiscoverContextRelations?(req: ContextRelationDiscoveryRequest): Promise<ContextRelationDiscoveryResult>
   ConfirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
   DismissInferredRelation?(relationKey: string): Promise<void>
@@ -587,6 +597,9 @@ function wailsApi(): TejonApi | null {
     suggestApplicationAssets: (appID) => svc.SuggestApplicationAssets(appID),
     getApplicationCoverageMatrix: () => svc.GetApplicationCoverageMatrix(),
     formatApplicationReport: (appID, format) => svc.FormatApplicationReport(appID, format),
+    getReportCatalogMeta: () => svc.GetReportCatalogMeta(),
+    previewCustomReport: (req) => svc.PreviewCustomReport(req),
+    generateCustomReport: (req) => svc.GenerateCustomReport(req),
     discoverContextRelations: (req) =>
       typeof svc.DiscoverContextRelations === 'function'
         ? svc.DiscoverContextRelations(req)
@@ -831,5 +844,8 @@ export const api: Required<TejonApi> = {
   suggestApplicationAssets: (appID) => requireMethod('suggestApplicationAssets')(appID),
   getApplicationCoverageMatrix: () => requireMethod('getApplicationCoverageMatrix')(),
   formatApplicationReport: (appID, format) => requireMethod('formatApplicationReport')(appID, format),
+  getReportCatalogMeta: () => requireMethod('getReportCatalogMeta')(),
+  previewCustomReport: (req) => requireMethod('previewCustomReport')(req),
+  generateCustomReport: (req) => requireMethod('generateCustomReport')(req),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

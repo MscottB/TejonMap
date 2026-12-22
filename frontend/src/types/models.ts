@@ -2226,3 +2226,232 @@ export interface ApplicationCoverageReport {
   shared_assets: SharedAssetEntry[]
   unmapped_databases: UnmappedDatabaseEntry[]
 }
+
+export type ReportTemplate = 'inventory' | 'migration' | 'cleanup' | 'custom'
+export type ReportScopeMode = 'all' | 'servers' | 'databases' | 'application' | 'bookmark_group'
+export type ReportFormat = 'html' | 'csv' | 'markdown'
+export type ReportCSVTarget = 'inventory' | 'top_tables' | 'cleanup' | 'blockers' | 'dependencies' | 'accounts'
+
+export interface ReportScope {
+  mode: ReportScopeMode | string
+  server_ids: string[]
+  database_ids: string[]
+  application_id: string
+  bookmark_group: string
+  operational_statuses: string[]
+  only_unmapped: boolean
+  only_favorites: boolean
+  include_system_dbs: boolean
+  include_not_visible: boolean
+}
+
+export interface ReportSections {
+  executive_kpis: boolean
+  database_inventory: boolean
+  inventory_columns: string[]
+  top_tables: boolean
+  top_tables_limit: number
+  min_table_size_mb: number
+  migration_blockers: boolean
+  cross_dependencies: boolean
+  access_accounts: boolean
+  cleanup_candidates: boolean
+}
+
+export interface ReportBranding {
+  include_logo: boolean
+  title: string
+  subtitle: string
+  locale: string
+  format: ReportFormat | string
+  csv_target: ReportCSVTarget | string
+  redact_hosts: boolean
+}
+
+export interface ReportRequest {
+  template: ReportTemplate | string
+  scope: ReportScope
+  sections: ReportSections
+  branding: ReportBranding
+}
+
+export interface CatalogServerOption {
+  id: string
+  name: string
+  engine: string
+  database_count: number
+  total_size_mb: number
+}
+
+export interface CatalogDatabaseOption {
+  id: string
+  server_id: string
+  server_name: string
+  engine: string
+  name: string
+  state: string
+  operational_status: string
+  size_mb: number
+  has_app: boolean
+  app_names: string
+  is_favorite: boolean
+  is_system: boolean
+}
+
+export interface CatalogAppOption {
+  id: string
+  name: string
+  criticality: string
+  asset_count: number
+}
+
+export interface ReportCatalogMeta {
+  servers: CatalogServerOption[]
+  databases: CatalogDatabaseOption[]
+  applications: CatalogAppOption[]
+  bookmark_groups: string[]
+  workspace_name: string
+  enforce_host_redaction: boolean
+}
+
+export interface ReportSummary {
+  servers_count: number
+  databases_count: number
+  tables_count: number
+  total_size_mb: number
+  data_mb: number
+  index_mb: number
+  log_mb: number
+  free_mb: number
+  identified_db_count: number
+  identified_size_mb: number
+  unmapped_db_count: number
+  unmapped_size_mb: number
+  cleanup_candidate_count: number
+  cleanup_candidate_mb: number
+  reclaimable_free_and_log_mb: number
+  blocker_count: number
+  redacted: boolean
+  policy_forced_redaction: boolean
+  generated_at: string
+}
+
+export interface ReportDatabaseRow {
+  server_id: string
+  server_name: string
+  engine: string
+  engine_version: string
+  database_id: string
+  database_name: string
+  state: string
+  operational_status: string
+  applications: string
+  owner: string
+  description: string
+  size_mb: number
+  data_mb: number
+  index_mb: number
+  log_mb: number
+  free_mb: number
+  objects_count: number
+  views_count: number
+  routines_count: number
+  read_ops: number
+  write_ops: number
+  last_activity_at: string
+  active_sessions: number
+  last_scanned_at: string
+  is_favorite: boolean
+}
+
+export interface ReportTableRow {
+  server_name: string
+  database_name: string
+  schema_name: string
+  object_name: string
+  object_type: string
+  row_estimate: number
+  total_mb: number
+  data_mb: number
+  index_mb: number
+  lob_mb: number
+  free_mb: number
+  heavy_columns: number
+  heavy_col_names: string
+  max_pg_col_est_mb: number
+}
+
+export interface ReportBlockerRow {
+  severity: string
+  category: string
+  server_name: string
+  database_name: string
+  item_name: string
+  detail: string
+  size_mb: number
+}
+
+export interface ReportDependencyRow {
+  kind: string
+  source_server: string
+  source_db: string
+  source_item: string
+  target_server: string
+  target_db: string
+  target_detail: string
+}
+
+export interface ReportAccountRow {
+  server_name: string
+  database_name: string
+  principal_name: string
+  principal_type: string
+  is_privileged: boolean
+  is_disabled: boolean
+  grant_count: number
+  deny_count: number
+  custodian: string
+}
+
+export interface ReportCleanupRow {
+  server_name: string
+  database_name: string
+  status: string
+  reason: string
+  inbound_refs: number
+  size_mb: number
+  free_mb: number
+  excess_log_mb: number
+  reclaimable_mb: number
+  applications: string
+}
+
+export interface ReportData {
+  databases: ReportDatabaseRow[]
+  top_tables: ReportTableRow[]
+  blockers: ReportBlockerRow[]
+  dependencies: ReportDependencyRow[]
+  accounts: ReportAccountRow[]
+  cleanup: ReportCleanupRow[]
+  total_databases: number
+  total_top_tables: number
+  total_blockers: number
+  total_dependencies: number
+  total_accounts: number
+  total_cleanup: number
+}
+
+export interface ReportPreview {
+  summary: ReportSummary
+  data: ReportData
+  scope_label: string
+  preview_limit: number
+}
+
+export interface GeneratedReport {
+  format: ReportFormat | string
+  content: string
+  suggested_filename: string
+  byte_size: number
+  summary: ReportSummary
+}

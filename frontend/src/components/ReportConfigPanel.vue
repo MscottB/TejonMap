@@ -1,0 +1,489 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useI18n } from '../i18n'
+import type {
+  ReportCatalogMeta,
+  ReportRequest,
+  ReportScopeMode,
+  ReportTemplate,
+} from '../types/models'
+import { dbStatusDotClass, isDatabaseStatus } from '../utils/dbStatus'
+import { formatSizeMB } from '../utils/storageSizing'
+
+const props = defineProps<{
+  modelValue: ReportRequest
+  meta: ReportCatalogMeta | null
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', next: ReportRequest): void
+  (e: 'select-template', tpl: ReportTemplate): void
+}>()
+
+const { t } = useI18n()
+
+const dbSearch = ref('')
+const dbVisibleCap = ref(100)
+
+const ALL_STATUSES = ['active', 'testing', 'backup', 'unused', 'deprecated', 'decommissioned', 'unclassified'] as const
+
+const inventoryColumnDefs = computed(() => [
+  { id: 'server', label: t('reports.colServer') },
+  { id: 'engine', label: t('reports.colEngine') },
+  { id: 'database', label: t('reports.colDatabase') },
+  { id: 'operational_status', label: t('reports.colStatus') },
+  { id: 'applications', label: t('reports.colApps') },
+  { id: 'owner', label: t('reports.colOwner') },
+  { id: 'description', label: t('reports.colDesc') },
+  { id: 'size_total', label: t('reports.colSize') },
+  { id: 'size_breakdown', label: t('reports.colBreakdown') },
+  { id: 'objects_count', label: t('reports.colObjects') },
+  { id: 'routines_count', label: t('reports.colRoutines') },
+  { id: 'activity', label: t('reports.colActivity') },
+  { id: 'sessions', label: t('reports.colSessions') },
+  { id: 'last_scanned', label: t('reports.colLastScanned') },
+])
+
+const templates = computed<Array<{ id: ReportTemplate; title: string; desc: string }>>(() => [
+  { id: 'inventory', title: t('reports.templateInventory'), desc: t('reports.templateInventoryDesc') },
+  { id: 'migration', title: t('reports.templateMigration'), desc: t('reports.templateMigrationDesc') },
+  { id: 'cleanup', title: t('reports.templateCleanup'), desc: t('reports.templateCleanupDesc') },
+])
+
+const scopeModes = computed<Array<{ id: ReportScopeMode; label: string }>>(() => [
+  { id: 'all', label: t('reports.scopeModeAll') },
+  { id: 'servers', label: t('reports.scopeModeServers') },
+  { id: 'databases', label: t('reports.scopeModeDatabases') },
+  { id: 'application', label: t('reports.scopeModeApplication') },
+  { id: 'bookmark_group', label: t('reports.scopeModeBookmarkGroup') },
+])
+
+const filteredDBs = computed(() => {
+  const all = props.meta?.databases ?? []
+  const needle = dbSearch.value.trim().toLowerCase()
+  return all.filter((db) => {
+    if (!props.modelValue.scope.include_system_dbs && db.is_system) return false
+    if (!props.modelValue.scope.include_not_visible && db.state === 'NOT_VISIBLE_IN_LAST_SCAN') return false
+    if (!needle) return true
+    return `${db.server_name} ${db.name} ${db.app_names}`.toLowerCase().includes(needle)
+  })
+})
+
+const visibleDBs = computed(() => filteredDBs.value.slice(0, dbVisibleCap.value))
+const redactLocked = computed(() => Boolean(props.meta?.enforce_host_redaction))
+
+function statusText(status: string): string {
+  switch (status) {
+    case 'active': return t('logbook.dbStatus_active')
+    case 'testing': return t('logbook.dbStatus_testing')
+    case 'backup': return t('logbook.dbStatus_backup')
+    case 'unused': return t('logbook.dbStatus_unused')
+    case 'deprecated': return t('logbook.dbStatus_deprecated')
+    case 'decommissioned': return t('logbook.dbStatus_decommissioned')
+    default: return t('reports.statusUnclassified')
+  }
+}
+
+function patchScope(partial: Partial<ReportRequest['scope']>): void {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    scope: { ...props.modelValue.scope, ...partial },
+  })
+}
+
+function patchSections(partial: Partial<ReportRequest['sections']>, markCustom = true): void {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    template: markCustom ? 'custom' : props.modelValue.template,
+    sections: { ...props.modelValue.sections, ...partial },
+  })
+}
+
+function patchBranding(partial: Partial<ReportRequest['branding']>): void {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    branding: { ...props.modelValue.branding, ...partial },
+  })
+}
+
+function toggleServer(id: string): void {
+  const cur = props.modelValue.scope.server_ids
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+  patchScope({ server_ids: next })
+}
+
+function toggleDatabase(id: string): void {
+  const cur = props.modelValue.scope.database_ids
+  const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+  patchScope({ database_ids: next })
+}
+
+function selectVisibleDatabases(): void {
+  const next = new Set(props.modelValue.scope.database_ids)
+  for (const db of filteredDBs.value) next.add(db.id)
+  patchScope({ database_ids: [...next] })
+}
+
+function toggleStatusFilter(status: string): void {
+  const cur = props.modelValue.scope.operational_statuses
+  const next = cur.includes(status) ? cur.filter((x) => x !== status) : [...cur, status]
+  patchScope({ operational_statuses: next })
+}
+
+function toggleColumn(colId: string): void {
+  const cur = props.modelValue.sections.inventory_columns
+  let next: string[]
+  if (cur.includes(colId)) {
+    if (cur.length <= 1) return
+    next = cur.filter((c) => c !== colId)
+  } else {
+    const order = inventoryColumnDefs.value.map((d) => d.id)
+    next = [...cur, colId].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  }
+  patchSections({ inventory_columns: next })
+}
+
+function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
+  if (preset === 'all') {
+    patchSections({ inventory_columns: inventoryColumnDefs.value.map((c) => c.id) })
+  } else if (preset === 'exec') {
+    patchSections({ inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total'] })
+  } else {
+    patchSections({
+      inventory_columns: ['server', 'engine', 'database', 'operational_status', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'sessions'],
+    })
+  }
+}
+</script>
+
+<template>
+  <aside class="space-y-4">
+    <!-- Quick templates -->
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div class="mb-3 flex items-center justify-between">
+        <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.templatesTitle') }}</h2>
+        <span
+          v-if="modelValue.template === 'custom'"
+          class="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800"
+        >
+          {{ t('reports.templateCustomBadge') }}
+        </span>
+      </div>
+      <div class="space-y-2">
+        <button
+          v-for="tpl in templates"
+          :key="tpl.id"
+          type="button"
+          :data-testid="`report-tpl-${tpl.id}`"
+          class="w-full rounded-lg border px-3 py-2 text-left transition"
+          :class="modelValue.template === tpl.id
+            ? 'border-teal-600 bg-teal-50 text-teal-950 ring-1 ring-teal-500/30'
+            : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-slate-300 hover:bg-white'"
+          @click="emit('select-template', tpl.id)"
+        >
+          <div class="text-xs font-semibold">{{ tpl.title }}</div>
+          <div class="mt-0.5 text-[11px] text-slate-500">{{ tpl.desc }}</div>
+        </button>
+      </div>
+    </section>
+
+    <!-- Granular scope -->
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.scopeTitle') }}</h2>
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="mode in scopeModes"
+          :key="mode.id"
+          type="button"
+          :data-testid="`report-scope-${mode.id}`"
+          class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+          :class="modelValue.scope.mode === mode.id
+            ? 'border-slate-900 bg-slate-900 text-white'
+            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'"
+          @click="patchScope({ mode: mode.id })"
+        >
+          {{ mode.label }}
+        </button>
+      </div>
+
+      <!-- Servers picker -->
+      <div v-if="modelValue.scope.mode === 'servers'" class="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+        <p v-if="!(meta?.servers?.length)" class="text-xs text-slate-500">{{ t('reports.scopeNoServers') }}</p>
+        <label
+          v-for="srv in meta?.servers ?? []"
+          :key="srv.id"
+          class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
+        >
+          <span class="flex items-center gap-2 truncate">
+            <input
+              type="checkbox"
+              :checked="modelValue.scope.server_ids.includes(srv.id)"
+              class="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+              @change="toggleServer(srv.id)"
+            />
+            <span class="truncate font-medium text-slate-800">{{ srv.name }}</span>
+          </span>
+          <span class="shrink-0 text-[11px] text-slate-500">{{ formatSizeMB(srv.total_size_mb) || '0 MB' }}</span>
+        </label>
+      </div>
+
+      <!-- Databases picker -->
+      <div v-if="modelValue.scope.mode === 'databases'" class="space-y-2">
+        <input
+          v-model="dbSearch"
+          type="text"
+          :placeholder="t('reports.scopeSearchDB')"
+          class="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+        />
+        <div class="flex items-center justify-between text-[11px] text-slate-600">
+          <span>{{ t('reports.scopeSelectedCount', { count: modelValue.scope.database_ids.length }) }}</span>
+          <div class="flex gap-2">
+            <button type="button" class="text-teal-700 hover:underline" @click="selectVisibleDatabases">{{ t('reports.scopeSelectVisible') }}</button>
+            <button type="button" class="text-slate-500 hover:underline" @click="patchScope({ database_ids: [] })">{{ t('reports.scopeClearSelection') }}</button>
+          </div>
+        </div>
+        <div class="max-h-52 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
+          <label
+            v-for="db in visibleDBs"
+            :key="db.id"
+            class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <input
+                type="checkbox"
+                :data-testid="`report-db-${db.id}`"
+                :checked="modelValue.scope.database_ids.includes(db.id)"
+                class="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                @change="toggleDatabase(db.id)"
+              />
+              <span
+                class="h-2 w-2 shrink-0 rounded-full"
+                :class="isDatabaseStatus(db.operational_status) ? dbStatusDotClass(db.operational_status) : 'bg-slate-300'"
+              />
+              <span class="truncate">
+                <span class="font-medium text-slate-800">{{ db.name }}</span>
+                <span class="ml-1 text-[10px] text-slate-500">{{ db.server_name }}</span>
+              </span>
+            </span>
+            <span class="shrink-0 text-[10px] text-slate-500">{{ formatSizeMB(db.size_mb) || '0 MB' }}</span>
+          </label>
+          <button
+            v-if="filteredDBs.length > visibleDBs.length"
+            type="button"
+            class="mt-1 w-full rounded border border-slate-200 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            @click="dbVisibleCap += 100"
+          >
+            {{ t('reports.scopeShowMore', { shown: visibleDBs.length, total: filteredDBs.length }) }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Application picker -->
+      <div v-if="modelValue.scope.mode === 'application'">
+        <p v-if="!(meta?.applications?.length)" class="text-xs text-slate-500">{{ t('reports.scopeNoApps') }}</p>
+        <select
+          v-else
+          :value="modelValue.scope.application_id"
+          class="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+          @change="patchScope({ application_id: ($event.target as HTMLSelectElement).value })"
+        >
+          <option value="">{{ t('reports.scopeChooseApp') }}</option>
+          <option v-for="app in meta.applications" :key="app.id" :value="app.id">{{ app.name }}</option>
+        </select>
+      </div>
+
+      <!-- Bookmark group picker -->
+      <div v-if="modelValue.scope.mode === 'bookmark_group'">
+        <p v-if="!(meta?.bookmark_groups?.length)" class="text-xs text-slate-500">{{ t('reports.scopeNoGroups') }}</p>
+        <select
+          v-else
+          :value="modelValue.scope.bookmark_group"
+          class="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
+          @change="patchScope({ bookmark_group: ($event.target as HTMLSelectElement).value })"
+        >
+          <option value="">{{ t('reports.scopeChooseGroup') }}</option>
+          <option v-for="g in meta.bookmark_groups" :key="g" :value="g">{{ g }}</option>
+        </select>
+      </div>
+
+      <!-- Operational statuses -->
+      <div>
+        <div class="mb-1.5 text-[11px] font-medium text-slate-600">{{ t('reports.scopeStatusFilter') }}</div>
+        <div class="flex flex-wrap gap-1">
+          <button
+            v-for="st in ALL_STATUSES"
+            :key="st"
+            type="button"
+            class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition"
+            :class="modelValue.scope.operational_statuses.includes(st)
+              ? 'border-teal-600 bg-teal-50 text-teal-900'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+            @click="toggleStatusFilter(st)"
+          >
+            <span class="h-1.5 w-1.5 rounded-full" :class="isDatabaseStatus(st) ? dbStatusDotClass(st) : 'bg-slate-300'" />
+            {{ statusText(st) }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Boolean scope toggles -->
+      <div class="space-y-1.5 border-t border-slate-100 pt-2 text-xs text-slate-700">
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.scope.only_unmapped" class="rounded border-slate-300 text-teal-600" @change="patchScope({ only_unmapped: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.filterOnlyUnmapped') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.scope.only_favorites" class="rounded border-slate-300 text-teal-600" @change="patchScope({ only_favorites: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.filterOnlyFavorites') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.scope.include_system_dbs" class="rounded border-slate-300 text-teal-600" @change="patchScope({ include_system_dbs: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.filterIncludeSystem') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.scope.include_not_visible" class="rounded border-slate-300 text-teal-600" @change="patchScope({ include_not_visible: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.filterIncludeNotVisible') }}
+        </label>
+      </div>
+    </section>
+
+    <!-- Sections & columns -->
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.sectionsTitle') }}</h2>
+      <div class="space-y-1.5 text-xs text-slate-700">
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.executive_kpis" class="rounded border-slate-300 text-teal-600" @change="patchSections({ executive_kpis: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secKPIs') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.database_inventory" class="rounded border-slate-300 text-teal-600" @change="patchSections({ database_inventory: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secInventory') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.top_tables" class="rounded border-slate-300 text-teal-600" @change="patchSections({ top_tables: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secTopTables') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.migration_blockers" class="rounded border-slate-300 text-teal-600" @change="patchSections({ migration_blockers: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secBlockers') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.cross_dependencies" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cross_dependencies: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secDependencies') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.access_accounts" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_accounts: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secAccounts') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" :checked="modelValue.sections.cleanup_candidates" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cleanup_candidates: ($event.target as HTMLInputElement).checked })" />
+          {{ t('reports.secCleanup') }}
+        </label>
+      </div>
+
+      <!-- Inventory columns -->
+      <div v-if="modelValue.sections.database_inventory" class="border-t border-slate-100 pt-2.5">
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-[11px] font-medium text-slate-600">{{ t('reports.columnsTitle') }}</span>
+          <div class="flex gap-1.5 text-[10px]">
+            <button type="button" class="text-teal-700 hover:underline" @click="applyColumnPreset('all')">{{ t('reports.presetAllCols') }}</button>
+            <button type="button" class="text-teal-700 hover:underline" @click="applyColumnPreset('exec')">{{ t('reports.presetExecCols') }}</button>
+            <button type="button" class="text-teal-700 hover:underline" @click="applyColumnPreset('tech')">{{ t('reports.presetTechCols') }}</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-1 text-[11px] text-slate-700">
+          <label v-for="col in inventoryColumnDefs" :key="col.id" class="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              :data-testid="`report-col-${col.id}`"
+              :checked="modelValue.sections.inventory_columns.includes(col.id)"
+              class="rounded border-slate-300 text-teal-600"
+              @change="toggleColumn(col.id)"
+            />
+            <span class="truncate">{{ col.label }}</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Top tables tuning -->
+      <div v-if="modelValue.sections.top_tables" class="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2.5 text-[11px]">
+        <label class="space-y-1">
+          <span class="text-slate-600">{{ t('reports.topTablesLimit') }}</span>
+          <select
+            :value="modelValue.sections.top_tables_limit"
+            class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+            @change="patchSections({ top_tables_limit: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option :value="10">10</option>
+            <option :value="25">25</option>
+            <option :value="50">50</option>
+            <option :value="100">100</option>
+            <option :value="0">{{ t('reports.topTablesAll') }}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="text-slate-600">{{ t('reports.minTableMB') }}</span>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            :value="modelValue.sections.min_table_size_mb"
+            class="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+            @input="patchSections({ min_table_size_mb: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
+          />
+        </label>
+      </div>
+    </section>
+
+    <!-- Branding & privacy -->
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.brandingTitle') }}</h2>
+      <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+        <input
+          type="checkbox"
+          data-testid="report-include-logo"
+          :checked="modelValue.branding.include_logo"
+          class="rounded border-slate-300 text-teal-600"
+          @change="patchBranding({ include_logo: ($event.target as HTMLInputElement).checked })"
+        />
+        {{ t('reports.includeLogo') }}
+      </label>
+      <label class="block space-y-1 text-[11px] text-slate-600">
+        <span>{{ t('reports.customTitleLabel') }}</span>
+        <input
+          type="text"
+          :value="modelValue.branding.title"
+          :placeholder="t('reports.customTitlePlaceholder')"
+          class="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+          @input="patchBranding({ title: ($event.target as HTMLInputElement).value })"
+        />
+      </label>
+      <label class="block space-y-1 text-[11px] text-slate-600">
+        <span>{{ t('reports.subtitleLabel') }}</span>
+        <input
+          type="text"
+          :value="modelValue.branding.subtitle"
+          :placeholder="t('reports.subtitlePlaceholder')"
+          class="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+          @input="patchBranding({ subtitle: ($event.target as HTMLInputElement).value })"
+        />
+      </label>
+      <div class="border-t border-slate-100 pt-2">
+        <label class="flex items-center gap-2 text-xs text-slate-700" :class="redactLocked ? 'opacity-80' : 'cursor-pointer'">
+          <input
+            type="checkbox"
+            data-testid="report-redact-hosts"
+            :checked="redactLocked ? true : modelValue.branding.redact_hosts"
+            :disabled="redactLocked"
+            class="rounded border-slate-300 text-teal-600"
+            @change="patchBranding({ redact_hosts: ($event.target as HTMLInputElement).checked })"
+          />
+          {{ t('reports.redactHosts') }}
+        </label>
+        <p v-if="redactLocked" class="mt-1 text-[11px] font-medium text-amber-800">
+          {{ t('reports.policyForcedNotice') }}
+        </p>
+      </div>
+    </section>
+  </aside>
+</template>

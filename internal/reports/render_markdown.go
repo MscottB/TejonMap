@@ -1,0 +1,156 @@
+package reports
+
+import (
+	"fmt"
+	"strings"
+)
+
+func mdCell(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "|", "\\|")
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
+}
+
+func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data ReportData, scopeLabel string) string {
+	en := isEnglish(req.Branding.Locale)
+	title := req.Branding.Title
+	if title == "" {
+		title = defaultReportTitle(req.Template, en)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", mdCell(title))
+	if req.Branding.Subtitle != "" {
+		fmt.Fprintf(&b, "> %s\n\n", mdCell(req.Branding.Subtitle))
+	}
+	if ds.WorkspaceName != "" {
+		fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Workspace", "Espacio"), mdCell(ds.WorkspaceName))
+	}
+	fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Scope", "Alcance"), mdCell(scopeLabel))
+	fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Generated", "Generado"), summary.GeneratedAt)
+	if ds.AppVersion != "" {
+		fmt.Fprintf(&b, "- **TejonMap:** %s\n", ds.AppVersion)
+	}
+	fmt.Fprintf(&b, "- **%s:** 0 %s | %s: %t\n\n",
+		tern(en, "Privacy", "Privacidad"),
+		tern(en, "user rows (known secret patterns redacted)", "filas de usuario (secretos conocidos redactados)"),
+		tern(en, "hosts anonymized", "hosts anonimizados"),
+		summary.Redacted,
+	)
+
+	if req.Sections.ExecutiveKPIs {
+		fmt.Fprintf(&b, "## %s\n\n", tern(en, "Executive Summary", "Resumen Ejecutivo"))
+		fmt.Fprintf(&b, "| %s | %s |\n| --- | ---: |\n", tern(en, "Metric", "Métrica"), tern(en, "Value", "Valor"))
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Servers", "Servidores"), summary.ServersCount)
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases", "Bases de datos"), summary.DatabasesCount)
+		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Tables", "Tablas"), summary.TablesCount)
+		fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
+		fmt.Fprintf(&b, "| %s | %d / %d (%s) |\n", tern(en, "Identified databases", "Bases identificadas"), summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB))
+		fmt.Fprintf(&b, "| %s | %d (%s) |\n", tern(en, "Cleanup candidates", "Candidatas a limpieza"), summary.CleanupCandidateCount, formatSizeMB(summary.CleanupCandidateMB))
+		fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB))
+		fmt.Fprintf(&b, "| %s | %d |\n\n", tern(en, "Risk / blocker items", "Riesgos / bloqueadores"), summary.BlockerCount)
+	}
+
+	if req.Sections.DatabaseInventory {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Database Inventory", "Inventario de Bases de Datos"), len(data.Databases))
+		if len(data.Databases) == 0 {
+			fmt.Fprintf(&b, "_%s_\n\n", tern(en, "No databases match the selected scope.", "Ninguna base coincide con el alcance."))
+		} else {
+			headers := make([]string, 0, len(req.Sections.InventoryColumns))
+			seps := make([]string, 0, len(req.Sections.InventoryColumns))
+			for _, col := range req.Sections.InventoryColumns {
+				headers = append(headers, mdCell(inventoryColLabel(col, en)))
+				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "sessions" {
+					seps = append(seps, "---:")
+				} else {
+					seps = append(seps, "---")
+				}
+			}
+			fmt.Fprintf(&b, "| %s |\n| %s |\n", strings.Join(headers, " | "), strings.Join(seps, " | "))
+			for _, row := range data.Databases {
+				vals := make([]string, 0, len(req.Sections.InventoryColumns))
+				for _, col := range req.Sections.InventoryColumns {
+					vals = append(vals, mdCell(inventoryColValue(row, col, en)))
+				}
+				fmt.Fprintf(&b, "| %s |\n", strings.Join(vals, " | "))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.TopTables {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Heaviest Tables", "Tablas más Pesadas"), len(data.TopTables))
+		if len(data.TopTables) > 0 {
+			b.WriteString("| Server | Database | Object | Rows | Total | Data | Index | LOB/TOAST | Free | Heavy cols |\n")
+			b.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
+			for _, r := range data.TopTables {
+				heavy := "—"
+				if r.HeavyColumns > 0 {
+					heavy = fmt.Sprintf("%d (%s)", r.HeavyColumns, r.HeavyColNames)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s | %s | %s | %s | %s |\n",
+					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(qualifiedName(r.SchemaName, r.ObjectName)),
+					r.RowEstimate, formatSizeMB(r.TotalMB), formatSizeMB(r.DataMB), formatSizeMB(r.IndexMB), formatSizeMB(r.LobMB), formatSizeMB(r.FreeMB), mdCell(heavy))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.MigrationBlockers {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Migration Blockers", "Bloqueadores de Migración"), len(data.Blockers))
+		if len(data.Blockers) > 0 {
+			b.WriteString("| Severity | Server | Database | Item | Detail | Size |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | ---: |\n")
+			for _, r := range data.Blockers {
+				sz := "—"
+				if r.SizeMB > 0 {
+					sz = formatSizeMB(r.SizeMB)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
+					strings.ToUpper(r.Severity), mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(r.ItemName), mdCell(r.Detail), sz)
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.CrossDependencies {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Cross Dependencies", "Dependencias Cruzadas"), len(data.Dependencies))
+		if len(data.Dependencies) > 0 {
+			b.WriteString("| Kind | Source | Item | Target | Detail |\n")
+			b.WriteString("| --- | --- | --- | --- | --- |\n")
+			for _, r := range data.Dependencies {
+				fmt.Fprintf(&b, "| %s | %s / %s | %s | %s / %s | %s |\n",
+					mdCell(r.Kind), mdCell(r.SourceServer), mdCell(r.SourceDB), mdCell(r.SourceItem), mdCell(r.TargetServer), mdCell(r.TargetDB), mdCell(r.TargetDetail))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.AccessAccounts {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Accounts & Privileges", "Cuentas y Privilegios"), len(data.Accounts))
+		if len(data.Accounts) > 0 {
+			b.WriteString("| Server | Database | Account | Type | Privileged | Disabled | GRANT | DENY | Custodian |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
+			for _, r := range data.Accounts {
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %t | %d | %d | %s |\n",
+					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(r.PrincipalName), mdCell(r.PrincipalType), r.IsPrivileged, r.IsDisabled, r.GrantCount, r.DenyCount, mdCell(r.Custodian))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if req.Sections.CleanupCandidates {
+		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Cleanup Candidates", "Candidatas a Limpieza"), len(data.Cleanup))
+		if len(data.Cleanup) > 0 {
+			b.WriteString("| Server | Database | Status | Reason | Inbound | Size | Free | Excess Log | Reclaimable |\n")
+			b.WriteString("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
+			for _, r := range data.Cleanup {
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s |\n",
+					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(statusLabel(r.Status, en)), mdCell(r.Reason), r.InboundRefs,
+					formatSizeMB(r.SizeMB), formatSizeMB(r.FreeMB), formatSizeMB(r.ExcessLogMB), formatSizeMB(r.ReclaimableMB))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}

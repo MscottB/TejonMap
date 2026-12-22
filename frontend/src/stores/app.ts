@@ -38,6 +38,7 @@ export type NavTab =
   | 'history'
   | 'queries'
   | 'context'
+  | 'reports'
   | 'help'
 
 export interface BaselineCaptureIntent {

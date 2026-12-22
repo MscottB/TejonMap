@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Database,
   FileArchive,
+  FileBarChart2,
   FileCode2,
   HelpCircle,
   History,
@@ -79,6 +80,7 @@ const allNavItems = computed<NavItem[]>(() => [
   { id: 'history', group: 'knowledge', label: t('nav.history'), icon: History },
   { id: 'queries', group: 'knowledge', label: t('nav.queries'), icon: FileCode2 },
   { id: 'context', group: 'knowledge', label: t('nav.context'), icon: Sparkles },
+  { id: 'reports', group: 'knowledge', label: t('nav.reports'), icon: FileBarChart2 },
 ])
 
 const navContainerRef = ref<HTMLElement | null>(null)

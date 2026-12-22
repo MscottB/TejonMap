@@ -23,6 +23,7 @@ import HistoryView from './views/HistoryView.vue'
 import LogbookView from './views/LogbookView.vue'
 import MapView from './views/MapView.vue'
 import QueriesView from './views/QueriesView.vue'
+import ReportsView from './views/ReportsView.vue'
 import ServersView from './views/ServersView.vue'
 
 const appStore = useAppStore()
@@ -42,6 +43,7 @@ const workspaceTabs: Record<NavTab, Component> = {
   history: HistoryView,
   queries: QueriesView,
   context: ContextBuilderView,
+  reports: ReportsView,
   help: HelpView,
 }
 const activeWorkspaceComponent = computed(() => workspaceTabs[appStore.activeTab])
