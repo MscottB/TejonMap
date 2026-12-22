@@ -5,6 +5,7 @@ import { useI18n } from '../i18n'
 import type {
   CatalogServerOption,
   ReportCatalogMeta,
+  ReportCleanupCriteria,
   ReportPresetRecord,
   ReportRequest,
   ReportScopeMode,
@@ -71,6 +72,45 @@ function toggleDbServerFilter(id: string): void {
 function clearDbServerFilter(): void {
   dbServerFilter.value = []
   dbVisibleCap.value = 100
+}
+
+const activeFilterCount = computed(() => {
+  const s = props.modelValue.scope
+  let n = 0
+  if (s.operational_statuses.length > 0) n++
+  if (s.only_unmapped) n++
+  if (s.only_favorites) n++
+  if (s.include_system_dbs) n++
+  if (s.include_not_visible) n++
+  if ((s.min_inactive_days ?? 0) > 0) n++
+  return n
+})
+
+function resetScopeFilters(): void {
+  patchScope({
+    operational_statuses: [],
+    only_unmapped: false,
+    only_favorites: false,
+    include_system_dbs: false,
+    include_not_visible: false,
+    min_inactive_days: 0,
+  })
+}
+
+const cleanupCriteria = computed<ReportCleanupCriteria>(() => ({
+  include_low_status: props.modelValue.sections.cleanup_criteria?.include_low_status ?? true,
+  include_idle: props.modelValue.sections.cleanup_criteria?.include_idle ?? true,
+  idle_days: props.modelValue.sections.cleanup_criteria?.idle_days ?? 30,
+  include_unmapped: props.modelValue.sections.cleanup_criteria?.include_unmapped ?? false,
+  include_not_visible: props.modelValue.sections.cleanup_criteria?.include_not_visible ?? true,
+  include_high_space: props.modelValue.sections.cleanup_criteria?.include_high_space ?? true,
+  min_reclaim_mb: props.modelValue.sections.cleanup_criteria?.min_reclaim_mb ?? 50,
+}))
+
+function patchCleanupCriteria(partial: Partial<ReportCleanupCriteria>): void {
+  patchSections({
+    cleanup_criteria: { ...cleanupCriteria.value, ...partial },
+  })
 }
 
 function submitPreset(): void {
@@ -318,7 +358,22 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
 
     <!-- Granular scope -->
     <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-      <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.scopeTitle') }}</h2>
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-600">{{ t('reports.scopeTitle') }}</h2>
+        <div v-if="activeFilterCount > 0" class="flex items-center gap-2 text-[10px]">
+          <span class="rounded-full border border-teal-200 bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
+            {{ t('reports.scopeActiveFilters', { count: activeFilterCount }) }}
+          </span>
+          <button
+            type="button"
+            data-testid="report-scope-reset-filters"
+            class="font-medium text-slate-600 hover:text-slate-900 hover:underline"
+            @click="resetScopeFilters"
+          >
+            {{ t('reports.scopeResetFilters') }}
+          </button>
+        </div>
+      </div>
       <div class="flex flex-wrap gap-1.5">
         <button
           v-for="mode in scopeModes"
@@ -648,6 +703,87 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
             @input="patchSections({ min_table_size_mb: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
           />
         </label>
+      </div>
+
+      <!-- Configurable cleanup criteria -->
+      <div v-if="modelValue.sections.cleanup_candidates" class="space-y-1.5 border-t border-slate-100 pt-2.5 text-[11px] text-slate-700">
+        <div class="font-medium text-slate-600">{{ t('reports.cleanupCriteriaTitle') }}</div>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            data-testid="report-cleanup-low-status"
+            :checked="cleanupCriteria.include_low_status"
+            class="rounded border-slate-300 text-teal-600"
+            @change="patchCleanupCriteria({ include_low_status: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ t('reports.cleanupIncludeLowStatus') }}</span>
+        </label>
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="report-cleanup-idle"
+              :checked="cleanupCriteria.include_idle"
+              class="rounded border-slate-300 text-teal-600"
+              @change="patchCleanupCriteria({ include_idle: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>{{ t('reports.cleanupIncludeIdle') }}</span>
+          </label>
+          <select
+            data-testid="report-cleanup-idle-days"
+            :disabled="!cleanupCriteria.include_idle"
+            :value="cleanupCriteria.idle_days"
+            class="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 disabled:opacity-50"
+            @change="patchCleanupCriteria({ idle_days: Number(($event.target as HTMLSelectElement).value) || 30 })"
+          >
+            <option :value="30">{{ t('reports.minInactiveDays', { days: 30 }) }}</option>
+            <option :value="60">{{ t('reports.minInactiveDays', { days: 60 }) }}</option>
+            <option :value="90">{{ t('reports.minInactiveDays', { days: 90 }) }}</option>
+            <option :value="180">{{ t('reports.minInactiveDays', { days: 180 }) }}</option>
+          </select>
+        </div>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            data-testid="report-cleanup-unmapped"
+            :checked="cleanupCriteria.include_unmapped"
+            class="rounded border-slate-300 text-teal-600"
+            @change="patchCleanupCriteria({ include_unmapped: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ t('reports.cleanupIncludeUnmapped') }}</span>
+        </label>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            data-testid="report-cleanup-not-visible"
+            :checked="cleanupCriteria.include_not_visible"
+            class="rounded border-slate-300 text-teal-600"
+            @change="patchCleanupCriteria({ include_not_visible: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ t('reports.cleanupIncludeNotVisible') }}</span>
+        </label>
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="report-cleanup-high-space"
+              :checked="cleanupCriteria.include_high_space"
+              class="rounded border-slate-300 text-teal-600"
+              @change="patchCleanupCriteria({ include_high_space: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>{{ t('reports.cleanupIncludeHighSpace') }}</span>
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="10"
+            data-testid="report-cleanup-min-mb"
+            :disabled="!cleanupCriteria.include_high_space"
+            :value="cleanupCriteria.min_reclaim_mb"
+            class="w-16 rounded border border-slate-300 px-1.5 py-0.5 text-[11px] disabled:opacity-50"
+            @input="patchCleanupCriteria({ min_reclaim_mb: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
+          />
+        </div>
       </div>
     </section>
 

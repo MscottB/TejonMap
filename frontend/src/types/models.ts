@@ -2284,6 +2284,16 @@ export interface ReportScope {
   min_inactive_days?: number
 }
 
+export interface ReportCleanupCriteria {
+  include_low_status: boolean
+  include_idle: boolean
+  idle_days: number
+  include_unmapped: boolean
+  include_not_visible: boolean
+  include_high_space: boolean
+  min_reclaim_mb: number
+}
+
 export interface ReportSections {
   executive_kpis: boolean
   database_inventory: boolean
@@ -2297,6 +2307,7 @@ export interface ReportSections {
   access_risks?: boolean
   failing_jobs?: boolean
   cleanup_candidates: boolean
+  cleanup_criteria?: ReportCleanupCriteria
 }
 
 export interface ReportBranding {

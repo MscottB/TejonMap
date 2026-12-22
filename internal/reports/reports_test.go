@@ -497,3 +497,129 @@ func TestReportsServerEndpointColumnsAndScopeLabels(t *testing.T) {
 		t.Fatalf("unexpected endpoint CSV: %q", lines)
 	}
 }
+
+func TestReportsCleanupCriteriaDynamicScopeAndBreakdown(t *testing.T) {
+	ds := sampleDataset()
+	ds.ActivityByDBID = map[string]storage.DatabaseActivitySummary{
+		"db-old": {
+			Verdict:           storage.ActivityVerdictQuiet,
+			LastActivityAt:    "2026-08-01 08:00:00",
+			DaysSinceActivity: 143,
+			ObservationSince:  "2026-12-01 00:00:00",
+		},
+	}
+
+	// 1. Custom cleanup criteria: only unmapped DBs -> flags analytics_dwh and Legacy_2018 (both unmapped), skips ERP_Core.
+	unmappedOnly := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria: &CleanupCriteria{
+				IncludeUnmapped: true,
+			},
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if unmappedOnly.Summary.CleanupCandidateCount != 2 {
+		t.Fatalf("expected 2 unmapped cleanup candidates, got %d (%+v)", unmappedOnly.Summary.CleanupCandidateCount, unmappedOnly.Data.Cleanup)
+	}
+	for _, c := range unmappedOnly.Data.Cleanup {
+		if c.DatabaseName == "ERP_Core" || !strings.Contains(c.Reason, "sin aplicación asignada") {
+			t.Fatalf("unexpected cleanup candidate row: %+v", c)
+		}
+	}
+
+	// 2. IdleDays threshold: 180 excludes 143d quiet Legacy_2018; 90 includes it.
+	idle180 := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeIdle: true, IdleDays: 180},
+		},
+	})
+	if idle180.Summary.CleanupCandidateCount != 0 {
+		t.Fatalf("expected 0 candidates when IdleDays=180 for 143d DB, got %+v", idle180.Data.Cleanup)
+	}
+	idle90 := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeIdle: true, IdleDays: 90},
+		},
+	})
+	if idle90.Summary.CleanupCandidateCount != 1 || idle90.Data.Cleanup[0].DatabaseName != "Legacy_2018" {
+		t.Fatalf("expected Legacy_2018 when IdleDays=90, got %+v", idle90.Data.Cleanup)
+	}
+
+	// 3. MinReclaimMB=0 still does not flag databases with 0 free and 0 excess log.
+	zeroFree := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeHighSpace: true, MinReclaimMB: 0},
+		},
+	})
+	for _, c := range zeroFree.Data.Cleanup {
+		if c.DatabaseName == "analytics_dwh" {
+			t.Fatalf("0 free / 0 excess log DB must not be flagged even when MinReclaimMB=0: %+v", c)
+		}
+	}
+
+	// 4. Dynamic scope label reflects all active filters (ES & EN) and redacts server names when requested.
+	scopedES := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope: ReportScope{
+			Mode:                ScopeAll,
+			OperationalStatuses: []string{"deprecated"},
+			OnlyUnmapped:        true,
+			OnlyFavorites:       true,
+			IncludeSystemDBs:    true,
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	for _, tok := range []string{"Todo el espacio de trabajo", "Estados: Obsoleta", "Solo sin app", "Solo favoritas", "+BD sistema"} {
+		if !strings.Contains(scopedES.ScopeLabel, tok) {
+			t.Fatalf("ES scope label missing %q: %q", tok, scopedES.ScopeLabel)
+		}
+	}
+	scopedEN := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope: ReportScope{
+			Mode:              ScopeAll,
+			OnlyUnmapped:      true,
+			IncludeNotVisible: true,
+		},
+		Branding: ReportBranding{Locale: "en"},
+	})
+	for _, tok := range []string{"Entire workspace", "Unmapped only", "+Not visible"} {
+		if !strings.Contains(scopedEN.ScopeLabel, tok) {
+			t.Fatalf("EN scope label missing %q: %q", tok, scopedEN.ScopeLabel)
+		}
+	}
+	redactedSrv := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-1"}},
+		Branding: ReportBranding{Locale: "es", RedactHosts: true},
+	})
+	if strings.Contains(redactedSrv.ScopeLabel, "SQL-PROD-01") || !strings.HasPrefix(redactedSrv.ScopeLabel, "Servidor: ") {
+		t.Fatalf("expected redacted single-server scope label, got %q", redactedSrv.ScopeLabel)
+	}
+
+	// 5. Markdown breakdown row & HTML reclaimable KPI tooltip.
+	mdRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateInventory,
+		Sections: ReportSections{ExecutiveKPIs: true},
+		Branding: ReportBranding{Format: FormatMarkdown, Locale: "es"},
+	})
+	if !strings.Contains(mdRep.Content, "Desglose (Datos / Índices / Log / Libre)") || !strings.Contains(mdRep.Content, "Log") {
+		t.Fatalf("Markdown missing storage breakdown row:\n%s", mdRep.Content)
+	}
+	htmlRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateInventory,
+		Sections: ReportSections{ExecutiveKPIs: true},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	})
+	if !strings.Contains(htmlRep.Content, "Suma el espacio libre interno reservado") {
+		t.Fatalf("HTML missing reclaimable KPI title explanation")
+	}
+}

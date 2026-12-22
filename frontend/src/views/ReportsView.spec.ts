@@ -531,4 +531,54 @@ describe('ReportsView', () => {
     expect(txt).toContain('10.20.30.50')
     expect(txt).toContain('5432')
   })
+
+  it('supports configurable cleanup criteria, KPI storage breakdown, and resetting active scope filters', async () => {
+    const { api, previewSpy } = buildMockApi(false)
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    // KPI storage breakdown & reclaimable explanation tooltip.
+    const breakdown = wrapper.get('[data-testid="report-kpi-total-breakdown"]').text()
+    expect(breakdown).toContain('Datos')
+    expect(breakdown).toContain('Índices')
+    expect(breakdown).toContain('Log')
+    expect(breakdown).toContain('Libre')
+    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').attributes('title')).toContain('Log − Datos')
+
+    // Cleanup template exposes configurable cleanup criteria.
+    await wrapper.get('[data-testid="report-tpl-cleanup"]').trigger('click')
+    await wrapper.get('[data-testid="report-cleanup-unmapped"]').setValue(true)
+    await wrapper.get('[data-testid="report-cleanup-idle-days"]').setValue('90')
+    await wrapper.get('[data-testid="report-cleanup-min-mb"]').setValue('100')
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const afterCrit = previewSpy.mock.calls.at(-1)?.[0]
+    expect(afterCrit.sections.cleanup_criteria).toEqual({
+      include_low_status: true,
+      include_idle: true,
+      idle_days: 90,
+      include_unmapped: true,
+      include_not_visible: true,
+      include_high_space: true,
+      min_reclaim_mb: 100,
+    })
+
+    // Secondary filter badge & reset button in scope section.
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="report-min-inactive-days"]').setValue('60')
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="report-scope-reset-filters"]').trigger('click')
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(false)
+    expect(previewSpy.mock.calls.at(-1)?.[0].scope.min_inactive_days).toBe(0)
+  })
 })

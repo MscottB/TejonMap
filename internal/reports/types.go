@@ -112,20 +112,45 @@ type ReportScope struct {
 	MinInactiveDays     int      `json:"min_inactive_days"`
 }
 
+// CleanupCriteria configures which rules mark a database as a cleanup candidate.
+type CleanupCriteria struct {
+	IncludeLowStatus  bool    `json:"include_low_status"`
+	IncludeIdle       bool    `json:"include_idle"`
+	IdleDays          int     `json:"idle_days"`
+	IncludeUnmapped   bool    `json:"include_unmapped"`
+	IncludeNotVisible bool    `json:"include_not_visible"`
+	IncludeHighSpace  bool    `json:"include_high_space"`
+	MinReclaimMB      float64 `json:"min_reclaim_mb"`
+}
+
+// DefaultCleanupCriteria returns balanced default rules matching prior report behavior.
+func DefaultCleanupCriteria() CleanupCriteria {
+	return CleanupCriteria{
+		IncludeLowStatus:  true,
+		IncludeIdle:       true,
+		IdleDays:          storage.DefaultActiveWindowDays,
+		IncludeUnmapped:   false,
+		IncludeNotVisible: true,
+		IncludeHighSpace:  true,
+		MinReclaimMB:      50,
+	}
+}
+
 // ReportSections toggles individual sections and granular table options.
 type ReportSections struct {
-	ExecutiveKPIs     bool     `json:"executive_kpis"`
-	DatabaseInventory bool     `json:"database_inventory"`
-	InventoryColumns  []string `json:"inventory_columns"`
-	TopTables         bool     `json:"top_tables"`
-	TopTablesLimit    int      `json:"top_tables_limit"`
-	MinTableSizeMB    float64  `json:"min_table_size_mb"`
-	MigrationBlockers bool     `json:"migration_blockers"`
-	CrossDependencies bool     `json:"cross_dependencies"`
-	AccessAccounts    bool     `json:"access_accounts"`
-	AccessRisks       bool     `json:"access_risks"`
-	FailingJobs       bool     `json:"failing_jobs"`
-	CleanupCandidates bool     `json:"cleanup_candidates"`
+	ExecutiveKPIs     bool             `json:"executive_kpis"`
+	DatabaseInventory bool             `json:"database_inventory"`
+	InventoryColumns  []string         `json:"inventory_columns"`
+	TopTables         bool             `json:"top_tables"`
+	TopTablesLimit    int              `json:"top_tables_limit"`
+	MinTableSizeMB    float64          `json:"min_table_size_mb"`
+	MigrationBlockers bool             `json:"migration_blockers"`
+	CrossDependencies bool             `json:"cross_dependencies"`
+	AccessAccounts    bool             `json:"access_accounts"`
+	AccessRisks       bool             `json:"access_risks"`
+	FailingJobs       bool             `json:"failing_jobs"`
+	CleanupCandidates bool             `json:"cleanup_candidates"`
+	CleanupCriteria   *CleanupCriteria `json:"cleanup_criteria,omitempty"`
 }
 
 // ReportBranding configures header identity, language, output format, and privacy redaction.
@@ -480,6 +505,19 @@ func NormalizeRequest(req ReportRequest) ReportRequest {
 	}
 	if out.Sections.MinTableSizeMB < 0 {
 		out.Sections.MinTableSizeMB = 0
+	}
+	if out.Sections.CleanupCriteria == nil {
+		crit := DefaultCleanupCriteria()
+		out.Sections.CleanupCriteria = &crit
+	} else {
+		crit := *out.Sections.CleanupCriteria
+		if crit.IdleDays < storage.DefaultActiveWindowDays {
+			crit.IdleDays = storage.DefaultActiveWindowDays
+		}
+		if crit.MinReclaimMB < 0 {
+			crit.MinReclaimMB = 0
+		}
+		out.Sections.CleanupCriteria = &crit
 	}
 
 	out.Branding.Title = strings.TrimSpace(out.Branding.Title)

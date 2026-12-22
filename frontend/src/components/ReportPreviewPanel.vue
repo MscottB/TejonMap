@@ -146,6 +146,17 @@ function colCell(row: ReportDatabaseRow, col: string): string {
   }
 }
 
+const totalBreakdown = computed(() => {
+  const s = props.preview?.summary
+  if (!s) return ''
+  const parts: string[] = []
+  if (s.data_mb > 0) parts.push(`${t('storage.data')} ${formatSizeMB(s.data_mb)}`)
+  if (s.index_mb > 0) parts.push(`${t('storage.indexes')} ${formatSizeMB(s.index_mb)}`)
+  if (s.log_mb > 0) parts.push(`${t('storage.log')} ${formatSizeMB(s.log_mb)}`)
+  if (s.free_mb > 0) parts.push(`${t('storage.free')} ${formatSizeMB(s.free_mb)}`)
+  return parts.join(' · ')
+})
+
 const identifiedPct = computed(() => {
   const s = props.preview?.summary
   if (!s || s.databases_count === 0) return 0
@@ -287,6 +298,7 @@ const identifiedPct = computed(() => {
           <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiTotalSize') }}</div>
             <div class="mt-1 text-xl font-bold text-teal-800">{{ formatSizeMB(preview.summary.total_size_mb) || '0 MB' }}</div>
+            <div v-if="totalBreakdown" data-testid="report-kpi-total-breakdown" class="mt-0.5 text-[10px] text-slate-500">{{ totalBreakdown }}</div>
           </div>
           <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
             <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiIdentified') }}</div>
@@ -298,8 +310,12 @@ const identifiedPct = computed(() => {
             <div class="mt-1 text-xl font-bold text-amber-700">{{ preview.summary.cleanup_candidate_count }}</div>
             <div class="text-[11px] text-slate-500">{{ formatSizeMB(preview.summary.cleanup_candidate_mb) || '0 MB' }}</div>
           </div>
-          <div class="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-            <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiReclaimable') }}</div>
+          <div
+            data-testid="report-kpi-reclaimable"
+            :title="t('reports.kpiReclaimableHint')"
+            class="cursor-help rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+          >
+            <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 underline decoration-dotted decoration-slate-400 underline-offset-2">{{ t('reports.kpiReclaimable') }}</div>
             <div class="mt-1 text-xl font-bold text-slate-900">{{ formatSizeMB(preview.summary.reclaimable_free_and_log_mb) || '0 MB' }}</div>
             <div
               v-if="(preview.summary.idle_db_count ?? 0) > 0 || (preview.summary.access_risk_count ?? 0) > 0 || (preview.summary.failing_job_count ?? 0) > 0"

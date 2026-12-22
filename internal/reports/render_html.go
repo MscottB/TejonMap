@@ -104,15 +104,15 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	// Executive KPIs
 	if req.Sections.ExecutiveKPIs {
 		b.WriteString(`<div class="kpis">`)
-		writeKPI(&b, tern(en, "Servers", "Servidores"), fmt.Sprintf("%d", summary.ServersCount), "")
-		writeKPI(&b, tern(en, "Databases", "Bases de datos"), fmt.Sprintf("%d", summary.DatabasesCount), fmt.Sprintf("%d %s", summary.TablesCount, tern(en, "tables", "tablas")))
-		writeKPI(&b, tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en))
+		writeKPI(&b, tern(en, "Servers", "Servidores"), fmt.Sprintf("%d", summary.ServersCount), "", "")
+		writeKPI(&b, tern(en, "Databases", "Bases de datos"), fmt.Sprintf("%d", summary.DatabasesCount), fmt.Sprintf("%d %s", summary.TablesCount, tern(en, "tables", "tablas")), "")
+		writeKPI(&b, tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en), "")
 		covPct := 0
 		if summary.DatabasesCount > 0 {
 			covPct = (summary.IdentifiedDBCount * 100) / summary.DatabasesCount
 		}
-		writeKPI(&b, tern(en, "Identified", "Identificadas"), fmt.Sprintf("%d%%", covPct), fmt.Sprintf("%d / %d (%s)", summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB)))
-		writeKPI(&b, tern(en, "Cleanup candidates", "Candidatas limpieza"), fmt.Sprintf("%d", summary.CleanupCandidateCount), formatSizeMB(summary.CleanupCandidateMB))
+		writeKPI(&b, tern(en, "Identified", "Identificadas"), fmt.Sprintf("%d%%", covPct), fmt.Sprintf("%d / %d (%s)", summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB)), "")
+		writeKPI(&b, tern(en, "Cleanup candidates", "Candidatas limpieza"), fmt.Sprintf("%d", summary.CleanupCandidateCount), formatSizeMB(summary.CleanupCandidateMB), "")
 		riskHint := fmt.Sprintf("%d %s", summary.BlockerCount, tern(en, "risk items", "riesgos"))
 		if summary.IdleDBCount > 0 || summary.AccessRiskCount > 0 || summary.FailingJobCount > 0 {
 			riskHint = fmt.Sprintf("%d %s · %d %s · %d %s",
@@ -120,7 +120,11 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 				summary.AccessRiskCount, tern(en, "access risks", "riesgos acc."),
 				summary.FailingJobCount, tern(en, "failing jobs", "jobs fallidos"))
 		}
-		writeKPI(&b, tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB), riskHint)
+		reclaimTitle := tern(en,
+			"Sums reserved internal free space plus log excess only when log exceeds data size (Log - Data). PostgreSQL and MySQL/MariaDB do not report per-database log files; check Total size breakdown for total log.",
+			"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a los datos (Log - Datos). PostgreSQL y MySQL/MariaDB no reportan log por base; revisa el desglose bajo Peso total para ver el log total.",
+		)
+		writeKPI(&b, tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB), riskHint, reclaimTitle)
 		b.WriteString(`</div>`)
 	}
 
@@ -348,8 +352,12 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	return b.String()
 }
 
-func writeKPI(b *strings.Builder, label, val, hint string) {
-	b.WriteString(`<div class="kpi">`)
+func writeKPI(b *strings.Builder, label, val, hint, title string) {
+	if title != "" {
+		fmt.Fprintf(b, `<div class="kpi" title="%s">`, esc(title))
+	} else {
+		b.WriteString(`<div class="kpi">`)
+	}
 	fmt.Fprintf(b, `<div class="lbl">%s</div><div class="val">%s</div>`, esc(label), esc(val))
 	if hint != "" {
 		fmt.Fprintf(b, `<div class="hint">%s</div>`, esc(hint))

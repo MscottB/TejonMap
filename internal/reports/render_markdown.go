@@ -45,6 +45,9 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases", "Bases de datos"), summary.DatabasesCount)
 		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Tables", "Tablas"), summary.TablesCount)
 		fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
+		if breakdown := formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en); breakdown != "" {
+			fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Storage breakdown", "Desglose (Datos / Índices / Log / Libre)"), mdCell(breakdown))
+		}
 		fmt.Fprintf(&b, "| %s | %d / %d (%s) |\n", tern(en, "Identified databases", "Bases identificadas"), summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB))
 		fmt.Fprintf(&b, "| %s | %d (%s) |\n", tern(en, "Cleanup candidates", "Candidatas a limpieza"), summary.CleanupCandidateCount, formatSizeMB(summary.CleanupCandidateMB))
 		fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB))

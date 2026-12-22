@@ -10,6 +10,7 @@ import { useServersStore } from '../stores/servers'
 import { api } from '../types/api'
 import type {
   ReportCatalogMeta,
+  ReportCleanupCriteria,
   ReportCSVTarget,
   ReportFormat,
   ReportPresetRecord,
@@ -17,6 +18,18 @@ import type {
   ReportRequest,
   ReportTemplate,
 } from '../types/models'
+
+function defaultCleanupCriteria(): ReportCleanupCriteria {
+  return {
+    include_low_status: true,
+    include_idle: true,
+    idle_days: 30,
+    include_unmapped: false,
+    include_not_visible: true,
+    include_high_space: true,
+    min_reclaim_mb: 50,
+  }
+}
 
 const { locale, t } = useI18n()
 const appStore = useAppStore()
@@ -62,6 +75,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
         access_risks: true,
         failing_jobs: false,
         cleanup_candidates: false,
+        cleanup_criteria: defaultCleanupCriteria(),
       },
       branding,
     }
@@ -83,6 +97,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
         access_risks: false,
         failing_jobs: false,
         cleanup_candidates: true,
+        cleanup_criteria: defaultCleanupCriteria(),
       },
       branding,
     }
@@ -103,6 +118,7 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       access_risks: false,
       failing_jobs: false,
       cleanup_candidates: false,
+      cleanup_criteria: defaultCleanupCriteria(),
     },
     branding,
   }
@@ -248,7 +264,11 @@ function handleApplyPreset(preset: ReportPresetRecord): void {
     request.value = {
       template: parsed.template || 'custom',
       scope: { ...base.scope, ...(parsed.scope ?? {}) },
-      sections: { ...base.sections, ...(parsed.sections ?? {}) },
+      sections: {
+        ...base.sections,
+        ...(parsed.sections ?? {}),
+        cleanup_criteria: { ...defaultCleanupCriteria(), ...(parsed.sections?.cleanup_criteria ?? {}) },
+      },
       branding: {
         ...base.branding,
         ...(parsed.branding ?? {}),

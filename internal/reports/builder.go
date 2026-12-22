@@ -627,6 +627,11 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		GeneratedAt:           genAt,
 	}
 
+	crit := DefaultCleanupCriteria()
+	if req.Sections.CleanupCriteria != nil {
+		crit = *req.Sections.CleanupCriteria
+	}
+
 	var allTables []TableRow
 	for _, db := range scopedDBs {
 		srv := ic.srvByID[db.ServerID]
@@ -872,14 +877,14 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		// Cleanup candidates (honest verdict: never flag short_window/unknown as idle).
 		var reasons []string
 		isStatusCandidate := opStatus == "unused" || opStatus == "deprecated" || opStatus == "decommissioned"
-		if isStatusCandidate {
+		if crit.IncludeLowStatus && isStatusCandidate {
 			if en {
 				reasons = append(reasons, "status:"+opStatus)
 			} else {
 				reasons = append(reasons, "estado:"+opStatus)
 			}
 		}
-		if act.Verdict == storage.ActivityVerdictQuiet {
+		if crit.IncludeIdle && act.Verdict == storage.ActivityVerdictQuiet && act.DaysSinceActivity >= crit.IdleDays {
 			reason := fmt.Sprintf("sin uso hace %d d", act.DaysSinceActivity)
 			if en {
 				reason = fmt.Sprintf("idle for %dd", act.DaysSinceActivity)
@@ -900,7 +905,14 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			}
 			reasons = append(reasons, reason)
 		}
-		if db.State == storage.DatabaseStateNotVisibleInLastScan {
+		if crit.IncludeUnmapped && !hasApp {
+			if en {
+				reasons = append(reasons, "unmapped (no application)")
+			} else {
+				reasons = append(reasons, "sin aplicación asignada")
+			}
+		}
+		if crit.IncludeNotVisible && db.State == storage.DatabaseStateNotVisibleInLastScan {
 			if en {
 				reasons = append(reasons, "not visible in last scan")
 			} else {
@@ -908,10 +920,11 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			}
 		}
 		reclaim := stInfo.DataFreeMB + excessLog
-		if isStatusCandidate {
+		if crit.IncludeLowStatus && isStatusCandidate {
 			reclaim = sz
 		}
-		if len(reasons) > 0 || (hasSt && (stInfo.DataFreeMB >= 50 || excessLog >= 50)) {
+		highSpace := crit.IncludeHighSpace && hasSt && (stInfo.DataFreeMB > 0 || excessLog > 0) && (stInfo.DataFreeMB >= crit.MinReclaimMB || excessLog >= crit.MinReclaimMB)
+		if len(reasons) > 0 || highSpace {
 			if len(reasons) == 0 {
 				if en {
 					reasons = append(reasons, "high free/log space")
@@ -1431,28 +1444,77 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 	dbSet := toSet(scope.DatabaseIDs)
 	statusSet := toSet(scope.OperationalStatuses)
 
-	label := "Todo el espacio de trabajo"
+	parts := make([]string, 0, 7)
+	baseLabel := "Todo el espacio de trabajo"
 	if en {
-		label = "Entire workspace"
+		baseLabel = "Entire workspace"
 	}
 	switch scope.Mode {
 	case ScopeServers:
 		if len(srvSet) == 0 {
 			if en {
-				label = "All servers"
+				baseLabel = "All servers"
 			} else {
-				label = "Todos los servidores"
+				baseLabel = "Todos los servidores"
+			}
+		} else if len(srvSet) <= 3 {
+			names := make([]string, 0, len(srvSet))
+			for id := range srvSet {
+				if srv, ok := ic.srvByID[id]; ok && strings.TrimSpace(srv.Name) != "" {
+					names = append(names, srv.Name)
+				} else {
+					names = append(names, id)
+				}
+			}
+			sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+			if len(names) == 1 {
+				if en {
+					baseLabel = "Server: " + names[0]
+				} else {
+					baseLabel = "Servidor: " + names[0]
+				}
+			} else if en {
+				baseLabel = "Servers: " + strings.Join(names, ", ")
+			} else {
+				baseLabel = "Servidores: " + strings.Join(names, ", ")
 			}
 		} else if en {
-			label = fmt.Sprintf("Selected servers (%d)", len(srvSet))
+			baseLabel = fmt.Sprintf("Selected servers (%d)", len(srvSet))
 		} else {
-			label = fmt.Sprintf("Servidores seleccionados (%d)", len(srvSet))
+			baseLabel = fmt.Sprintf("Servidores seleccionados (%d)", len(srvSet))
 		}
 	case ScopeDatabases:
-		if en {
-			label = fmt.Sprintf("Selected databases (%d)", len(dbSet))
+		if len(dbSet) == 0 {
+			if en {
+				baseLabel = "No databases selected"
+			} else {
+				baseLabel = "Sin bases seleccionadas"
+			}
+		} else if len(dbSet) <= 3 {
+			names := make([]string, 0, len(dbSet))
+			for id := range dbSet {
+				if db, ok := ic.dbByID[id]; ok && strings.TrimSpace(db.Name) != "" {
+					names = append(names, db.Name)
+				} else {
+					names = append(names, id)
+				}
+			}
+			sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+			if len(names) == 1 {
+				if en {
+					baseLabel = "Database: " + names[0]
+				} else {
+					baseLabel = "Base: " + names[0]
+				}
+			} else if en {
+				baseLabel = "Databases: " + strings.Join(names, ", ")
+			} else {
+				baseLabel = "Bases: " + strings.Join(names, ", ")
+			}
+		} else if en {
+			baseLabel = fmt.Sprintf("Selected databases (%d)", len(dbSet))
 		} else {
-			label = fmt.Sprintf("Bases seleccionadas (%d)", len(dbSet))
+			baseLabel = fmt.Sprintf("Bases seleccionadas (%d)", len(dbSet))
 		}
 	case ScopeApplication:
 		name := ic.appsByID[scope.ApplicationID].Name
@@ -1460,24 +1522,66 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 			name = scope.ApplicationID
 		}
 		if en {
-			label = "Application: " + name
+			baseLabel = "Application: " + name
 		} else {
-			label = "Aplicación: " + name
+			baseLabel = "Aplicación: " + name
 		}
 	case ScopeBookmarkGroup:
 		if en {
-			label = "Bookmark group: " + scope.BookmarkGroup
+			baseLabel = "Bookmark group: " + scope.BookmarkGroup
 		} else {
-			label = "Grupo de favoritos: " + scope.BookmarkGroup
+			baseLabel = "Grupo de favoritos: " + scope.BookmarkGroup
+		}
+	}
+	parts = append(parts, baseLabel)
+	if len(statusSet) > 0 {
+		labels := make([]string, 0, len(statusSet))
+		for st := range statusSet {
+			labels = append(labels, statusLabel(st, en))
+		}
+		sort.Slice(labels, func(i, j int) bool { return strings.ToLower(labels[i]) < strings.ToLower(labels[j]) })
+		if en {
+			parts = append(parts, "Statuses: "+strings.Join(labels, ", "))
+		} else {
+			parts = append(parts, "Estados: "+strings.Join(labels, ", "))
+		}
+	}
+	if scope.OnlyUnmapped {
+		if en {
+			parts = append(parts, "Unmapped only")
+		} else {
+			parts = append(parts, "Solo sin app")
+		}
+	}
+	if scope.OnlyFavorites {
+		if en {
+			parts = append(parts, "Favorites only")
+		} else {
+			parts = append(parts, "Solo favoritas")
 		}
 	}
 	if scope.MinInactiveDays > 0 {
 		if en {
-			label += fmt.Sprintf(" · Idle ≥ %dd", scope.MinInactiveDays)
+			parts = append(parts, fmt.Sprintf("Idle ≥ %dd", scope.MinInactiveDays))
 		} else {
-			label += fmt.Sprintf(" · Sin uso ≥ %d d", scope.MinInactiveDays)
+			parts = append(parts, fmt.Sprintf("Sin uso ≥ %d d", scope.MinInactiveDays))
 		}
 	}
+	if scope.IncludeSystemDBs {
+		if en {
+			parts = append(parts, "+System DBs")
+		} else {
+			parts = append(parts, "+BD sistema")
+		}
+	}
+	if scope.IncludeNotVisible {
+		if en {
+			parts = append(parts, "+Not visible")
+		} else {
+			parts = append(parts, "+No visibles")
+		}
+	}
+	label := strings.Join(parts, " · ")
 
 	out := make([]storage.DatabaseRecord, 0, len(ds.Databases))
 	for _, db := range ds.Databases {
