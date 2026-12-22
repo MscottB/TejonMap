@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.38.3
+
+### Español
+- **Autorización ÁMBAR cuando el servidor sale VERDE/ROJO pero otras bases tienen permisos elevados:** al detectar bases de datos ÁMBAR durante un escaneo, el servidor ahora queda marcado en ÁMBAR con esos hallazgos para que puedas autorizar la excepción de catálogo desde su tarjeta y re-escanear todas las bases, manteniendo la revocación automática si aparecen privilegios nuevos o si en un escaneo completo posterior ya no existen bases ÁMBAR.
+- **Ventana de excepción ÁMBAR más clara y confiable:** explica exactamente qué requisitos faltan para habilitar el botón de autorización (incluidos errores de mayúsculas/minúsculas en el nombre del servidor, motivo corto o ticket obligatorio), muestra un aviso visible cuando faltan hallazgos ÁMBAR verificables o cuando se requiere re-auditar la tarjeta, agrupa listas extensas de hallazgos con *Mostrar todos*, conserva la contraseña temporal tras auditar hasta iniciar el escaneo y evita falsas escalaciones de privilegios al ocultar patrones de secretos en el reporte de auditoría.
+
+### English
+- **AMBER override when the initial database is GREEN/RED but other databases hold elevated privileges:** when a scan finds databases in AMBER state, the server is now promoted to AMBER with those findings so you can authorize the catalog-only override from its card and re-scan every database, while keeping automatic revocation if new privileges appear or once a subsequent full scan sees no AMBER databases left.
+- **Clearer, more reliable AMBER authorization modal:** clearly lists what is still required to enable the authorize button (including case-sensitive server name mismatches, short reasons, or policy-required tickets), warns when verifiable AMBER findings are missing or the server card needs a re-audit, paginates long finding lists with *Show all*, preserves the ephemeral password after auditing until the scan starts, and prevents false privilege-escalation revocations when redacting secret patterns inside audit reports.
+
 ## v2.38.2
 
 ### Español

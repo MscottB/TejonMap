@@ -58,7 +58,12 @@ const deleteTarget = ref<ServerView | null>(null)
 const deletingServer = ref(false)
 const deleteDialogError = ref<string | null>(null)
 
-const amberConfirmTarget = ref<ServerView | null>(null)
+const amberConfirmServerId = ref<string | null>(null)
+const amberConfirmTarget = computed(() =>
+  amberConfirmServerId.value
+    ? store.servers.find((s) => s.id === amberConfirmServerId.value) ?? null
+    : null
+)
 const amberConfirmSaving = ref(false)
 const amberConfirmError = ref<string | null>(null)
 const showAuditLogModal = ref(false)
@@ -345,7 +350,6 @@ async function handleAudit(srv: ServerView): Promise<void> {
   delete serverNotices[srv.id]
   try {
     const report = await store.testAndAuditServer(srv.id, ephemeralPasswords[srv.id] ?? '')
-    delete ephemeralPasswords[srv.id]
     serverNotices[srv.id] = t('servers.noticeAuditDone', {
       status: formatAuditStatusLabel(report.status),
     })
@@ -425,12 +429,12 @@ function requestAmberOverride(srv: ServerView): void {
     return
   }
   amberConfirmError.value = null
-  amberConfirmTarget.value = srv
+  amberConfirmServerId.value = srv.id
 }
 
 function cancelAmberOverride(): void {
   if (amberConfirmSaving.value) return
-  amberConfirmTarget.value = null
+  amberConfirmServerId.value = null
   amberConfirmError.value = null
 }
 
@@ -441,7 +445,7 @@ async function handleGrantAmberOverride(req: GrantAmberOverrideRequest): Promise
   try {
     await store.grantAmberOverride(req)
     serverNotices[req.server_id] = t('servers.noticeOverrideOn')
-    amberConfirmTarget.value = null
+    amberConfirmServerId.value = null
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     amberConfirmError.value = msg

@@ -759,9 +759,12 @@ func (s *Service) runScan(
 	singleSessionScanner, hasSingleSession := eng.(scanner.SingleSessionDatabaseScanner)
 
 	var (
-		missingViewDefDBs []string
-		missingConnectDBs []string
-		amberBlockedDBs   []string
+		missingViewDefDBs  []string
+		missingConnectDBs  []string
+		amberBlockedDBs    []string
+		amberBlockedIssues []scanner.AuditIssue
+		amberBlockedSeen   = make(map[string]bool)
+		observedAnyDBAmber bool
 	)
 
 	for i, db := range accessibleDBs {
@@ -844,9 +847,24 @@ func (s *Service) runScan(
 			missingConnectDBs = append(missingConnectDBs, db.Name)
 			continue
 		}
+		if dbAudit.Status == storage.AuditAmber {
+			observedAnyDBAmber = true
+		}
 		if dbAudit.Status == storage.AuditAmber && !allowAmber {
 			stats.DatabasesSkipped++
 			amberBlockedDBs = append(amberBlockedDBs, db.Name)
+			for _, iss := range dbAudit.Issues {
+				if !strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
+					continue
+				}
+				key := strings.TrimSpace(iss.Code) + "|" + strings.TrimSpace(iss.Message)
+				if amberBlockedSeen[key] {
+					continue
+				}
+				amberBlockedSeen[key] = true
+				iss.Scope = auditIssueScopeDBScan
+				amberBlockedIssues = append(amberBlockedIssues, iss)
+			}
 			continue
 		}
 		if dbAudit.Status == storage.AuditRed {
@@ -1042,6 +1060,12 @@ func (s *Service) runScan(
 		return
 	}
 
+	if len(amberBlockedIssues) > 0 {
+		s.mergePerDBAmberFindings(targetStore, srv.ID, amberBlockedIssues)
+	} else if scanCtx.Err() == nil && !observedAnyDBAmber && len(req.TargetDatabases) == 0 && stats.DatabasesSkipped == 0 {
+		s.clearStalePerDBAmberFindings(targetStore, srv.ID)
+	}
+
 	if total > 0 && stats.DatabasesScanned == 0 && stats.DatabasesUnchanged == 0 {
 		finishRun("failed", msg(loc, "scan.no_db_scanned"))
 		return
@@ -1181,6 +1205,78 @@ func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, sca
 		details,
 	); err != nil {
 		log.Printf("scan[%s] server=%s: record amber_override_consumed_single_scan failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+	}
+}
+
+func (s *Service) mergePerDBAmberFindings(targetStore *storage.Store, serverID string, dbIssues []scanner.AuditIssue) {
+	ctx := context.Background()
+	latestSrv, err := targetStore.GetServer(ctx, serverID)
+	if err != nil {
+		return
+	}
+	var rep scanner.AuditReport
+	if strings.TrimSpace(latestSrv.LastAuditJSON) != "" {
+		_ = json.Unmarshal([]byte(latestSrv.LastAuditJSON), &rep)
+	}
+	kept := make([]scanner.AuditIssue, 0, len(rep.Issues))
+	for _, iss := range rep.Issues {
+		if iss.Scope != auditIssueScopeDBScan {
+			kept = append(kept, iss)
+		}
+	}
+	rep.Issues = mergeAuditIssues(kept, dbIssues)
+	rep.Status = computeAuditStatusFromIssues(rep.Issues)
+	if strings.TrimSpace(rep.AuditedAt) == "" {
+		rep.AuditedAt = s.currentTime().UTC().Format(time.RFC3339)
+	}
+	rep = sanitizeAuditReport(rep)
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		return
+	}
+	latestSrv.LastAuditStatus = rep.Status
+	latestSrv.LastAuditJSON = string(raw)
+	if err := targetStore.UpsertServer(ctx, latestSrv); err != nil {
+		log.Printf("scan server=%s: persist per-DB AMBER findings failed: %s", serverID, scanner.SanitizeSecrets(err.Error()))
+	}
+}
+
+func (s *Service) clearStalePerDBAmberFindings(targetStore *storage.Store, serverID string) {
+	ctx := context.Background()
+	latestSrv, err := targetStore.GetServer(ctx, serverID)
+	if err != nil || strings.TrimSpace(latestSrv.LastAuditJSON) == "" {
+		return
+	}
+	var rep scanner.AuditReport
+	if err := json.Unmarshal([]byte(latestSrv.LastAuditJSON), &rep); err != nil {
+		return
+	}
+	kept := make([]scanner.AuditIssue, 0, len(rep.Issues))
+	removed := false
+	for _, iss := range rep.Issues {
+		if iss.Scope == auditIssueScopeDBScan {
+			removed = true
+			continue
+		}
+		kept = append(kept, iss)
+	}
+	if !removed {
+		return
+	}
+	rep.Issues = kept
+	rep.Status = computeAuditStatusFromIssues(rep.Issues)
+	rep = sanitizeAuditReport(rep)
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		return
+	}
+	latestSrv.LastAuditStatus = rep.Status
+	latestSrv.LastAuditJSON = string(raw)
+	if rep.Status != storage.AuditAmber && hasAnyROOverrideState(latestSrv) {
+		clearServerROOverrideFields(&latestSrv)
+	}
+	if err := targetStore.UpsertServer(ctx, latestSrv); err != nil {
+		log.Printf("scan server=%s: clear stale per-DB AMBER findings failed: %s", serverID, scanner.SanitizeSecrets(err.Error()))
 	}
 }
 

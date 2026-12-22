@@ -1088,3 +1088,227 @@ func TestScanAndAuditLifecycleEventsAndStrictTLS(t *testing.T) {
 		}
 	})
 }
+
+func TestPerDBAmberScanPromotesServerAndAllowsOverrideAndRescan(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0.1000.6"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "AppDB", State: "ONLINE", Accessible: true},
+				{Name: "SalesDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"AppDB": {
+				Status: storage.AuditAmber,
+				Issues: []scanner.AuditIssue{
+					{
+						Code:     "EXCESSIVE_DB_ROLE",
+						Severity: "amber",
+						Message:  `User belongs to write/admin role "db_owner" in AppDB`,
+					},
+				},
+			},
+			"SalesDB": {
+				Status: storage.AuditAmber,
+				Issues: []scanner.AuditIssue{
+					{
+						Code:     "EXCESSIVE_DB_ROLE",
+						Severity: "amber",
+						Message:  `User belongs to write/admin role "db_owner" in SalesDB`,
+					},
+				},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB":   {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "Orders", ObjectType: "table"}}},
+			"SalesDB": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "Invoices", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-PERDB-AMBER",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.20.0.80",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "catalog_reader",
+		Password:     "pw-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	rep, err := h.svc.TestAndAuditServer(srv.ID, "")
+	if err != nil || rep.Status != storage.AuditGreen {
+		t.Fatalf("initial TestAndAuditServer: status=%q err=%v", rep.Status, err)
+	}
+
+	// Scan #1 skips both AMBER DBs (0 scanned -> failed) and must promote server to AMBER with database_scan issues.
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("Scan #1 StartScan: %v", err)
+	}
+	done1 := h.waitForScanDone(t, 5*time.Second)
+	if done1.Status != "failed" {
+		t.Fatalf("expected Scan #1 failed when all DBs skipped for AMBER, got %q (%s)", done1.Status, done1.ErrorMessage)
+	}
+
+	views, err := h.svc.ListServers()
+	if err != nil || len(views) != 1 {
+		t.Fatalf("ListServers after Scan #1: len=%d err=%v", len(views), err)
+	}
+	if views[0].LastAuditStatus != storage.AuditAmber {
+		t.Fatalf("expected server promoted to AuditAmber after per-DB AMBER skip, got %q", views[0].LastAuditStatus)
+	}
+	var promoted scanner.AuditReport
+	if err := json.Unmarshal([]byte(views[0].LastAuditJSON), &promoted); err != nil {
+		t.Fatalf("unmarshal promoted LastAuditJSON: %v", err)
+	}
+	if promoted.Status != storage.AuditAmber || len(promoted.Issues) != 2 {
+		t.Fatalf("expected 2 per-DB AMBER issues persisted, got status=%q issues=%+v", promoted.Status, promoted.Issues)
+	}
+
+	// Granting 24h override succeeds against the promoted per-DB AMBER findings.
+	granted, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Need catalog discovery across AppDB and SalesDB",
+		TicketID:               "CHG-701",
+		ResponsibilityAccepted: true,
+	})
+	if err != nil {
+		t.Fatalf("GrantAmberOverride after per-DB promotion: %v", err)
+	}
+	if !granted.ROOverrideAllowed || len(granted.ROOverrideAuditCodes) != 2 {
+		t.Fatalf("expected active override with 2 approved codes, got %+v", granted)
+	}
+
+	// Scan #2 calls TestAndAuditServer (engine still GREEN on master) -> must preserve database_scan issues + override and scan both DBs.
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("Scan #2 StartScan with active override: %v", err)
+	}
+	done2 := h.waitForScanDone(t, 5*time.Second)
+	if done2.Status != "completed" || done2.DBCount != 2 {
+		t.Fatalf("expected Scan #2 completed with 2 DBs, got status=%q dbCount=%d err=%s", done2.Status, done2.DBCount, done2.ErrorMessage)
+	}
+
+	// Scan #3 adds a NEW server-level AMBER privilege (sysadmin) -> must abort and revoke override.
+	fake.mu.Lock()
+	fake.metaCalls = 0
+	fake.serverAudit = newAmberAuditReport(scanner.AuditIssue{
+		Code:     "EXCESSIVE_SERVER_ROLE",
+		Severity: "amber",
+		Message:  `Login belongs to privileged server role "sysadmin"`,
+	})
+	fake.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err == nil {
+		t.Fatalf("expected Scan #3 aborted on new server-level AMBER privilege")
+	}
+	if fake.metaCalls != 0 {
+		t.Fatalf("expected 0 meta calls on escalation abort, got %d", fake.metaCalls)
+	}
+	assertServerOverrideClearedInDB(t, h.store, srv.ID)
+	assertAuditEventExists(t, h.svc, srv.ID, "amber_override_revoked_escalation", "critical")
+
+	// Re-audit back to GREEN on master, re-grant override, drop per-DB AMBER privileges, and run a full scan.
+	fake.mu.Lock()
+	fake.serverAudit = scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0.1000.6"}
+	fake.mu.Unlock()
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer re-audit: %v", err)
+	}
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Re-scan after revoking db_owner",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("re-grant override: %v", err)
+	}
+	fake.mu.Lock()
+	fake.dbAudits = map[string]scanner.AuditReport{}
+	fake.mu.Unlock()
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("Scan #4 StartScan after removing per-DB AMBER: %v", err)
+	}
+	done4 := h.waitForScanDone(t, 5*time.Second)
+	if done4.Status != "completed" {
+		t.Fatalf("expected Scan #4 completed, got %q (%s)", done4.Status, done4.ErrorMessage)
+	}
+	viewsAfter, err := h.svc.ListServers()
+	if err != nil || len(viewsAfter) != 1 {
+		t.Fatalf("ListServers after Scan #4: len=%d err=%v", len(viewsAfter), err)
+	}
+	if viewsAfter[0].LastAuditStatus != storage.AuditGreen {
+		t.Fatalf("expected server back to AuditGreen after stale per-DB issues cleared, got %q", viewsAfter[0].LastAuditStatus)
+	}
+	assertServerOverrideClearedInDB(t, h.store, srv.ID)
+}
+
+func TestTestAndAuditServerSanitizesReportFieldsWithoutBreakingJSONOrEscalation(t *testing.T) {
+	fake := &fakeScanner{
+		engine: storage.EngineMSSQL,
+		serverAudit: newAmberAuditReport(scanner.AuditIssue{
+			Code:     "EXCESSIVE_DB_ROLE",
+			Severity: "amber",
+			Message:  `User with password='abc' belongs to "db_owner" and clave='123'`,
+			Detail:   "token='secret-val' should not leak",
+		}),
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{{Name: "AppDB", State: "ONLINE", Accessible: true}},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "Items", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv := saveAndAuditAmberServer(t, h, "SQL-SANITIZE-AUDIT")
+
+	rep, err := h.svc.TestAndAuditServer(srv.ID, "")
+	if err != nil {
+		t.Fatalf("TestAndAuditServer: %v", err)
+	}
+	if strings.Contains(rep.Issues[0].Message, "abc") || strings.Contains(rep.Issues[0].Message, "123") || strings.Contains(rep.Issues[0].Detail, "secret-val") {
+		t.Fatalf("expected returned AuditReport fields sanitized, got %+v", rep.Issues[0])
+	}
+	rec, err := h.store.GetServer(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("GetServer: %v", err)
+	}
+	var stored scanner.AuditReport
+	if err := json.Unmarshal([]byte(rec.LastAuditJSON), &stored); err != nil {
+		t.Fatalf("stored LastAuditJSON must remain valid JSON: %v (raw=%s)", err, rec.LastAuditJSON)
+	}
+	if stored.Issues[0].Message != rep.Issues[0].Message || stored.Issues[0].Detail != rep.Issues[0].Detail {
+		t.Fatalf("stored report mismatch vs returned report: stored=%+v returned=%+v", stored.Issues[0], rep.Issues[0])
+	}
+
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Verify sanitized audit report does not cause false escalation",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("GrantAmberOverride: %v", err)
+	}
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan must not trigger false-positive escalation: %v", err)
+	}
+	done := h.waitForScanDone(t, 5*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+}

@@ -1316,6 +1316,18 @@ export const en: Record<MessageKey, string> = {
   'amberModal.confirmNamePlaceholder': 'Type {name}',
   'amberModal.confirmBtn': 'Authorize temporary override',
   'amberModal.submittingBtn': 'Authorizing...',
+  'amberModal.missingFindingsAlert': 'The latest audit has no verifiable AMBER findings. Run "Audit (RO)" again before authorizing the override.',
+  'amberModal.showAllIssues': 'Show all {count} findings',
+  'amberModal.reasonTooShortHint': 'Enter at least 8 characters ({count}/8).',
+  'amberModal.ticketRequiredHint': 'Enterprise IT policy requires a ticket or reference.',
+  'amberModal.confirmNameMatchOk': 'Server name confirmed.',
+  'amberModal.confirmNameMismatchHint': 'Must match "{name}" exactly (case-sensitive).',
+  'amberModal.missingSummaryPrefix': 'Still required to enable submit: {items}.',
+  'amberModal.missingItemAudit': 'verifiable AMBER findings',
+  'amberModal.missingItemTicket': 'ticket',
+  'amberModal.missingItemReason': 'reason (min 8 chars)',
+  'amberModal.missingItemResponsibility': 'accept responsibility',
+  'amberModal.missingItemName': 'exact server name',
 
   // Security audit log modal
   'securityAudit.title': 'Security & Operations Audit Log',

@@ -45,6 +45,8 @@ useModalA11y({
   onClose: () => emit('close'),
 })
 
+const ISSUES_PAGE_SIZE = 25
+
 const durationMode = ref<AmberDurationMode>('single_scan')
 const ticketId = ref('')
 const reason = ref('')
@@ -52,6 +54,7 @@ const confirmServerName = ref('')
 const responsibilityAccepted = ref(false)
 const copiedScript = ref(false)
 const copyError = ref<string | null>(null)
+const showAllIssues = ref(false)
 
 function resetForm(): void {
   durationMode.value = 'single_scan'
@@ -61,6 +64,7 @@ function resetForm(): void {
   responsibilityAccepted.value = false
   copiedScript.value = false
   copyError.value = null
+  showAllIssues.value = false
 }
 
 watch(
@@ -86,9 +90,25 @@ const hasVerifiableAmberFindings = computed(() => {
   return issues.some((iss) => !iss.severity || iss.severity.toLowerCase() === 'amber')
 })
 
+const displayIssues = computed(() => {
+  const issues = props.report?.issues ?? []
+  const amberOnly = issues.filter((iss) => !iss.severity || iss.severity.toLowerCase() === 'amber')
+  return amberOnly.length > 0 ? amberOnly : issues
+})
+
+const visibleIssues = computed(() =>
+  showAllIssues.value ? displayIssues.value : displayIssues.value.slice(0, ISSUES_PAGE_SIZE)
+)
+
 const nameMatches = computed(() => {
   const expected = props.server?.name.trim() ?? ''
   return expected.length > 0 && confirmServerName.value.trim() === expected
+})
+
+const nameCaseMismatch = computed(() => {
+  const expected = props.server?.name.trim() ?? ''
+  const typed = confirmServerName.value.trim()
+  return typed.length > 0 && !nameMatches.value && typed.toLowerCase() === expected.toLowerCase()
 })
 
 const ticketValid = computed(() => {
@@ -98,6 +118,16 @@ const ticketValid = computed(() => {
 })
 
 const reasonValid = computed(() => reasonRuneCount.value >= 8 && reasonRuneCount.value <= 500)
+
+const missingRequirements = computed(() => {
+  const missing: string[] = []
+  if (!hasVerifiableAmberFindings.value) missing.push(t('amberModal.missingItemAudit'))
+  if (props.requireTicket && ticketRuneCount.value === 0) missing.push(t('amberModal.missingItemTicket'))
+  if (!reasonValid.value) missing.push(t('amberModal.missingItemReason'))
+  if (!responsibilityAccepted.value) missing.push(t('amberModal.missingItemResponsibility'))
+  if (!nameMatches.value) missing.push(t('amberModal.missingItemName'))
+  return missing
+})
 
 const canSubmit = computed(
   () =>
@@ -198,14 +228,33 @@ function handleSubmit(): void {
             }}
           </p>
 
-          <ul
-            v-if="report?.issues?.length"
-            class="max-h-32 list-disc space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-[11px] text-amber-950"
+          <div
+            v-if="!hasVerifiableAmberFindings"
+            role="alert"
+            data-testid="amber-missing-findings-alert"
+            class="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[11px] font-medium text-red-900"
           >
-            <li v-for="(issue, idx) in report.issues" :key="`amber-issue-${idx}`">
-              <strong>[{{ issue.code }}]</strong> {{ issue.message }}
-            </li>
-          </ul>
+            {{ t('amberModal.missingFindingsAlert') }}
+          </div>
+
+          <div v-if="displayIssues.length" class="space-y-1.5">
+            <ul
+              class="max-h-40 list-disc space-y-1 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 p-3 pl-6 text-[11px] text-amber-950"
+            >
+              <li v-for="(issue, idx) in visibleIssues" :key="`amber-issue-${idx}`">
+                <strong>[{{ issue.code }}]</strong> {{ issue.message }}
+              </li>
+            </ul>
+            <button
+              v-if="!showAllIssues && displayIssues.length > ISSUES_PAGE_SIZE"
+              type="button"
+              data-testid="amber-issues-show-all"
+              class="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+              @click="showAllIssues = true"
+            >
+              {{ t('amberModal.showAllIssues', { count: displayIssues.length }) }}
+            </button>
+          </div>
         </div>
 
         <div class="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-[11px] text-red-900">
@@ -297,6 +346,9 @@ function handleSubmit(): void {
             :placeholder="t('amberModal.ticketPlaceholder')"
             class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-amber-600 focus:outline-none"
           />
+          <p v-if="requireTicket && ticketRuneCount === 0" class="text-[11px] text-red-700">
+            {{ t('amberModal.ticketRequiredHint') }}
+          </p>
         </div>
 
         <div class="space-y-1">
@@ -315,6 +367,9 @@ function handleSubmit(): void {
             :placeholder="t('amberModal.reasonPlaceholder')"
             class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-amber-600 focus:outline-none"
           />
+          <p v-if="reasonRuneCount > 0 && reasonRuneCount < 8" class="text-[11px] text-amber-800">
+            {{ t('amberModal.reasonTooShortHint', { count: reasonRuneCount }) }}
+          </p>
         </div>
 
         <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3">
@@ -330,8 +385,9 @@ function handleSubmit(): void {
         </label>
 
         <div class="space-y-1">
-          <label for="amber-confirm-name-input" class="block font-semibold text-tejon-navy">
-            {{ t('amberModal.confirmNameLabel', { name: server.name }) }}
+          <label for="amber-confirm-name-input" class="flex flex-wrap items-center gap-1.5 font-semibold text-tejon-navy">
+            <span>{{ t('amberModal.confirmNameLabel', { name: server.name }) }}</span>
+            <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-800">{{ server.name }}</code>
           </label>
           <input
             id="amber-confirm-name-input"
@@ -341,7 +397,21 @@ function handleSubmit(): void {
             :placeholder="t('amberModal.confirmNamePlaceholder', { name: server.name })"
             class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus:border-amber-600 focus:outline-none"
           />
+          <p v-if="nameMatches" class="text-[11px] font-medium text-emerald-700">
+            {{ t('amberModal.confirmNameMatchOk') }}
+          </p>
+          <p v-else-if="nameCaseMismatch" class="text-[11px] font-medium text-amber-800">
+            {{ t('amberModal.confirmNameMismatchHint', { name: server.name }) }}
+          </p>
         </div>
+
+        <p
+          v-if="!canSubmit && !loading && missingRequirements.length > 0"
+          data-testid="amber-missing-requirements"
+          class="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950"
+        >
+          {{ t('amberModal.missingSummaryPrefix', { items: missingRequirements.join(', ') }) }}
+        </p>
 
         <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
           {{ error }}

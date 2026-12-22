@@ -1480,4 +1480,101 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
       })
     )
   })
+
+  it('explains disabled AMBER modal requirements, caps >25 issues, flags missing report on card, and keeps ephemeral password across audit', async () => {
+    const manyIssues = Array.from({ length: 30 }, (_, i) => ({
+      code: 'EXCESSIVE_DB_ROLE',
+      severity: 'amber',
+      message: `db_owner on DB_${i + 1}`,
+      detail: 'Revoke db_owner',
+    }))
+    const amberManySrv = makeServer({
+      id: 'srv-many',
+      name: 'Prod SQL 01',
+      save_password: false,
+      has_saved_password: false,
+      last_audit_status: 'amber',
+      last_audit_json: JSON.stringify({
+        status: 'amber',
+        audited_at: '2026-12-22T10:00:00Z',
+        engine_version: '16.0',
+        engine_edition: 'Enterprise',
+        issues: manyIssues,
+        warnings: [],
+        recommended_ro_script: '',
+      }),
+    })
+    const amberEmptyIssuesSrv = makeServer({
+      id: 'srv-noissues',
+      name: 'No Issues Amber',
+      last_audit_status: 'amber',
+      last_audit_json: JSON.stringify({
+        status: 'amber',
+        audited_at: '2026-12-22T10:00:00Z',
+        engine_version: '16.0',
+        engine_edition: 'Enterprise',
+        issues: [{ code: 'MISSING_VIEW_DEFINITION', severity: 'red', message: 'missing', detail: '' }],
+        warnings: [],
+        recommended_ro_script: '',
+      }),
+    })
+    const amberNoReportSrv = makeServer({
+      id: 'srv-noreport',
+      name: 'No Report Amber',
+      last_audit_status: 'amber',
+      last_audit_json: '',
+    })
+
+    const testAndAuditServer = vi.fn().mockResolvedValue(JSON.parse(amberManySrv.last_audit_json))
+    const startScan = vi.fn().mockResolvedValue('run-1')
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([amberManySrv, amberEmptyIssuesSrv, amberNoReportSrv]),
+        testAndAuditServer,
+        startScan,
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // 1. ServerCard with amber status and no audit report renders explicit re-audit notice
+    expect(wrapper.find('[data-testid="amber-requires-audit-notice-srv-noreport"]').exists()).toBe(true)
+
+    // 2. handleAudit preserves ephemeral password for the subsequent scan
+    const ephemInput = wrapper.find('#ephemeral-srv-many')
+    await ephemInput.setValue('TempSecret!99')
+    await wrapper.find('[data-testid="audit-btn-srv-many"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('#ephemeral-srv-many').element as HTMLInputElement).value).toBe('TempSecret!99')
+
+    // 3. Modal caps >25 issues with show-all toggle and explains pending/mismatched fields
+    await wrapper.find('[data-testid="request-amber-override-srv-many"]').trigger('click')
+    await flushPromises()
+    const modal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    expect(modal.findAll('ul li')).toHaveLength(25)
+    const showAllBtn = modal.find('[data-testid="amber-issues-show-all"]')
+    expect(showAllBtn.exists()).toBe(true)
+    await showAllBtn.trigger('click')
+    await flushPromises()
+    expect(modal.findAll('ul li')).toHaveLength(30)
+
+    await modal.find('[data-testid="amber-confirm-name-input"]').setValue('prod sql 01')
+    await modal.find('[data-testid="amber-reason-input"]').setValue('abc')
+    await flushPromises()
+    const missingBox = modal.find('[data-testid="amber-missing-requirements"]')
+    expect(missingBox.exists()).toBe(true)
+    expect(modal.text()).toMatch(/mayúsculas|case/i)
+    expect(missingBox.text()).toMatch(/responsabilidad|responsibility/i)
+    expect((modal.find('[data-testid="confirm-amber-override-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await modal.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+    await flushPromises()
+
+    // 4. Modal shows explicit alert when report lacks verifiable AMBER-severity issues
+    await wrapper.find('[data-testid="request-amber-override-srv-noissues"]').trigger('click')
+    await flushPromises()
+    const noIssuesModal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
+    expect(noIssuesModal.find('[data-testid="amber-missing-findings-alert"]').exists()).toBe(true)
+    await noIssuesModal.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+  })
 })
