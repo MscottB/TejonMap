@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"tejonmap/internal/policy"
 	"tejonmap/internal/reports"
@@ -97,5 +98,124 @@ func TestReportsServiceMetaPreviewAndPolicyRedaction(t *testing.T) {
 		if format == reports.FormatHTML && !strings.Contains(rep.Content, "data:image/png;base64,") {
 			t.Fatalf("expected embedded TejonMap logo in HTML report")
 		}
+	}
+}
+
+func TestReportsPhase2PresetsAndLiveInactivityRisksJobs(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := h.svc.baseContext()
+	fixedNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	h.svc.now = func() time.Time { return fixedNow }
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "sql-p2-01", Engine: storage.EngineMSSQL, Host: "10.77.88.99", Port: 1433,
+		AuthMode: storage.AuthSQL, Username: "ro_p2", Password: "pw", TLSMode: storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-active", ServerID: srv.ID, Name: "ActiveDB", State: "ONLINE", Accessible: true, SizeMB: 100},
+			{ID: "db-idle", ServerID: srv.ID, Name: "IdleDB", State: "ONLINE", Accessible: true, SizeMB: 400},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "pr-sa", ServerID: srv.ID, Name: "ops_admin", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true},
+		},
+		ActivityKinds: []string{"job", "usage"},
+		Activity: []storage.ActivityStatRecord{
+			{
+				ID: "j-fail", ServerID: srv.ID, Kind: "job", Name: "ETL_Load", Enabled: true,
+				RunCount: 4, FailCount: 2, LastRunAt: "2026-12-22 05:00:00", LastFailedAt: "2026-12-22 05:00:00",
+				LastStatus: "failed", LastError: "Connect 10.77.88.99 failed password=LeakJobPwd!",
+			},
+		},
+		UsageStats: []storage.ObjectUsageStatRecord{
+			{
+				ID: "u-act", ServerID: srv.ID, Scope: "database", DatabaseName: "ActiveDB",
+				LastWriteAt: "2026-12-20 10:00:00", WriteOps: 15, StatsSince: "2026-10-01 00:00:00",
+				CapturedAt: "2026-12-22T10:00:00Z",
+			},
+			{
+				ID: "u-idle", ServerID: srv.ID, Scope: "database", DatabaseName: "IdleDB",
+				LastWriteAt: "2026-08-01 10:00:00", WriteOps: 5, StatsSince: "2026-07-01 00:00:00",
+				CapturedAt: "2026-12-22T10:00:00Z",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	// Presets CRUD
+	saved, err := h.svc.SaveReportPreset(SaveReportPresetRequest{
+		Name:        "Auditoría Limpieza 90d",
+		Description: "Solo BD inactivas >90 días",
+		Config: reports.ReportRequest{
+			Template: reports.TemplateCleanup,
+			Scope:    reports.ReportScope{MinInactiveDays: 90},
+			Sections: reports.ReportSections{
+				ExecutiveKPIs: true, DatabaseInventory: true, CleanupCandidates: true, AccessRisks: true, FailingJobs: true,
+			},
+			Branding: reports.ReportBranding{Format: reports.FormatHTML, Locale: "es", RedactHosts: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveReportPreset: %v", err)
+	}
+	list, err := h.svc.ListReportPresets()
+	if err != nil || len(list) != 1 || list[0].ID != saved.ID {
+		t.Fatalf("ListReportPresets: %+v err=%v", list, err)
+	}
+
+	// Live preview & scrubbed generation
+	prev, err := h.svc.PreviewCustomReport(reports.ReportRequest{
+		Template: reports.TemplateCleanup,
+		Scope:    reports.ReportScope{MinInactiveDays: 90},
+		Sections: reports.ReportSections{
+			ExecutiveKPIs: true, DatabaseInventory: true, CleanupCandidates: true, AccessRisks: true, FailingJobs: true,
+		},
+		Branding: reports.ReportBranding{Locale: "es"},
+	})
+	if err != nil {
+		t.Fatalf("PreviewCustomReport: %v", err)
+	}
+	if prev.Summary.DatabasesCount != 1 || prev.Data.Databases[0].DatabaseName != "IdleDB" {
+		t.Fatalf("expected only IdleDB for MinInactiveDays=90, got %+v", prev.Data.Databases)
+	}
+	if prev.Summary.AccessRiskCount != 1 || prev.Summary.FailingJobCount != 1 {
+		t.Fatalf("expected 1 risk and 1 failing job, got %+v", prev.Summary)
+	}
+
+	rep, err := h.svc.GenerateCustomReport(reports.ReportRequest{
+		Template: reports.TemplateCustom,
+		Sections: reports.ReportSections{AccessRisks: true, FailingJobs: true},
+		Branding: reports.ReportBranding{Format: reports.FormatHTML, Locale: "es", RedactHosts: true},
+	})
+	if err != nil {
+		t.Fatalf("GenerateCustomReport: %v", err)
+	}
+	for _, tok := range []string{"LeakJobPwd!", "10.77.88.99", "sql-p2-01", "ops_admin"} {
+		if strings.Contains(strings.ToLower(rep.Content), strings.ToLower(tok)) {
+			t.Fatalf("live report leaked %q", tok)
+		}
+	}
+
+	if err := h.svc.DeleteReportPreset(saved.ID); err != nil {
+		t.Fatalf("DeleteReportPreset: %v", err)
+	}
+	if list, _ = h.svc.ListReportPresets(); len(list) != 0 {
+		t.Fatalf("expected presets empty after delete, got %+v", list)
+	}
+
+	// Locked vault rejects preset bindings.
+	h.svc.vault.Lock()
+	if _, err := h.svc.ListReportPresets(); err == nil {
+		t.Fatalf("expected locked vault error on ListReportPresets")
+	}
+	if _, err := h.svc.SaveReportPreset(SaveReportPresetRequest{Name: "X"}); err == nil {
+		t.Fatalf("expected locked vault error on SaveReportPreset")
+	}
+	if err := h.svc.DeleteReportPreset("id"); err == nil {
+		t.Fatalf("expected locked vault error on DeleteReportPreset")
 	}
 }

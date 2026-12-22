@@ -104,16 +104,27 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	// Executive KPIs
 	if req.Sections.ExecutiveKPIs {
 		b.WriteString(`<div class="kpis">`)
-		writeKPI(&b, tern(en, "Servers", "Servidores"), fmt.Sprintf("%d", summary.ServersCount), "")
-		writeKPI(&b, tern(en, "Databases", "Bases de datos"), fmt.Sprintf("%d", summary.DatabasesCount), fmt.Sprintf("%d %s", summary.TablesCount, tern(en, "tables", "tablas")))
-		writeKPI(&b, tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en))
+		writeKPI(&b, tern(en, "Servers", "Servidores"), fmt.Sprintf("%d", summary.ServersCount), "", "")
+		writeKPI(&b, tern(en, "Databases", "Bases de datos"), fmt.Sprintf("%d", summary.DatabasesCount), fmt.Sprintf("%d %s", summary.TablesCount, tern(en, "tables", "tablas")), "")
+		writeKPI(&b, tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en), "")
 		covPct := 0
 		if summary.DatabasesCount > 0 {
 			covPct = (summary.IdentifiedDBCount * 100) / summary.DatabasesCount
 		}
-		writeKPI(&b, tern(en, "Identified", "Identificadas"), fmt.Sprintf("%d%%", covPct), fmt.Sprintf("%d / %d (%s)", summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB)))
-		writeKPI(&b, tern(en, "Cleanup candidates", "Candidatas limpieza"), fmt.Sprintf("%d", summary.CleanupCandidateCount), formatSizeMB(summary.CleanupCandidateMB))
-		writeKPI(&b, tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB), fmt.Sprintf("%d %s", summary.BlockerCount, tern(en, "risk items", "riesgos")))
+		writeKPI(&b, tern(en, "Identified", "Identificadas"), fmt.Sprintf("%d%%", covPct), fmt.Sprintf("%d / %d (%s)", summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB)), "")
+		writeKPI(&b, tern(en, "Cleanup candidates", "Candidatas limpieza"), fmt.Sprintf("%d", summary.CleanupCandidateCount), formatSizeMB(summary.CleanupCandidateMB), "")
+		riskHint := fmt.Sprintf("%d %s", summary.BlockerCount, tern(en, "risk items", "riesgos"))
+		if summary.IdleDBCount > 0 || summary.AccessRiskCount > 0 || summary.FailingJobCount > 0 {
+			riskHint = fmt.Sprintf("%d %s · %d %s · %d %s",
+				summary.IdleDBCount, tern(en, "idle", "sin uso"),
+				summary.AccessRiskCount, tern(en, "access risks", "riesgos acc."),
+				summary.FailingJobCount, tern(en, "failing jobs", "jobs fallidos"))
+		}
+		reclaimTitle := tern(en,
+			"Sums reserved internal free space plus log excess only when log exceeds data size (Log - Data). PostgreSQL and MySQL/MariaDB do not report per-database log files; check Total size breakdown for total log.",
+			"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a los datos (Log - Datos). PostgreSQL y MySQL/MariaDB no reportan log por base; revisa el desglose bajo Peso total para ver el log total.",
+		)
+		writeKPI(&b, tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB), riskHint, reclaimTitle)
 		b.WriteString(`</div>`)
 	}
 
@@ -126,10 +137,14 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 			b.WriteString(`<div class="tbl-wrap"><table><thead><tr>`)
 			for _, col := range req.Sections.InventoryColumns {
 				cls := ""
-				if col == "size_total" || col == "objects_count" || col == "routines_count" || col == "sessions" {
+				if col == "server_port" || col == "size_total" || col == "objects_count" || col == "routines_count" || col == "days_inactive" || col == "sessions" {
 					cls = ` class="num"`
 				}
-				fmt.Fprintf(&b, `<th%s>%s</th>`, cls, esc(inventoryColLabel(col, en)))
+				titleAttr := ""
+				if hint := inventoryColHint(col, en); hint != "" {
+					titleAttr = fmt.Sprintf(` title="%s"`, esc(hint))
+				}
+				fmt.Fprintf(&b, `<th%s%s>%s</th>`, cls, titleAttr, esc(inventoryColLabel(col, en)))
 			}
 			b.WriteString(`</tr></thead><tbody>`)
 			for _, row := range data.Databases {
@@ -137,7 +152,7 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 				for _, col := range req.Sections.InventoryColumns {
 					val := inventoryColValue(row, col, en)
 					switch col {
-					case "size_total", "objects_count", "routines_count", "sessions":
+					case "server_port", "size_total", "objects_count", "routines_count", "days_inactive", "sessions":
 						fmt.Fprintf(&b, `<td class="num">%s</td>`, esc(val))
 					case "operational_status":
 						fmt.Fprintf(&b, `<td><span class="pill">%s</span></td>`, esc(val))
@@ -255,19 +270,74 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 		b.WriteString(`</section>`)
 	}
 
+	// Access Risks
+	if req.Sections.AccessRisks {
+		fmt.Fprintf(&b, `<section><h2>%s<span>%d</span></h2>`, esc(tern(en, "Access & Governance Risks", "Riesgos de Acceso y Gobernanza")), len(data.AccessRisks))
+		if len(data.AccessRisks) == 0 {
+			fmt.Fprintf(&b, `<p class="empty">%s</p>`, esc(tern(en, "No access risks detected for the selected scope.", "No se detectaron riesgos de acceso en el alcance.")))
+		} else {
+			fmt.Fprintf(&b, `<div class="tbl-wrap"><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th class="num">GRANT</th><th class="num">DENY</th><th>%s</th></tr></thead><tbody>`,
+				esc(tern(en, "Severity", "Severidad")), esc(tern(en, "Server", "Servidor")), esc(tern(en, "Database", "BD")),
+				esc(tern(en, "Account", "Cuenta")), esc(tern(en, "Type", "Tipo")), esc(tern(en, "Finding", "Hallazgo")),
+				esc(tern(en, "Custodian", "Responsable")))
+			for _, r := range data.AccessRisks {
+				sevCls := "sev-low"
+				if r.Severity == "high" {
+					sevCls = "sev-high"
+				} else if r.Severity == "medium" {
+					sevCls = "sev-medium"
+				}
+				fmt.Fprintf(&b, `<tr><td><span class="pill %s">%s</span></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="num">%d</td><td class="num">%d</td><td>%s</td></tr>`,
+					sevCls, esc(strings.ToUpper(r.Severity)), esc(r.ServerName), esc(r.DatabaseName), esc(r.PrincipalName),
+					esc(r.PrincipalType), esc(r.Detail), r.GrantCount, r.DenyCount, esc(r.Custodian))
+			}
+			b.WriteString(`</tbody></table></div>`)
+		}
+		b.WriteString(`</section>`)
+	}
+
+	// Failing Scheduled Jobs
+	if req.Sections.FailingJobs {
+		fmt.Fprintf(&b, `<section><h2>%s<span>%d</span></h2>`, esc(tern(en, "Failing Scheduled Jobs", "Jobs Programados con Fallos")), len(data.FailingJobs))
+		if len(data.FailingJobs) == 0 {
+			fmt.Fprintf(&b, `<p class="empty">%s</p>`, esc(tern(en, "No failing scheduled jobs recorded.", "No se registraron jobs programados con fallos.")))
+		} else {
+			fmt.Fprintf(&b, `<div class="tbl-wrap"><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th class="num">%s</th><th class="num">%s</th><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>`,
+				esc(tern(en, "Server", "Servidor")), esc(tern(en, "Job", "Job")), esc(tern(en, "State", "Estado")),
+				esc(tern(en, "Failures / Runs", "Fallos / Ejec.")), esc(tern(en, "Fail %", "% Fallo")),
+				esc(tern(en, "Last run", "Últ. ejec.")), esc(tern(en, "Last failure", "Últ. fallo")), esc(tern(en, "Last error", "Último error")))
+			for _, r := range data.FailingJobs {
+				state := tern(en, "Enabled", "Habilitado")
+				if !r.Enabled {
+					state = tern(en, "Disabled", "Deshabilitado")
+				}
+				fmt.Fprintf(&b, `<tr><td>%s</td><td>%s</td><td>%s</td><td class="num">%d / %d</td><td class="num">%d%%</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
+					esc(r.ServerName), esc(r.JobName), esc(state), r.FailCount, r.RunCount, r.FailRatePct,
+					esc(r.LastRunAt), esc(r.LastFailedAt), esc(r.LastError))
+			}
+			b.WriteString(`</tbody></table></div>`)
+		}
+		b.WriteString(`</section>`)
+	}
+
 	// Cleanup Candidates
 	if req.Sections.CleanupCandidates {
 		fmt.Fprintf(&b, `<section><h2>%s<span>%d</span></h2>`, esc(tern(en, "Cleanup Candidates & Reclaimable Space", "Candidatas a Limpieza y Espacio Recuperable")), len(data.Cleanup))
 		if len(data.Cleanup) == 0 {
 			fmt.Fprintf(&b, `<p class="empty">%s</p>`, esc(tern(en, "No cleanup candidates detected.", "No se detectaron candidatas a limpieza.")))
 		} else {
-			fmt.Fprintf(&b, `<div class="tbl-wrap"><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th></tr></thead><tbody>`,
+			fmt.Fprintf(&b, `<div class="tbl-wrap"><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th><th class="num">%s</th></tr></thead><tbody>`,
 				esc(tern(en, "Server", "Servidor")), esc(tern(en, "Database", "BD")), esc(tern(en, "Status", "Estado")),
-				esc(tern(en, "Reason", "Motivo")), esc(tern(en, "Inbound refs", "Refs. entrantes")),
-				esc(tern(en, "Size", "Peso")), esc(tern(en, "Free", "Libre")), esc(tern(en, "Excess log", "Exceso log")), esc(tern(en, "Reclaimable", "Recuperable")))
+				esc(tern(en, "Last use / Idle", "Último uso / Inact.")), esc(tern(en, "Reason", "Motivo")),
+				esc(tern(en, "Inbound refs", "Refs. entrantes")), esc(tern(en, "Size", "Peso")),
+				esc(tern(en, "Free", "Libre")), esc(tern(en, "Excess log", "Exceso log")), esc(tern(en, "Reclaimable", "Recuperable")))
 			for _, r := range data.Cleanup {
-				fmt.Fprintf(&b, `<tr><td>%s</td><td>%s</td><td><span class="pill">%s</span></td><td>%s</td><td class="num">%d</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td></tr>`,
-					esc(r.ServerName), esc(r.DatabaseName), esc(statusLabel(r.Status, en)), esc(r.Reason), r.InboundRefs,
+				lastUse := formatLastUseCell(r.ActivityVerdict, r.LastActivityAt, r.ObservationSince, r.RestartedAfterLastUse, en)
+				if r.DaysSinceActivity >= 0 && lastUse != "—" {
+					lastUse += fmt.Sprintf(" (%d d)", r.DaysSinceActivity)
+				}
+				fmt.Fprintf(&b, `<tr><td>%s</td><td>%s</td><td><span class="pill">%s</span></td><td>%s</td><td>%s</td><td class="num">%d</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td></tr>`,
+					esc(r.ServerName), esc(r.DatabaseName), esc(statusLabel(r.Status, en)), esc(lastUse), esc(r.Reason), r.InboundRefs,
 					esc(formatSizeMB(r.SizeMB)), esc(formatSizeMB(r.FreeMB)), esc(formatSizeMB(r.ExcessLogMB)), esc(formatSizeMB(r.ReclaimableMB)))
 			}
 			b.WriteString(`</tbody></table></div>`)
@@ -282,8 +352,12 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	return b.String()
 }
 
-func writeKPI(b *strings.Builder, label, val, hint string) {
-	b.WriteString(`<div class="kpi">`)
+func writeKPI(b *strings.Builder, label, val, hint, title string) {
+	if title != "" {
+		fmt.Fprintf(b, `<div class="kpi" title="%s">`, esc(title))
+	} else {
+		b.WriteString(`<div class="kpi">`)
+	}
 	fmt.Fprintf(b, `<div class="lbl">%s</div><div class="val">%s</div>`, esc(label), esc(val))
 	if hint != "" {
 		fmt.Fprintf(b, `<div class="hint">%s</div>`, esc(hint))

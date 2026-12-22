@@ -13,8 +13,8 @@ func sampleDataset() Dataset {
 		AppVersion:    "2.36.0",
 		GeneratedAt:   "2026-12-22T12:00:00Z",
 		Servers: []storage.ServerRecord{
-			{ID: "srv-1", Name: "SQL-PROD-01", Engine: storage.EngineMSSQL, Host: "10.20.30.40", InstanceName: "CORPINST", Username: "svc_tejon_ro", EngineVersion: "16.0"},
-			{ID: "srv-2", Name: "PG-DWH-02", Engine: storage.EnginePostgres, Host: "pg-dwh.corp.local", Username: "dwh_reader", EngineVersion: "16.2"},
+			{ID: "srv-1", Name: "SQL-PROD-01", Engine: storage.EngineMSSQL, Host: "10.20.30.40", Port: 1433, InstanceName: "CORPINST", Username: "svc_tejon_ro", EngineVersion: "16.0"},
+			{ID: "srv-2", Name: "PG-DWH-02", Engine: storage.EnginePostgres, Host: "pg-dwh.corp.local", Port: 5432, Username: "dwh_reader", EngineVersion: "16.2"},
 		},
 		Databases: []storage.DatabaseRecord{
 			{
@@ -220,6 +220,7 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 			Sections: ReportSections{
 				ExecutiveKPIs:     true,
 				DatabaseInventory: true,
+				InventoryColumns:  AllInventoryColumns,
 				TopTables:         true,
 				MigrationBlockers: true,
 				CrossDependencies: true,
@@ -248,6 +249,7 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 			Sections: ReportSections{
 				ExecutiveKPIs:     true,
 				DatabaseInventory: true,
+				InventoryColumns:  AllInventoryColumns,
 				TopTables:         true,
 				MigrationBlockers: true,
 				CrossDependencies: true,
@@ -265,5 +267,359 @@ func TestReportsStrictPrivacyRedactionAllFormats(t *testing.T) {
 				t.Fatalf("csv target=%s leaked forbidden token %q", target, tok)
 			}
 		}
+	}
+}
+
+func TestReportsPhase2InactivityAccessRisksAndFailingJobs(t *testing.T) {
+	ds := sampleDataset()
+	ds.ActivityByDBID = map[string]storage.DatabaseActivitySummary{
+		"db-erp": {
+			Verdict:           storage.ActivityVerdictActive,
+			LastActivityAt:    "2026-12-21 10:00:00",
+			DaysSinceActivity: 1,
+			ObservationSince:  "2026-10-01 00:00:00",
+		},
+		"db-old": {
+			Verdict:               storage.ActivityVerdictQuiet,
+			LastActivityAt:        "2026-08-01 08:00:00",
+			DaysSinceActivity:     143,
+			ObservationSince:      "2026-12-20 00:00:00",
+			RestartedAfterLastUse: true,
+			InboundRefs:           1,
+		},
+		"db-pg": {
+			Verdict:           storage.ActivityVerdictShortWindow,
+			DaysSinceActivity: -1,
+			ObservationSince:  "2026-12-21 00:00:00",
+		},
+	}
+	ds.Principals = append(ds.Principals,
+		storage.PrincipalRecord{ID: "p-write", ServerID: "srv-1", DatabaseID: "db-erp", Name: "etl_writer", PrincipalType: "SQL_USER"},
+		storage.PrincipalRecord{ID: "p-disabled", ServerID: "srv-1", Name: "old_sa_clone", PrincipalType: "SQL_LOGIN", IsSuperuserOrSysadmin: true, IsDisabled: true},
+		storage.PrincipalRecord{ID: "p-role", ServerID: "srv-1", Name: "db_reader_custom", PrincipalType: "DATABASE_ROLE"},
+	)
+	ds.Permissions = append(ds.Permissions,
+		storage.PermissionRecord{ID: "pm-w1", ServerID: "srv-1", DatabaseID: "db-erp", PrincipalID: "p-write", PermissionName: "INSERT", State: "GRANT"},
+	)
+	ds.ActivityStats = []storage.ActivityStatRecord{
+		{
+			ID: "job-1", ServerID: "srv-1", Kind: "job", Name: "=NightlySync", Enabled: true,
+			RunCount: 10, FailCount: 3, LastRunAt: "2026-12-22 02:00:00", LastFailedAt: "2026-12-22 02:00:00",
+			LastStatus: "failed", LastError: "Login failed for 10.20.30.40 password=JobSecret99",
+		},
+		{
+			ID: "job-ok", ServerID: "srv-1", Kind: "job", Name: "HealthyBackup", Enabled: true,
+			RunCount: 10, FailCount: 0, LastStatus: "succeeded",
+		},
+	}
+
+	// 1. MinInactiveDays filter keeps only Legacy_2018 (143d quiet) and excludes ERP_Core (1d active) and analytics_dwh (short_window).
+	prev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Scope:    ReportScope{MinInactiveDays: 60},
+		Sections: ReportSections{
+			ExecutiveKPIs:     true,
+			DatabaseInventory: true,
+			InventoryColumns:  []string{"database", "last_use", "days_inactive"},
+			CleanupCandidates: true,
+			AccessRisks:       true,
+			FailingJobs:       true,
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if prev.Summary.DatabasesCount != 1 || prev.Data.Databases[0].DatabaseName != "Legacy_2018" {
+		t.Fatalf("expected only Legacy_2018 with MinInactiveDays=60, got %+v", prev.Data.Databases)
+	}
+	if prev.Summary.IdleDBCount != 1 || prev.Summary.FailingJobCount != 1 {
+		t.Fatalf("unexpected KPI counts: %+v", prev.Summary)
+	}
+	if len(prev.Data.Cleanup) != 1 || !strings.Contains(prev.Data.Cleanup[0].Reason, "143") || !strings.Contains(prev.Data.Cleanup[0].Reason, "motor reiniciado") {
+		t.Fatalf("unexpected cleanup reason: %+v", prev.Data.Cleanup)
+	}
+
+	// 2. Full scope: short_window DB (analytics_dwh) MUST NOT be flagged as idle cleanup candidate.
+	fullPrev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{CleanupCandidates: true, AccessRisks: true, FailingJobs: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	for _, c := range fullPrev.Data.Cleanup {
+		if c.DatabaseName == "analytics_dwh" {
+			t.Fatalf("short_window DB must not be flagged as cleanup candidate: %+v", c)
+		}
+	}
+	// Access risks: p1 (high, privileged_no_custodian), p-write (medium, write_no_custodian), p-disabled (low, disabled_privileged); pure role skipped.
+	riskCodes := make(map[string]string)
+	for _, r := range fullPrev.Data.AccessRisks {
+		riskCodes[r.PrincipalName] = r.Severity + ":" + r.RiskCode
+	}
+	if riskCodes["CORP\\jperez"] != "high:privileged_no_custodian" {
+		t.Fatalf("expected high privileged_no_custodian for jperez, got %+v", riskCodes)
+	}
+	if riskCodes["etl_writer"] != "medium:write_no_custodian" {
+		t.Fatalf("expected medium write_no_custodian for etl_writer, got %+v", riskCodes)
+	}
+	if riskCodes["old_sa_clone"] != "low:disabled_privileged" {
+		t.Fatalf("expected low disabled_privileged for old_sa_clone, got %+v", riskCodes)
+	}
+	if _, hasRole := riskCodes["db_reader_custom"]; hasRole {
+		t.Fatalf("pure role definition must be excluded from access risks: %+v", riskCodes)
+	}
+	if len(fullPrev.Data.FailingJobs) != 1 || fullPrev.Data.FailingJobs[0].FailRatePct != 30 {
+		t.Fatalf("unexpected failing jobs: %+v", fullPrev.Data.FailingJobs)
+	}
+
+	// 3. Redaction & sanitization in HTML, Markdown, and new CSV targets (including formula neutralization).
+	for _, fmtName := range []string{FormatHTML, FormatMarkdown} {
+		rep := GenerateReport(ds, ReportRequest{
+			Template: TemplateCustom,
+			Sections: ReportSections{DatabaseInventory: true, InventoryColumns: []string{"database", "last_use", "days_inactive"}, CleanupCandidates: true, AccessRisks: true, FailingJobs: true},
+			Branding: ReportBranding{Format: fmtName, RedactHosts: true, Locale: "es"},
+		})
+		for _, tok := range []string{"JobSecret99", "10.20.30.40", "SQL-PROD-01", "jperez"} {
+			if strings.Contains(strings.ToLower(rep.Content), strings.ToLower(tok)) {
+				t.Fatalf("phase2 format=%s leaked %q", fmtName, tok)
+			}
+		}
+	}
+	risksCSV := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{AccessRisks: true},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetAccessRisks, RedactHosts: true},
+	})
+	if !strings.Contains(risksCSV.Content, "Severity,Risk_Code,Server") || strings.Contains(risksCSV.Content, "jperez") {
+		t.Fatalf("unexpected access_risks CSV:\n%s", risksCSV.Content)
+	}
+	jobsCSV := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{FailingJobs: true},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetFailingJobs, RedactHosts: true},
+	})
+	if !strings.Contains(jobsCSV.Content, "'=NightlySync") || strings.Contains(jobsCSV.Content, "JobSecret99") || strings.Contains(jobsCSV.Content, "10.20.30.40") {
+		t.Fatalf("unexpected failing_jobs CSV:\n%s", jobsCSV.Content)
+	}
+}
+
+func TestReportsServerEndpointColumnsAndScopeLabels(t *testing.T) {
+	ds := sampleDataset()
+
+	// Default columns include last_use in Inventory and Migration templates.
+	for _, tpl := range []string{TemplateInventory, TemplateMigration} {
+		cols := DefaultInventoryColumns(tpl)
+		found := false
+		for _, c := range cols {
+			if c == "last_use" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("template %s default columns missing last_use: %v", tpl, cols)
+		}
+	}
+
+	// BuildCatalogMeta exposes host/port/instance on servers and server_host on databases.
+	meta := BuildCatalogMeta(ds)
+	if len(meta.Servers) != 2 {
+		t.Fatalf("expected 2 servers in meta, got %d", len(meta.Servers))
+	}
+	var srv1Found bool
+	for _, s := range meta.Servers {
+		if s.ID == "srv-1" {
+			srv1Found = s.Host == "10.20.30.40" && s.Port == 1433 && s.InstanceName == "CORPINST"
+		}
+	}
+	if !srv1Found {
+		t.Fatalf("expected srv-1 host/port/instance in catalog meta: %+v", meta.Servers)
+	}
+
+	// ScopeServers with empty ServerIDs means "all servers".
+	allPrev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if allPrev.ScopeLabel != "Todos los servidores" || allPrev.Summary.DatabasesCount != 3 {
+		t.Fatalf("expected all servers scope label and 3 DBs, got %q (%d)", allPrev.ScopeLabel, allPrev.Summary.DatabasesCount)
+	}
+	allPrevEN := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "en"},
+	})
+	if allPrevEN.ScopeLabel != "All servers" {
+		t.Fatalf("expected EN all servers label, got %q", allPrevEN.ScopeLabel)
+	}
+	srv2Prev := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-2"}},
+		Sections: ReportSections{DatabaseInventory: true},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if srv2Prev.Summary.DatabasesCount != 1 || srv2Prev.Data.Databases[0].DatabaseName != "analytics_dwh" {
+		t.Fatalf("expected only srv-2 analytics_dwh, got %+v", srv2Prev.Data.Databases)
+	}
+
+	// Separate server_host, server_port, server_instance columns across HTML, Markdown, and CSV.
+	cols := []string{"server", "server_host", "server_port", "server_instance", "database", "routines_count", "activity", "sessions"}
+	htmlRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: cols},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	})
+	for _, want := range []string{"Host / IP", "Puerto", "Instancia", "Lecturas / Escrituras", "10.20.30.40", "1433", "CORPINST", "pg-dwh.corp.local", "5432", `title="Cantidad total de procedimientos almacenados`, `title="Conexiones activas hacia esta base de datos`} {
+		if !strings.Contains(htmlRep.Content, want) {
+			t.Fatalf("HTML report missing %q", want)
+		}
+	}
+	mdRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: cols},
+		Branding: ReportBranding{Format: FormatMarkdown, Locale: "en"},
+	})
+	if !strings.Contains(mdRep.Content, "Host / IP | Port | Instance") || !strings.Contains(mdRep.Content, "Reads / Writes") {
+		t.Fatalf("Markdown report missing expected headers:\n%s", mdRep.Content)
+	}
+
+	// CSV outputs blank cell when port is 0 or instance is empty.
+	dsNoPort := sampleDataset()
+	dsNoPort.Servers[1].Port = 0
+	csvRep := GenerateReport(dsNoPort, ReportRequest{
+		Template: TemplateCustom,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-2"}},
+		Sections: ReportSections{DatabaseInventory: true, InventoryColumns: []string{"server", "server_host", "server_port", "server_instance", "database"}},
+		Branding: ReportBranding{Format: FormatCSV, CSVTarget: CSVTargetInventory, Locale: "es"},
+	})
+	lines := strings.Split(strings.TrimPrefix(csvRep.Content, "\xef\xbb\xbf"), "\r\n")
+	if lines[0] != "Servidor,Host / IP,Puerto,Instancia,Base de datos" || lines[1] != "PG-DWH-02,pg-dwh.corp.local,,,analytics_dwh" {
+		t.Fatalf("unexpected endpoint CSV: %q", lines)
+	}
+}
+
+func TestReportsCleanupCriteriaDynamicScopeAndBreakdown(t *testing.T) {
+	ds := sampleDataset()
+	ds.ActivityByDBID = map[string]storage.DatabaseActivitySummary{
+		"db-old": {
+			Verdict:           storage.ActivityVerdictQuiet,
+			LastActivityAt:    "2026-08-01 08:00:00",
+			DaysSinceActivity: 143,
+			ObservationSince:  "2026-12-01 00:00:00",
+		},
+	}
+
+	// 1. Custom cleanup criteria: only unmapped DBs -> flags analytics_dwh and Legacy_2018 (both unmapped), skips ERP_Core.
+	unmappedOnly := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria: &CleanupCriteria{
+				IncludeUnmapped: true,
+			},
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	if unmappedOnly.Summary.CleanupCandidateCount != 2 {
+		t.Fatalf("expected 2 unmapped cleanup candidates, got %d (%+v)", unmappedOnly.Summary.CleanupCandidateCount, unmappedOnly.Data.Cleanup)
+	}
+	for _, c := range unmappedOnly.Data.Cleanup {
+		if c.DatabaseName == "ERP_Core" || !strings.Contains(c.Reason, "sin aplicación asignada") {
+			t.Fatalf("unexpected cleanup candidate row: %+v", c)
+		}
+	}
+
+	// 2. IdleDays threshold: 180 excludes 143d quiet Legacy_2018; 90 includes it.
+	idle180 := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeIdle: true, IdleDays: 180},
+		},
+	})
+	if idle180.Summary.CleanupCandidateCount != 0 {
+		t.Fatalf("expected 0 candidates when IdleDays=180 for 143d DB, got %+v", idle180.Data.Cleanup)
+	}
+	idle90 := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeIdle: true, IdleDays: 90},
+		},
+	})
+	if idle90.Summary.CleanupCandidateCount != 1 || idle90.Data.Cleanup[0].DatabaseName != "Legacy_2018" {
+		t.Fatalf("expected Legacy_2018 when IdleDays=90, got %+v", idle90.Data.Cleanup)
+	}
+
+	// 3. MinReclaimMB=0 still does not flag databases with 0 free and 0 excess log.
+	zeroFree := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateCleanup,
+		Sections: ReportSections{
+			CleanupCandidates: true,
+			CleanupCriteria:   &CleanupCriteria{IncludeHighSpace: true, MinReclaimMB: 0},
+		},
+	})
+	for _, c := range zeroFree.Data.Cleanup {
+		if c.DatabaseName == "analytics_dwh" {
+			t.Fatalf("0 free / 0 excess log DB must not be flagged even when MinReclaimMB=0: %+v", c)
+		}
+	}
+
+	// 4. Dynamic scope label reflects all active filters (ES & EN) and redacts server names when requested.
+	scopedES := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope: ReportScope{
+			Mode:                ScopeAll,
+			OperationalStatuses: []string{"deprecated"},
+			OnlyUnmapped:        true,
+			OnlyFavorites:       true,
+			IncludeSystemDBs:    true,
+		},
+		Branding: ReportBranding{Locale: "es"},
+	})
+	for _, tok := range []string{"Todo el espacio de trabajo", "Estados: Obsoleta", "Solo sin app", "Solo favoritas", "+BD sistema"} {
+		if !strings.Contains(scopedES.ScopeLabel, tok) {
+			t.Fatalf("ES scope label missing %q: %q", tok, scopedES.ScopeLabel)
+		}
+	}
+	scopedEN := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope: ReportScope{
+			Mode:              ScopeAll,
+			OnlyUnmapped:      true,
+			IncludeNotVisible: true,
+		},
+		Branding: ReportBranding{Locale: "en"},
+	})
+	for _, tok := range []string{"Entire workspace", "Unmapped only", "+Not visible"} {
+		if !strings.Contains(scopedEN.ScopeLabel, tok) {
+			t.Fatalf("EN scope label missing %q: %q", tok, scopedEN.ScopeLabel)
+		}
+	}
+	redactedSrv := BuildReportPreview(ds, ReportRequest{
+		Template: TemplateInventory,
+		Scope:    ReportScope{Mode: ScopeServers, ServerIDs: []string{"srv-1"}},
+		Branding: ReportBranding{Locale: "es", RedactHosts: true},
+	})
+	if strings.Contains(redactedSrv.ScopeLabel, "SQL-PROD-01") || !strings.HasPrefix(redactedSrv.ScopeLabel, "Servidor: ") {
+		t.Fatalf("expected redacted single-server scope label, got %q", redactedSrv.ScopeLabel)
+	}
+
+	// 5. Markdown breakdown row & HTML reclaimable KPI tooltip.
+	mdRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateInventory,
+		Sections: ReportSections{ExecutiveKPIs: true},
+		Branding: ReportBranding{Format: FormatMarkdown, Locale: "es"},
+	})
+	if !strings.Contains(mdRep.Content, "Desglose (Datos / Índices / Log / Libre)") || !strings.Contains(mdRep.Content, "Log") {
+		t.Fatalf("Markdown missing storage breakdown row:\n%s", mdRep.Content)
+	}
+	htmlRep := GenerateReport(ds, ReportRequest{
+		Template: TemplateInventory,
+		Sections: ReportSections{ExecutiveKPIs: true},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	})
+	if !strings.Contains(htmlRep.Content, "Suma el espacio libre interno reservado") {
+		t.Fatalf("HTML missing reclaimable KPI title explanation")
 	}
 }

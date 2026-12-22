@@ -1,5 +1,27 @@
 # Novedades / Release Notes
 
+## v2.38.0
+
+### Español
+- **Plantillas guardadas en Reportes (Fase 2):** guarda, reutiliza y elimina configuraciones de reporte completas (alcance, secciones, columnas, formato y opciones de privacidad) para emitir informes recurrentes con un clic, respetando siempre la anonimización obligatoria si la política corporativa está activa.
+- **Criterios configurables de limpieza e inactividad:** filtra por un mínimo de días sin uso (30, 60, 90 o 180 días), incluye *Último uso* por defecto en *Inventario Maestro* y *Ficha de Migración* junto con *Días sin uso*, y personaliza qué reglas marcan una candidata a limpieza (estado de baja, inactividad confirmada con días ajustables, sin aplicación asignada, no visible y umbral de espacio libre/log excesivo en MB), sin señalar bases con ventana corta o sin datos.
+- **Desglose real de almacenamiento y alcance dinámico:** el resumen ejecutivo ahora muestra el desglose *Datos · Índices · Log · Libre* bajo *Peso total* (vista previa y Markdown/HTML), explica en tooltip qué suma *Libre / log excesivo*, y refleja todos los filtros activos en la etiqueta de alcance (con botón rápido para limpiar filtros).
+- **Columnas separadas de conexión y ayuda contextual:** agrega columnas independientes seleccionables para *Host / IP*, *Puerto* e *Instancia* (anonimizadas automáticamente al activar privacidad), renombra *Actividad* a *Lecturas / Escrituras* y añade descripciones emergentes en columnas clave como *Rutinas* y *Sesiones*.
+- **Selección combinada de servidores y bases exactas:** permite filtrar por uno, varios o todos los servidores (mostrando su endpoint y cantidad de bases) y pasar directamente a elegir bases exactas combinándolas entre múltiples servidores.
+- **Sección de riesgos de acceso multiservidor:** incorpora un bloque opcional con cuentas y roles que poseen privilegios elevados o acceso de escritura en los servidores analizados, junto con su conteo resumido en el reporte.
+- **Sección de tareas programadas con fallos:** agrega un bloque opcional con los jobs que registran errores recientes, su tasa de fallo y el último mensaje de error con los patrones de secretos conocidos ocultos.
+- **Nuevas tablas CSV exportables:** exporta directamente en CSV (UTF-8 con BOM para Excel) las tablas de *Riesgos de acceso* y *Jobs con fallos*, e incorpora el último uso, los días de inactividad y el inicio de observación en la exportación de candidatas a limpieza.
+
+### English
+- **Saved presets in Reports (Phase 2):** save, reload, and delete full report configurations (scope, sections, columns, format, and privacy options) to produce recurring reports in one click, always honoring mandatory host anonymization when corporate policy requires it.
+- **Configurable cleanup criteria and inactivity:** filter reports by minimum idle days (30, 60, 90, or 180 days), enable *Last use* by default in *Master Inventory* and *Migration Sheet* alongside *Idle days*, and customize cleanup candidate rules (decommission status, confirmed inactivity with adjustable days, unmapped databases, not visible, and free/excess-log MB threshold) without flagging short-window or unknown databases.
+- **Storage breakdown & dynamic scope summary:** the executive summary now displays the *Data · Indexes · Log · Free* breakdown under *Total size* (preview, HTML, and Markdown), clarifies *Free / excess log* via tooltip, and lists all active filters in the scope label (with a one-click reset button).
+- **Separate connection columns & column tooltips:** adds independent selectable columns for *Host / IP*, *Port*, and *Instance* (automatically redacted when privacy is enabled), renames *Activity* to *Reads / Writes*, and adds helpful tooltips on key columns such as *Routines* and *Sessions*.
+- **Combined server and exact database selection:** filter by one, several, or all servers (showing endpoint details and database counts) and refine directly into exact database picks across multiple servers.
+- **Multi-server access risks section:** adds an optional section highlighting accounts with privileged or write access across scanned servers, reflected in the report summary counts.
+- **Failing scheduled jobs section:** adds an optional section listing jobs with recent execution failures, failure rates, and last error messages with known secret patterns redacted.
+- **New exportable CSV tables:** export *Access risks* and *Failing jobs* directly to CSV (UTF-8 with BOM for Excel), and include last activity, idle days, and observation window start in the cleanup candidates CSV.
+
 ## v2.37.0
 
 ### Español

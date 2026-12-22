@@ -65,8 +65,10 @@ import type {
   PrincipalAccessView,
   GeneratedReport,
   ReportCatalogMeta,
+  ReportPresetRecord,
   ReportPreview,
   ReportRequest,
+  SaveReportPresetRequest,
   PrincipalCustody,
   PrincipalRecord,
   ReadOnlyQueryResult,
@@ -257,6 +259,9 @@ export interface TejonApi {
   getReportCatalogMeta?(): Promise<ReportCatalogMeta>
   previewCustomReport?(req: ReportRequest): Promise<ReportPreview>
   generateCustomReport?(req: ReportRequest): Promise<GeneratedReport>
+  listReportPresets?(): Promise<ReportPresetRecord[]>
+  saveReportPreset?(req: SaveReportPresetRequest): Promise<ReportPresetRecord>
+  deleteReportPreset?(id: string): Promise<void>
 
   eventsOn<T = unknown>(eventName: string, callback: (data: T) => void): UnsubscribeFn
 }
@@ -410,6 +415,9 @@ interface WailsServiceProxy {
   GetReportCatalogMeta(): Promise<ReportCatalogMeta>
   PreviewCustomReport(req: ReportRequest): Promise<ReportPreview>
   GenerateCustomReport(req: ReportRequest): Promise<GeneratedReport>
+  ListReportPresets(): Promise<ReportPresetRecord[]>
+  SaveReportPreset(req: SaveReportPresetRequest): Promise<ReportPresetRecord>
+  DeleteReportPreset(id: string): Promise<void>
   DiscoverContextRelations?(req: ContextRelationDiscoveryRequest): Promise<ContextRelationDiscoveryResult>
   ConfirmVirtualRelation?(req: VirtualRelationRequest): Promise<CatalogDependencyRecord>
   DismissInferredRelation?(relationKey: string): Promise<void>
@@ -604,6 +612,9 @@ function wailsApi(): TejonApi | null {
     getReportCatalogMeta: () => svc.GetReportCatalogMeta(),
     previewCustomReport: (req) => svc.PreviewCustomReport(req),
     generateCustomReport: (req) => svc.GenerateCustomReport(req),
+    listReportPresets: () => svc.ListReportPresets(),
+    saveReportPreset: (req) => svc.SaveReportPreset(req),
+    deleteReportPreset: (id) => svc.DeleteReportPreset(id),
     discoverContextRelations: (req) =>
       typeof svc.DiscoverContextRelations === 'function'
         ? svc.DiscoverContextRelations(req)
@@ -855,5 +866,11 @@ export const api: Required<TejonApi> = {
   getReportCatalogMeta: () => requireMethod('getReportCatalogMeta')(),
   previewCustomReport: (req) => requireMethod('previewCustomReport')(req),
   generateCustomReport: (req) => requireMethod('generateCustomReport')(req),
+  listReportPresets: () => {
+    const fn = getApi().listReportPresets
+    return typeof fn === 'function' ? fn() : Promise.resolve([])
+  },
+  saveReportPreset: (req) => requireMethod('saveReportPreset')(req),
+  deleteReportPreset: (id) => requireMethod('deleteReportPreset')(id),
   eventsOn: (eventName, callback) => getApi().eventsOn(eventName, callback),
 }

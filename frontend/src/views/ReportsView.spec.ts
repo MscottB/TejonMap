@@ -224,4 +224,361 @@ describe('ReportsView', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('No se pudo copiar al portapapeles')
   })
+
+  it('supports min_inactive_days, access risks, failing jobs, and report presets CRUD', async () => {
+    const { api, previewSpy } = buildMockApi(false)
+    previewSpy.mockResolvedValue({
+      scope_label: 'Todo el espacio de trabajo · Sin uso ≥ 90 d',
+      preview_limit: 100,
+      summary: {
+        servers_count: 1,
+        databases_count: 1,
+        tables_count: 2,
+        total_size_mb: 512,
+        data_mb: 400,
+        index_mb: 62,
+        log_mb: 50,
+        free_mb: 0,
+        identified_db_count: 0,
+        identified_size_mb: 0,
+        unmapped_db_count: 1,
+        unmapped_size_mb: 512,
+        cleanup_candidate_count: 1,
+        cleanup_candidate_mb: 512,
+        reclaimable_free_and_log_mb: 0,
+        blocker_count: 0,
+        idle_db_count: 1,
+        access_risk_count: 1,
+        failing_job_count: 1,
+        redacted: false,
+        policy_forced_redaction: false,
+        generated_at: '2026-12-22T12:00:00Z',
+      },
+      data: {
+        databases: [],
+        top_tables: [],
+        blockers: [],
+        dependencies: [],
+        accounts: [],
+        access_risks: [
+          {
+            severity: 'high',
+            risk_code: 'privileged_no_custodian',
+            server_name: 'SQL-PROD-01',
+            database_name: '',
+            principal_name: 'ops_sa',
+            principal_type: 'SQL_LOGIN',
+            detail: 'Cuenta privilegiada sin responsable asignado',
+            grant_count: 3,
+            deny_count: 0,
+            custodian: '',
+          },
+        ],
+        failing_jobs: [
+          {
+            server_name: 'SQL-PROD-01',
+            job_name: 'ETL_Nightly',
+            enabled: true,
+            run_count: 10,
+            fail_count: 2,
+            fail_rate_pct: 20,
+            last_run_at: '2026-12-22 02:00:00',
+            last_failed_at: '2026-12-22 02:00:00',
+            last_status: 'failed',
+            last_error: 'Timeout expired',
+          },
+        ],
+        cleanup: [],
+        total_databases: 0,
+        total_top_tables: 0,
+        total_blockers: 0,
+        total_dependencies: 0,
+        total_accounts: 0,
+        total_access_risks: 1,
+        total_failing_jobs: 1,
+        total_cleanup: 0,
+      },
+    })
+    const savePresetSpy = vi.fn().mockImplementation(async (req) => ({
+      id: 'rp-1',
+      name: req.name,
+      description: req.description ?? '',
+      config_json: JSON.stringify(req.config),
+      created_at: '2026-12-22T12:00:00Z',
+      updated_at: '2026-12-22T12:00:00Z',
+    }))
+    const deletePresetSpy = vi.fn().mockResolvedValue(undefined)
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      listReportPresets: vi.fn().mockResolvedValue([]),
+      saveReportPreset: savePresetSpy,
+      deleteReportPreset: deletePresetSpy,
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="report-min-inactive-days"]').setValue('90')
+    await wrapper.get('[data-testid="report-sec-access-risks"]').setValue(true)
+    await wrapper.get('[data-testid="report-sec-failing-jobs"]').setValue(true)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const lastReq = previewSpy.mock.calls.at(-1)?.[0]
+    expect(lastReq.scope.min_inactive_days).toBe(90)
+    expect(lastReq.sections.access_risks).toBe(true)
+    expect(lastReq.sections.failing_jobs).toBe(true)
+    expect(wrapper.get('[data-testid="report-preview-access-risks"]').text()).toContain('ops_sa')
+    expect(wrapper.get('[data-testid="report-preview-failing-jobs"]').text()).toContain('ETL_Nightly')
+    const csvOpts = wrapper.findAll('[data-testid="report-csv-target"] option').map((o) => o.attributes('value'))
+    expect(csvOpts).toContain('access_risks')
+    expect(csvOpts).toContain('failing_jobs')
+
+    // Save preset
+    await wrapper.get('[data-testid="report-preset-toggle-save"]').trigger('click')
+    await wrapper.get('[data-testid="report-preset-name"]').setValue('Limpieza 90d')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(savePresetSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="report-preset-item-rp-1"]').text()).toContain('Limpieza 90d')
+
+    // Delete preset with confirmation dialog
+    await wrapper.get('[data-testid="report-preset-delete-rp-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="report-preset-delete-confirm"]').trigger('click')
+    await flushPromises()
+    expect(deletePresetSpy).toHaveBeenCalledWith('rp-1')
+    expect(wrapper.find('[data-testid="report-preset-item-rp-1"]').exists()).toBe(false)
+  })
+
+  it('supports multi-server DB scope filtering, separate IP/port/instance columns, default last_use, and column tooltips', async () => {
+    const { api, previewSpy } = buildMockApi(false)
+    previewSpy.mockResolvedValue({
+      scope_label: 'Todo el espacio de trabajo',
+      preview_limit: 100,
+      summary: {
+        servers_count: 2,
+        databases_count: 3,
+        tables_count: 10,
+        total_size_mb: 1792,
+        data_mb: 1200,
+        index_mb: 256,
+        log_mb: 236,
+        free_mb: 100,
+        identified_db_count: 1,
+        identified_size_mb: 1024,
+        unmapped_db_count: 2,
+        unmapped_size_mb: 768,
+        cleanup_candidate_count: 0,
+        cleanup_candidate_mb: 0,
+        reclaimable_free_and_log_mb: 0,
+        blocker_count: 0,
+        redacted: false,
+        policy_forced_redaction: false,
+        generated_at: '2026-12-22T12:00:00Z',
+      },
+      data: {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'SQL-PROD-01',
+            server_host: '10.20.30.40',
+            server_port: 1433,
+            server_instance: 'CORPINST',
+            engine: 'mssql',
+            engine_version: '16.0',
+            database_id: 'db-1',
+            database_name: 'ERP_Core',
+            state: 'ONLINE',
+            operational_status: 'active',
+            applications: 'Portal',
+            owner: 'dbo',
+            description: 'Core ERP',
+            size_mb: 1024,
+            data_mb: 600,
+            index_mb: 120,
+            log_mb: 204,
+            free_mb: 100,
+            objects_count: 10,
+            views_count: 1,
+            routines_count: 4,
+            read_ops: 20,
+            write_ops: 5,
+            last_activity_at: '2026-12-21T10:00:00Z',
+            active_sessions: 2,
+            last_scanned_at: '2026-12-22T11:00:00Z',
+            is_favorite: true,
+          },
+          {
+            server_id: 'srv-2',
+            server_name: 'PG-DWH-02',
+            server_host: '10.20.30.50',
+            server_port: 5432,
+            server_instance: '',
+            engine: 'postgres',
+            engine_version: '16.2',
+            database_id: 'db-3',
+            database_name: 'analytics_dwh',
+            state: 'ONLINE',
+            operational_status: 'active',
+            applications: '',
+            owner: 'postgres',
+            description: '',
+            size_mb: 256,
+            data_mb: 200,
+            index_mb: 56,
+            log_mb: 0,
+            free_mb: 0,
+            objects_count: 5,
+            views_count: 0,
+            routines_count: 2,
+            read_ops: 0,
+            write_ops: 0,
+            last_activity_at: '',
+            active_sessions: 0,
+            last_scanned_at: '2026-12-22T11:00:00Z',
+            is_favorite: false,
+          },
+        ],
+        top_tables: [],
+        blockers: [],
+        dependencies: [],
+        accounts: [],
+        cleanup: [],
+        total_databases: 2,
+        total_top_tables: 0,
+        total_blockers: 0,
+        total_dependencies: 0,
+        total_accounts: 0,
+        total_cleanup: 0,
+      },
+    })
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      getReportCatalogMeta: vi.fn().mockResolvedValue({
+        servers: [
+          { id: 'srv-1', name: 'SQL-PROD-01', host: '10.20.30.40', port: 1433, instance_name: 'CORPINST', engine: 'mssql', database_count: 2, total_size_mb: 1536 },
+          { id: 'srv-2', name: 'PG-DWH-02', host: '10.20.30.50', port: 5432, engine: 'postgres', database_count: 1, total_size_mb: 256 },
+        ],
+        databases: [
+          {
+            id: 'db-1', server_id: 'srv-1', server_name: 'SQL-PROD-01', server_host: '10.20.30.40', engine: 'mssql', name: 'ERP_Core',
+            state: 'ONLINE', operational_status: 'active', size_mb: 1024, has_app: true, app_names: 'Portal', is_favorite: true, is_system: false,
+          },
+          {
+            id: 'db-2', server_id: 'srv-1', server_name: 'SQL-PROD-01', server_host: '10.20.30.40', engine: 'mssql', name: 'OldDB',
+            state: 'ONLINE', operational_status: 'deprecated', size_mb: 512, has_app: false, app_names: '', is_favorite: false, is_system: false,
+          },
+          {
+            id: 'db-3', server_id: 'srv-2', server_name: 'PG-DWH-02', server_host: '10.20.30.50', engine: 'postgres', name: 'analytics_dwh',
+            state: 'ONLINE', operational_status: 'active', size_mb: 256, has_app: false, app_names: '', is_favorite: false, is_system: false,
+          },
+        ],
+        applications: [],
+        bookmark_groups: [],
+        workspace_name: 'Default',
+        enforce_host_redaction: false,
+      }),
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    // Default Master Inventory includes last_use, clearer Reads/Writes label, and tooltips on Rutinas & Sesiones.
+    const initialReq = previewSpy.mock.calls[0]?.[0]
+    expect(initialReq.sections.inventory_columns).toContain('last_use')
+    const headers = wrapper.findAll('thead th')
+    expect(headers.some((th) => th.text().includes('Lecturas / Escrituras'))).toBe(true)
+    const routinesTh = headers.find((th) => th.text().includes('Rutinas'))
+    const sessionsTh = headers.find((th) => th.text().includes('Sesiones'))
+    expect(routinesTh?.attributes('title')).toContain('procedimientos almacenados')
+    expect(sessionsTh?.attributes('title')).toContain('Conexiones activas')
+
+    // Pick srv-1 in Servers mode and refine down to exact DBs from that server, then combine with srv-2.
+    await wrapper.get('[data-testid="report-scope-servers"]').trigger('click')
+    await wrapper.get('[data-testid="report-srv-srv-1"]').setValue(true)
+    await wrapper.get('[data-testid="report-servers-refine-dbs"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="report-db-db-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="report-db-db-1"]').setValue(true)
+
+    await wrapper.get('[data-testid="report-db-srv-filter-srv-2"]').trigger('click')
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="report-db-db-3"]').setValue(true)
+    await wrapper.get('[data-testid="report-db-srv-filter-all"]').trigger('click')
+    expect(wrapper.find('[data-testid="report-db-db-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-db-db-3"]').exists()).toBe(true)
+
+    // Enable separate Host/IP, Port, and Instance columns.
+    await wrapper.get('[data-testid="report-col-server_host"]').setValue(true)
+    await wrapper.get('[data-testid="report-col-server_port"]').setValue(true)
+    await wrapper.get('[data-testid="report-col-server_instance"]').setValue(true)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const lastReq = previewSpy.mock.calls.at(-1)?.[0]
+    expect(lastReq.scope.mode).toBe('databases')
+    expect(lastReq.scope.database_ids).toEqual(['db-1', 'db-3'])
+    expect(lastReq.sections.inventory_columns).toEqual(expect.arrayContaining(['server_host', 'server_port', 'server_instance']))
+    const txt = wrapper.text()
+    expect(txt).toContain('10.20.30.40')
+    expect(txt).toContain('1433')
+    expect(txt).toContain('CORPINST')
+    expect(txt).toContain('10.20.30.50')
+    expect(txt).toContain('5432')
+  })
+
+  it('supports configurable cleanup criteria, KPI storage breakdown, and resetting active scope filters', async () => {
+    const { api, previewSpy } = buildMockApi(false)
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    // KPI storage breakdown & reclaimable explanation tooltip.
+    const breakdown = wrapper.get('[data-testid="report-kpi-total-breakdown"]').text()
+    expect(breakdown).toContain('Datos')
+    expect(breakdown).toContain('Índices')
+    expect(breakdown).toContain('Log')
+    expect(breakdown).toContain('Libre')
+    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').attributes('title')).toContain('Log − Datos')
+
+    // Cleanup template exposes configurable cleanup criteria.
+    await wrapper.get('[data-testid="report-tpl-cleanup"]').trigger('click')
+    await wrapper.get('[data-testid="report-cleanup-unmapped"]').setValue(true)
+    await wrapper.get('[data-testid="report-cleanup-idle-days"]').setValue('90')
+    await wrapper.get('[data-testid="report-cleanup-min-mb"]').setValue('100')
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const afterCrit = previewSpy.mock.calls.at(-1)?.[0]
+    expect(afterCrit.sections.cleanup_criteria).toEqual({
+      include_low_status: true,
+      include_idle: true,
+      idle_days: 90,
+      include_unmapped: true,
+      include_not_visible: true,
+      include_high_space: true,
+      min_reclaim_mb: 100,
+    })
+
+    // Secondary filter badge & reset button in scope section.
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="report-min-inactive-days"]').setValue('60')
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="report-scope-reset-filters"]').trigger('click')
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="report-scope-reset-filters"]').exists()).toBe(false)
+    expect(previewSpy.mock.calls.at(-1)?.[0].scope.min_inactive_days).toBe(0)
+  })
 })

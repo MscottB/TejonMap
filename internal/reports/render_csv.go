@@ -52,8 +52,12 @@ func renderCSV(req ReportRequest, data ReportData) string {
 			})
 		}
 	case CSVTargetCleanup:
-		writeCSVRow(&b, []string{"Server", "Database", "Status", "Reason", "Inbound_Refs", "Size_MB", "Free_MB", "Excess_Log_MB", "Reclaimable_MB", "Applications"})
+		writeCSVRow(&b, []string{"Server", "Database", "Status", "Reason", "Inbound_Refs", "Size_MB", "Free_MB", "Excess_Log_MB", "Reclaimable_MB", "Applications", "Last_Activity_At", "Days_Inactive", "Observation_Since"})
 		for _, r := range data.Cleanup {
+			days := ""
+			if r.DaysSinceActivity >= 0 {
+				days = strconv.Itoa(r.DaysSinceActivity)
+			}
 			writeCSVRow(&b, []string{
 				csvCell(r.ServerName),
 				csvCell(r.DatabaseName),
@@ -65,6 +69,9 @@ func renderCSV(req ReportRequest, data ReportData) string {
 				fmt.Sprintf("%.4f", r.ExcessLogMB),
 				fmt.Sprintf("%.4f", r.ReclaimableMB),
 				csvCell(r.Applications),
+				csvCell(r.LastActivityAt),
+				days,
+				csvCell(r.ObservationSince),
 			})
 		}
 	case CSVTargetBlockers:
@@ -108,6 +115,38 @@ func renderCSV(req ReportRequest, data ReportData) string {
 				csvCell(r.Custodian),
 			})
 		}
+	case CSVTargetAccessRisks:
+		writeCSVRow(&b, []string{"Severity", "Risk_Code", "Server", "Database", "Principal", "Type", "Detail", "Grants", "Denies", "Custodian"})
+		for _, r := range data.AccessRisks {
+			writeCSVRow(&b, []string{
+				csvCell(strings.ToUpper(r.Severity)),
+				csvCell(r.RiskCode),
+				csvCell(r.ServerName),
+				csvCell(r.DatabaseName),
+				csvCell(r.PrincipalName),
+				csvCell(r.PrincipalType),
+				csvCell(r.Detail),
+				strconv.Itoa(r.GrantCount),
+				strconv.Itoa(r.DenyCount),
+				csvCell(r.Custodian),
+			})
+		}
+	case CSVTargetFailingJobs:
+		writeCSVRow(&b, []string{"Server", "Job", "Enabled", "Runs", "Failures", "Fail_Rate_Pct", "Last_Run_At", "Last_Failed_At", "Last_Status", "Last_Error"})
+		for _, r := range data.FailingJobs {
+			writeCSVRow(&b, []string{
+				csvCell(r.ServerName),
+				csvCell(r.JobName),
+				strconv.FormatBool(r.Enabled),
+				strconv.FormatInt(r.RunCount, 10),
+				strconv.FormatInt(r.FailCount, 10),
+				strconv.Itoa(r.FailRatePct),
+				csvCell(r.LastRunAt),
+				csvCell(r.LastFailedAt),
+				csvCell(r.LastStatus),
+				csvCell(r.LastError),
+			})
+		}
 	default:
 		header := make([]string, 0, len(req.Sections.InventoryColumns))
 		for _, col := range req.Sections.InventoryColumns {
@@ -122,12 +161,24 @@ func renderCSV(req ReportRequest, data ReportData) string {
 			vals := make([]string, 0, len(req.Sections.InventoryColumns))
 			for _, col := range req.Sections.InventoryColumns {
 				switch col {
+				case "server_port":
+					if row.ServerPort > 0 {
+						vals = append(vals, strconv.Itoa(row.ServerPort))
+					} else {
+						vals = append(vals, "")
+					}
 				case "size_total":
 					vals = append(vals, fmt.Sprintf("%.4f", row.SizeMB))
 				case "objects_count":
 					vals = append(vals, strconv.Itoa(row.ObjectsCount))
 				case "routines_count":
 					vals = append(vals, strconv.Itoa(row.RoutinesCount))
+				case "days_inactive":
+					if row.DaysSinceActivity >= 0 {
+						vals = append(vals, strconv.Itoa(row.DaysSinceActivity))
+					} else {
+						vals = append(vals, "")
+					}
 				case "sessions":
 					vals = append(vals, strconv.Itoa(row.ActiveSessions))
 				default:
