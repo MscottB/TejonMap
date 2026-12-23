@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.38.4
+
+### Español
+- **Captura real del módulo Reportes y renovación de las 12 capturas:** el Centro de Ayuda integrado y el sitio web público muestran ahora la captura real de *Reportes* (con vista ampliable) y las otras 11 capturas actualizadas a la interfaz actual (peso estimado en GB/MB, desglose de almacenamiento, estado de inactividad y Constructor de Contexto IA).
+- **Pestaña «Reportes» en la vista previa principal del sitio:** la galería del encabezado en la página pública incorpora acceso directo a la captura del generador de reportes offline.
+
+### English
+- **Real Reports screenshot and refresh of all 12 module screenshots:** the in-app Help Center and public website now display a real screenshot of *Reports* (with zoom lightbox) alongside 11 refreshed screenshots matching the current interface (estimated storage sizing, breakdowns, inactivity status, and current AI Context Builder).
+- **"Reports" tab in the website hero preview:** the landing-page preview switcher now includes a direct tab for the offline Reports module screenshot.
+
 ## v2.38.3
 
 ### Español

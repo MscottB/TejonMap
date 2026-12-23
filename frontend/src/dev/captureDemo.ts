@@ -18,15 +18,22 @@ import type {
   ColumnRecord,
   ContextPresetRecord,
   DBObjectRecord,
+  DatabaseActivitySummary,
   DatabaseRecord,
+  DatabaseStorageInfo,
   DiffReport,
   ForeignKeyRecord,
   GraphEdge,
   GraphNode,
+  LogbookObjectSizeItem,
   ObjectDetail,
   PermissionRecord,
   PrincipalAccessDetail,
   PrincipalRecord,
+  ReportCatalogMeta,
+  ReportPresetRecord,
+  ReportPreview,
+  ReportRequest,
   RoutineRecord,
   SavedQueryRecord,
   SecurityAuditRecord,
@@ -78,6 +85,7 @@ const DEMO_SERVERS: ServerView[] = [
     }),
     last_scanned_at: NOW,
     database_count: 2,
+    total_size_mb: 23760,
     scanning: false,
   },
   {
@@ -118,6 +126,7 @@ const DEMO_SERVERS: ServerView[] = [
     }),
     last_scanned_at: NOW,
     database_count: 1,
+    total_size_mb: 6120,
     scanning: false,
   },
   {
@@ -158,6 +167,7 @@ const DEMO_SERVERS: ServerView[] = [
     }),
     last_scanned_at: NOW,
     database_count: 1,
+    total_size_mb: 9340,
     scanning: false,
   },
   {
@@ -198,6 +208,7 @@ const DEMO_SERVERS: ServerView[] = [
     }),
     last_scanned_at: NOW,
     database_count: 1,
+    total_size_mb: 4280,
     scanning: false,
   },
   {
@@ -245,9 +256,12 @@ const DEMO_SERVERS: ServerView[] = [
     }),
     last_scanned_at: NOW,
     database_count: 1,
+    total_size_mb: 22400,
     scanning: false,
   },
 ]
+
+const MEASURED_AT = '2026-12-23T11:30:00Z'
 
 const DEMO_DATABASES: DatabaseRecord[] = [
   {
@@ -259,7 +273,9 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'dbo',
     collation: 'Modern_Spanish_CI_AS',
     size_mb: 14820,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 9200, index_mb: 3120, log_mb: 1850, data_free_mb: 650, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
   {
@@ -271,7 +287,9 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'dbo',
     collation: 'Modern_Spanish_CI_AS',
     size_mb: 8940,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 5640, index_mb: 1980, log_mb: 920, data_free_mb: 400, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
   {
@@ -283,7 +301,9 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'postgres',
     collation: 'es_CL.UTF-8',
     size_mb: 6120,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 4180, index_mb: 1320, log_mb: 420, data_free_mb: 200, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
   {
@@ -295,7 +315,9 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'dbo',
     collation: 'SQL_Latin1_General_CP1_CI_AS',
     size_mb: 22400,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 11200, index_mb: 2450, log_mb: 6450, data_free_mb: 2300, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
   {
@@ -307,7 +329,9 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'mysql',
     collation: 'utf8mb4_0900_ai_ci',
     size_mb: 9340,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 6120, index_mb: 2180, log_mb: 760, data_free_mb: 280, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
   {
@@ -319,10 +343,102 @@ const DEMO_DATABASES: DatabaseRecord[] = [
     owner: 'mariadb',
     collation: 'utf8mb4_unicode_ci',
     size_mb: 4280,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { data_mb: 2910, index_mb: 890, log_mb: 310, data_free_mb: 170, measured_at: MEASURED_AT },
+    }),
     last_seen_at: NOW,
   },
 ]
+
+const DEMO_DB_ACTIVITY: Record<string, DatabaseActivitySummary> = {
+  'db-contabilidad': {
+    verdict: 'active',
+    last_activity_at: '2026-12-23T11:18:00Z',
+    last_read_at: '2026-12-23T11:18:00Z',
+    last_write_at: '2026-12-23T11:05:00Z',
+    activity_source: 'native',
+    days_since_activity: 0,
+    observation_since: '2026-09-22T09:00:00Z',
+    observation_days: 92,
+    stats_since: '2026-11-02T03:00:00Z',
+    read_ops: 48210,
+    write_ops: 6190,
+    active_sessions: 9,
+    inbound_refs: 4,
+  },
+  'db-ventas': {
+    verdict: 'active',
+    last_activity_at: '2026-12-23T10:52:00Z',
+    last_read_at: '2026-12-23T10:52:00Z',
+    last_write_at: '2026-12-23T10:49:00Z',
+    activity_source: 'native',
+    days_since_activity: 0,
+    observation_since: '2026-09-22T09:00:00Z',
+    observation_days: 92,
+    stats_since: '2026-11-02T03:00:00Z',
+    read_ops: 31480,
+    write_ops: 4870,
+    active_sessions: 5,
+    inbound_refs: 2,
+  },
+  'db-finanzas': {
+    verdict: 'active',
+    last_activity_at: '2026-12-23T09:40:00Z',
+    last_read_at: '2026-12-23T09:40:00Z',
+    last_write_at: '2026-12-22T22:15:00Z',
+    activity_source: 'native',
+    days_since_activity: 0,
+    observation_since: '2026-09-25T08:00:00Z',
+    observation_days: 89,
+    stats_since: '2026-10-15T04:00:00Z',
+    read_ops: 19230,
+    write_ops: 2410,
+    active_sessions: 3,
+    inbound_refs: 2,
+  },
+  'db-tienda': {
+    verdict: 'active',
+    last_activity_at: '2026-12-23T11:26:00Z',
+    activity_source: 'delta',
+    days_since_activity: 0,
+    observation_since: '2026-10-01T10:00:00Z',
+    observation_days: 83,
+    stats_since: '2026-11-12T01:00:00Z',
+    read_ops: 87420,
+    write_ops: 9320,
+    active_sessions: 11,
+    inbound_refs: 1,
+  },
+  'db-despachos': {
+    verdict: 'active',
+    last_activity_at: '2026-12-23T08:12:00Z',
+    activity_source: 'delta',
+    days_since_activity: 0,
+    observation_since: '2026-10-05T10:00:00Z',
+    observation_days: 79,
+    stats_since: '2026-11-19T02:00:00Z',
+    read_ops: 14190,
+    write_ops: 1850,
+    active_sessions: 2,
+    inbound_refs: 1,
+  },
+  'db-archivo': {
+    verdict: 'quiet',
+    last_activity_at: '2026-10-06T16:40:00Z',
+    last_read_at: '2026-10-06T16:40:00Z',
+    last_write_at: '2026-08-19T19:10:00Z',
+    activity_source: 'native',
+    days_since_activity: 78,
+    observation_since: '2026-09-22T09:00:00Z',
+    observation_days: 92,
+    stats_since: '2026-09-22T09:00:00Z',
+    restarted_after_last_use: true,
+    read_ops: 120,
+    write_ops: 0,
+    active_sessions: 0,
+    inbound_refs: 1,
+  },
+}
 
 const DEMO_OBJECTS: DBObjectRecord[] = [
   {
@@ -335,7 +451,9 @@ const DEMO_OBJECTS: DBObjectRecord[] = [
     row_estimate: 1425800,
     description: 'Cabecera de facturas tributarias emitidas y conciliadas.',
     is_encrypted: false,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { total_mb: 6840.5, data_mb: 4320.2, index_mb: 1920.3, lob_mb: 380, data_free_mb: 220 },
+    }),
     content_hash: 'h-facturas',
     last_seen_at: NOW,
   },
@@ -349,7 +467,9 @@ const DEMO_OBJECTS: DBObjectRecord[] = [
     row_estimate: 48200,
     description: 'Maestro de clientes activos con segmento tributario.',
     is_encrypted: false,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { total_mb: 148.2, data_mb: 102.4, index_mb: 38.8, lob_mb: 0, data_free_mb: 7 },
+    }),
     content_hash: 'h-clientes',
     last_seen_at: NOW,
   },
@@ -363,7 +483,9 @@ const DEMO_OBJECTS: DBObjectRecord[] = [
     row_estimate: 6810400,
     description: 'Libro diario contable por centro de costo y periodo.',
     is_encrypted: false,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { total_mb: 7180.8, data_mb: 5210.4, index_mb: 1790.4, lob_mb: 0, data_free_mb: 180 },
+    }),
     content_hash: 'h-asientos',
     last_seen_at: NOW,
   },
@@ -391,7 +513,9 @@ const DEMO_OBJECTS: DBObjectRecord[] = [
     row_estimate: 920300,
     description: 'Órdenes comerciales origen de facturación.',
     is_encrypted: false,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { total_mb: 4120.6, data_mb: 2810.3, index_mb: 1120.3, lob_mb: 90, data_free_mb: 100 },
+    }),
     content_hash: 'h-pedidos',
     last_seen_at: NOW,
   },
@@ -405,7 +529,9 @@ const DEMO_OBJECTS: DBObjectRecord[] = [
     row_estimate: 1185000,
     description: 'Pagos bancarios conciliados vía FDW desde ERP.',
     is_encrypted: false,
-    metadata_json: '{}',
+    metadata_json: JSON.stringify({
+      storage: { total_mb: 3240.4, data_mb: 2190.2, index_mb: 890.2, lob_mb: 110, data_free_mb: 50 },
+    }),
     content_hash: 'h-pagos',
     last_seen_at: NOW,
   },
@@ -537,6 +663,11 @@ const DEMO_BOOKMARKS: CatalogBookmarkRecord[] = [
     is_favorite: true,
     recommended_account: 'tejonmap_ro',
     notes: 'Tabla principal para auditoría tributaria y conciliación.',
+    size_mb: 6840.5,
+    storage_data_mb: 4320.2,
+    storage_index_mb: 1920.3,
+    storage_lob_mb: 380,
+    storage_free_mb: 220,
     created_at: NOW,
     updated_at: NOW,
   },
@@ -552,6 +683,11 @@ const DEMO_BOOKMARKS: CatalogBookmarkRecord[] = [
     is_favorite: true,
     recommended_account: 'tejonmap_ro',
     notes: 'Destino principal de conciliación bancaria.',
+    size_mb: 3240.4,
+    storage_data_mb: 2190.2,
+    storage_index_mb: 890.2,
+    storage_lob_mb: 110,
+    storage_free_mb: 50,
     created_at: NOW,
     updated_at: NOW,
   },
@@ -692,17 +828,17 @@ const DEMO_AUDIT_LOG: SecurityAuditRecord[] = [
 ]
 
 const DEMO_UPDATE_CHECK: UpdateCheckResult = {
-  current_version: '2.21.0',
-  latest_version: '2.22.0',
+  current_version: '2.38.3',
+  latest_version: '2.38.4',
   update_available: true,
   release_notes:
-    '## v2.22.0\n\n### Español\n- Aplicaciones impactadas en Cascada SQL e Historial & Cambios con salto directo y exportación a Markdown/HTML/JSON/IA.\n- Filtro por rango de fechas y accesos rápidos (7 y 30 días) en Historial & Cambios.\n- Capturas actualizadas de los 11 módulos en el Centro de Ayuda y sitio web.\n',
-  release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.22.0',
-  published_at: NOW,
-  installer_name: 'TejonMap-2.22.0-windows-amd64-setup.exe',
-  installer_size: 19842100,
+    '## v2.38.4\n\n### Español\n- Captura real del módulo Reportes y renovación de las 12 capturas del Centro de Ayuda y sitio web con pesos estimados, inactividad y Constructor IA actual.\n- Nueva pestaña «Reportes» en el visor principal del sitio público.\n',
+  release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.38.4',
+  published_at: '2026-12-23T11:30:00Z',
+  installer_name: 'TejonMap-2.38.4-windows-amd64-setup.exe',
+  installer_size: 20481920,
   install_mode: 'installed',
-  checked_at: NOW,
+  checked_at: '2026-12-23T11:30:00Z',
 }
 
 const DEMO_ACCESS_ACCOUNTS: AccessAccountSummary[] = [
@@ -1147,6 +1283,7 @@ const DEMO_APP_DETAILS: Record<string, ApplicationDetailView> = {
         engine: 'mssql',
         database_id: 'db-contabilidad',
         database_name: 'ContabilidadDB',
+        size_mb: 14820,
         shared_with_apps: [],
       },
       {
@@ -1167,6 +1304,7 @@ const DEMO_APP_DETAILS: Record<string, ApplicationDetailView> = {
         database_name: 'ContabilidadDB',
         object_id: 'obj-facturas',
         object_type: 'TABLE',
+        size_mb: 6840.5,
         shared_with_apps: [{ id: 'app-sii-facturacion', name: 'Servicio Facturación SII', criticality: 'critical', usage_role: 'read_write' }],
       },
       {
@@ -1205,6 +1343,7 @@ const DEMO_APP_DETAILS: Record<string, ApplicationDetailView> = {
         engine: 'postgres',
         database_id: 'db-finanzas',
         database_name: 'FinanzasCore',
+        size_mb: 6120,
         shared_with_apps: [],
       },
       {
@@ -1231,6 +1370,7 @@ const DEMO_APP_DETAILS: Record<string, ApplicationDetailView> = {
       external_count: 1,
       unresolved_count: 0,
       shared_asset_count: 2,
+      estimated_size_mb: 20940,
     },
   },
 }
@@ -1268,6 +1408,7 @@ const DEMO_APP_COVERAGE: ApplicationCoverageReport = {
       database_id: 'db-archivo',
       database_name: 'ArchivoERP',
       asset_key: 'db:srv-legacy-sql:ArchivoERP',
+      size_mb: 22400,
     },
   ],
 }
@@ -1286,6 +1427,261 @@ const DEMO_APP_SUGGESTIONS: ApplicationAssetSuggestion[] = [
   },
 ]
 
+const DEMO_REPORT_PRESETS: ReportPresetRecord[] = [
+  {
+    id: 'rp-port-q1',
+    name: 'Port Q1 — Finanzas & ERP',
+    description: 'Inventario, tablas pesadas y bloqueadores para migración trimestral.',
+    config_json: JSON.stringify({
+      template: 'migration',
+      scope: {
+        mode: 'all',
+        server_ids: [],
+        database_ids: [],
+        application_id: '',
+        bookmark_group: '',
+        operational_statuses: [],
+        only_unmapped: false,
+        only_favorites: false,
+        include_system_dbs: false,
+        include_not_visible: false,
+        min_inactive_days: 0,
+      },
+      sections: {
+        executive_kpis: true,
+        database_inventory: true,
+        inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use'],
+        top_tables: true,
+        top_tables_limit: 25,
+        min_table_size_mb: 0,
+        migration_blockers: true,
+        cross_dependencies: true,
+        access_accounts: true,
+        access_risks: true,
+        failing_jobs: false,
+        cleanup_candidates: false,
+      },
+      branding: {
+        include_logo: true,
+        title: 'Port Q1 — Finanzas & ERP',
+        subtitle: 'Arquitectura de Datos',
+        locale: 'es',
+        format: 'html',
+        csv_target: 'top_tables',
+        redact_hosts: false,
+      },
+    }),
+    created_at: NOW,
+    updated_at: '2026-12-23T11:10:00Z',
+  },
+  {
+    id: 'rp-cleanup-60d',
+    name: 'Limpieza mensual > 60 días',
+    description: 'Bases sin uso confirmado y exceso de log o espacio libre.',
+    config_json: JSON.stringify({
+      template: 'cleanup',
+      scope: {
+        mode: 'all',
+        server_ids: [],
+        database_ids: [],
+        application_id: '',
+        bookmark_group: '',
+        operational_statuses: [],
+        only_unmapped: false,
+        only_favorites: false,
+        include_system_dbs: false,
+        include_not_visible: false,
+        min_inactive_days: 60,
+      },
+      sections: {
+        executive_kpis: true,
+        database_inventory: true,
+        inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'last_use', 'days_inactive', 'sessions'],
+        top_tables: false,
+        top_tables_limit: 25,
+        min_table_size_mb: 0,
+        migration_blockers: false,
+        cross_dependencies: false,
+        access_accounts: false,
+        access_risks: false,
+        failing_jobs: false,
+        cleanup_candidates: true,
+      },
+      branding: {
+        include_logo: true,
+        title: 'Auditoría de Limpieza > 60 días',
+        subtitle: 'Optimización de Almacenamiento',
+        locale: 'es',
+        format: 'html',
+        csv_target: 'cleanup',
+        redact_hosts: false,
+      },
+    }),
+    created_at: NOW,
+    updated_at: '2026-12-22T15:30:00Z',
+  },
+]
+
+function parseStorage(meta?: string): DatabaseStorageInfo | undefined {
+  if (!meta) return undefined
+  try {
+    const parsed = JSON.parse(meta) as { storage?: DatabaseStorageInfo }
+    return parsed.storage
+  } catch {
+    return undefined
+  }
+}
+
+function buildDemoReportPreview(req: ReportRequest): ReportPreview {
+  const redact = Boolean(req.branding.redact_hosts)
+  const hostMap = new Map<string, string>([
+    ['srv-erp-sql', redact ? '<HOST_01>' : 'sql-erp-01.corp.local'],
+    ['srv-fin-pg', redact ? '<HOST_02>' : 'pg-finanzas.corp.local'],
+    ['srv-ecom-mysql', redact ? '<HOST_03>' : 'mysql-ecom-01.corp.local'],
+    ['srv-log-maria', redact ? '<HOST_04>' : 'maria-logistica.corp.local'],
+    ['srv-legacy-sql', redact ? '<HOST_05>' : 'sql-legacy-02.corp.local'],
+  ])
+  const srvAlias = new Map<string, string>([
+    ['srv-erp-sql', redact ? '<SERVER_01>' : 'ERP-PROD-SQL'],
+    ['srv-fin-pg', redact ? '<SERVER_02>' : 'FINANZAS-PG16'],
+    ['srv-ecom-mysql', redact ? '<SERVER_03>' : 'ECOMMERCE-MY8'],
+    ['srv-log-maria', redact ? '<SERVER_04>' : 'LOGISTICA-MARIADB'],
+    ['srv-legacy-sql', redact ? '<SERVER_05>' : 'LEGACY-2012'],
+  ])
+  const appNamesByDB: Record<string, string> = {
+    'db-contabilidad': 'Portal ERP Contable, Servicio Facturación SII',
+    'db-ventas': 'Portal ERP Contable',
+    'db-finanzas': 'Portal ERP Contable',
+    'db-tienda': 'Tienda Online B2C',
+    'db-despachos': 'Portal Logística & Despachos',
+    'db-archivo': '',
+  }
+  const statusByDB: Record<string, string> = {
+    'db-contabilidad': 'active',
+    'db-ventas': 'active',
+    'db-finanzas': 'active',
+    'db-tienda': 'active',
+    'db-despachos': 'active',
+    'db-archivo': 'deprecated',
+  }
+  const objCounts: Record<string, [number, number, number]> = {
+    'db-contabilidad': [84, 19, 62],
+    'db-ventas': [52, 11, 34],
+    'db-finanzas': [41, 8, 22],
+    'db-tienda': [63, 7, 18],
+    'db-despachos': [29, 4, 11],
+    'db-archivo': [116, 14, 47],
+  }
+  const rows = DEMO_DATABASES.map((db) => {
+    const srv = DEMO_SERVERS.find((s) => s.id === db.server_id)!
+    const st = parseStorage(db.metadata_json)
+    const act = DEMO_DB_ACTIVITY[db.id]
+    const counts = objCounts[db.id] ?? [0, 0, 0]
+    return {
+      server_id: srv.id,
+      server_name: srvAlias.get(srv.id) ?? srv.name,
+      server_host: hostMap.get(srv.id) ?? srv.host,
+      server_port: srv.port,
+      server_instance: srv.instance_name || '',
+      engine: srv.engine,
+      engine_version: srv.engine_version,
+      database_id: db.id,
+      database_name: db.name,
+      state: db.state,
+      operational_status: statusByDB[db.id] ?? 'unclassified',
+      applications: appNamesByDB[db.id] ?? '',
+      owner: db.owner,
+      description: db.id === 'db-archivo' ? 'Respaldo histórico ERP 2012 en evaluación de baja.' : `Base operativa ${db.name}.`,
+      size_mb: db.size_mb ?? 0,
+      data_mb: st?.data_mb ?? 0,
+      index_mb: st?.index_mb ?? 0,
+      log_mb: st?.log_mb ?? 0,
+      free_mb: st?.data_free_mb ?? 0,
+      objects_count: counts[0],
+      views_count: counts[1],
+      routines_count: counts[2],
+      read_ops: act?.read_ops ?? 0,
+      write_ops: act?.write_ops ?? 0,
+      last_activity_at: act?.last_activity_at ?? '',
+      activity_verdict: act?.verdict ?? 'unknown',
+      days_since_activity: act?.days_since_activity ?? 0,
+      observation_since: act?.observation_since ?? '',
+      restarted_after_last_use: act?.restarted_after_last_use ?? false,
+      inbound_refs: act?.inbound_refs ?? 0,
+      active_sessions: act?.active_sessions ?? 0,
+      last_scanned_at: '2026-12-23T11:30:00Z',
+      is_favorite: db.id === 'db-contabilidad' || db.id === 'db-finanzas',
+    }
+  })
+
+  return {
+    summary: {
+      servers_count: DEMO_SERVERS.length,
+      databases_count: rows.length,
+      tables_count: 385,
+      total_size_mb: 65900,
+      data_mb: 39250,
+      index_mb: 11940,
+      log_mb: 10710,
+      free_mb: 4000,
+      identified_db_count: 5,
+      identified_size_mb: 43500,
+      unmapped_db_count: 1,
+      unmapped_size_mb: 22400,
+      cleanup_candidate_count: 1,
+      cleanup_candidate_mb: 22400,
+      reclaimable_free_and_log_mb: 8750,
+      blocker_count: 2,
+      idle_db_count: 1,
+      access_risk_count: 2,
+      failing_job_count: 1,
+      redacted: redact,
+      policy_forced_redaction: false,
+      generated_at: '2026-12-23T11:35:00Z',
+    },
+    data: {
+      databases: rows,
+      top_tables: [
+        { server_name: srvAlias.get('srv-erp-sql')!, database_name: 'ContabilidadDB', schema_name: 'dbo', object_name: 'AsientosContables', object_type: 'TABLE', row_estimate: 6810400, total_mb: 7180.8, data_mb: 5210.4, index_mb: 1790.4, lob_mb: 0, free_mb: 180, heavy_columns: 0, heavy_col_names: '', max_pg_col_est_mb: 0 },
+        { server_name: srvAlias.get('srv-erp-sql')!, database_name: 'ContabilidadDB', schema_name: 'dbo', object_name: 'Facturas', object_type: 'TABLE', row_estimate: 1425800, total_mb: 6840.5, data_mb: 4320.2, index_mb: 1920.3, lob_mb: 380, free_mb: 220, heavy_columns: 1, heavy_col_names: 'XmlDte', max_pg_col_est_mb: 0 },
+        { server_name: srvAlias.get('srv-erp-sql')!, database_name: 'VentasDB', schema_name: 'dbo', object_name: 'Pedidos', object_type: 'TABLE', row_estimate: 920300, total_mb: 4120.6, data_mb: 2810.3, index_mb: 1120.3, lob_mb: 90, free_mb: 100, heavy_columns: 0, heavy_col_names: '', max_pg_col_est_mb: 0 },
+        { server_name: srvAlias.get('srv-fin-pg')!, database_name: 'FinanzasCore', schema_name: 'finance', object_name: 'pagos_conciliados', object_type: 'TABLE', row_estimate: 1185000, total_mb: 3240.4, data_mb: 2190.2, index_mb: 890.2, lob_mb: 110, free_mb: 50, heavy_columns: 1, heavy_col_names: 'payload_json', max_pg_col_est_mb: 142.8 },
+      ],
+      blockers: [
+        { severity: 'high', category: 'encrypted_routine', server_name: srvAlias.get('srv-legacy-sql')!, database_name: 'ArchivoERP', item_name: 'dbo.sp_CierreLegacy', detail: 'Definición cifrada (WITH ENCRYPTION)', size_mb: 0 },
+        { severity: 'medium', category: 'lob_column', server_name: srvAlias.get('srv-erp-sql')!, database_name: 'ContabilidadDB', item_name: 'dbo.Facturas.XmlDte', detail: 'Columna xml / LOB pesada', size_mb: 380 },
+      ],
+      dependencies: [
+        { kind: 'fdw', source_server: srvAlias.get('srv-erp-sql')!, source_db: 'ContabilidadDB', source_item: 'dbo.Facturas', target_server: srvAlias.get('srv-fin-pg')!, target_db: 'FinanzasCore', target_detail: 'postgres_fdw · conciliación nocturna' },
+      ],
+      accounts: [
+        { server_name: srvAlias.get('srv-erp-sql')!, database_name: 'ContabilidadDB', principal_name: redact ? '<ACCOUNT_01>' : 'svc_facturacion_app', principal_type: 'SQL_LOGIN', is_privileged: false, is_disabled: false, grant_count: 42, deny_count: 0, custodian: 'Equipo Facturación ERP' },
+        { server_name: srvAlias.get('srv-legacy-sql')!, database_name: 'ArchivoERP', principal_name: redact ? '<ACCOUNT_02>' : 'svc_auditoria_ro', principal_type: 'SQL_LOGIN', is_privileged: true, is_disabled: false, grant_count: 18, deny_count: 0, custodian: '' },
+      ],
+      access_risks: [
+        { severity: 'high', risk_code: 'elevated_role_no_custodian', server_name: srvAlias.get('srv-legacy-sql')!, database_name: 'ArchivoERP', principal_name: redact ? '<ACCOUNT_02>' : 'svc_auditoria_ro', principal_type: 'SQL_LOGIN', detail: 'Rol heredado de escritura sin responsable asignado', grant_count: 18, deny_count: 0, custodian: '' },
+        { severity: 'medium', risk_code: 'write_access', server_name: srvAlias.get('srv-erp-sql')!, database_name: 'ContabilidadDB', principal_name: redact ? '<ACCOUNT_01>' : 'svc_facturacion_app', principal_type: 'SQL_LOGIN', detail: 'Permisos INSERT/UPDATE activos en dbo.Facturas', grant_count: 42, deny_count: 0, custodian: 'Equipo Facturación ERP' },
+      ],
+      failing_jobs: [
+        { server_name: srvAlias.get('srv-erp-sql')!, job_name: 'Carga nocturna Sabana', enabled: true, run_count: 30, fail_count: 3, fail_rate_pct: 10, last_run_at: '2026-12-23 03:00', last_failed_at: '2026-12-23 03:04', last_status: 'failed', last_error: 'Paso 2: Timeout expired.' },
+      ],
+      cleanup: [
+        { server_name: srvAlias.get('srv-legacy-sql')!, database_name: 'ArchivoERP', status: 'deprecated', reason: 'Estado obsoleta · sin uso 78 d · log/libre 8,55 GB', inbound_refs: 1, size_mb: 22400, free_mb: 2300, excess_log_mb: 6450, reclaimable_mb: 22400, applications: '', activity_verdict: 'quiet', last_activity_at: '2026-10-06T16:40:00Z', days_since_activity: 78, observation_since: '2026-09-22T09:00:00Z', restarted_after_last_use: true },
+      ],
+      total_databases: rows.length,
+      total_top_tables: 4,
+      total_blockers: 2,
+      total_dependencies: 1,
+      total_accounts: 2,
+      total_access_risks: 2,
+      total_failing_jobs: 1,
+      total_cleanup: 1,
+    },
+    scope_label: 'Todo el espacio de trabajo (5 servidores · 6 BD)',
+    preview_limit: 100,
+  }
+}
+
 export function createCaptureDemoApi(): TejonApi {
   const base = createFallbackMockApi()
   const appStatus: AppStatus = {
@@ -1294,9 +1690,9 @@ export function createCaptureDemoApi(): TejonApi {
     eula_version: '2026-12-inkun-v1',
     passphrase_enabled: true,
     vault_unlocked: true,
-    app_version: '2.22.0',
+    app_version: '2.38.4',
     git_commit: 'help-demo',
-    build_date: '2026-12-15',
+    build_date: '2026-12-23',
     locale: 'es',
     active_workspace_id: 'default',
     active_workspace_name: 'Producción Corporativa',
@@ -1440,18 +1836,32 @@ export function createCaptureDemoApi(): TejonApi {
       }
     },
     async getServerActivity(serverID: string) {
-      const base = { server_id: serverID, database_name: '', schema_name: '', enabled: true, last_failed_at: '', last_error: '', captured_at: '2026-12-10T12:00:00Z' }
+      const base = { server_id: serverID, database_name: '', schema_name: '', enabled: true, last_failed_at: '', last_error: '', captured_at: '2026-12-23T11:30:00Z' }
+      const dbActivity: Record<string, DatabaseActivitySummary> = {}
+      for (const db of DEMO_DATABASES.filter((d) => !serverID || d.server_id === serverID)) {
+        const act = DEMO_DB_ACTIVITY[db.id]
+        if (act) dbActivity[db.id] = act
+      }
       return {
-        routine_captured_at: '2026-12-10T12:00:00Z',
-        job_captured_at: '2026-12-10T12:00:00Z',
+        routine_captured_at: '2026-12-23T11:30:00Z',
+        job_captured_at: '2026-12-23T11:30:00Z',
+        database_activity: dbActivity,
         stats: [
-          { ...base, id: 'a1', kind: 'job', name: 'Carga nocturna Sabana', run_count: 30, fail_count: 3, window_seconds: 30 * 86400, last_run_at: '2026-12-10 03:00', last_status: 'failed', last_failed_at: '2026-12-10 03:04', last_error: 'Paso 2: Timeout expired. The timeout period elapsed.' },
-          { ...base, id: 'a2', kind: 'job', name: 'Respaldo diferencial', run_count: 120, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 06:00', last_status: 'succeeded' },
+          { ...base, id: 'a1', kind: 'job', name: 'Carga nocturna Sabana', run_count: 30, fail_count: 3, window_seconds: 30 * 86400, last_run_at: '2026-12-23 03:00', last_status: 'failed', last_failed_at: '2026-12-23 03:04', last_error: 'Paso 2: Timeout expired. The timeout period elapsed.' },
+          { ...base, id: 'a2', kind: 'job', name: 'Respaldo diferencial', run_count: 120, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-23 06:00', last_status: 'succeeded' },
           { ...base, id: 'a3', kind: 'job', name: 'Limpieza histórica', enabled: false, run_count: 0, fail_count: 0, window_seconds: 0, last_run_at: '', last_status: '' },
-          { ...base, id: 'a4', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_CargaSabana', run_count: 30, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 03:00', last_status: '' },
-          { ...base, id: 'a5', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_ConsultaSaldo', run_count: 86400, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-10 11:59', last_status: '' },
+          { ...base, id: 'a4', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_CargaSabana', run_count: 30, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-23 03:00', last_status: '' },
+          { ...base, id: 'a5', kind: 'routine', database_name: 'FinanzasDB', schema_name: 'dbo', name: 'usp_ConsultaSaldo', run_count: 86400, fail_count: 0, window_seconds: 30 * 86400, last_run_at: '2026-12-23 11:25', last_status: '' },
         ],
       }
+    },
+    async listServerDatabaseActivity(serverID: string) {
+      const result: Record<string, DatabaseActivitySummary> = {}
+      for (const db of DEMO_DATABASES.filter((d) => !serverID || d.server_id === serverID)) {
+        const act = DEMO_DB_ACTIVITY[db.id]
+        if (act) result[db.id] = act
+      }
+      return result
     },
     async listPrincipals(_serverID: string, query: string) {
       const q = query.trim().toLowerCase()
@@ -1618,25 +2028,42 @@ export function createCaptureDemoApi(): TejonApi {
     },
     async previewAIContext(req) {
       const hostLabel = req.redact_hosts ? '<SERVER_01>' : 'sql-erp-01.corp.local'
-      const content = [
-        '# TejonMap Context Package — Cierre Contable',
-        '',
-        `## Servidor: ERP-PROD-SQL (${hostLabel}) — SQL Server 2022`,
-        '### Base de datos: ContabilidadDB',
-        '',
-        '#### Tabla `dbo.Facturas` (~1.42M filas)',
-        '- `FacturaID` bigint PK NOT NULL',
-        '- `ClienteID` int NOT NULL → `dbo.Clientes(ClienteID)`',
-        '- `FolioSII` varchar(32) NOT NULL',
-        '- `FechaEmision` date NOT NULL',
-        '- `MontoTotal` decimal(18,2) NOT NULL',
-        '- `Estado` varchar(20) NOT NULL (`EMITIDA|CONCILIADA|ANULADA`)',
-        '> Nota humana: Tabla crítica de cierre contable. No ejecutar reportes pesados entre 23:00 y 01:00.',
-        '',
-        '#### Procedimiento `dbo.sp_CerrarPeriodoContable`',
-        '- Firma: `dbo.sp_CerrarPeriodoContable(@Periodo char(6), @Usuario varchar(64))`',
-        '- Lecturas: `dbo.Facturas`, `dbo.AsientosContables`',
-      ].join('\n')
+      const content =
+        req.format === 'mschema'
+          ? [
+              `【DB_ID】 ContabilidadDB (${hostLabel} · MSSQL 2022)`,
+              '【Schema】',
+              '# Table: dbo.Facturas (~1.42M rows · 6.68 GB)  -- Cierre contable mensual',
+              '[(FacturaID:bigint, PK, NOT NULL),',
+              ' (ClienteID:int, FK->dbo.Clientes.ClienteID, NOT NULL),',
+              ' (FolioSII:varchar(32), NOT NULL),',
+              ' (FechaEmision:date, NOT NULL),',
+              ' (MontoTotal:decimal(18,2), NOT NULL),',
+              ' (Estado:varchar(20), Examples: [EMITIDA,CONCILIADA,ANULADA])]',
+              '# Table: dbo.Clientes (~48k rows · 148 MB)',
+              '[(ClienteID:int, PK), (RazonSocial:nvarchar(180)), (Segmento:varchar(30))]',
+              '【Routine】 dbo.sp_CerrarPeriodoContable(@Periodo char(6), @Usuario varchar(64))',
+              '  reads: dbo.Facturas, dbo.AsientosContables',
+            ].join('\n')
+          : [
+              '# TejonMap Context Package — Cierre Contable',
+              '',
+              `## Servidor: ERP-PROD-SQL (${hostLabel}) — SQL Server 2022`,
+              '### Base de datos: ContabilidadDB',
+              '',
+              '#### Tabla `dbo.Facturas` (~1.42M filas · 6.68 GB)',
+              '- `FacturaID` bigint PK NOT NULL',
+              '- `ClienteID` int NOT NULL → `dbo.Clientes(ClienteID)`',
+              '- `FolioSII` varchar(32) NOT NULL',
+              '- `FechaEmision` date NOT NULL',
+              '- `MontoTotal` decimal(18,2) NOT NULL',
+              '- `Estado` varchar(20) NOT NULL (`EMITIDA|CONCILIADA|ANULADA`)',
+              '> Nota humana: Tabla crítica de cierre contable. No ejecutar reportes pesados entre 23:00 y 01:00.',
+              '',
+              '#### Procedimiento `dbo.sp_CerrarPeriodoContable`',
+              '- Firma: `dbo.sp_CerrarPeriodoContable(@Periodo char(6), @Usuario varchar(64))`',
+              '- Lecturas: `dbo.Facturas`, `dbo.AsientosContables`',
+            ].join('\n')
       return {
         content,
         char_count: content.length,
@@ -1645,6 +2072,15 @@ export function createCaptureDemoApi(): TejonApi {
           row_data_included: false,
           secrets_redacted: true,
           hosts_anonymized: req.redact_hosts,
+        },
+        health: {
+          total_tables: 2,
+          total_routines: 1,
+          tables_with_notes: 1,
+          declared_fk_count: 1,
+          inferred_rel_count: 1,
+          routine_token_pct: 22,
+          routine_mode: req.routine_mode || 'summary',
         },
       }
     },
@@ -1666,13 +2102,58 @@ export function createCaptureDemoApi(): TejonApi {
       return searchMockLogbook(logbookState(), req)
     },
     async getLogbookOverview(serverID, databaseID) {
-      return buildMockLogbookOverview(logbookState(), serverID, databaseID)
+      const overview = buildMockLogbookOverview(logbookState(), serverID, databaseID)
+      const enrichedDBs = overview.databases.map((d) => {
+        const rec = DEMO_DATABASES.find((r) => r.id === d.database_id)
+        return {
+          ...d,
+          size_mb: rec?.size_mb ?? d.size_mb,
+          storage: parseStorage(rec?.metadata_json) ?? d.storage,
+          activity: DEMO_DB_ACTIVITY[d.database_id] ?? d.activity,
+        }
+      })
+      const active = overview.active_database
+      if (!active) return { databases: enrichedDBs, active_database: null }
+      const activeRec = DEMO_DATABASES.find((r) => r.id === active.database_id)
+      const topObjs: LogbookObjectSizeItem[] = DEMO_OBJECTS.filter((o) => o.database_id === active.database_id)
+        .map((o) => {
+          let st: { total_mb?: number; data_mb?: number; index_mb?: number; lob_mb?: number; data_free_mb?: number } = {}
+          try {
+            st = (JSON.parse(o.metadata_json || '{}') as { storage?: typeof st }).storage ?? {}
+          } catch {
+            st = {}
+          }
+          return {
+            object_id: o.id,
+            schema_name: o.schema_name,
+            object_name: o.name,
+            object_type: o.object_type,
+            row_estimate: o.row_estimate,
+            total_mb: st.total_mb ?? 0,
+            data_mb: st.data_mb,
+            index_mb: st.index_mb,
+            lob_mb: st.lob_mb,
+            data_free_mb: st.data_free_mb,
+          }
+        })
+        .filter((item) => item.total_mb > 0)
+        .sort((a, b) => b.total_mb - a.total_mb)
+      return {
+        databases: enrichedDBs,
+        active_database: {
+          ...active,
+          size_mb: activeRec?.size_mb ?? active.size_mb,
+          storage: parseStorage(activeRec?.metadata_json) ?? active.storage,
+          activity: DEMO_DB_ACTIVITY[active.database_id] ?? active.activity,
+          top_objects_by_size: topObjs,
+        },
+      }
     },
     async getUpdateSettings() {
       return {
         auto_check_updates: true,
         blocked_by_policy: false,
-        current_version: '2.22.0',
+        current_version: '2.38.4',
         install_mode: 'installed',
         repo_url: 'https://github.com/MscottB/TejonMap/releases',
       }
@@ -1871,6 +2352,87 @@ export function createCaptureDemoApi(): TejonApi {
       }
       return []
     },
+    async listReportPresets(): Promise<ReportPresetRecord[]> {
+      return DEMO_REPORT_PRESETS.map((p) => ({ ...p }))
+    },
+    async getReportCatalogMeta(): Promise<ReportCatalogMeta> {
+      const appNamesByDB: Record<string, string> = {
+        'db-contabilidad': 'Portal ERP Contable, Servicio Facturación SII',
+        'db-ventas': 'Portal ERP Contable',
+        'db-finanzas': 'Portal ERP Contable',
+        'db-tienda': 'Tienda Online B2C',
+        'db-despachos': 'Portal Logística & Despachos',
+        'db-archivo': '',
+      }
+      const statusByDB: Record<string, string> = {
+        'db-contabilidad': 'active',
+        'db-ventas': 'active',
+        'db-finanzas': 'active',
+        'db-tienda': 'active',
+        'db-despachos': 'active',
+        'db-archivo': 'deprecated',
+      }
+      return {
+        servers: DEMO_SERVERS.map((s) => ({
+          id: s.id,
+          name: s.name,
+          host: s.host,
+          port: s.port,
+          instance_name: s.instance_name,
+          engine: s.engine,
+          database_count: s.database_count,
+          total_size_mb: s.total_size_mb ?? 0,
+        })),
+        databases: DEMO_DATABASES.map((d) => {
+          const srv = DEMO_SERVERS.find((s) => s.id === d.server_id)!
+          const apps = appNamesByDB[d.id] ?? ''
+          return {
+            id: d.id,
+            server_id: d.server_id,
+            server_name: srv.name,
+            server_host: srv.host,
+            engine: srv.engine,
+            name: d.name,
+            state: d.state,
+            operational_status: statusByDB[d.id] ?? 'unclassified',
+            size_mb: d.size_mb ?? 0,
+            has_app: Boolean(apps),
+            app_names: apps,
+            is_favorite: d.id === 'db-contabilidad' || d.id === 'db-finanzas',
+            is_system: false,
+          }
+        }),
+        applications: DEMO_APPLICATIONS.map((a) => ({
+          id: a.id,
+          name: a.name,
+          criticality: a.criticality,
+          asset_count: a.asset_count,
+        })),
+        bookmark_groups: ['Cierre Contable', 'Tesorería'],
+        workspace_name: 'Producción Corporativa',
+        enforce_host_redaction: false,
+      }
+    },
+    async previewCustomReport(req: ReportRequest): Promise<ReportPreview> {
+      return buildDemoReportPreview(req)
+    },
+    async generateCustomReport(req: ReportRequest) {
+      const preview = buildDemoReportPreview(req)
+      const format = req.branding.format || 'html'
+      const content =
+        format === 'html'
+          ? `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>TejonMap Report</title></head><body><h1>${req.branding.title || 'Inventario Maestro de Bases de Datos'}</h1><p>${preview.summary.databases_count} BD · 64.4 GB</p></body></html>`
+          : format === 'csv'
+            ? '\uFEFFServidor,Base de datos,Peso MB\r\nERP-PROD-SQL,ContabilidadDB,14820\r\n'
+            : '# Inventario Maestro de Bases de Datos\n\n- Servidores: 5 · BD: 6 · Peso total: 64.4 GB\n'
+      return {
+        format,
+        content,
+        suggested_filename: `tejonmap-reporte-demo.${format === 'markdown' ? 'md' : format}`,
+        byte_size: content.length,
+        summary: preview.summary,
+      }
+    },
   }
 }
 
@@ -1882,7 +2444,18 @@ export function applyCaptureQueryParams(): void {
   const params = new URLSearchParams(window.location.search)
   const appStore = useAppStore()
   const tab = params.get('tab') as NavTab | null
-  const validTabs: NavTab[] = ['servers', 'map', 'explorer', 'access', 'applications', 'logbook', 'history', 'queries', 'context']
+  const validTabs: NavTab[] = [
+    'servers',
+    'map',
+    'explorer',
+    'access',
+    'applications',
+    'reports',
+    'logbook',
+    'history',
+    'queries',
+    'context',
+  ]
   if (tab && validTabs.includes(tab)) {
     appStore.setActiveTab(tab)
   }
