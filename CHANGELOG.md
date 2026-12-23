@@ -1,5 +1,19 @@
 # Novedades / Release Notes
 
+## v2.40.0
+
+### Español
+- **Reportes autoexplicativos con guía integrada:** ahora cada sección muestra una breve descripción, los criterios activos y la fórmula exacta de *Recuperable* aparecen visibles sobre *Candidatas a limpieza*, *Libre / log excesivo* muestra su regla (`Libre interno + Log > Datos`), y la antigua columna *Libre* en tablas pesadas pasa a llamarse *Sin usar (interno)* con su fórmula (`Total − Datos − Índices − LOB/TOAST`). Incluye el botón *¿Qué significa cada métrica?* en pantalla y una sección opcional *Guía de métricas y criterios* al final de los documentos HTML y Markdown.
+- **KPIs y columnas de tablas pesadas personalizables:** puedes elegir qué tarjetas del resumen ejecutivo aparecen en el reporte y qué columnas incluir en *Top tablas y vistas pesadas* (en HTML, CSV y Markdown), manteniendo compatibilidad con presets ya guardados.
+- **Exportación selectiva y en un clic por sección:** cuando hay dos o más secciones activas puedes elegir cuáles exportar sin cambiar la configuración en pantalla ni la vista previa, o exportar una sola sección directamente en HTML, CSV o Markdown desde su encabezado.
+- **Mejor presentación e impresión a PDF:** las direcciones *Host / IP*, instancias y fechas ya no parten el último dígito en otra línea al imprimir o guardar HTML/PDF, el estado operativo aparece traducido en la vista previa del inventario y las secciones secundarias pasan a tablas compactas con encabezados fijos.
+
+### English
+- **Self-explanatory reports with a built-in guide:** every section now includes a short description, active cleanup rules and the *Reclaimable* formula are shown directly above *Cleanup candidates*, *Free / excess log* displays its formula (`Internal free + Log > Data`), and *Free* in heaviest tables is renamed *Unused (internal)* with its formula (`Total − Data − Indexes − LOB/TOAST`). Includes an inline *What does each metric mean?* guide plus an optional *Metrics & Criteria Guide* appended to HTML and Markdown exports.
+- **Customizable KPIs and top-table columns:** choose which executive summary cards appear and which columns are included in *Top heaviest tables & views* (across HTML, CSV, and Markdown), while preserving full compatibility with saved presets.
+- **Selective and one-click per-section export:** when two or more sections are active, pick a subset to export without changing your on-screen preview or configuration, or export any single section directly as HTML, CSV, or Markdown from its header.
+- **Cleaner layout and PDF printing:** *Host / IP* addresses, instances, and dates no longer wrap their trailing digit onto a new line when printing or saving HTML/PDF, inventory operational status is translated in the preview, and secondary preview sections now render as compact tables with sticky headers.
+
 ## v2.39.0
 
 ### Español

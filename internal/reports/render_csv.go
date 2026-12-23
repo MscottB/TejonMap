@@ -32,24 +32,60 @@ func renderCSV(req ReportRequest, data ReportData) string {
 
 	switch req.Branding.CSVTarget {
 	case CSVTargetTopTables:
-		writeCSVRow(&b, []string{"Server", "Database", "Schema", "Object", "Type", "Rows_Estimate", "Total_MB", "Data_MB", "Index_MB", "LOB_TOAST_MB", "Free_MB", "Heavy_Columns", "Heavy_Column_Names", "PG_Max_Col_Est_MB"})
+		cols := req.Sections.TopTablesColumns
+		header := make([]string, 0, len(cols)+4)
+		for _, col := range cols {
+			switch col {
+			case "server":
+				header = append(header, "Server")
+			case "database":
+				header = append(header, "Database")
+			case "object":
+				header = append(header, "Schema", "Object", "Type")
+			case "rows":
+				header = append(header, "Rows_Estimate")
+			case "total":
+				header = append(header, "Total_MB")
+			case "data":
+				header = append(header, "Data_MB")
+			case "indexes":
+				header = append(header, "Index_MB")
+			case "lob":
+				header = append(header, "LOB_TOAST_MB")
+			case "unused":
+				header = append(header, "Unused_Internal_MB")
+			case "heavy_cols":
+				header = append(header, "Heavy_Columns", "Heavy_Column_Names", "PG_Max_Col_Est_MB")
+			}
+		}
+		writeCSVRow(&b, header)
 		for _, r := range data.TopTables {
-			writeCSVRow(&b, []string{
-				csvCell(r.ServerName),
-				csvCell(r.DatabaseName),
-				csvCell(r.SchemaName),
-				csvCell(r.ObjectName),
-				csvCell(r.ObjectType),
-				strconv.FormatInt(r.RowEstimate, 10),
-				fmt.Sprintf("%.4f", r.TotalMB),
-				fmt.Sprintf("%.4f", r.DataMB),
-				fmt.Sprintf("%.4f", r.IndexMB),
-				fmt.Sprintf("%.4f", r.LobMB),
-				fmt.Sprintf("%.4f", r.FreeMB),
-				strconv.Itoa(r.HeavyColumns),
-				csvCell(r.HeavyColNames),
-				fmt.Sprintf("%.4f", r.MaxPGColEstMB),
-			})
+			vals := make([]string, 0, len(header))
+			for _, col := range cols {
+				switch col {
+				case "server":
+					vals = append(vals, csvCell(r.ServerName))
+				case "database":
+					vals = append(vals, csvCell(r.DatabaseName))
+				case "object":
+					vals = append(vals, csvCell(r.SchemaName), csvCell(r.ObjectName), csvCell(r.ObjectType))
+				case "rows":
+					vals = append(vals, strconv.FormatInt(r.RowEstimate, 10))
+				case "total":
+					vals = append(vals, fmt.Sprintf("%.4f", r.TotalMB))
+				case "data":
+					vals = append(vals, fmt.Sprintf("%.4f", r.DataMB))
+				case "indexes":
+					vals = append(vals, fmt.Sprintf("%.4f", r.IndexMB))
+				case "lob":
+					vals = append(vals, fmt.Sprintf("%.4f", r.LobMB))
+				case "unused":
+					vals = append(vals, fmt.Sprintf("%.4f", r.FreeMB))
+				case "heavy_cols":
+					vals = append(vals, strconv.Itoa(r.HeavyColumns), csvCell(r.HeavyColNames), fmt.Sprintf("%.4f", r.MaxPGColEstMB))
+				}
+			}
+			writeCSVRow(&b, vals)
 		}
 	case CSVTargetCleanup:
 		writeCSVRow(&b, []string{"Server", "Database", "Status", "Reason", "Inbound_Refs", "Size_MB", "Free_MB", "Excess_Log_MB", "Reclaimable_MB", "Applications", "Last_Activity_At", "Days_Inactive", "Observation_Since"})
