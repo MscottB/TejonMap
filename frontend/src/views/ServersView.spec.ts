@@ -11,6 +11,7 @@ import {
   resetApiOverride,
   setApiOverride,
   type ImportPreview,
+  type ScanDoneEvent,
   type ScanProgressEvent,
   type ScanWarningEvent,
   type ServerView,
@@ -1576,5 +1577,94 @@ describe('Task 10: ServersView, SidebarNav, and BundleModal', () => {
     const noIssuesModal = wrapper.find('[data-testid="amber-override-confirm-modal"]')
     expect(noIssuesModal.find('[data-testid="amber-missing-findings-alert"]').exists()).toBe(true)
     await noIssuesModal.find('[data-testid="cancel-amber-override-btn"]').trigger('click')
+  })
+
+  it('shows visible Select DBs button and 1-click retry/adjust bar for persisted and live failed DBs', async () => {
+    const failedList = ['GAO_DAVTEGANTT', 'GCOV_Programacion']
+    const srv = makeServer({
+      id: 'srv-failed',
+      name: 'SQL-147',
+      last_audit_status: 'green',
+      last_audit_json: JSON.stringify({ status: 'green', issues: [], warnings: [], recommended_ro_script: '' }),
+      last_scan_failed_dbs: failedList,
+    })
+    const startScanWithOptions = vi.fn().mockResolvedValue('run-retry')
+    const listServerDatabases = vi.fn().mockResolvedValue([
+      { id: 'db-1', server_id: 'srv-failed', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 10, metadata_json: '', last_seen_at: '' },
+      { id: 'db-2', server_id: 'srv-failed', name: 'GCOV_Programacion', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 5, metadata_json: '', last_seen_at: '' },
+    ])
+    let onDone: ((evt: ScanDoneEvent) => void) | undefined
+
+    setApiOverride(
+      createMockApi({
+        listServers: vi.fn().mockResolvedValue([srv]),
+        listServerDatabases,
+        startScanWithOptions,
+        eventsOn: vi.fn().mockImplementation((eventName, cb) => {
+          if (eventName === 'scan:done') onDone = cb as (evt: ScanDoneEvent) => void
+          return () => {}
+        }),
+      })
+    )
+
+    const wrapper = mount(ServersView)
+    await flushPromises()
+
+    // Visible label on scan options button
+    expect(wrapper.find('[data-testid="scan-options-btn-srv-failed"]').text().trim().length).toBeGreaterThan(0)
+
+    // Persisted failed DB bar visible on initial render
+    const bar = wrapper.find('[data-testid="scan-failed-dbs-bar-srv-failed"]')
+    expect(bar.exists()).toBe(true)
+    expect(bar.text()).toContain('GAO_DAVTEGANTT')
+    expect(bar.text()).toContain('GCOV_Programacion')
+
+    // 1-click retry calls startScanWithOptions with force_full_scan: true
+    await wrapper.find('[data-testid="retry-failed-dbs-btn-srv-failed"]').trigger('click')
+    await flushPromises()
+    expect(startScanWithOptions).toHaveBeenCalledWith({
+      server_id: 'srv-failed',
+      ephemeral_password: '',
+      load_profile: 'ultra_low',
+      include_system_dbs: false,
+      target_databases: failedList,
+      force_full_scan: true,
+    })
+
+    // Live scan:done updates the bar to only remaining failed DB
+    onDone?.({
+      scan_run_id: 'run-retry',
+      server_id: 'srv-failed',
+      status: 'partial',
+      db_count: 1,
+      object_count: 10,
+      routine_count: 2,
+      failed_databases: ['GAO_DAVTEGANTT'],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scan-failed-dbs-bar-srv-failed"]').text()).toContain('GAO_DAVTEGANTT')
+    expect(wrapper.find('[data-testid="scan-failed-dbs-bar-srv-failed"]').text()).not.toContain('GCOV_Programacion')
+
+    // Adjust selection opens ScanOptionsModal preselected with the remaining failed DB
+    await wrapper.find('[data-testid="select-failed-dbs-btn-srv-failed"]').trigger('click')
+    await flushPromises()
+    const modal = wrapper.find('[data-testid="scan-options-modal"]')
+    expect(modal.exists()).toBe(true)
+    expect((modal.find('[data-testid="scan-scope-selected"]').element as HTMLInputElement).checked).toBe(true)
+    expect((modal.find('[data-testid="scan-opts-incremental"]').element as HTMLInputElement).checked).toBe(false)
+    expect(modal.text()).toContain('GAO_DAVTEGANTT')
+
+    // Clean scan:done clears the bar
+    onDone?.({
+      scan_run_id: 'run-clean',
+      server_id: 'srv-failed',
+      status: 'completed',
+      db_count: 1,
+      object_count: 10,
+      routine_count: 2,
+      failed_databases: [],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scan-failed-dbs-bar-srv-failed"]').exists()).toBe(false)
   })
 })

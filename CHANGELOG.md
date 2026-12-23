@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.39.0
+
+### Español
+- **Re-escaneo en un clic de bases fallidas o con avisos:** cada tarjeta de servidor conserva y muestra la lista de bases que tuvieron errores o permisos pendientes en el último escaneo, con los botones *Re-escanear fallidas (N)* (reintento completo sin omitir por huella) y *Ajustar selección*, sin alterar el catálogo de las demás bases.
+- **Selección visible de bases de datos (*Elegir BDs*):** el acceso a opciones de escaneo ahora muestra la etiqueta *Elegir BDs* junto al botón *Escanear*; dentro del selector las bases con fallos aparecen primero marcadas como *Con fallo*, se incluyen aunque aún no figuren en el catálogo y cuentan con el atajo *Solo fallidas (N)*.
+- **Lectura de permisos más resiliente en SQL Server:** reduce los errores de tiempo de espera por bloqueo al consultar permisos de base de datos y añade un reintento automático breve ante demoras transitorias de versión inicial, usuarios, roles o permisos.
+
+### English
+- **One-click retry for failed or partial databases:** each server card persists and displays databases that hit errors or pending permission reads in the last scan, with *Retry failed DBs (N)* (full retry without fingerprint skipping) and *Adjust selection* buttons while keeping the rest of the catalog intact.
+- **Visible database selector (*Select DBs*):** the scan-options control next to *Scan* now shows a clear *Select DBs* label; inside the modal, failed databases are prioritized at the top with a *Failed* badge, remain selectable even if missing from the catalog, and have a *Failed only (N)* shortcut.
+- **More resilient SQL Server permission scanning:** avoids schema-lock timeouts when reading database permissions and performs a brief automatic retry on transient timeouts for server version, principals, roles, or permissions.
+
 ## v2.38.4
 
 ### Español

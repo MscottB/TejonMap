@@ -160,4 +160,54 @@ describe('Low-impact scan controls and Map large-DB UX', () => {
     const hub = laidOut.nodes.find((n) => n.id === 'db-hub')
     expect(hub?.position).toEqual({ x: 24, y: 24 })
   })
+
+  it('ScanOptionsModal prioritizes failed DBs, includes missing catalog DBs, and preselects initialSelectedDatabases', async () => {
+    setApiOverride({
+      listServerDatabases: vi.fn().mockResolvedValue([
+        { id: 'db-1', server_id: 'srv-147', name: 'CoreERP', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 10, metadata_json: '', last_seen_at: '' },
+        { id: 'db-2', server_id: 'srv-147', name: 'GCOV_Programacion', state: 'ONLINE', accessible: true, owner: 'sa', collation: '', size_mb: 5, metadata_json: '', last_seen_at: '' },
+      ]),
+    } as unknown as TejonApi)
+
+    const wrapper = mount(ScanOptionsModal, {
+      props: {
+        open: false,
+        server: sampleServer,
+        ephemeralPassword: '',
+        failedDatabases: ['GAO_DAVTEGANTT', 'GCOV_Programacion'],
+        initialSelectedDatabases: ['GAO_DAVTEGANTT'],
+      },
+    })
+    await wrapper.setProps({ open: true })
+    await new Promise((r) => setTimeout(r, 0))
+    await wrapper.vm.$nextTick()
+
+    // Opened preselected in 'selected' mode with incremental off.
+    expect((wrapper.get('[data-testid="scan-scope-selected"]').element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get('[data-testid="scan-opts-incremental"]').element as HTMLInputElement).checked).toBe(false)
+
+    // Failed DBs appear at top of the list even when absent from catalog.
+    const labels = wrapper.findAll('label').map((l) => l.text())
+    const dbRowsText = labels.filter((txt) => txt.includes('GAO_DAVTEGANTT') || txt.includes('GCOV_Programacion') || txt.includes('CoreERP'))
+    expect(dbRowsText[0]).toContain('GAO_DAVTEGANTT')
+    expect(dbRowsText[1]).toContain('GCOV_Programacion')
+    expect(dbRowsText[2]).toContain('CoreERP')
+
+    const failedBtn = wrapper.find('[data-testid="scan-opts-select-failed"]')
+    expect(failedBtn.exists()).toBe(true)
+    await failedBtn.trigger('click')
+    await wrapper.get('[data-testid="scan-opts-start-btn"]').trigger('click')
+
+    const emitted = wrapper.emitted('start')
+    expect(emitted?.[0]?.[0]).toEqual({
+      server_id: 'srv-147',
+      ephemeral_password: '',
+      load_profile: 'ultra_low',
+      include_system_dbs: false,
+      target_databases: ['GAO_DAVTEGANTT', 'GCOV_Programacion'],
+      force_full_scan: true,
+    })
+
+    resetApiOverride()
+  })
 })

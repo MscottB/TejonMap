@@ -89,6 +89,7 @@ export interface ServerView {
   last_scanned_at: string
   database_count: number
   total_size_mb?: number
+  last_scan_failed_dbs?: string[]
   scanning: boolean
 }
 
@@ -221,6 +222,7 @@ export interface ScanDoneEvent {
   routine_count: number
   unchanged_count?: number
   skipped_count?: number
+  failed_databases?: string[]
 }
 
 export interface AIProviderConfig {

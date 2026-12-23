@@ -607,6 +607,34 @@ func (s *Store) ListScanRuns(ctx context.Context, serverID string) ([]ScanRun, e
 	return out, rows.Err()
 }
 
+// LatestScanRunByServer returns the most recent finished scan run per server ID.
+func (s *Store) LatestScanRunByServer(ctx context.Context) (map[string]ScanRun, error) {
+	rows, err := s.exec().QueryContext(ctx, `
+		WITH ranked AS (
+			SELECT id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message,
+			       ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY started_at DESC, id DESC) AS rn
+			FROM scan_runs
+			WHERE status IN ('completed', 'partial', 'failed', 'cancelled')
+		)
+		SELECT id, server_id, started_at, finished_at, status, stats_json, warnings_json, error_message
+		FROM ranked
+		WHERE rn = 1`)
+	if err != nil {
+		return nil, fmt.Errorf("latest scan runs by server: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]ScanRun)
+	for rows.Next() {
+		var r ScanRun
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.StartedAt, &r.FinishedAt, &r.Status, &r.StatsJSON, &r.WarningsJSON, &r.ErrorMessage); err != nil {
+			return nil, fmt.Errorf("latest scan run row: %w", err)
+		}
+		out[r.ServerID] = r
+	}
+	return out, rows.Err()
+}
+
 // UpsertAnnotation saves an annotation (encrypting notes) and increments its
 // revision if an annotation already exists for (target_kind, target_key).
 func (s *Store) UpsertAnnotation(ctx context.Context, ann AnnotationRecord) (AnnotationRecord, error) {

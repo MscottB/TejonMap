@@ -962,6 +962,10 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	if err != nil {
 		return nil, err
 	}
+	latestRuns, err := st.LatestScanRunByServer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	srvEngineByID := make(map[string]storage.EngineKind, len(servers))
 	for _, srv := range servers {
 		srvEngineByID[srv.ID] = srv.Engine
@@ -979,6 +983,9 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	for _, srv := range servers {
 		view := s.toServerView(srv, dbCounts[srv.ID])
 		view.TotalSizeMB = storage.RoundStorageMB(dbSizeTotals[srv.ID])
+		if run, ok := latestRuns[srv.ID]; ok {
+			view.LastScanFailedDBs = extractFailedDatabasesFromStatsJSON(run.StatsJSON)
+		}
 		out = append(out, view)
 	}
 	return out, nil

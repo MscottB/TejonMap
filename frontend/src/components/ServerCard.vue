@@ -64,6 +64,8 @@ const emit = defineEmits<{
   (e: 'audit'): void
   (e: 'scan'): void
   (e: 'open-scan-options'): void
+  (e: 'retry-failed-dbs', databases: string[]): void
+  (e: 'review-failed-dbs', databases: string[]): void
   (e: 'pause-scan'): void
   (e: 'resume-scan'): void
   (e: 'cancel-scan'): void
@@ -150,6 +152,12 @@ function formatDateTime(raw?: string): string {
 
 const amberOverrideActive = computed(
   () => Boolean(props.server.ro_override_allowed) && !props.blockAmberOverride
+)
+
+const failedDatabases = computed<string[]>(() =>
+  props.lastScanDone
+    ? (props.lastScanDone.failed_databases ?? [])
+    : (props.server.last_scan_failed_dbs ?? [])
 )
 
 const tlsPolicyNonCompliant = computed(() => {
@@ -373,10 +381,11 @@ function onDetailsToggle(event: Event): void {
               :disabled="scanDisabled"
               :title="t('servers.scanOptsBtnTitle')"
               :aria-label="t('servers.scanOptsBtnTitle')"
-              class="rounded-lg border border-tejon-emerald-dark/40 bg-emerald-50/70 p-1.5 text-tejon-emerald-dark transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
+              class="inline-flex items-center gap-1 rounded-lg border border-tejon-emerald-dark/40 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-semibold text-tejon-emerald-dark transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
               @click="emit('open-scan-options')"
             >
-              <SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+              <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('servers.scanOptsBtnShort') }}</span>
             </button>
           </template>
 
@@ -734,6 +743,10 @@ function onDetailsToggle(event: Event): void {
         :scan-warnings="scanWarnings"
         :last-scan-done="lastScanDone"
         :scan-error="scanError"
+        :failed-databases="failedDatabases"
+        :scan-disabled="scanDisabled"
+        @retry-failed-dbs="emit('retry-failed-dbs', $event)"
+        @review-failed-dbs="emit('review-failed-dbs', $event)"
       />
 
       <!-- Zone C: Collapsible audit & script disclosure -->

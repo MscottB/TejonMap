@@ -381,18 +381,18 @@ OPTION (MAXDOP 1)`
 	END AS class_desc,
 	CASE dp.class_desc
 		WHEN 'DATABASE' THEN N''
-		WHEN 'SCHEMA' THEN COALESCE(SCHEMA_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
-		WHEN 'DATABASE_PRINCIPAL' THEN COALESCE(USER_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
-		WHEN 'TYPE' THEN COALESCE(TYPE_NAME(dp.major_id), CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'SCHEMA' THEN COALESCE(sc.name, CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'DATABASE_PRINCIPAL' THEN COALESCE(pr.name, CAST(dp.major_id AS NVARCHAR(32)))
+		WHEN 'TYPE' THEN COALESCE(ty.name, CAST(dp.major_id AS NVARCHAR(32)))
 		WHEN 'OBJECT_OR_COLUMN' THEN COALESCE(
 			CASE
-				WHEN OBJECT_SCHEMA_NAME(dp.major_id) IS NOT NULL AND OBJECT_NAME(dp.major_id) IS NOT NULL
-				THEN OBJECT_SCHEMA_NAME(dp.major_id) + N'.' + OBJECT_NAME(dp.major_id)
-				ELSE OBJECT_NAME(dp.major_id)
-			END, '') +
+				WHEN os.name IS NOT NULL AND o.name IS NOT NULL
+				THEN os.name + N'.' + o.name
+				ELSE o.name
+			END, N'') +
 			CASE
 				WHEN dp.minor_id > 0
-				THEN N'.' + COALESCE(COL_NAME(dp.major_id, dp.minor_id), N'#' + CAST(dp.minor_id AS NVARCHAR(32)))
+				THEN N'.' + COALESCE(c.name, N'#' + CAST(dp.minor_id AS NVARCHAR(32)))
 				ELSE N''
 			END
 		ELSE CASE WHEN dp.major_id > 0 THEN CAST(dp.major_id AS NVARCHAR(32)) ELSE N'' END
@@ -400,6 +400,12 @@ OPTION (MAXDOP 1)`
 	ISNULL(dp.permission_name, '') AS permission_name,
 	ISNULL(dp.state_desc, '') AS state_desc
 FROM sys.database_permissions dp
+LEFT JOIN sys.all_objects o ON dp.class = 1 AND o.object_id = dp.major_id
+LEFT JOIN sys.schemas os ON os.schema_id = o.schema_id
+LEFT JOIN sys.all_columns c ON dp.class = 1 AND dp.minor_id > 0 AND c.object_id = dp.major_id AND c.column_id = dp.minor_id
+LEFT JOIN sys.schemas sc ON dp.class = 3 AND sc.schema_id = dp.major_id
+LEFT JOIN sys.database_principals pr ON dp.class = 4 AND pr.principal_id = dp.major_id
+LEFT JOIN sys.types ty ON dp.class = 6 AND ty.user_type_id = dp.major_id
 OPTION (MAXDOP 1)`
 
 	queryServerStartTime = sessionGuardrailsPrefix + `SELECT

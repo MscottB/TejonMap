@@ -153,9 +153,9 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.servers.b2':
     'tejonmap_ro script generator: copy the minimal DDL needed for SQL Server or PostgreSQL straight from each server card.',
   'helpCenter.mod.servers.b3':
-    'Safe catalog scanning with live progress, instant cancellation, and a SHA-256 hash-chained security audit log.',
+    'Safe catalog scanning with live progress, instant cancellation, SHA-256 hash-chained audit log, a visible "Select DBs" button, one-click retry for databases with errors or warnings from the last scan, and lock-free SQL Server permission reads.',
   'helpCenter.mod.servers.b4': 'Paging, filters, and sorting in Servers, Explorer, Access & Accounts, and the AI Context Builder so hundreds of servers, databases, and tables stay manageable.',
-  'helpCenter.mod.servers.b5': 'When to run a full scan: "Skip unchanged databases (incremental)" speeds up routine re-scans; uncheck it in Scan options after granting new privileges (such as VIEW SERVER STATE or msdb) or whenever you want to refresh the entire catalog and usage stats.',
+  'helpCenter.mod.servers.b5': 'When to run a full scan (or selective retry): "Skip unchanged databases (incremental)" speeds up routine re-scans; uncheck it under "Select DBs" after granting new privileges (such as VIEW SERVER STATE or msdb), or use "Retry failed DBs" / "Failed only" to re-scan only pending databases while preserving the rest of the catalog.',
   'helpCenter.mod.servers.caption':
     'Servers & Security view showing GREEN audited instances, traffic-light filters, and tejonmap_ro script access.',
 

@@ -21,6 +21,7 @@ import (
 
 const (
 	defaultQueryTimeout    = 15 * time.Second
+	defaultRetryDelay      = 600 * time.Millisecond
 	defaultConnMaxIdleTime = 5 * time.Second
 	defaultConnMaxLifetime = 2 * time.Minute
 	defaultAppName         = "TejonMap_RO"
@@ -36,8 +37,9 @@ type dbOpener func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error)
 
 // Scanner implements scanner.EngineScanner for Microsoft SQL Server (2008 R2+).
 type Scanner struct {
-	openDB dbOpener
-	now    func() time.Time
+	openDB     dbOpener
+	now        func() time.Time
+	retryDelay time.Duration
 }
 
 // New creates a SQL Server EngineScanner backed by go-mssqldb.
@@ -248,8 +250,51 @@ func (s *Scanner) openReadOnly(cfg scanner.ServerConfig, dbName string) (*scanne
 	return scanner.WrapReadOnlyDBForEngine(db, storage.EngineMSSQL), nil
 }
 
+func withQueryTimeoutDuration(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, timeout)
+}
+
 func withQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, defaultQueryTimeout)
+	return withQueryTimeoutDuration(ctx, defaultQueryTimeout)
+}
+
+func (s *Scanner) effectiveRetryDelay() time.Duration {
+	if s.retryDelay < 0 {
+		return 0
+	}
+	if s.retryDelay == 0 {
+		return defaultRetryDelay
+	}
+	return s.retryDelay
+}
+
+func isTransientMSSQLScanError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "context deadline exceeded") ||
+		strings.Contains(low, "lock request time out") ||
+		strings.Contains(low, "(1222)")
+}
+
+func (s *Scanner) retryTransient(ctx context.Context, fn func(attempt int) error) error {
+	err := fn(0)
+	if !isTransientMSSQLScanError(ctx, err) {
+		return err
+	}
+	delay := s.effectiveRetryDelay()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return fn(1)
 }
 
 func effectiveDBName(dbName string) string {

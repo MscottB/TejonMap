@@ -151,9 +151,9 @@ export const helpEs = {
   'helpCenter.mod.servers.b2':
     'Generador de script tejonmap_ro: copia el DDL mínimo necesario para SQL Server o PostgreSQL directo desde cada tarjeta.',
   'helpCenter.mod.servers.b3':
-    'Escaneo seguro con progreso en vivo, cancelación inmediata y registro de auditoría encadenado con SHA-256.',
+    'Escaneo seguro con progreso en vivo, cancelación inmediata, registro de auditoría encadenado con SHA-256, botón visible «Elegir BDs», re-escaneo en un clic de las bases con errores o avisos del último escaneo y lectura de permisos sin bloqueos en SQL Server.',
   'helpCenter.mod.servers.b4': 'Paginación, filtros y orden en Servidores, Explorador, Accesos & Cuentas y Constructor de Contexto IA para que cientos de servidores, bases y tablas sigan siendo manejables.',
-  'helpCenter.mod.servers.b5': 'Cuándo conviene un escaneo completo: por defecto «Omitir bases sin cambios de esquema (incremental)» acelera re-escaneos; desmárcalo en Opciones de escaneo cuando otorgues permisos nuevos a la cuenta (p. ej. VIEW SERVER STATE o msdb) o necesites refrescar por completo el catálogo y sus estadísticas.',
+  'helpCenter.mod.servers.b5': 'Cuándo conviene un escaneo completo o selectivo: por defecto «Omitir bases sin cambios de esquema (incremental)» acelera re-escaneos; desmárcalo en «Elegir BDs» al otorgar permisos nuevos (p. ej. VIEW SERVER STATE o msdb) o usa «Re-escanear fallidas» / «Solo fallidas» para reintentar únicamente las bases pendientes sin afectar el resto del catálogo.',
   'helpCenter.mod.servers.caption':
     'Vista Servidores & Seguridad mostrando instancias auditadas en VERDE, filtros por semáforo y acceso al script tejonmap_ro.',
 

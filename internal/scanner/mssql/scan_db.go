@@ -36,7 +36,19 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 	}
 	defer ro.Close()
 
-	report, _, err := s.readServerVersion(ctx, ro)
+	var report scanner.AuditReport
+	err = s.retryTransient(ctx, func(attempt int) error {
+		timeout := defaultQueryTimeout
+		if attempt > 0 {
+			timeout = 2 * defaultQueryTimeout
+		}
+		rep, _, readErr := s.readServerVersionWithTimeout(ctx, ro, timeout)
+		if readErr != nil {
+			return readErr
+		}
+		report = rep
+		return nil
+	})
 	if err != nil {
 		return scanner.AuditReport{}, scanner.DatabaseSnapshot{}, err
 	}
@@ -779,110 +791,157 @@ func (s *Scanner) scanDBSecuritySection(ctx context.Context, ro *scanner.ReadOnl
 }
 
 func (s *Scanner) scanDBPrincipals(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
-	qCtx, cancel := withQueryTimeout(ctx)
-	defer cancel()
+	var (
+		collected   []storage.PrincipalRecord
+		collectedID map[int]string
+	)
+	err := s.retryTransient(ctx, func(_ int) error {
+		qCtx, cancel := withQueryTimeout(ctx)
+		defer cancel()
 
-	rows, err := ro.QueryContext(qCtx, queryDBPrincipals)
+		rows, err := ro.QueryContext(qCtx, queryDBPrincipals)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		localRows := make([]storage.PrincipalRecord, 0)
+		localMap := make(map[int]string)
+		for rows.Next() {
+			var (
+				pid                    int
+				name, typeDesc, sidHex string
+			)
+			if err := rows.Scan(&pid, &name, &typeDesc, &sidHex); err != nil {
+				return err
+			}
+			id := makeStableID("dprin", serverKey, dbName, strconv.Itoa(pid), name)
+			localMap[pid] = id
+			localRows = append(localRows, storage.PrincipalRecord{
+				ID:                    id,
+				ServerID:              serverID,
+				Name:                  name,
+				PrincipalType:         typeDesc,
+				IsSuperuserOrSysadmin: strings.EqualFold(name, "dbo") || strings.EqualFold(name, "db_owner"),
+				MetadataJSON:          marshalSIDMetadata(sidHex),
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		collected = localRows
+		collectedID = localMap
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			pid                    int
-			name, typeDesc, sidHex string
-		)
-		if err := rows.Scan(&pid, &name, &typeDesc, &sidHex); err != nil {
-			return err
-		}
-		id := makeStableID("dprin", serverKey, dbName, strconv.Itoa(pid), name)
+	for pid, id := range collectedID {
 		principalMap[pid] = id
-		snap.Principals = append(snap.Principals, storage.PrincipalRecord{
-			ID:                    id,
-			ServerID:              serverID,
-			Name:                  name,
-			PrincipalType:         typeDesc,
-			IsSuperuserOrSysadmin: strings.EqualFold(name, "dbo") || strings.EqualFold(name, "db_owner"),
-			MetadataJSON:          marshalSIDMetadata(sidHex),
-		})
 	}
-	return rows.Err()
+	snap.Principals = append(snap.Principals, collected...)
+	return nil
 }
 
 func (s *Scanner) scanDBRoleMembers(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
-	qCtx, cancel := withQueryTimeout(ctx)
-	defer cancel()
+	var collected []storage.MembershipRecord
+	err := s.retryTransient(ctx, func(_ int) error {
+		qCtx, cancel := withQueryTimeout(ctx)
+		defer cancel()
 
-	rows, err := ro.QueryContext(qCtx, queryDBRoleMembers)
+		rows, err := ro.QueryContext(qCtx, queryDBRoleMembers)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		seen := make(map[string]struct{})
+		localRows := make([]storage.MembershipRecord, 0)
+		for rows.Next() {
+			var memberPID, rolePID int
+			if err := rows.Scan(&memberPID, &rolePID); err != nil {
+				return err
+			}
+			memberID := principalMap[memberPID]
+			roleID := principalMap[rolePID]
+			if memberID == "" || roleID == "" {
+				continue
+			}
+			id := makeStableID("dmem", serverKey, dbName, memberID, roleID)
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			localRows = append(localRows, storage.MembershipRecord{
+				ID:                id,
+				ServerID:          serverID,
+				MemberPrincipalID: memberID,
+				RolePrincipalID:   roleID,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		collected = localRows
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-
-	seen := make(map[string]struct{})
-	for rows.Next() {
-		var memberPID, rolePID int
-		if err := rows.Scan(&memberPID, &rolePID); err != nil {
-			return err
-		}
-		memberID := principalMap[memberPID]
-		roleID := principalMap[rolePID]
-		if memberID == "" || roleID == "" {
-			continue
-		}
-		id := makeStableID("dmem", serverKey, dbName, memberID, roleID)
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		snap.Memberships = append(snap.Memberships, storage.MembershipRecord{
-			ID:                id,
-			ServerID:          serverID,
-			MemberPrincipalID: memberID,
-			RolePrincipalID:   roleID,
-		})
-	}
-	return rows.Err()
+	snap.Memberships = append(snap.Memberships, collected...)
+	return nil
 }
 
 func (s *Scanner) scanDBPermissions(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName string, snap *scanner.DatabaseSnapshot, principalMap map[int]string) error {
-	qCtx, cancel := withQueryTimeout(ctx)
-	defer cancel()
+	var collected []storage.PermissionRecord
+	err := s.retryTransient(ctx, func(_ int) error {
+		qCtx, cancel := withQueryTimeout(ctx)
+		defer cancel()
 
-	rows, err := ro.QueryContext(qCtx, queryDBPermissions)
+		rows, err := ro.QueryContext(qCtx, queryDBPermissions)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		seen := make(map[string]struct{})
+		localRows := make([]storage.PermissionRecord, 0)
+		for rows.Next() {
+			var (
+				granteePID                              int
+				classDesc, objName, permName, stateDesc string
+			)
+			if err := rows.Scan(&granteePID, &classDesc, &objName, &permName, &stateDesc); err != nil {
+				return err
+			}
+			granteeID := principalMap[granteePID]
+			if granteeID == "" {
+				continue
+			}
+			id := makeStableID("dperm", serverKey, dbName, granteeID, classDesc, objName, permName, stateDesc)
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			localRows = append(localRows, storage.PermissionRecord{
+				ID:             id,
+				ServerID:       serverID,
+				PrincipalID:    granteeID,
+				ScopeType:      classDesc,
+				ObjectName:     objName,
+				PermissionName: permName,
+				State:          stateDesc,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		collected = localRows
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-
-	seen := make(map[string]struct{})
-	for rows.Next() {
-		var (
-			granteePID                              int
-			classDesc, objName, permName, stateDesc string
-		)
-		if err := rows.Scan(&granteePID, &classDesc, &objName, &permName, &stateDesc); err != nil {
-			return err
-		}
-		granteeID := principalMap[granteePID]
-		if granteeID == "" {
-			continue
-		}
-		id := makeStableID("dperm", serverKey, dbName, granteeID, classDesc, objName, permName, stateDesc)
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		snap.Permissions = append(snap.Permissions, storage.PermissionRecord{
-			ID:             id,
-			ServerID:       serverID,
-			PrincipalID:    granteeID,
-			ScopeType:      classDesc,
-			ObjectName:     objName,
-			PermissionName: permName,
-			State:          stateDesc,
-		})
-	}
-	return rows.Err()
+	snap.Permissions = append(snap.Permissions, collected...)
+	return nil
 }
