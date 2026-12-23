@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.38.3</code>
+          <code id="header-version-pill" class="brand-ver">v2.38.4</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -167,7 +167,7 @@
               <span aria-hidden="true">·</span>
               <span>
                 <span data-i18n="hero.versionPrefix">Versión</span>
-                <code id="site-version-badge">2.38.3</code>
+                <code id="site-version-badge">2.38.4</code>
               </span>
             </div>
 
@@ -259,6 +259,19 @@
                     data-i18n="hero.tabHistory"
                   >
                     Historial &amp; Cambios
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stage-tab"
+                    aria-selected="false"
+                    data-stage-tab
+                    data-src="assets/screenshots/12-reports.png"
+                    data-title-key="help.mod.12.title"
+                    data-caption-key="help.mod.12.caption"
+                    data-i18n="hero.tabReports"
+                  >
+                    Reportes
                   </button>
                 </div>
               </div>
@@ -687,24 +700,16 @@
                 </ul>
               </div>
               <div class="spotlight-media">
-                <div class="why-cards-grid">
-                  <div class="why-card">
-                    <h3 data-i18n="tour.s9Card1Title">Plantillas y reportes guardados</h3>
-                    <p data-i18n="tour.s9Card1Body">Arranca con Inventario Maestro, Ficha de Migración / Port o Cobertura y Limpieza, y guarda tus configuraciones completas para emitir informes recurrentes en un clic.</p>
-                  </div>
-                  <div class="why-card">
-                    <h3 data-i18n="tour.s9Card2Title">Desglose de peso y limpieza</h3>
-                    <p data-i18n="tour.s9Card2Body">Muestra Datos · Índices · Log · Libre bajo el peso total y personaliza reglas de baja, inactividad confirmada, sin aplicación, no visible y umbral MB de libre/log excesivo.</p>
-                  </div>
-                  <div class="why-card">
-                    <h3 data-i18n="tour.s9Card3Title">Riesgos de acceso y jobs con fallos</h3>
-                    <p data-i18n="tour.s9Card3Body">Incluye bloques opcionales con cuentas privilegiadas o de escritura multiservidor y tareas programadas con errores recientes, tasa de fallo y último error redactado.</p>
-                  </div>
-                  <div class="why-card">
-                    <h3 data-i18n="tour.s9Card4Title">HTML con logo, CSV y Markdown</h3>
-                    <p data-i18n="tour.s9Card4Body">HTML autocontenido con logo de TejonMap opcional y tooltips explicativos, CSV por tabla (incluye riesgos, jobs e inactividad) y Markdown listo para copiar o guardar.</p>
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  class="help-shot-btn"
+                  data-lightbox-src="assets/screenshots/12-reports.png"
+                  data-lightbox-title-key="help.mod.12.title"
+                  data-lightbox-caption-key="help.mod.12.caption"
+                >
+                  <img src="assets/screenshots/12-reports.png" loading="lazy" alt="Módulo Reportes offline con plantillas, alcance granular y vista previa HTML/CSV/Markdown." data-i18n-attr="alt:help.mod.12.caption" />
+                  <span class="help-shot-zoom" data-i18n="help.zoomHint">Ampliar captura</span>
+                </button>
               </div>
             </article>
           </div>
@@ -955,7 +960,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.38.3</code>
+              <code id="footer-version-meta">2.38.4</code>
             </p>
           </div>
           <div class="footer-brand">

@@ -19,8 +19,8 @@ async function bootstrap(): Promise<void> {
   if (import.meta.env.DEV && window.location.search.includes('tejon_capture=1')) {
     const demo = await import('./dev/captureDemo')
     demo.installCaptureDemo()
-    app.mount('#app')
     demo.applyCaptureQueryParams()
+    app.mount('#app')
     return
   }
   app.mount('#app')

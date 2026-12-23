@@ -9,6 +9,7 @@ import shotUpdates from '../assets/help/08-updates-governance.png'
 import shotAccess from '../assets/help/09-access-governance.png'
 import shotHistory from '../assets/help/10-history-drift.png'
 import shotApplications from '../assets/help/11-applications-services.png'
+import shotReports from '../assets/help/12-reports.png'
 import type { MessageKey } from '../i18n/locales/es'
 import type { NavTab } from '../stores/app'
 
@@ -299,6 +300,7 @@ export const HELP_MODULES: HelpModuleGuide[] = [
       'helpCenter.mod.reports.b5',
     ],
     captionKey: 'helpCenter.mod.reports.caption',
+    screenshot: shotReports,
     targetTab: 'reports',
   },
 ]

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Captures 11 real UI screenshots of TejonMap running in Vite dev mode with the
+ * Captures 12 real UI screenshots of TejonMap running in Vite dev mode with the
  * dev-only capture demo dataset (?tejon_capture=1), then copies them into both
  * frontend/src/assets/help/ and site/assets/screenshots/.
  */
@@ -28,6 +28,7 @@ const SHOTS = [
   { file: '09-access-governance.png', query: '?tejon_capture=1&tab=access' },
   { file: '10-history-drift.png', query: '?tejon_capture=1&tab=history' },
   { file: '11-applications-services.png', query: '?tejon_capture=1&tab=applications' },
+  { file: '12-reports.png', query: '?tejon_capture=1&tab=reports' },
 ]
 
 function findBrowser() {
@@ -152,7 +153,7 @@ async function main() {
     killTree(vite)
   }
 
-  console.log('[capture] All 11 screenshots captured and synced to frontend/src/assets/help/ and site/assets/screenshots/.')
+  console.log(`[capture] All ${SHOTS.length} screenshots captured and synced to frontend/src/assets/help/ and site/assets/screenshots/.`)
 }
 
 main().catch((err) => {
