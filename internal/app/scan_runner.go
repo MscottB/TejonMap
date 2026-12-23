@@ -27,12 +27,46 @@ const (
 )
 
 type scanStats struct {
-	DatabasesTotal     int `json:"databases_total"`
-	DatabasesScanned   int `json:"databases_scanned"`
-	DatabasesUnchanged int `json:"databases_unchanged"`
-	DatabasesSkipped   int `json:"databases_skipped"`
-	ObjectsCount       int `json:"objects_count"`
-	RoutinesCount      int `json:"routines_count"`
+	DatabasesTotal     int      `json:"databases_total"`
+	DatabasesScanned   int      `json:"databases_scanned"`
+	DatabasesUnchanged int      `json:"databases_unchanged"`
+	DatabasesSkipped   int      `json:"databases_skipped"`
+	ObjectsCount       int      `json:"objects_count"`
+	RoutinesCount      int      `json:"routines_count"`
+	FailedDatabases    []string `json:"failed_databases,omitempty"`
+}
+
+func extractFailedDatabasesFromStatsJSON(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var st scanStats
+	if err := json.Unmarshal([]byte(trimmed), &st); err != nil || len(st.FailedDatabases) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(st.FailedDatabases))
+	seen := make(map[string]bool, len(st.FailedDatabases))
+	for _, name := range st.FailedDatabases {
+		clean := strings.TrimSpace(name)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isFinishedScanStatus(status string) bool {
+	switch status {
+	case "completed", "partial", "failed", "cancelled":
+		return true
+	}
+	return false
 }
 
 func normalizeScanLoadProfile(raw string) string {
@@ -409,7 +443,34 @@ func (s *Service) runScan(
 		finished           bool
 		anyDBPartialFailed bool
 		catalogMutated     bool
+		isSelective        bool
+		priorFailedDBs     []string
+		attemptedDBKeys    = make(map[string]bool)
+		failedDBs          []string
+		failedDBSeen       = make(map[string]bool)
 	)
+
+	markDBFailed := func(name string) {
+		clean := strings.TrimSpace(name)
+		if clean == "" {
+			return
+		}
+		key := dbNameLookupKey(srv.Engine, clean)
+		if failedDBSeen[key] {
+			return
+		}
+		failedDBSeen[key] = true
+		failedDBs = append(failedDBs, clean)
+	}
+
+	if runs, err := targetStore.ListScanRuns(scanCtx, srv.ID); err == nil {
+		for _, r := range runs {
+			if isFinishedScanStatus(r.Status) {
+				priorFailedDBs = extractFailedDatabasesFromStatsJSON(r.StatsJSON)
+				break
+			}
+		}
+	}
 
 	emitProgress := func(evt ScanProgressEvent) {
 		evt.ScanRunID = scanRunID
@@ -445,6 +506,31 @@ func (s *Service) runScan(
 			return
 		}
 		finished = true
+		if isSelective {
+			combined := make([]string, 0, len(priorFailedDBs)+len(failedDBs))
+			seen := make(map[string]bool, len(priorFailedDBs)+len(failedDBs))
+			for _, prev := range priorFailedDBs {
+				key := dbNameLookupKey(srv.Engine, prev)
+				if attemptedDBKeys[key] || seen[key] {
+					continue
+				}
+				seen[key] = true
+				combined = append(combined, prev)
+			}
+			for _, cur := range failedDBs {
+				key := dbNameLookupKey(srv.Engine, cur)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				combined = append(combined, cur)
+			}
+			stats.FailedDatabases = combined
+		} else if len(attemptedDBKeys) == 0 && len(failedDBs) == 0 && (status == "failed" || status == "cancelled") {
+			stats.FailedDatabases = priorFailedDBs
+		} else {
+			stats.FailedDatabases = failedDBs
+		}
 		if status == "completed" || status == "partial" {
 			ts := scannedAt
 			if ts == "" {
@@ -478,16 +564,17 @@ func (s *Service) runScan(
 			s.invalidateLogbookCache()
 		}
 		s.emitEvent("scan:done", ScanDoneEvent{
-			ScanRunID:      scanRunID,
-			ServerID:       srv.ID,
-			Status:         status,
-			Warnings:       warnings,
-			ErrorMessage:   cleanErr,
-			DBCount:        stats.DatabasesScanned,
-			ObjectCount:    stats.ObjectsCount,
-			RoutineCount:   stats.RoutinesCount,
-			UnchangedCount: stats.DatabasesUnchanged,
-			SkippedCount:   stats.DatabasesSkipped,
+			ScanRunID:       scanRunID,
+			ServerID:        srv.ID,
+			Status:          status,
+			Warnings:        warnings,
+			ErrorMessage:    cleanErr,
+			DBCount:         stats.DatabasesScanned,
+			ObjectCount:     stats.ObjectsCount,
+			RoutineCount:    stats.RoutinesCount,
+			UnchangedCount:  stats.DatabasesUnchanged,
+			SkippedCount:    stats.DatabasesSkipped,
+			FailedDatabases: stats.FailedDatabases,
 		})
 	}
 
@@ -578,7 +665,7 @@ func (s *Service) runScan(
 			targetSetLower[strings.ToLower(trimmed)] = true
 		}
 	}
-	isSelective := len(targetSetExact) > 0
+	isSelective = len(targetSetExact) > 0
 
 	scannedAt = s.currentTime().Format(time.RFC3339Nano)
 	dbRecords := make([]storage.DatabaseRecord, 0, len(meta.Databases))
@@ -786,6 +873,7 @@ func (s *Service) runScan(
 		}
 
 		pct := 10 + ((i+1)*85)/maxInt(total, 1)
+		attemptedDBKeys[dbNameLookupKey(srv.Engine, db.Name)] = true
 		emitProgress(ScanProgressEvent{
 			Phase:    "database",
 			Database: db.Name,
@@ -819,6 +907,7 @@ func (s *Service) runScan(
 					return
 				}
 				stats.DatabasesSkipped++
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, scanErr))
 				continue
 			}
@@ -830,6 +919,7 @@ func (s *Service) runScan(
 					return
 				}
 				stats.DatabasesSkipped++
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_audit_error", db.Name, err))
 				continue
 			}
@@ -852,6 +942,7 @@ func (s *Service) runScan(
 		}
 		if dbAudit.Status == storage.AuditAmber && !allowAmber {
 			stats.DatabasesSkipped++
+			markDBFailed(db.Name)
 			amberBlockedDBs = append(amberBlockedDBs, db.Name)
 			for _, iss := range dbAudit.Issues {
 				if !strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
@@ -889,11 +980,13 @@ func (s *Service) runScan(
 
 		if snap.ActivityCaptured { // run counters change even when the schema did not
 			if err := targetStore.ReplaceDatabaseActivity(scanCtx, srv.ID, db.Name, "routine", snap.Activity); err != nil {
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			}
 		}
 		if snap.UsageCaptured && len(snap.UsageStats) > 0 {
 			if err := targetStore.UpsertDatabaseUsageStats(scanCtx, srv.ID, db.Name, snap.UsageStats); err != nil {
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			}
 		}
@@ -914,6 +1007,7 @@ func (s *Service) runScan(
 				snap.SecurityFailed,
 				snap.SecurityFallbackOnly,
 			); err != nil {
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			} else {
 				catalogMutated = true
@@ -932,11 +1026,13 @@ func (s *Service) runScan(
 					updateSizeMB = snap.DatabaseSizeMB
 				}
 				if err := targetStore.UpdateDatabaseStorageSizing(scanCtx, db.ID, srv.Engine, updateSizeMB, snap.DatabaseStorage, objUpdates); err != nil {
+					markDBFailed(db.Name)
 					addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 				}
 			}
 			if snap.SecurityFailed {
 				anyDBPartialFailed = true
+				markDBFailed(db.Name)
 			}
 			stats.DatabasesUnchanged++
 			continue
@@ -950,6 +1046,7 @@ func (s *Service) runScan(
 					return
 				}
 				stats.DatabasesSkipped++
+				markDBFailed(db.Name)
 				addWarning(db.Name, msg(loc, "scan.db_scan_error", db.Name, err))
 				continue
 			}
@@ -1016,6 +1113,7 @@ func (s *Service) runScan(
 				return
 			}
 			stats.DatabasesSkipped++
+			markDBFailed(db.Name)
 			addWarning(db.Name, msg(loc, "scan.db_snapshot_error", db.Name, err))
 			continue
 		}
@@ -1023,6 +1121,7 @@ func (s *Service) runScan(
 
 		if snap.RoutinesFailed || snap.SecurityFailed || snap.LinksFailed || snap.ConstraintsFailed {
 			anyDBPartialFailed = true
+			markDBFailed(db.Name)
 		}
 		stats.DatabasesScanned++
 		stats.ObjectsCount += len(snap.Objects)

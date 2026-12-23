@@ -133,7 +133,11 @@ func (s *Scanner) GenerateReadOnlyScript(cfg scanner.ServerConfig, report scanne
 }
 
 func (s *Scanner) readServerVersion(ctx context.Context, ro *scanner.ReadOnlyDB) (scanner.AuditReport, string, error) {
-	qCtx, cancel := withQueryTimeout(ctx)
+	return s.readServerVersionWithTimeout(ctx, ro, defaultQueryTimeout)
+}
+
+func (s *Scanner) readServerVersionWithTimeout(ctx context.Context, ro *scanner.ReadOnlyDB, timeout time.Duration) (scanner.AuditReport, string, error) {
+	qCtx, cancel := withQueryTimeoutDuration(ctx, timeout)
 	defer cancel()
 
 	var ver, edition, loginName string

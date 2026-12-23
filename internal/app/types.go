@@ -80,6 +80,7 @@ type ServerView struct {
 	LastScannedAt        string              `json:"last_scanned_at"`
 	DatabaseCount        int                 `json:"database_count"`
 	TotalSizeMB          float64             `json:"total_size_mb,omitempty"`
+	LastScanFailedDBs    []string            `json:"last_scan_failed_dbs,omitempty"`
 	Scanning             bool                `json:"scanning"`
 }
 
@@ -414,8 +415,9 @@ type ScanDoneEvent struct {
 	DBCount        int      `json:"db_count"`
 	ObjectCount    int      `json:"object_count"`
 	RoutineCount   int      `json:"routine_count"`
-	UnchangedCount int      `json:"unchanged_count,omitempty"`
-	SkippedCount   int      `json:"skipped_count,omitempty"`
+	UnchangedCount  int      `json:"unchanged_count,omitempty"`
+	SkippedCount    int      `json:"skipped_count,omitempty"`
+	FailedDatabases []string `json:"failed_databases,omitempty"`
 }
 
 // DatabaseCatalogView summarizes a database's objects, routines, and foreign keys for browsing.

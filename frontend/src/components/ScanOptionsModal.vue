@@ -15,6 +15,8 @@ const props = defineProps<{
   open: boolean
   server: ServerView | null
   ephemeralPassword: string
+  failedDatabases?: string[]
+  initialSelectedDatabases?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -41,14 +43,82 @@ const isMySQLFamily = computed(
 )
 const supportsSystemDBToggle = computed(() => isMSSQL.value || isMySQLFamily.value)
 
+function dbNameKey(name: string): string {
+  const trimmed = name.trim()
+  return props.server?.engine === 'postgres' ? trimmed : trimmed.toLowerCase()
+}
+
+const failedDBNames = computed(() => {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of props.failedDatabases ?? []) {
+    const clean = raw.trim()
+    const key = dbNameKey(clean)
+    if (!clean || seen.has(key)) continue
+    seen.add(key)
+    out.push(clean)
+  }
+  return out
+})
+
+const failedRank = computed(() => {
+  const map = new Map<string, number>()
+  failedDBNames.value.forEach((name, idx) => map.set(dbNameKey(name), idx))
+  return map
+})
+
+function isFailedDB(name: string): boolean {
+  return failedRank.value.has(dbNameKey(name))
+}
+
+const selectableDBs = computed<DatabaseRecord[]>(() => {
+  const byKey = new Map<string, DatabaseRecord>()
+  const merged: DatabaseRecord[] = []
+  for (const db of catalogDBs.value) {
+    const key = dbNameKey(db.name)
+    if (!byKey.has(key)) {
+      byKey.set(key, db)
+      merged.push(db)
+    }
+  }
+  const extraNames = [...failedDBNames.value, ...(props.initialSelectedDatabases ?? [])]
+  for (const raw of extraNames) {
+    const clean = raw.trim()
+    const key = dbNameKey(clean)
+    if (!clean || byKey.has(key)) continue
+    const synthetic: DatabaseRecord = {
+      id: `extra:${key}`,
+      server_id: props.server?.id ?? '',
+      name: clean,
+      state: 'ONLINE',
+      accessible: true,
+      owner: '',
+      collation: '',
+      size_mb: 0,
+      metadata_json: '',
+      last_seen_at: '',
+    }
+    byKey.set(key, synthetic)
+    merged.push(synthetic)
+  }
+  return merged.sort((a, b) => {
+    const ra = failedRank.value.get(dbNameKey(a.name))
+    const rb = failedRank.value.get(dbNameKey(b.name))
+    if (ra !== undefined && rb !== undefined) return ra - rb
+    if (ra !== undefined) return -1
+    if (rb !== undefined) return 1
+    return 0
+  })
+})
+
 const filteredDBs = computed(() => {
   const q = dbSearch.value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase()
-  if (!q) return catalogDBs.value
-  return catalogDBs.value.filter((db) =>
+  if (!q) return selectableDBs.value
+  return selectableDBs.value.filter((db) =>
     db.name
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -95,12 +165,13 @@ watch(
       dbLoadError.value = null
       return
     }
+    const preselected = (props.initialSelectedDatabases ?? []).map((n) => n.trim()).filter(Boolean)
     loadProfile.value = 'ultra_low'
-    scopeMode.value = 'all'
-    incremental.value = true
+    scopeMode.value = preselected.length > 0 ? 'selected' : 'all'
+    incremental.value = preselected.length === 0
     includeSystemDBs.value = false
     dbSearch.value = ''
-    selectedDBNames.value = []
+    selectedDBNames.value = Array.from(new Set(preselected))
     catalogDBs.value = []
     void loadCatalogDatabases(srvId)
   },
@@ -121,6 +192,11 @@ function selectAllFiltered(): void {
     set.add(db.name)
   }
   selectedDBNames.value = Array.from(set)
+}
+
+function selectFailedOnly(): void {
+  selectedDBNames.value = [...failedDBNames.value]
+  incremental.value = false
 }
 
 function clearSelection(): void {
@@ -224,16 +300,16 @@ useModalA11y({
             </label>
             <label
               class="inline-flex items-center gap-1.5 font-medium"
-              :class="catalogDBs.length === 0 ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer text-slate-700'"
+              :class="selectableDBs.length === 0 ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer text-slate-700'"
             >
               <input
                 v-model="scopeMode"
                 type="radio"
                 value="selected"
                 data-testid="scan-scope-selected"
-                :disabled="catalogDBs.length === 0"
+                :disabled="selectableDBs.length === 0"
               />
-              <span>{{ t('servers.scanOptsScopeSelected', { count: catalogDBs.length }) }}</span>
+              <span>{{ t('servers.scanOptsScopeSelected', { count: selectableDBs.length }) }}</span>
             </label>
           </div>
 
@@ -271,6 +347,15 @@ useModalA11y({
                   class="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs focus:border-tejon-emerald focus:outline-none"
                 />
               </div>
+              <button
+                v-if="failedDBNames.length > 0"
+                type="button"
+                data-testid="scan-opts-select-failed"
+                class="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
+                @click="selectFailedOnly"
+              >
+                {{ t('servers.scanOptsSelectFailed', { count: failedDBNames.length }) }}
+              </button>
               <button
                 type="button"
                 class="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
@@ -310,11 +395,17 @@ useModalA11y({
                 />
                 <Database class="h-3 w-3 shrink-0 text-tejon-emerald-dark" />
                 <span class="truncate font-mono text-[11px] text-slate-800">{{ db.name }}</span>
+                <span
+                  v-if="isFailedDB(db.name)"
+                  class="ml-auto shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                >
+                  {{ t('servers.scanOptsFailedBadge') }}
+                </span>
               </label>
             </div>
             <p role="status" class="text-[11px] text-slate-500">
               <template v-if="dbSearch.trim()">
-                {{ t('servers.scanOptsDbMatchCount', { shown: filteredDBs.length, total: catalogDBs.length }) }} ·
+                {{ t('servers.scanOptsDbMatchCount', { shown: filteredDBs.length, total: selectableDBs.length }) }} ·
               </template>
               {{ t('servers.scanOptsSelectedCount', { count: selectedDBNames.length }) }}
             </p>

@@ -1866,3 +1866,99 @@ func TestMSSQLStorageSizingPreservesContentHash(t *testing.T) {
 		t.Fatalf("sqlmock: %v", err)
 	}
 }
+
+func TestQueryDBPermissionsAvoidsLockingMetadataFunctions(t *testing.T) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, queryDBPermissions); err != nil {
+		t.Fatalf("queryDBPermissions must pass read-only guard: %v", err)
+	}
+	upper := strings.ToUpper(queryDBPermissions)
+	for _, fn := range []string{
+		"OBJECT_SCHEMA_NAME(",
+		"OBJECT_NAME(",
+		"COL_NAME(",
+		"SCHEMA_NAME(",
+		"USER_NAME(",
+		"TYPE_NAME(",
+	} {
+		if strings.Contains(upper, fn) {
+			t.Fatalf("queryDBPermissions must avoid locking metadata helper %s; got:\n%s", fn, queryDBPermissions)
+		}
+	}
+	for _, join := range []string{
+		"SYS.ALL_OBJECTS",
+		"SYS.ALL_COLUMNS",
+		"SYS.SCHEMAS",
+		"SYS.DATABASE_PRINCIPALS",
+		"SYS.TYPES",
+	} {
+		if !strings.Contains(upper, join) {
+			t.Fatalf("queryDBPermissions should join %s; got:\n%s", join, queryDBPermissions)
+		}
+	}
+}
+
+func TestAuditAndScanDatabaseRetriesTransientVersionTimeoutAndPermissionsLock1222(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	// 1st attempt of readServerVersion times out; 2nd attempt succeeds.
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnError(context.DeadlineExceeded)
+	mock.ExpectQuery(`SERVERPROPERTY\('ProductVersion'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"product_version", "edition", "login_name"}).
+			AddRow("16.0.1000.6", "Enterprise Edition", "tejonmap_ro"),
+	)
+	mock.ExpectQuery(`IS_MEMBER\('db_owner'\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"db_owner", "db_datawriter", "db_ddladmin", "db_securityadmin", "db_accessadmin", "view_def", "can_insert", "can_update", "can_delete", "can_alter", "has_control_db", "has_schema_write", "has_object_write"}).
+			AddRow(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+	)
+	mock.ExpectQuery(`MAX\(o\.modify_date\)`).WillReturnRows(
+		sqlmock.NewRows([]string{"object_count", "max_modify_date"}).
+			AddRow(42, "2026-12-23T10:00:00"),
+	)
+	mock.ExpectQuery(`FROM sys\.database_principals`).WillReturnRows(
+		sqlmock.NewRows([]string{"principal_id", "name", "type_desc", "sid_hex"}).
+			AddRow(5, "app_user", "SQL_USER", "0x05"),
+	)
+	mock.ExpectQuery(`FROM sys\.database_role_members`).WillReturnRows(
+		sqlmock.NewRows([]string{"member_principal_id", "role_principal_id"}),
+	)
+	// 1st attempt of queryDBPermissions hits lock timeout 1222; 2nd attempt succeeds with 1 row.
+	mock.ExpectQuery(`FROM sys\.database_permissions`).WillReturnError(errors.New("mssql: Lock request time out period exceeded. (1222)"))
+	mock.ExpectQuery(`FROM sys\.database_permissions`).WillReturnRows(
+		sqlmock.NewRows([]string{"grantee_principal_id", "class_desc", "object_name", "permission_name", "state_desc"}).
+			AddRow(5, "OBJECT_OR_COLUMN", "dbo.Facturas", "SELECT", "GRANT"),
+	)
+
+	sc := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) {
+		return db, nil
+	})
+	sc.retryDelay = -1
+
+	rep, snap, err := sc.AuditAndScanDatabase(
+		context.Background(),
+		scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.1", LowImpact: true},
+		"GCOV_Programacion",
+		scanner.ScanDatabaseOptions{
+			SkipIfUnchanged:     true,
+			PreviousFingerprint: "v2:42:2026-12-23T10:00:00",
+		},
+	)
+	if err != nil {
+		t.Fatalf("AuditAndScanDatabase failed after transient errors: %v", err)
+	}
+	if rep.Status != storage.AuditGreen {
+		t.Fatalf("expected green audit report, got %q", rep.Status)
+	}
+	if snap.SecurityFailed {
+		t.Fatalf("expected SecurityFailed=false after lock retry, warnings=%v", snap.Warnings)
+	}
+	if len(snap.Permissions) != 1 || snap.Permissions[0].ObjectName != "dbo.Facturas" {
+		t.Fatalf("expected exactly 1 permission without duplicates, got %+v", snap.Permissions)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+}

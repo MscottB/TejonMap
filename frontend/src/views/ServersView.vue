@@ -68,6 +68,7 @@ const amberConfirmSaving = ref(false)
 const amberConfirmError = ref<string | null>(null)
 const showAuditLogModal = ref(false)
 const scanOptionsTarget = ref<ServerView | null>(null)
+const scanOptionsInitialDBs = ref<string[]>([])
 
 const ephemeralPasswords = reactive<Record<string, string>>({})
 const serverErrors = reactive<Record<string, string>>({})
@@ -369,9 +370,27 @@ async function handleScan(srv: ServerView): Promise<void> {
   }
 }
 
-function openScanOptions(srv: ServerView): void {
+function failedDBsForServer(srv: ServerView): string[] {
+  const done = store.lastScanDone[srv.id]
+  return done ? (done.failed_databases ?? []) : (srv.last_scan_failed_dbs ?? [])
+}
+
+function openScanOptions(srv: ServerView, preselectedDBs: string[] = []): void {
   delete serverErrors[srv.id]
+  scanOptionsInitialDBs.value = [...preselectedDBs]
   scanOptionsTarget.value = srv
+}
+
+async function handleRetryFailedDBs(srv: ServerView, databases: string[]): Promise<void> {
+  if (databases.length === 0) return
+  await handleStartScanWithOptions({
+    server_id: srv.id,
+    ephemeral_password: ephemeralPasswords[srv.id] ?? '',
+    load_profile: 'ultra_low',
+    include_system_dbs: false,
+    target_databases: [...databases],
+    force_full_scan: true,
+  })
 }
 
 async function handleStartScanWithOptions(req: StartScanRequest): Promise<void> {
@@ -735,6 +754,8 @@ function addServerToBasket(srv: ServerView): void {
         @audit="handleAudit(srv)"
         @scan="handleScan(srv)"
         @open-scan-options="openScanOptions(srv)"
+        @retry-failed-dbs="(dbs) => handleRetryFailedDBs(srv, dbs)"
+        @review-failed-dbs="(dbs) => openScanOptions(srv, dbs)"
         @pause-scan="handlePauseScan(srv)"
         @resume-scan="handleResumeScan(srv)"
         @cancel-scan="handleCancelScan(srv)"
@@ -818,7 +839,9 @@ function addServerToBasket(srv: ServerView): void {
       :open="Boolean(scanOptionsTarget)"
       :server="scanOptionsTarget"
       :ephemeral-password="scanOptionsTarget ? ephemeralPasswords[scanOptionsTarget.id] ?? '' : ''"
-      @close="scanOptionsTarget = null"
+      :failed-databases="scanOptionsTarget ? failedDBsForServer(scanOptionsTarget) : []"
+      :initial-selected-databases="scanOptionsInitialDBs"
+      @close="scanOptionsTarget = null; scanOptionsInitialDBs = []"
       @start="handleStartScanWithOptions"
     />
 

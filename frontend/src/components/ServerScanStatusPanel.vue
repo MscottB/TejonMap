@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight } from 'lucide-vue-next'
+import { ChevronRight, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from '../i18n'
 import type { ScanDoneEvent, ScanProgressEvent, ScanWarningEvent, ServerView } from '../types/api'
@@ -10,9 +10,23 @@ const props = defineProps<{
   scanWarnings?: ScanWarningEvent[]
   lastScanDone?: ScanDoneEvent
   scanError?: string | null
+  failedDatabases?: string[]
+  scanDisabled?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'retry-failed-dbs', databases: string[]): void
+  (e: 'review-failed-dbs', databases: string[]): void
 }>()
 
 const { t } = useI18n()
+
+const failedList = computed(() => props.failedDatabases ?? [])
+const failedPreviewLabel = computed(() => {
+  const list = failedList.value
+  if (list.length <= 4) return list.join(', ')
+  return `${list.slice(0, 4).join(', ')} +${list.length - 4}`
+})
 
 const localizedScanStatus = computed(() => {
   const status = props.lastScanDone?.status
@@ -57,7 +71,7 @@ const groupedWarnings = computed<GroupedWarningItem[]>(() => {
 
 <template>
   <div
-    v-if="server.scanning || scanWarnings?.length || lastScanDone || scanError"
+    v-if="server.scanning || scanWarnings?.length || lastScanDone || scanError || failedList.length > 0"
     class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
   >
     <template v-if="server.scanning">
@@ -165,5 +179,38 @@ const groupedWarnings = computed<GroupedWarningItem[]>(() => {
     >
       {{ scanError }}
     </p>
+
+    <div
+      v-if="!server.scanning && failedList.length > 0"
+      :data-testid="`scan-failed-dbs-bar-${server.id}`"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-950"
+    >
+      <div class="min-w-0">
+        <span class="font-semibold">{{ t('servers.scanFailedDbsTitle', { count: failedList.length }) }}</span>
+        <span class="ml-1 break-words font-mono text-[10px] text-amber-900">{{ failedPreviewLabel }}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          :data-testid="`retry-failed-dbs-btn-${server.id}`"
+          :disabled="scanDisabled"
+          class="inline-flex items-center gap-1 rounded-md bg-tejon-emerald-dark px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#07663E] disabled:cursor-not-allowed disabled:opacity-45"
+          @click="emit('retry-failed-dbs', failedList)"
+        >
+          <RefreshCw class="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{{ t('servers.retryFailedDbsBtn', { count: failedList.length }) }}</span>
+        </button>
+        <button
+          type="button"
+          :data-testid="`select-failed-dbs-btn-${server.id}`"
+          :disabled="scanDisabled"
+          class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+          @click="emit('review-failed-dbs', failedList)"
+        >
+          <SlidersHorizontal class="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{{ t('servers.adjustFailedDbsBtn') }}</span>
+        </button>
+      </div>
+    </div>
   </div>
 </template>
