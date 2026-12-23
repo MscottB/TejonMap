@@ -327,11 +327,11 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.reports.b2':
     'Combined scope: entire workspace, one or several servers (with endpoint and DB count), exact cross-server databases, an application, or a bookmark group, plus status, unmapped, and idle-day filters (30, 60, 90, or 180).',
   'helpCenter.mod.reports.b3':
-    'Configurable columns and cleanup rules: separate Host / IP, Port, and Instance columns, Last use, Idle days, Reads / Writes, Routines, and Sessions; Data · Indexes · Log · Free breakdown and tunable cleanup candidate rules without flagging short-window or unknown DBs.',
+    'Configurable KPIs, columns, and cleanup rules: pick executive summary cards and columns in both inventory (Host / IP, Port, Instance, Last use, Reads / Writes, Routines, Sessions) and heaviest tables ("Unused (internal)" = Total − Data − Indexes − LOB/TOAST), with visible cleanup criteria and reclaimable formulas.',
   'helpCenter.mod.reports.b4':
     'Optional multi-server access risks and failing scheduled tasks sections, exporting self-contained HTML (optional TejonMap logo, print-ready to PDF), per-table UTF-8 BOM CSV, and Markdown.',
   'helpCenter.mod.reports.b5':
-    'Responsive workspace with collapsible panels, sticky action bar, Hide / Show config toggle, sticky table headers, dynamic scope label, and secret redaction / anonymization on demand or under IT policy.',
+    'Selective export and built-in guide: export all active sections, a subset without changing your preview, or a single section in one click (HTML/CSV/MD), open the inline quick guide or append the glossary in HTML/Markdown, keep Host / IP addresses unwrapped when printing to PDF, and anonymize on demand or under IT policy.',
   'helpCenter.mod.reports.caption':
     'Offline Reports module with templates, granular scope, and HTML/CSV/Markdown preview.',
 

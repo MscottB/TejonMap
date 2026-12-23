@@ -85,6 +85,46 @@ var validInventoryColSet = func() map[string]bool {
 	return m
 }()
 
+// AllExecutiveKPIs lists every selectable KPI card in canonical display order.
+var AllExecutiveKPIs = []string{
+	"servers",
+	"databases",
+	"total_size",
+	"identified",
+	"cleanup",
+	"reclaimable",
+}
+
+var validExecutiveKPISet = func() map[string]bool {
+	m := make(map[string]bool, len(AllExecutiveKPIs))
+	for _, k := range AllExecutiveKPIs {
+		m[k] = true
+	}
+	return m
+}()
+
+// AllTopTablesColumns lists every selectable column in the heaviest tables section.
+var AllTopTablesColumns = []string{
+	"server",
+	"database",
+	"object",
+	"rows",
+	"total",
+	"data",
+	"indexes",
+	"lob",
+	"unused",
+	"heavy_cols",
+}
+
+var validTopTablesColSet = func() map[string]bool {
+	m := make(map[string]bool, len(AllTopTablesColumns))
+	for _, c := range AllTopTablesColumns {
+		m[c] = true
+	}
+	return m
+}()
+
 // DefaultInventoryColumns returns recommended default columns for each template.
 func DefaultInventoryColumns(template string) []string {
 	switch strings.ToLower(strings.TrimSpace(template)) {
@@ -139,9 +179,11 @@ func DefaultCleanupCriteria() CleanupCriteria {
 // ReportSections toggles individual sections and granular table options.
 type ReportSections struct {
 	ExecutiveKPIs     bool             `json:"executive_kpis"`
+	KPIItems          []string         `json:"kpi_items,omitempty"`
 	DatabaseInventory bool             `json:"database_inventory"`
 	InventoryColumns  []string         `json:"inventory_columns"`
 	TopTables         bool             `json:"top_tables"`
+	TopTablesColumns  []string         `json:"top_tables_columns,omitempty"`
 	TopTablesLimit    int              `json:"top_tables_limit"`
 	MinTableSizeMB    float64          `json:"min_table_size_mb"`
 	MigrationBlockers bool             `json:"migration_blockers"`
@@ -155,13 +197,14 @@ type ReportSections struct {
 
 // ReportBranding configures header identity, language, output format, and privacy redaction.
 type ReportBranding struct {
-	IncludeLogo bool   `json:"include_logo"`
-	Title       string `json:"title"`
-	Subtitle    string `json:"subtitle"`
-	Locale      string `json:"locale"`
-	Format      string `json:"format"`
-	CSVTarget   string `json:"csv_target"`
-	RedactHosts bool   `json:"redact_hosts"`
+	IncludeLogo  bool   `json:"include_logo"`
+	Title        string `json:"title"`
+	Subtitle     string `json:"subtitle"`
+	Locale       string `json:"locale"`
+	Format       string `json:"format"`
+	CSVTarget    string `json:"csv_target"`
+	RedactHosts  bool   `json:"redact_hosts"`
+	HideGlossary bool   `json:"hide_glossary,omitempty"`
 }
 
 // ReportRequest describes a customizable report preview or export request.
@@ -481,23 +524,9 @@ func NormalizeRequest(req ReportRequest) ReportRequest {
 		out.Scope.OperationalStatuses = clean
 	}
 
-	if len(out.Sections.InventoryColumns) == 0 {
-		out.Sections.InventoryColumns = DefaultInventoryColumns(out.Template)
-	} else {
-		cols := make([]string, 0, len(out.Sections.InventoryColumns))
-		seen := make(map[string]bool)
-		for _, raw := range out.Sections.InventoryColumns {
-			c := strings.ToLower(strings.TrimSpace(raw))
-			if validInventoryColSet[c] && !seen[c] {
-				seen[c] = true
-				cols = append(cols, c)
-			}
-		}
-		if len(cols) == 0 {
-			cols = DefaultInventoryColumns(out.Template)
-		}
-		out.Sections.InventoryColumns = cols
-	}
+	out.Sections.KPIItems = normalizeList(out.Sections.KPIItems, AllExecutiveKPIs, validExecutiveKPISet)
+	out.Sections.InventoryColumns = normalizeList(out.Sections.InventoryColumns, DefaultInventoryColumns(out.Template), validInventoryColSet)
+	out.Sections.TopTablesColumns = normalizeList(out.Sections.TopTablesColumns, AllTopTablesColumns, validTopTablesColSet)
 	if out.Sections.TopTablesLimit < 0 {
 		out.Sections.TopTablesLimit = 0
 	} else if out.Sections.TopTablesLimit > 5000 {

@@ -18,6 +18,14 @@ import type {
   ReportRequest,
   ReportTemplate,
 } from '../types/models'
+import {
+  ALL_EXECUTIVE_KPIS,
+  ALL_TOP_TABLE_COLUMNS,
+  getActiveSectionKeys,
+  REPORT_SECTION_KEYS,
+  sectionToCSVTarget,
+  type ReportSectionKey,
+} from '../utils/reportOptions'
 
 function defaultCleanupCriteria(): ReportCleanupCriteria {
   return {
@@ -64,9 +72,11 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       scope: { ...scope },
       sections: {
         executive_kpis: true,
+        kpi_items: [...ALL_EXECUTIVE_KPIS],
         database_inventory: true,
         inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use'],
         top_tables: true,
+        top_tables_columns: [...ALL_TOP_TABLE_COLUMNS],
         top_tables_limit: 25,
         min_table_size_mb: 0,
         migration_blockers: true,
@@ -86,9 +96,11 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
       scope: { ...scope },
       sections: {
         executive_kpis: true,
+        kpi_items: [...ALL_EXECUTIVE_KPIS],
         database_inventory: true,
         inventory_columns: ['server', 'database', 'operational_status', 'applications', 'size_total', 'size_breakdown', 'activity', 'last_use', 'days_inactive', 'sessions', 'last_scanned'],
         top_tables: true,
+        top_tables_columns: [...ALL_TOP_TABLE_COLUMNS],
         top_tables_limit: 25,
         min_table_size_mb: 0,
         migration_blockers: false,
@@ -107,9 +119,11 @@ function buildTemplateRequest(tpl: ReportTemplate, base?: ReportRequest): Report
     scope: { ...scope },
     sections: {
       executive_kpis: true,
+      kpi_items: [...ALL_EXECUTIVE_KPIS],
       database_inventory: true,
       inventory_columns: ['server', 'engine', 'database', 'operational_status', 'applications', 'owner', 'description', 'size_total', 'size_breakdown', 'objects_count', 'routines_count', 'activity', 'last_use', 'sessions'],
       top_tables: false,
+      top_tables_columns: [...ALL_TOP_TABLE_COLUMNS],
       top_tables_limit: 25,
       min_table_size_mb: 0,
       migration_blockers: false,
@@ -141,6 +155,7 @@ const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const docTabOpen = ref(false)
 const showConfigPanel = ref(true)
+const exportSectionKeys = ref<ReportSectionKey[] | null>(null)
 
 let previewSeq = 0
 let docSeq = 0
@@ -156,6 +171,22 @@ function normalizedPayload(formatOverride?: ReportFormat): ReportRequest {
       redact_hosts: meta.value?.enforce_host_redaction ? true : request.value.branding.redact_hosts,
     },
   }
+}
+
+function applyExportSectionFilter(payload: ReportRequest, overrideKeys?: ReportSectionKey[]): ReportRequest {
+  const effective = overrideKeys ?? exportSectionKeys.value
+  if (!effective) return payload
+  const allowed = new Set<ReportSectionKey>(effective)
+  const nextSections = { ...payload.sections }
+  for (const key of REPORT_SECTION_KEYS) {
+    nextSections[key] = Boolean(payload.sections[key] && allowed.has(key))
+  }
+  if (overrideKeys) {
+    for (const key of overrideKeys) {
+      nextSections[key] = true
+    }
+  }
+  return { ...payload, sections: nextSections }
 }
 
 async function loadMeta(): Promise<void> {
@@ -210,7 +241,7 @@ async function loadHtmlDocument(): Promise<void> {
   loadingDoc.value = true
   error.value = null
   try {
-    const res = await api.generateCustomReport(normalizedPayload('html'))
+    const res = await api.generateCustomReport(applyExportSectionFilter(normalizedPayload('html')))
     if (seq !== docSeq) return
     htmlDoc.value = res.content
   } catch (err) {
@@ -268,6 +299,8 @@ function handleApplyPreset(preset: ReportPresetRecord): void {
       sections: {
         ...base.sections,
         ...(parsed.sections ?? {}),
+        kpi_items: parsed.sections?.kpi_items?.length ? parsed.sections.kpi_items : [...ALL_EXECUTIVE_KPIS],
+        top_tables_columns: parsed.sections?.top_tables_columns?.length ? parsed.sections.top_tables_columns : [...ALL_TOP_TABLE_COLUMNS],
         cleanup_criteria: { ...defaultCleanupCriteria(), ...(parsed.sections?.cleanup_criteria ?? {}) },
       },
       branding: {
@@ -317,7 +350,38 @@ async function exportFormat(format: ReportFormat): Promise<void> {
   error.value = null
   notice.value = null
   try {
-    const rep = await api.generateCustomReport(normalizedPayload(format))
+    const rep = await api.generateCustomReport(applyExportSectionFilter(normalizedPayload(format)))
+    const filterName = format === 'html' ? 'HTML' : format === 'csv' ? 'CSV' : 'Markdown'
+    const filterPattern = format === 'html' ? '*.html' : format === 'csv' ? '*.csv' : '*.md'
+    if (api.saveTextExportFile) {
+      const savedPath = await api.saveTextExportFile(rep.suggested_filename, filterName, filterPattern, rep.content)
+      if (savedPath) {
+        notice.value = t('reports.savedFile', { path: savedPath })
+      }
+    }
+  } catch (err) {
+    error.value = t('reports.errorExport', { error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function exportSingleSection(sectionKey: ReportSectionKey, format: ReportFormat): Promise<void> {
+  if (!api.generateCustomReport) return
+  exporting.value = true
+  error.value = null
+  notice.value = null
+  try {
+    let payload: ReportRequest
+    if (format === 'csv') {
+      const csvTarget = sectionToCSVTarget(sectionKey)
+      if (!csvTarget) return
+      payload = normalizedPayload('csv')
+      payload = { ...payload, branding: { ...payload.branding, csv_target: csvTarget } }
+    } else {
+      payload = applyExportSectionFilter(normalizedPayload(format), [sectionKey])
+    }
+    const rep = await api.generateCustomReport(payload)
     const filterName = format === 'html' ? 'HTML' : format === 'csv' ? 'CSV' : 'Markdown'
     const filterPattern = format === 'html' ? '*.html' : format === 'csv' ? '*.csv' : '*.md'
     if (api.saveTextExportFile) {
@@ -339,7 +403,7 @@ async function copyMarkdown(): Promise<void> {
   error.value = null
   notice.value = null
   try {
-    const rep = await api.generateCustomReport(normalizedPayload('markdown'))
+    const rep = await api.generateCustomReport(applyExportSectionFilter(normalizedPayload('markdown')))
     if (!navigator.clipboard?.writeText) {
       throw new Error(t('common.clipboardCopyFailed'))
     }
@@ -352,7 +416,23 @@ async function copyMarkdown(): Promise<void> {
   }
 }
 
+watch(
+  () => getActiveSectionKeys(request.value.sections),
+  (active) => {
+    if (exportSectionKeys.value === null) return
+    const activeSet = new Set(active)
+    const pruned = exportSectionKeys.value.filter((k) => activeSet.has(k))
+    if (pruned.length === 0 || pruned.length === active.length) {
+      exportSectionKeys.value = null
+    } else if (pruned.length !== exportSectionKeys.value.length) {
+      exportSectionKeys.value = pruned
+    }
+  },
+)
 watch(request, scheduleRefresh, { deep: true })
+watch(exportSectionKeys, () => {
+  if (docTabOpen.value) void loadHtmlDocument()
+}, { deep: true })
 watch(locale, scheduleRefresh)
 watch(() => serversStore.catalogVersion, () => {
   void loadMeta()
@@ -439,11 +519,14 @@ onUnmounted(() => {
           :exporting="exporting"
           :error="error"
           :notice="notice"
+          :export-section-keys="exportSectionKeys"
           @update:csv-target="updateCSVTarget"
+          @update:export-section-keys="exportSectionKeys = $event"
           @save-html="exportFormat('html')"
           @save-csv="exportFormat('csv')"
           @save-md="exportFormat('markdown')"
           @copy-md="copyMarkdown"
+          @export-section="exportSingleSection"
           @load-doc="loadHtmlDocument"
           @retry="loadMeta"
         />

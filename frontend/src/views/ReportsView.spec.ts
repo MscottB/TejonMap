@@ -612,4 +612,195 @@ describe('ReportsView', () => {
     await scopeToggle.trigger('click')
     expect(scopeToggle.attributes('aria-expanded')).toBe('true')
   })
+
+  it('supports selectable KPIs, top table columns, inline glossary, selective export, 1-click section export, and translated status/tables', async () => {
+    const { api, previewSpy, generateSpy } = buildMockApi(false)
+    previewSpy.mockResolvedValue({
+      scope_label: 'Todo el espacio de trabajo',
+      preview_limit: 100,
+      summary: {
+        servers_count: 1,
+        databases_count: 1,
+        tables_count: 2,
+        total_size_mb: 512,
+        data_mb: 400,
+        index_mb: 62,
+        log_mb: 50,
+        free_mb: 10,
+        identified_db_count: 1,
+        identified_size_mb: 512,
+        unmapped_db_count: 0,
+        unmapped_size_mb: 0,
+        cleanup_candidate_count: 1,
+        cleanup_candidate_mb: 512,
+        reclaimable_free_and_log_mb: 10,
+        blocker_count: 1,
+        idle_db_count: 0,
+        access_risk_count: 1,
+        failing_job_count: 1,
+        redacted: false,
+        policy_forced_redaction: false,
+        generated_at: '2026-12-22T12:00:00Z',
+      },
+      data: {
+        databases: [
+          {
+            server_id: 'srv-1',
+            server_name: 'SQL-PROD-01',
+            engine: 'mssql',
+            engine_version: '16.0',
+            database_id: 'db-1',
+            database_name: 'ERP_Core',
+            state: 'ONLINE',
+            operational_status: 'active',
+            applications: 'Portal',
+            owner: 'dbo',
+            description: '',
+            size_mb: 512,
+            data_mb: 400,
+            index_mb: 62,
+            log_mb: 50,
+            free_mb: 10,
+            objects_count: 2,
+            views_count: 0,
+            routines_count: 1,
+            read_ops: 10,
+            write_ops: 2,
+            last_activity_at: '2026-12-22T10:00:00Z',
+            active_sessions: 1,
+            last_scanned_at: '2026-12-22T11:00:00Z',
+            is_favorite: false,
+          },
+        ],
+        top_tables: [
+          {
+            server_name: 'SQL-PROD-01',
+            database_name: 'ERP_Core',
+            schema_name: 'dbo',
+            object_name: 'Invoices',
+            object_type: 'table',
+            row_estimate: 1000,
+            total_mb: 120,
+            data_mb: 80,
+            index_mb: 20,
+            lob_mb: 10,
+            free_mb: 10,
+            heavy_columns: 1,
+            heavy_col_names: 'payload',
+            max_pg_col_est_mb: 0,
+          },
+        ],
+        blockers: [
+          { severity: 'high', category: 'encrypted', server_name: 'SQL-PROD-01', database_name: 'ERP_Core', item_name: 'sp_Enc', detail: 'Encrypted', size_mb: 0 },
+        ],
+        dependencies: [
+          { kind: 'shared_database', source_server: 'SQL-PROD-01', source_db: 'ERP_Core', source_item: 'ERP_Core', target_server: 'SQL-PROD-01', target_db: 'ERP_Core', target_detail: '2 apps' },
+        ],
+        accounts: [
+          { server_name: 'SQL-PROD-01', database_name: 'ERP_Core', principal_name: 'app_ro', principal_type: 'SQL_USER', is_privileged: false, is_disabled: false, grant_count: 3, deny_count: 0, custodian: 'DBA' },
+        ],
+        access_risks: [
+          { severity: 'high', risk_code: 'priv', server_name: 'SQL-PROD-01', database_name: '', principal_name: 'ops_sa', principal_type: 'SQL_LOGIN', detail: 'No custodian', grant_count: 5, deny_count: 0, custodian: '' },
+        ],
+        failing_jobs: [
+          { server_name: 'SQL-PROD-01', job_name: 'ETL_Job', enabled: true, run_count: 5, fail_count: 1, fail_rate_pct: 20, last_run_at: '2026-12-22 02:00:00', last_failed_at: '2026-12-22 02:00:00', last_status: 'failed', last_error: 'Timeout' },
+        ],
+        cleanup: [
+          { server_name: 'SQL-PROD-01', database_name: 'ERP_Core', status: 'deprecated', reason: 'estado:deprecated', inbound_refs: 0, size_mb: 512, free_mb: 10, excess_log_mb: 0, reclaimable_mb: 512, applications: 'Portal', days_since_activity: 40 },
+        ],
+        total_databases: 1,
+        total_top_tables: 1,
+        total_blockers: 1,
+        total_dependencies: 1,
+        total_accounts: 1,
+        total_access_risks: 1,
+        total_failing_jobs: 1,
+        total_cleanup: 1,
+      },
+    })
+    setApiOverride({
+      ...createFallbackMockApi(),
+      ...api,
+      listReportPresets: vi.fn().mockResolvedValue([]),
+    })
+
+    const wrapper = mount(ReportsView)
+    await flushPromises()
+
+    // Translated operational_status in Inventory preview.
+    const invRowText = wrapper.find('table tbody tr').text()
+    expect(invRowText).toContain('Activa')
+    expect(invRowText).not.toContain('active')
+
+    // Enable Top Tables, Cleanup, and secondary sections to check tables & selective export.
+    await wrapper.get('[data-testid="report-tpl-migration"]').trigger('click')
+    await wrapper.get('[data-testid="report-sec-cleanup"]').setValue(true)
+    await wrapper.get('[data-testid="report-sec-failing-jobs"]').setValue(true)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    // KPI selection hides unchecked KPI cards.
+    await wrapper.get('[data-testid="report-kpi-opt-cleanup"]').setValue(false)
+    expect(wrapper.find('[data-testid="report-kpi-reclaimable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="report-kpi-cleanup"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').text()).toContain('Libre interno + Log > Datos')
+
+    // Top Tables column selection + renamed "Sin usar (interno)".
+    const unusedLabel = wrapper.get('[data-testid="report-toptbl-col-unused"]').element.parentElement?.textContent ?? ''
+    expect(unusedLabel).toContain('Sin usar (interno)')
+    await wrapper.get('[data-testid="report-toptbl-col-lob"]').setValue(false)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+    const topTblHeaders = wrapper.get('[data-testid="report-preview-top_tables"]').findAll('thead th').map((h) => h.text())
+    expect(topTblHeaders.some((t) => t.includes('Sin usar (interno)'))).toBe(true)
+    expect(topTblHeaders.some((t) => t.includes('LOB/TOAST'))).toBe(false)
+
+    // Inline glossary toggle explains metrics.
+    await wrapper.get('[data-testid="report-glossary-toggle"]').trigger('click')
+    const glossaryText = wrapper.get('[data-testid="report-glossary-panel"]').text()
+    expect(glossaryText).toContain('Sin usar (interno)')
+    expect(glossaryText).toContain('Recuperable')
+    expect(glossaryText).toContain('Libre / log excesivo')
+
+    // Cleanup criteria summary visible above preview table and secondary sections render as tables.
+    expect(wrapper.get('[data-testid="report-cleanup-criteria-summary"]').text()).toContain('Criterios aplicados')
+    for (const sec of ['blockers', 'dependencies', 'accounts', 'access-risks', 'failing-jobs', 'cleanup']) {
+      expect(wrapper.find(`[data-testid="report-preview-${sec}"] table thead`).exists()).toBe(true)
+    }
+
+    // Branding glossary toggle sets hide_glossary: true.
+    const includeGloss = wrapper.get('[data-testid="report-include-glossary"]')
+    expect((includeGloss.element as HTMLInputElement).checked).toBe(true)
+    await includeGloss.setValue(false)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+    expect(previewSpy.mock.calls.at(-1)?.[0].branding.hide_glossary).toBe(true)
+
+    // Selective export popover filters exported sections without mutating screen selection.
+    await wrapper.get('[data-testid="report-export-scope-btn"]').trigger('click')
+    await wrapper.get('[data-testid="report-export-sec-top_tables"]').setValue(true)
+    await wrapper.get('[data-testid="report-export-sec-database_inventory"]').setValue(false)
+    await wrapper.get('[data-testid="report-save-html"]').trigger('click')
+    await flushPromises()
+    const exportedReq = generateSpy.mock.calls.at(-1)?.[0]
+    expect(exportedReq.sections.top_tables).toBe(true)
+    expect(exportedReq.sections.database_inventory).toBe(false)
+    // Screen still shows database_inventory section.
+    expect(wrapper.find('[data-testid="report-preview-database_inventory"]').exists()).toBe(true)
+
+    // 1-click per-section export (HTML & CSV).
+    await wrapper.get('[data-testid="report-only-top_tables-html"]').trigger('click')
+    await flushPromises()
+    const onlyHtmlReq = generateSpy.mock.calls.at(-1)?.[0]
+    expect(onlyHtmlReq.sections.top_tables).toBe(true)
+    expect(onlyHtmlReq.sections.database_inventory).toBe(false)
+    expect(onlyHtmlReq.sections.cleanup_candidates).toBe(false)
+    expect(onlyHtmlReq.sections.executive_kpis).toBe(false)
+
+    await wrapper.get('[data-testid="report-only-top_tables-csv"]').trigger('click')
+    await flushPromises()
+    const onlyCsvReq = generateSpy.mock.calls.at(-1)?.[0]
+    expect(onlyCsvReq.branding.format).toBe('csv')
+    expect(onlyCsvReq.branding.csv_target).toBe('top_tables')
+  })
 })

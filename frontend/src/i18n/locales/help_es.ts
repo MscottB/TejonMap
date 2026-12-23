@@ -325,11 +325,11 @@ export const helpEs = {
   'helpCenter.mod.reports.b2':
     'Alcance combinado: todo el espacio, uno o varios servidores (con endpoint y conteo de BDs), bases exactas multiservidor, aplicación o grupo de favoritos, más filtros de estado, sin dueño y días sin uso (30, 60, 90 o 180).',
   'helpCenter.mod.reports.b3':
-    'Columnas y criterios ajustables: incluye Host / IP, Puerto e Instancia por separado, Último uso, Días sin uso, Lecturas / Escrituras, Rutinas y Sesiones; desglosa Datos · Índices · Log · Libre y personaliza reglas de candidatas a limpieza sin marcar ventanas cortas o desconocidas.',
+    'KPIs, columnas y criterios ajustables: elige indicadores del resumen ejecutivo y columnas tanto en inventario (Host / IP, Puerto, Instancia, Último uso, Lecturas / Escrituras, Rutinas, Sesiones) como en tablas pesadas («Sin usar (interno)» = Total − Datos − Índices − LOB/TOAST), con reglas y fórmula visibles de candidatas a limpieza.',
   'helpCenter.mod.reports.b4':
     'Bloques opcionales de riesgos de acceso multiservidor y tareas programadas con fallos, con exportación a HTML autocontenido (logo de TejonMap opcional y listo para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown.',
   'helpCenter.mod.reports.b5':
-    'Interfaz adaptable con paneles desplegables, barra de acciones fija, botón Ocultar / Mostrar configuración, tablas con encabezados fijos, alcance dinámico y ocultamiento de secretos / anonimización bajo demanda o por política TI.',
+    'Exportación selectiva y guía integrada: exporta todas las secciones activas, un subconjunto sin alterar tu vista previa o una sola sección en un clic (HTML/CSV/MD), consulta la guía rápida en pantalla o inclúyela en HTML/Markdown; mantiene las direcciones Host / IP sin cortes al imprimir a PDF y aplica anonimización bajo demanda o por política TI.',
   'helpCenter.mod.reports.caption':
     'Módulo Reportes offline con plantillas, alcance granular y vista previa HTML/CSV/Markdown.',
 

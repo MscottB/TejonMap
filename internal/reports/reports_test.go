@@ -623,3 +623,110 @@ func TestReportsCleanupCriteriaDynamicScopeAndBreakdown(t *testing.T) {
 		t.Fatalf("HTML missing reclaimable KPI title explanation")
 	}
 }
+
+func TestReportsCustomKPIsTopTablesColumnsGlossaryAndNoWrapIP(t *testing.T) {
+	ds := sampleDataset()
+
+	// 1. Selective KPIItems + empty default backfill.
+	normDefault := NormalizeRequest(ReportRequest{Template: TemplateInventory})
+	if len(normDefault.Sections.KPIItems) != len(AllExecutiveKPIs) {
+		t.Fatalf("expected default KPIItems len=%d, got %v", len(AllExecutiveKPIs), normDefault.Sections.KPIItems)
+	}
+	if len(normDefault.Sections.TopTablesColumns) != len(AllTopTablesColumns) {
+		t.Fatalf("expected default TopTablesColumns len=%d, got %v", len(AllTopTablesColumns), normDefault.Sections.TopTablesColumns)
+	}
+
+	req := ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{
+			ExecutiveKPIs:     true,
+			KPIItems:          []string{"databases", "reclaimable"},
+			DatabaseInventory: true,
+			InventoryColumns:  []string{"server", "server_host", "server_instance", "database"},
+			TopTables:         true,
+			TopTablesColumns:  []string{"server", "object", "total", "unused"},
+			CleanupCandidates: true,
+		},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	}
+
+	htmlRep := GenerateReport(ds, req)
+	// Only chosen KPIs should appear in executive summary.
+	if !strings.Contains(htmlRep.Content, "Bases de datos") || !strings.Contains(htmlRep.Content, "Libre / log excesivo") {
+		t.Fatalf("expected selected KPIs in HTML")
+	}
+	if strings.Contains(htmlRep.Content, `<div class="lbl">Servidores</div>`) || strings.Contains(htmlRep.Content, `<div class="lbl">Identificadas</div>`) {
+		t.Fatalf("unselected KPIs must not appear in HTML:\n%s", htmlRep.Content)
+	}
+	if !strings.Contains(htmlRep.Content, "Libre interno + Log &gt; Datos") && !strings.Contains(htmlRep.Content, "Libre interno + Log > Datos") {
+		t.Fatalf("expected visible reclaimable formula subtitle in HTML")
+	}
+
+	// Host/IP wrapping fix: CSS word-break:normal + .nowrap on server_host & server_instance.
+	if !strings.Contains(htmlRep.Content, "word-break:normal") || !strings.Contains(htmlRep.Content, ".nowrap{white-space:nowrap}") {
+		t.Fatalf("expected nowrap CSS rule and word-break:normal in HTML")
+	}
+	if !strings.Contains(htmlRep.Content, `<td class="nowrap">10.20.30.40</td>`) {
+		t.Fatalf("expected server_host cell to carry nowrap class in HTML")
+	}
+
+	// TopTables selective columns + renamed "Sin usar (interno)".
+	if !strings.Contains(htmlRep.Content, "Sin usar (interno)") {
+		t.Fatalf("expected Sin usar (interno) label in HTML TopTables")
+	}
+	if !strings.Contains(htmlRep.Content, "Total − Datos − Índices − LOB") {
+		t.Fatalf("expected unused formula note in HTML TopTables")
+	}
+	if strings.Contains(htmlRep.Content, ">LOB/TOAST</th>") || strings.Contains(htmlRep.Content, ">Filas (est.)</th>") {
+		t.Fatalf("unselected TopTables columns must not appear in HTML")
+	}
+
+	// Cleanup active criteria note + default glossary.
+	if !strings.Contains(htmlRep.Content, "Criterios aplicados") || !strings.Contains(htmlRep.Content, "Libre interno") {
+		t.Fatalf("expected cleanup criteria note and Libre interno header in HTML")
+	}
+	if !strings.Contains(htmlRep.Content, "Guía de métricas y criterios") {
+		t.Fatalf("expected glossary section by default in HTML")
+	}
+
+	// HideGlossary omits glossary section in HTML and Markdown.
+	noGlossReq := req
+	noGlossReq.Branding.HideGlossary = true
+	htmlNoGloss := GenerateReport(ds, noGlossReq)
+	if strings.Contains(htmlNoGloss.Content, "Guía de métricas y criterios") {
+		t.Fatalf("expected glossary hidden when HideGlossary=true in HTML")
+	}
+
+	// 2. Markdown respects KPIItems, TopTablesColumns, cleanup criteria, and glossary toggle.
+	mdReq := req
+	mdReq.Branding.Format = FormatMarkdown
+	mdRep := GenerateReport(ds, mdReq)
+	if !strings.Contains(mdRep.Content, "| Bases de datos |") || !strings.Contains(mdRep.Content, "| Libre / log excesivo |") {
+		t.Fatalf("expected selected KPIs in Markdown:\n%s", mdRep.Content)
+	}
+	if strings.Contains(mdRep.Content, "| Servidores |") || strings.Contains(mdRep.Content, "| Identificadas |") {
+		t.Fatalf("unselected KPIs must not appear in Markdown:\n%s", mdRep.Content)
+	}
+	if !strings.Contains(mdRep.Content, "Sin usar (interno)") || strings.Contains(mdRep.Content, "| LOB/TOAST |") {
+		t.Fatalf("expected selective TopTables columns in Markdown:\n%s", mdRep.Content)
+	}
+	if !strings.Contains(mdRep.Content, "> **Criterios aplicados:**") || !strings.Contains(mdRep.Content, "## Guía de métricas y criterios") {
+		t.Fatalf("expected cleanup criteria quote and glossary in Markdown:\n%s", mdRep.Content)
+	}
+	mdNoGloss := mdReq
+	mdNoGloss.Branding.HideGlossary = true
+	if strings.Contains(GenerateReport(ds, mdNoGloss).Content, "## Guía de métricas y criterios") {
+		t.Fatalf("expected glossary hidden when HideGlossary=true in Markdown")
+	}
+
+	// 3. CSV TopTables respects TopTablesColumns and emits Unused_Internal_MB.
+	csvReq := req
+	csvReq.Branding.Format = FormatCSV
+	csvReq.Branding.CSVTarget = CSVTargetTopTables
+	csvRep := GenerateReport(ds, csvReq)
+	firstLine := strings.SplitN(strings.TrimPrefix(csvRep.Content, "\xef\xbb\xbf"), "\r\n", 2)[0]
+	wantCSV := "Server,Schema,Object,Type,Total_MB,Unused_Internal_MB"
+	if firstLine != wantCSV {
+		t.Fatalf("CSV TopTables header mismatch: got %q, want %q", firstLine, wantCSV)
+	}
+}

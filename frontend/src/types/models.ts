@@ -2299,9 +2299,11 @@ export interface ReportCleanupCriteria {
 
 export interface ReportSections {
   executive_kpis: boolean
+  kpi_items?: string[]
   database_inventory: boolean
   inventory_columns: string[]
   top_tables: boolean
+  top_tables_columns?: string[]
   top_tables_limit: number
   min_table_size_mb: number
   migration_blockers: boolean
@@ -2321,6 +2323,7 @@ export interface ReportBranding {
   format: ReportFormat | string
   csv_target: ReportCSVTarget | string
   redact_hosts: boolean
+  hide_glossary?: boolean
 }
 
 export interface ReportRequest {

@@ -38,23 +38,34 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 		summary.Redacted,
 	)
 
-	if req.Sections.ExecutiveKPIs {
+	if req.Sections.ExecutiveKPIs && len(req.Sections.KPIItems) > 0 {
 		fmt.Fprintf(&b, "## %s\n\n", tern(en, "Executive Summary", "Resumen Ejecutivo"))
 		fmt.Fprintf(&b, "| %s | %s |\n| --- | ---: |\n", tern(en, "Metric", "Métrica"), tern(en, "Value", "Valor"))
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Servers", "Servidores"), summary.ServersCount)
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases", "Bases de datos"), summary.DatabasesCount)
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Tables", "Tablas"), summary.TablesCount)
-		fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
-		if breakdown := formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en); breakdown != "" {
-			fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Storage breakdown", "Desglose (Datos / Índices / Log / Libre)"), mdCell(breakdown))
+		for _, kpi := range req.Sections.KPIItems {
+			switch kpi {
+			case "servers":
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Servers", "Servidores"), summary.ServersCount)
+			case "databases":
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases", "Bases de datos"), summary.DatabasesCount)
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Tables", "Tablas"), summary.TablesCount)
+			case "total_size":
+				fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
+				if breakdown := formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en); breakdown != "" {
+					fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Storage breakdown", "Desglose (Datos / Índices / Log / Libre)"), mdCell(breakdown))
+				}
+			case "identified":
+				fmt.Fprintf(&b, "| %s | %d / %d (%s) |\n", tern(en, "Identified databases", "Bases identificadas"), summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB))
+			case "cleanup":
+				fmt.Fprintf(&b, "| %s | %d (%s) |\n", tern(en, "Cleanup candidates", "Candidatas a limpieza"), summary.CleanupCandidateCount, formatSizeMB(summary.CleanupCandidateMB))
+			case "reclaimable":
+				fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB))
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Idle databases", "Bases sin uso"), summary.IdleDBCount)
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Access risk findings", "Riesgos de acceso"), summary.AccessRiskCount)
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Failing scheduled jobs", "Jobs con fallos"), summary.FailingJobCount)
+				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Risk / blocker items", "Riesgos / bloqueadores"), summary.BlockerCount)
+			}
 		}
-		fmt.Fprintf(&b, "| %s | %d / %d (%s) |\n", tern(en, "Identified databases", "Bases identificadas"), summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB))
-		fmt.Fprintf(&b, "| %s | %d (%s) |\n", tern(en, "Cleanup candidates", "Candidatas a limpieza"), summary.CleanupCandidateCount, formatSizeMB(summary.CleanupCandidateMB))
-		fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB))
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Idle databases", "Bases sin uso"), summary.IdleDBCount)
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Access risk findings", "Riesgos de acceso"), summary.AccessRiskCount)
-		fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Failing scheduled jobs", "Jobs con fallos"), summary.FailingJobCount)
-		fmt.Fprintf(&b, "| %s | %d |\n\n", tern(en, "Risk / blocker items", "Riesgos / bloqueadores"), summary.BlockerCount)
+		b.WriteByte('\n')
 	}
 
 	if req.Sections.DatabaseInventory {
@@ -86,17 +97,58 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 
 	if req.Sections.TopTables {
 		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Heaviest Tables", "Tablas más Pesadas"), len(data.TopTables))
+		if hasItem(req.Sections.TopTablesColumns, "unused") {
+			fmt.Fprintf(&b, "> **%s:** %s\n\n",
+				tern(en, "Note", "Nota"),
+				tern(en,
+					"Unused (internal) = Total − Data − Indexes − LOB/TOAST (allocated inside the table, not OS disk free space).",
+					"Sin usar (interno) = Total − Datos − Índices − LOB/TOAST (espacio reservado dentro de la tabla, no disco libre del servidor).",
+				),
+			)
+		}
 		if len(data.TopTables) > 0 {
-			b.WriteString("| Server | Database | Object | Rows | Total | Data | Index | LOB/TOAST | Free | Heavy cols |\n")
-			b.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
-			for _, r := range data.TopTables {
-				heavy := "—"
-				if r.HeavyColumns > 0 {
-					heavy = fmt.Sprintf("%d (%s)", r.HeavyColumns, r.HeavyColNames)
+			headers := make([]string, 0, len(req.Sections.TopTablesColumns))
+			seps := make([]string, 0, len(req.Sections.TopTablesColumns))
+			for _, col := range req.Sections.TopTablesColumns {
+				headers = append(headers, mdCell(topTableColLabel(col, en)))
+				if topTableColIsNum(col) {
+					seps = append(seps, "---:")
+				} else {
+					seps = append(seps, "---")
 				}
-				fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s | %s | %s | %s | %s |\n",
-					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(qualifiedName(r.SchemaName, r.ObjectName)),
-					r.RowEstimate, formatSizeMB(r.TotalMB), formatSizeMB(r.DataMB), formatSizeMB(r.IndexMB), formatSizeMB(r.LobMB), formatSizeMB(r.FreeMB), mdCell(heavy))
+			}
+			fmt.Fprintf(&b, "| %s |\n| %s |\n", strings.Join(headers, " | "), strings.Join(seps, " | "))
+			for _, r := range data.TopTables {
+				vals := make([]string, 0, len(req.Sections.TopTablesColumns))
+				for _, col := range req.Sections.TopTablesColumns {
+					switch col {
+					case "server":
+						vals = append(vals, mdCell(r.ServerName))
+					case "database":
+						vals = append(vals, mdCell(r.DatabaseName))
+					case "object":
+						vals = append(vals, mdCell(qualifiedName(r.SchemaName, r.ObjectName)))
+					case "rows":
+						vals = append(vals, fmt.Sprintf("%d", r.RowEstimate))
+					case "total":
+						vals = append(vals, formatSizeMB(r.TotalMB))
+					case "data":
+						vals = append(vals, formatSizeMB(r.DataMB))
+					case "indexes":
+						vals = append(vals, formatSizeMB(r.IndexMB))
+					case "lob":
+						vals = append(vals, formatSizeMB(r.LobMB))
+					case "unused":
+						vals = append(vals, formatSizeMB(r.FreeMB))
+					case "heavy_cols":
+						heavy := "—"
+						if r.HeavyColumns > 0 {
+							heavy = fmt.Sprintf("%d (%s)", r.HeavyColumns, r.HeavyColNames)
+						}
+						vals = append(vals, mdCell(heavy))
+					}
+				}
+				fmt.Fprintf(&b, "| %s |\n", strings.Join(vals, " | "))
 			}
 			b.WriteByte('\n')
 		}
@@ -175,8 +227,13 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 
 	if req.Sections.CleanupCandidates {
 		fmt.Fprintf(&b, "## %s (%d)\n\n", tern(en, "Cleanup Candidates", "Candidatas a Limpieza"), len(data.Cleanup))
+		fmt.Fprintf(&b, "> **%s:** %s\n\n", tern(en, "Active criteria", "Criterios aplicados"), mdCell(formatCleanupCriteriaNote(req.Sections.CleanupCriteria, en)))
 		if len(data.Cleanup) > 0 {
-			b.WriteString("| Server | Database | Status | Last use / Idle | Reason | Inbound | Size | Free | Excess Log | Reclaimable |\n")
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+				tern(en, "Server", "Servidor"), tern(en, "Database", "BD"), tern(en, "Status", "Estado"),
+				tern(en, "Last use / Idle", "Último uso / Inact."), tern(en, "Reason", "Motivo"),
+				tern(en, "Inbound", "Refs."), tern(en, "Size", "Peso"),
+				tern(en, "Internal free", "Libre interno"), tern(en, "Excess Log", "Exceso log"), tern(en, "Reclaimable", "Recuperable"))
 			b.WriteString("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
 			for _, r := range data.Cleanup {
 				lastUse := formatLastUseCell(r.ActivityVerdict, r.LastActivityAt, r.ObservationSince, r.RestartedAfterLastUse, en)
@@ -186,6 +243,16 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s | %s |\n",
 					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(statusLabel(r.Status, en)), mdCell(lastUse), mdCell(r.Reason), r.InboundRefs,
 					formatSizeMB(r.SizeMB), formatSizeMB(r.FreeMB), formatSizeMB(r.ExcessLogMB), formatSizeMB(r.ReclaimableMB))
+			}
+			b.WriteByte('\n')
+		}
+	}
+
+	if !req.Branding.HideGlossary {
+		if entries := buildReportGlossary(req, en); len(entries) > 0 {
+			fmt.Fprintf(&b, "## %s\n\n", tern(en, "Metrics & Criteria Guide", "Guía de métricas y criterios"))
+			for _, g := range entries {
+				fmt.Fprintf(&b, "- **%s:** %s\n", mdCell(g.Term), mdCell(g.Desc))
 			}
 			b.WriteByte('\n')
 		}

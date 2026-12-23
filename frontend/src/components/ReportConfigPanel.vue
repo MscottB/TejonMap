@@ -12,6 +12,7 @@ import type {
   ReportTemplate,
 } from '../types/models'
 import { dbStatusDotClass, isDatabaseStatus } from '../utils/dbStatus'
+import { ALL_EXECUTIVE_KPIS, ALL_TOP_TABLE_COLUMNS, statusDisplayLabel } from '../utils/reportOptions'
 import { formatSizeMB } from '../utils/storageSizing'
 
 const props = withDefaults(
@@ -154,6 +155,62 @@ function submitPreset(): void {
 
 const ALL_STATUSES = ['active', 'testing', 'backup', 'unused', 'deprecated', 'decommissioned', 'unclassified'] as const
 
+const kpiItemDefs = computed<Array<{ id: string; label: string; desc: string }>>(() => [
+  { id: 'servers', label: t('reports.kpiServers'), desc: t('reports.kpiServersDesc') },
+  { id: 'databases', label: t('reports.kpiDatabases'), desc: t('reports.kpiDatabasesDesc') },
+  { id: 'total_size', label: t('reports.kpiTotalSize'), desc: t('reports.kpiTotalSizeDesc') },
+  { id: 'identified', label: t('reports.kpiIdentified'), desc: t('reports.kpiIdentifiedDesc') },
+  { id: 'cleanup', label: t('reports.kpiCleanup'), desc: t('reports.kpiCleanupDesc') },
+  { id: 'reclaimable', label: t('reports.kpiReclaimable'), desc: t('reports.kpiReclaimableDesc') },
+])
+
+const topTableColumnDefs = computed<Array<{ id: string; label: string; hint?: string }>>(() => [
+  { id: 'server', label: t('reports.topTblColServer') },
+  { id: 'database', label: t('reports.topTblColDatabase') },
+  { id: 'object', label: t('reports.topTblColObject') },
+  { id: 'rows', label: t('reports.topTblColRows'), hint: t('reports.topTblColRowsHint') },
+  { id: 'total', label: t('reports.topTblColTotal'), hint: t('reports.topTblColTotalHint') },
+  { id: 'data', label: t('reports.topTblColData'), hint: t('reports.topTblColDataHint') },
+  { id: 'indexes', label: t('reports.topTblColIndexes'), hint: t('reports.topTblColIndexesHint') },
+  { id: 'lob', label: t('reports.topTblColLob'), hint: t('reports.topTblColLobHint') },
+  { id: 'unused', label: t('reports.topTblColUnused'), hint: t('reports.topTblColUnusedHint') },
+  { id: 'heavy_cols', label: t('reports.topTblColHeavyCols'), hint: t('reports.topTblColHeavyColsHint') },
+])
+
+const selectedKPIs = computed<string[]>(() =>
+  props.modelValue.sections.kpi_items?.length ? props.modelValue.sections.kpi_items : [...ALL_EXECUTIVE_KPIS],
+)
+
+const selectedTopTableCols = computed<string[]>(() =>
+  props.modelValue.sections.top_tables_columns?.length ? props.modelValue.sections.top_tables_columns : [...ALL_TOP_TABLE_COLUMNS],
+)
+
+function toggleKPIItem(kpiId: string): void {
+  const cur = selectedKPIs.value
+  let next: string[]
+  if (cur.includes(kpiId)) {
+    if (cur.length <= 1) return
+    next = cur.filter((k) => k !== kpiId)
+  } else {
+    const order = [...ALL_EXECUTIVE_KPIS] as string[]
+    next = [...cur, kpiId].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  }
+  patchSections({ kpi_items: next })
+}
+
+function toggleTopTableCol(colId: string): void {
+  const cur = selectedTopTableCols.value
+  let next: string[]
+  if (cur.includes(colId)) {
+    if (cur.length <= 1) return
+    next = cur.filter((c) => c !== colId)
+  } else {
+    const order = [...ALL_TOP_TABLE_COLUMNS] as string[]
+    next = [...cur, colId].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  }
+  patchSections({ top_tables_columns: next })
+}
+
 const inventoryColumnDefs = computed<Array<{ id: string; label: string; hint?: string }>>(() => [
   { id: 'server', label: t('reports.colServer') },
   { id: 'server_host', label: t('reports.colServerHost'), hint: t('reports.colServerHostHint') },
@@ -206,15 +263,7 @@ const visibleDBs = computed(() => filteredDBs.value.slice(0, dbVisibleCap.value)
 const redactLocked = computed(() => Boolean(props.meta?.enforce_host_redaction))
 
 function statusText(status: string): string {
-  switch (status) {
-    case 'active': return t('logbook.dbStatus_active')
-    case 'testing': return t('logbook.dbStatus_testing')
-    case 'backup': return t('logbook.dbStatus_backup')
-    case 'unused': return t('logbook.dbStatus_unused')
-    case 'deprecated': return t('logbook.dbStatus_deprecated')
-    case 'decommissioned': return t('logbook.dbStatus_decommissioned')
-    default: return t('reports.statusUnclassified')
-  }
+  return statusDisplayLabel(status, t)
 }
 
 function patchScope(partial: Partial<ReportRequest['scope']>): void {
@@ -689,43 +738,90 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
         </span>
       </div>
       <div v-show="openPanels.sections" class="space-y-3">
-      <div class="space-y-1.5 text-xs text-slate-700">
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.executive_kpis" class="rounded border-slate-300 text-teal-600" @change="patchSections({ executive_kpis: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secKPIs') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.database_inventory" class="rounded border-slate-300 text-teal-600" @change="patchSections({ database_inventory: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secInventory') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.top_tables" class="rounded border-slate-300 text-teal-600" @change="patchSections({ top_tables: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secTopTables') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.migration_blockers" class="rounded border-slate-300 text-teal-600" @change="patchSections({ migration_blockers: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secBlockers') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.cross_dependencies" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cross_dependencies: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secDependencies') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.access_accounts" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_accounts: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secAccounts') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" data-testid="report-sec-access-risks" :checked="Boolean(modelValue.sections.access_risks)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_risks: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secAccessRisks') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" data-testid="report-sec-failing-jobs" :checked="Boolean(modelValue.sections.failing_jobs)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ failing_jobs: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secFailingJobs') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" :checked="modelValue.sections.cleanup_candidates" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cleanup_candidates: ($event.target as HTMLInputElement).checked })" />
-          {{ t('reports.secCleanup') }}
-        </label>
+      <div class="space-y-2 text-xs text-slate-700">
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-executive_kpis" :checked="modelValue.sections.executive_kpis" class="rounded border-slate-300 text-teal-600" @change="patchSections({ executive_kpis: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secKPIs') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secKPIsDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-database_inventory" :checked="modelValue.sections.database_inventory" class="rounded border-slate-300 text-teal-600" @change="patchSections({ database_inventory: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secInventory') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secInventoryDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-top_tables" :checked="modelValue.sections.top_tables" class="rounded border-slate-300 text-teal-600" @change="patchSections({ top_tables: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secTopTables') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secTopTablesDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-migration_blockers" :checked="modelValue.sections.migration_blockers" class="rounded border-slate-300 text-teal-600" @change="patchSections({ migration_blockers: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secBlockers') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secBlockersDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-cross_dependencies" :checked="modelValue.sections.cross_dependencies" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cross_dependencies: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secDependencies') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secDependenciesDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-access_accounts" :checked="modelValue.sections.access_accounts" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_accounts: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secAccounts') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secAccountsDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-access-risks" :checked="Boolean(modelValue.sections.access_risks)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ access_risks: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secAccessRisks') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secAccessRisksDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-failing-jobs" :checked="Boolean(modelValue.sections.failing_jobs)" class="rounded border-slate-300 text-teal-600" @change="patchSections({ failing_jobs: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secFailingJobs') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secFailingJobsDesc') }}</p>
+        </div>
+        <div>
+          <label class="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+            <input type="checkbox" data-testid="report-sec-cleanup" :checked="modelValue.sections.cleanup_candidates" class="rounded border-slate-300 text-teal-600" @change="patchSections({ cleanup_candidates: ($event.target as HTMLInputElement).checked })" />
+            {{ t('reports.secCleanup') }}
+          </label>
+          <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.secCleanupDesc') }}</p>
+        </div>
+      </div>
+
+      <!-- Executive KPI selector -->
+      <div v-if="modelValue.sections.executive_kpis" class="border-t border-slate-100 pt-2.5">
+        <div class="mb-2 text-[11px] font-medium text-slate-600">{{ t('reports.kpiItemsTitle') }}</div>
+        <div class="space-y-1 text-[11px] text-slate-700">
+          <div v-for="kpi in kpiItemDefs" :key="kpi.id">
+            <label class="flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                :data-testid="`report-kpi-opt-${kpi.id}`"
+                :checked="selectedKPIs.includes(kpi.id)"
+                class="rounded border-slate-300 text-teal-600"
+                @change="toggleKPIItem(kpi.id)"
+              />
+              <span>{{ kpi.label }}</span>
+            </label>
+            <p class="pl-5 text-[10px] leading-snug text-slate-500">{{ kpi.desc }}</p>
+          </div>
+        </div>
       </div>
 
       <!-- Inventory columns -->
@@ -752,38 +848,61 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
         </div>
       </div>
 
-      <!-- Top tables tuning -->
-      <div v-if="modelValue.sections.top_tables" class="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2.5 text-[11px]">
-        <label class="space-y-1">
-          <span class="text-slate-600">{{ t('reports.topTablesLimit') }}</span>
-          <select
-            :value="modelValue.sections.top_tables_limit"
-            class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-            @change="patchSections({ top_tables_limit: Number(($event.target as HTMLSelectElement).value) })"
-          >
-            <option :value="10">10</option>
-            <option :value="25">25</option>
-            <option :value="50">50</option>
-            <option :value="100">100</option>
-            <option :value="0">{{ t('reports.topTablesAll') }}</option>
-          </select>
-        </label>
-        <label class="space-y-1">
-          <span class="text-slate-600">{{ t('reports.minTableMB') }}</span>
-          <input
-            type="number"
-            min="0"
-            step="1"
-            :value="modelValue.sections.min_table_size_mb"
-            class="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-            @input="patchSections({ min_table_size_mb: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
-          />
-        </label>
+      <!-- Top tables tuning & columns -->
+      <div v-if="modelValue.sections.top_tables" class="space-y-2 border-t border-slate-100 pt-2.5 text-[11px]">
+        <div class="grid grid-cols-2 gap-2">
+          <label class="space-y-1">
+            <span class="text-slate-600">{{ t('reports.topTablesLimit') }}</span>
+            <select
+              :value="modelValue.sections.top_tables_limit"
+              class="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+              @change="patchSections({ top_tables_limit: Number(($event.target as HTMLSelectElement).value) })"
+            >
+              <option :value="10">10</option>
+              <option :value="25">25</option>
+              <option :value="50">50</option>
+              <option :value="100">100</option>
+              <option :value="0">{{ t('reports.topTablesAll') }}</option>
+            </select>
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-600">{{ t('reports.minTableMB') }}</span>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              :value="modelValue.sections.min_table_size_mb"
+              class="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+              @input="patchSections({ min_table_size_mb: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
+            />
+          </label>
+        </div>
+        <div>
+          <div class="mb-1.5 font-medium text-slate-600">{{ t('reports.topTablesColsTitle') }}</div>
+          <div class="grid grid-cols-2 gap-1 text-slate-700 sm:grid-cols-3 xl:grid-cols-2">
+            <label v-for="col in topTableColumnDefs" :key="col.id" :title="col.hint" class="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                :data-testid="`report-toptbl-col-${col.id}`"
+                :checked="selectedTopTableCols.includes(col.id)"
+                class="rounded border-slate-300 text-teal-600"
+                @change="toggleTopTableCol(col.id)"
+              />
+              <span class="truncate" :class="col.hint ? 'underline decoration-dotted decoration-slate-400 underline-offset-2' : ''">{{ col.label }}</span>
+            </label>
+          </div>
+          <p class="mt-1.5 rounded border border-teal-100 bg-teal-50/70 px-2 py-1 text-[10px] leading-snug text-teal-900">
+            {{ t('reports.topTablesUnusedNote') }}
+          </p>
+        </div>
       </div>
 
       <!-- Configurable cleanup criteria -->
       <div v-if="modelValue.sections.cleanup_candidates" class="space-y-1.5 border-t border-slate-100 pt-2.5 text-[11px] text-slate-700">
         <div class="font-medium text-slate-600">{{ t('reports.cleanupCriteriaTitle') }}</div>
+        <p class="rounded border border-teal-100 bg-teal-50/70 px-2 py-1 text-[10px] leading-snug text-teal-900">
+          {{ t('reports.cleanupCriteriaModeHint') }} {{ t('reports.cleanupReclaimableFormula') }}
+        </p>
         <label class="flex cursor-pointer items-center gap-2">
           <input
             type="checkbox"
@@ -888,6 +1007,19 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
         />
         {{ t('reports.includeLogo') }}
       </label>
+      <div>
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+          <input
+            type="checkbox"
+            data-testid="report-include-glossary"
+            :checked="!modelValue.branding.hide_glossary"
+            class="rounded border-slate-300 text-teal-600"
+            @change="patchBranding({ hide_glossary: !($event.target as HTMLInputElement).checked })"
+          />
+          {{ t('reports.includeGlossary') }}
+        </label>
+        <p class="pl-6 text-[10px] leading-snug text-slate-500">{{ t('reports.includeGlossaryHint') }}</p>
+      </div>
       <label class="block space-y-1 text-[11px] text-slate-600">
         <span>{{ t('reports.customTitleLabel') }}</span>
         <input
