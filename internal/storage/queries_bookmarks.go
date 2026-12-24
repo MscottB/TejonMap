@@ -54,11 +54,13 @@ func unmarshalTagsJSON(raw string) []string {
 
 // SaveSavedQuery inserts or updates a read-only SQL query in SQLite, encrypting sql_text at rest.
 func (s *Store) SaveSavedQuery(ctx context.Context, rec SavedQueryRecord) (SavedQueryRecord, error) {
+	defer s.lockWrite()()
 	return s.saveSavedQueryWithExec(ctx, s.exec(), rec)
 }
 
 // SaveSavedQueriesTx inserts multiple saved queries inside a single atomic SQLite transaction.
 func (s *Store) SaveSavedQueriesTx(ctx context.Context, records []SavedQueryRecord) ([]SavedQueryRecord, error) {
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin saved queries tx: %w", err)
@@ -242,6 +244,7 @@ func (s *Store) UpsertCatalogBookmark(ctx context.Context, rec CatalogBookmarkRe
 	}
 	rec.UpdatedAt = now
 
+	defer s.lockWrite()()
 	encNotes := rec.Notes
 	if err := encryptStrings(s.vault, &encNotes); err != nil {
 		return CatalogBookmarkRecord{}, fmt.Errorf("encrypt bookmark notes: %w", err)

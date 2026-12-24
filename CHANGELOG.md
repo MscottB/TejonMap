@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.40.1
+
+### Español
+- **Activación de frase maestra resistente a cortes:** si la aplicación o el equipo se interrumpen al activar la frase maestra y renovar la clave interna, al volver a desbloquear se completa automáticamente la rotación pendiente y todos tus espacios de trabajo, respaldos previos y credenciales siguen accesibles.
+- **Protección de solo lectura reforzada:** bloquea en SQL Server sentencias pegadas a literales numéricos (`0x...`, `1e0...`) y referencias de 4 partes en uniones ODBC `{ oj ... }` o tras alias llamados `offset`/`window`/`fetch`; en MySQL/MariaDB bloquea funciones peligrosas después de `FROM` (como dentro de `EXTRACT`/`TRIM`), audita correctamente permisos bajo `ANSI_QUOTES` con comillas dobles y permite columnas válidas como `flush`, `status`, `start`, `slave`, `reset` y `query`.
+- **Excepción ÁMBAR más estricta:** detecta y revoca automáticamente la excepción ante privilegios nuevos en otras bases, detiene un escaneo en curso si se revoca la autorización, conserva los hallazgos de las bases no incluidas en un escaneo selectivo y limpia la aceptación en el diálogo si cambian los hallazgos mientras está abierto.
+
+### English
+- **Crash-resilient master passphrase activation:** if the app or machine stops while enabling the master passphrase and rotating the internal key, unlocking resumes and completes the pending rotation automatically so all workspaces, pre-migration backups, and saved credentials stay readable.
+- **Hardened read-only protection:** blocks SQL Server statements glued to numeric literals (`0x...`, `1e0...`) and 4-part linked-server references inside ODBC `{ oj ... }` joins or after aliases named `offset`/`window`/`fetch`; on MySQL/MariaDB blocks dangerous functions placed after `FROM` (such as inside `EXTRACT`/`TRIM`), accurately parses double-quoted `ANSI_QUOTES` grants, and allows valid column names such as `flush`, `status`, `start`, `slave`, `reset`, and `query`.
+- **Stricter AMBER override enforcement:** detects and automatically revokes overrides when new privileges appear in another database, cancels in-progress scans if the override is revoked, preserves AMBER findings for databases omitted from selective scans, and resets confirmation checkboxes when findings change while the dialog is open.
+
 ## v2.40.0
 
 ### Español

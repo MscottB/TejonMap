@@ -195,6 +195,41 @@ func detectAmberEscalation(approvedRaw string, currentReport scanner.AuditReport
 	return len(added) > 0, added
 }
 
+// approvedCoversAllDatabases reports whether the approved AMBER override already covers
+// server-wide superuser privileges (so individual database findings derived from it are expected).
+func approvedCoversAllDatabases(approvedRaw string) bool {
+	for _, fp := range parseROOverrideAuditCodes(approvedRaw) {
+		up := strings.ToUpper(strings.TrimSpace(fp))
+		switch {
+		case strings.HasPrefix(up, "EXCESSIVE_SERVER_ROLE|") && (strings.Contains(up, `"SYSADMIN"`) || strings.Contains(up, "SUPERUSER")):
+			return true
+		case strings.HasPrefix(up, "EXCESSIVE_SERVER_PERMISSION|") && (strings.Contains(up, "CONTROL SERVER") || strings.Contains(up, "SUPERUSER")):
+			return true
+		}
+	}
+	return false
+}
+
+// detectPerDBAmberEscalation checks whether dbAudit introduces AMBER findings outside approvedRaw.
+func detectPerDBAmberEscalation(approvedRaw string, dbAudit scanner.AuditReport) (bool, []string) {
+	if approvedCoversAllDatabases(approvedRaw) {
+		var serverScoped []scanner.AuditIssue
+		for _, iss := range dbAudit.Issues {
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(iss.Code)), "EXCESSIVE_SERVER_") {
+				serverScoped = append(serverScoped, iss)
+			}
+		}
+		if len(serverScoped) == 0 {
+			return false, nil
+		}
+		return detectAmberEscalation(approvedRaw, scanner.AuditReport{
+			Status: dbAudit.Status,
+			Issues: serverScoped,
+		})
+	}
+	return detectAmberEscalation(approvedRaw, dbAudit)
+}
+
 // GrantAmberOverride validates an explicit responsibility acceptance, typed server name confirmation,
 // reason, optional/policy-required ticket, and bounded duration before activating an AMBER catalog override.
 func (s *Service) GrantAmberOverride(req GrantAmberOverrideRequest) (ServerView, error) {

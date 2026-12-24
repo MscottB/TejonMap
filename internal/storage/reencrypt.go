@@ -57,9 +57,92 @@ func (s *Store) ReencryptAll(ctx context.Context, reencrypt func(cipherText stri
 	return totalUpdated, nil
 }
 
+// Checkpoint flushes WAL pages into the main SQLite database file and truncates the WAL.
+// Safe no-op for in-memory or transaction-scoped stores.
+func (s *Store) Checkpoint(ctx context.Context) error {
+	if s == nil || s.db == nil || s.tx != nil || strings.TrimSpace(s.dbPath) == "" {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("wal checkpoint %s: %w", s.dbPath, err)
+	}
+	return nil
+}
+
+// ReencryptDBFile opens a raw SQLite file (without running migrations — safe for
+// .pre-migrate-*.bak backups), re-encrypts all existing encrypted columns idempotently,
+// checkpoints the WAL into the main file, and closes the handle.
+func ReencryptDBFile(ctx context.Context, dbPath string, reencrypt func(cipherText string) (string, error)) (int, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return 0, errors.New("dbPath must not be empty")
+	}
+	if reencrypt == nil {
+		return 0, errors.New("reencrypt function must not be nil")
+	}
+	dsn, isMemory := buildSQLiteDSN(dbPath)
+	if isMemory {
+		return 0, errors.New("ReencryptDBFile requires a file-backed database")
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return 0, fmt.Errorf("open sqlite %s: %w", dbPath, err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin reencrypt %s: %w", dbPath, err)
+	}
+	defer tx.Rollback()
+
+	total := 0
+	for _, spec := range encryptedTableSpecs {
+		count, err := reencryptTable(ctx, tx, spec, reencrypt)
+		if err != nil {
+			return 0, fmt.Errorf("re-encrypt table %s in %s: %w", spec.table, dbPath, err)
+		}
+		total += count
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit reencrypt %s: %w", dbPath, err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return total, fmt.Errorf("wal checkpoint %s: %w", dbPath, err)
+	}
+	return total, nil
+}
+
 type pendingReencryptRow struct {
 	pk   any
 	vals []sql.NullString
+}
+
+func existingTableCols(ctx context.Context, tx sqlExecutor, table string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return nil, fmt.Errorf("table_info %s: %w", table, err)
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid      int
+			name     string
+			colType  string
+			notNull  int
+			dflt     sql.NullString
+			isPK     int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &isPK); err != nil {
+			return nil, fmt.Errorf("scan table_info %s: %w", table, err)
+		}
+		cols[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
 }
 
 func reencryptTable(ctx context.Context, tx sqlExecutor, spec encryptedTableSpec, reencrypt func(string) (string, error)) (int, error) {
@@ -72,7 +155,24 @@ func reencryptTable(ctx context.Context, tx sqlExecutor, spec encryptedTableSpec
 		return 0, fmt.Errorf("check table existence: %w", err)
 	}
 
-	selectCols := append([]string{spec.pkCol}, spec.cols...)
+	present, err := existingTableCols(ctx, tx, spec.table)
+	if err != nil {
+		return 0, err
+	}
+	if !present[strings.ToLower(spec.pkCol)] {
+		return 0, nil
+	}
+	activeCols := make([]string, 0, len(spec.cols))
+	for _, c := range spec.cols {
+		if present[strings.ToLower(c)] {
+			activeCols = append(activeCols, c)
+		}
+	}
+	if len(activeCols) == 0 {
+		return 0, nil
+	}
+
+	selectCols := append([]string{spec.pkCol}, activeCols...)
 	query := fmt.Sprintf("SELECT %s FROM %s", strings.Join(selectCols, ", "), spec.table)
 	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
@@ -83,7 +183,7 @@ func reencryptTable(ctx context.Context, tx sqlExecutor, spec encryptedTableSpec
 	updatedCells := 0
 	for rows.Next() {
 		var pk any
-		vals := make([]sql.NullString, len(spec.cols))
+		vals := make([]sql.NullString, len(activeCols))
 		scanArgs := make([]any, 0, len(selectCols))
 		scanArgs = append(scanArgs, &pk)
 		for i := range vals {
@@ -102,7 +202,10 @@ func reencryptTable(ctx context.Context, tx sqlExecutor, spec encryptedTableSpec
 			next, rErr := reencrypt(vals[i].String)
 			if rErr != nil {
 				_ = rows.Close()
-				return 0, fmt.Errorf("re-encrypt %s.%s (pk=%v): %w", spec.table, spec.cols[i], pk, rErr)
+				return 0, fmt.Errorf("re-encrypt %s.%s (pk=%v): %w", spec.table, activeCols[i], pk, rErr)
+			}
+			if next == vals[i].String {
+				continue
 			}
 			vals[i].String = next
 			rowChanged = true
@@ -124,8 +227,8 @@ func reencryptTable(ctx context.Context, tx sqlExecutor, spec encryptedTableSpec
 	if len(pending) == 0 {
 		return 0, nil
 	}
-	setClauses := make([]string, len(spec.cols))
-	for i, col := range spec.cols {
+	setClauses := make([]string, len(activeCols))
+	for i, col := range activeCols {
 		setClauses[i] = col + " = ?"
 	}
 	updateSQL := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ?", spec.table, strings.Join(setClauses, ", "), spec.pkCol)

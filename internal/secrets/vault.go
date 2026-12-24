@@ -27,6 +27,7 @@ const (
 	vaultMetaFile        = "vault.meta.json"
 	credentialsVaultFile = "credentials.vault.enc"
 	credentialsVaultAAD  = "tejonmap-credentials-v1"
+	rotationOldDEKAAD    = "tejonmap-dek-rotation-old-v1"
 	keyringService       = "TejonMap"
 	dekBackupUser        = "vault-dek-backup"
 	dekSize         = 32
@@ -46,6 +47,7 @@ var (
 	ErrInvalidPassphrase     = errors.New("invalid passphrase")
 	ErrUnlockRateLimited     = errors.New("unlock rate limited")
 	ErrPendingKeyringCleanup = errors.New("pending keyring cleanup")
+	ErrRotationPending       = errors.New("pending key rotation")
 )
 
 func unlockBackoffDuration(failures int) time.Duration {
@@ -60,12 +62,14 @@ func unlockBackoffDuration(failures int) time.Duration {
 }
 
 type vaultMeta struct {
-	PassphraseEnabled bool   `json:"passphrase_enabled"`
-	Salt              string `json:"salt,omitempty"`
-	WrappedDEK        string `json:"wrapped_dek,omitempty"`
-	ArgonTime         uint32 `json:"argon_time,omitempty"`
-	ArgonMemory       uint32 `json:"argon_memory,omitempty"`
-	ArgonThreads      uint8  `json:"argon_threads,omitempty"`
+	PassphraseEnabled    bool   `json:"passphrase_enabled"`
+	Salt                 string `json:"salt,omitempty"`
+	WrappedDEK           string `json:"wrapped_dek,omitempty"`
+	ArgonTime            uint32 `json:"argon_time,omitempty"`
+	ArgonMemory          uint32 `json:"argon_memory,omitempty"`
+	ArgonThreads         uint8  `json:"argon_threads,omitempty"`
+	RotationPending      bool   `json:"rotation_pending,omitempty"`
+	PendingOldWrappedDEK string `json:"pending_old_wrapped_dek,omitempty"`
 }
 
 // DataProtector seals and unseals small secrets using platform protection (e.g., Windows DPAPI).
@@ -77,17 +81,39 @@ type DataProtector interface {
 // Vault manages the local 256-bit AES-GCM data encryption key (DEK), optional
 // Argon2id master passphrase lock, and OS keyring credentials.
 type Vault struct {
+	writeMu           sync.RWMutex
 	mu                sync.RWMutex
 	appDir            string
 	kr                Keyring
 	dp                DataProtector
 	dek               []byte
+	pendingOldDEK     []byte
 	unlocked          bool
 	passphraseEnabled bool
 	meta              vaultMeta
 	now               func() time.Time
 	failedAttempts    int
 	blockedUntil      time.Time
+}
+
+// RLockWrite prevents DEK rotation while a caller encrypts and commits data to SQLite.
+// Always release the returned unlock function via defer.
+func (v *Vault) RLockWrite() func() {
+	if v == nil {
+		return func() {}
+	}
+	v.writeMu.RLock()
+	return v.writeMu.RUnlock
+}
+
+// IsRotationPending reports whether an interrupted DEK rotation still needs recovery.
+func (v *Vault) IsRotationPending() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.meta.RotationPending
 }
 
 // NewVault initializes or loads the encryption vault under appDir.
@@ -120,8 +146,10 @@ func NewVault(appDir string, kr Keyring, dp DataProtector) (*Vault, error) {
 	}
 
 	if hasMeta && meta.PassphraseEnabled {
-		// Best-effort purge of plaintext-protectable DEK residues on passphrase-protected launch.
-		_ = purgeProtectedDEKCopies(appDir, kr)
+		// Preserve plaintext-protectable DEK backups until any pending rotation finishes cleanly.
+		if !meta.RotationPending {
+			_ = purgeProtectedDEKCopies(appDir, kr)
+		}
 		v.passphraseEnabled = true
 		v.unlocked = false
 		return v, nil
@@ -163,6 +191,8 @@ func (v *Vault) Lock() {
 	defer v.mu.Unlock()
 	zeroBytes(v.dek)
 	v.dek = nil
+	zeroBytes(v.pendingOldDEK)
+	v.pendingOldDEK = nil
 	v.unlocked = false
 }
 
@@ -172,9 +202,10 @@ func (v *Vault) SetMasterPassphrase(pass string) error {
 	return v.SetMasterPassphraseWithRotation(pass, nil, nil)
 }
 
-// SetMasterPassphraseWithRotation rotates the active 256-bit DEK to a fresh key,
-// re-encrypts any caller-managed stores and credentials.vault.enc under the new DEK,
-// wraps the new DEK with Argon2id(pass), and purges unprotected DEK copies.
+// SetMasterPassphraseWithRotation durably records the new passphrase-wrapped DEK
+// alongside the previous DEK (marked rotation_pending) BEFORE touching any SQLite
+// store or credentials file, then re-encrypts everything idempotently and removes
+// the previous DEK and unprotected backups only after final metadata commit.
 func (v *Vault) SetMasterPassphraseWithRotation(
 	pass string,
 	reencryptStores func(forward, reverse func(string) (string, error)) error,
@@ -184,6 +215,9 @@ func (v *Vault) SetMasterPassphraseWithRotation(
 		return fmt.Errorf("%w: passphrase must not be empty", ErrInvalidPassphrase)
 	}
 
+	// Lock ordering: always writeMu -> mu.
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -196,7 +230,26 @@ func (v *Vault) SetMasterPassphraseWithRotation(
 	return v.rotateDEKAndEnablePassphraseLocked(pass, reencryptStores, rollbackStores)
 }
 
-func makeValueReencrypter(fromDEK, toDEK []byte) func(string) (string, error) {
+// CompletePendingRotation finishes an interrupted DEK rotation after Unlock.
+func (v *Vault) CompletePendingRotation(reencryptStores func(forward func(string) (string, error)) error) error {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !v.unlocked || len(v.dek) != dekSize {
+		return ErrVaultLocked
+	}
+	if !v.meta.RotationPending {
+		return nil
+	}
+	if len(v.pendingOldDEK) != dekSize {
+		return fmt.Errorf("%w: missing previous DEK to finish rotation", ErrRotationPending)
+	}
+	return v.finishPendingRotationLocked(reencryptStores)
+}
+
+func makeIdempotentValueReencrypter(oldDEK, newDEK []byte) func(string) (string, error) {
 	return func(cipherText string) (string, error) {
 		if cipherText == "" || !strings.HasPrefix(cipherText, encPrefix) {
 			return cipherText, nil
@@ -205,12 +258,17 @@ func makeValueReencrypter(fromDEK, toDEK []byte) func(string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: invalid base64: %v", ErrDecryptFailed, err)
 		}
-		plain, err := openAESGCM(fromDEK, raw, nil)
+		// Skip values already encrypted under newDEK so interrupted rotations can be resumed safely.
+		if plainNew, errNew := openAESGCM(newDEK, raw, nil); errNew == nil {
+			zeroBytes(plainNew)
+			return cipherText, nil
+		}
+		plain, err := openAESGCM(oldDEK, raw, nil)
 		if err != nil {
 			return "", err
 		}
 		defer zeroBytes(plain)
-		sealed, err := sealAESGCM(toDEK, plain, nil)
+		sealed, err := sealAESGCM(newDEK, plain, nil)
 		if err != nil {
 			return "", fmt.Errorf("re-encrypt value: %w", err)
 		}
@@ -218,13 +276,112 @@ func makeValueReencrypter(fromDEK, toDEK []byte) func(string) (string, error) {
 	}
 }
 
+func makeValueReencrypter(fromDEK, toDEK []byte) func(string) (string, error) {
+	return makeIdempotentValueReencrypter(fromDEK, toDEK)
+}
+
+// Optional test hooks for deterministic crash simulation across DEK rotation boundaries (nil in production).
+var (
+	AfterPendingMetaWriteHook func() error
+	AfterStoresReencryptHook  func() error
+	AfterCredsReencryptHook   func() error
+	AfterFinalMetaWriteHook   func() error
+)
+
+func (v *Vault) reencryptCredsFileIdempotentLocked(oldDEK, newDEK []byte) error {
+	credPath := filepath.Join(v.appDir, credentialsVaultFile)
+	raw, err := os.ReadFile(credPath)
+	if errors.Is(err, os.ErrNotExist) || len(raw) == 0 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read vault credentials during rotation: %w", err)
+	}
+	if plainNew, errNew := openAESGCM(newDEK, raw, []byte(credentialsVaultAAD)); errNew == nil {
+		zeroBytes(plainNew)
+		return nil
+	}
+	plainOld, errOld := openAESGCM(oldDEK, raw, []byte(credentialsVaultAAD))
+	if errOld != nil {
+		return fmt.Errorf("decrypt vault credentials during rotation: %w", errOld)
+	}
+	sealed, sealErr := sealAESGCM(newDEK, plainOld, []byte(credentialsVaultAAD))
+	zeroBytes(plainOld)
+	if sealErr != nil {
+		return fmt.Errorf("re-encrypt vault credentials: %w", sealErr)
+	}
+	if err := writeVaultCredentialsFn(credPath, sealed, 0o600); err != nil {
+		return fmt.Errorf("write rotated vault credentials: %w", err)
+	}
+	return nil
+}
+
+func (v *Vault) finishPendingRotationLocked(reencryptStores func(forward func(string) (string, error)) error) error {
+	forward := makeIdempotentValueReencrypter(v.pendingOldDEK, v.dek)
+	if reencryptStores != nil {
+		if err := reencryptStores(forward); err != nil {
+			return fmt.Errorf("%w: %w", ErrRotationPending, err)
+		}
+	}
+	if AfterStoresReencryptHook != nil {
+		if err := AfterStoresReencryptHook(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRotationPending, err)
+		}
+	}
+	if err := v.reencryptCredsFileIdempotentLocked(v.pendingOldDEK, v.dek); err != nil {
+		return fmt.Errorf("%w: %w", ErrRotationPending, err)
+	}
+	if AfterCredsReencryptHook != nil {
+		if err := AfterCredsReencryptHook(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRotationPending, err)
+		}
+	}
+
+	finalMeta := v.meta
+	finalMeta.RotationPending = false
+	finalMeta.PendingOldWrappedDEK = ""
+	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), finalMeta); err != nil {
+		return fmt.Errorf("%w: write final vault meta: %w", ErrRotationPending, err)
+	}
+	zeroBytes(v.pendingOldDEK)
+	v.pendingOldDEK = nil
+	v.meta = finalMeta
+
+	if AfterFinalMetaWriteHook != nil {
+		if err := AfterFinalMetaWriteHook(); err != nil {
+			return fmt.Errorf("passphrase updated, %w: %w", ErrPendingKeyringCleanup, err)
+		}
+	}
+	if err := purgeProtectedDEKCopies(v.appDir, v.kr); err != nil {
+		return fmt.Errorf("passphrase updated, %w: %w", ErrPendingKeyringCleanup, err)
+	}
+	return nil
+}
+
 func (v *Vault) rotateDEKAndEnablePassphraseLocked(
 	pass string,
 	reencryptStores func(forward, reverse func(string) (string, error)) error,
-	rollbackStores func(reverse func(string) (string, error)) error,
+	_ func(reverse func(string) (string, error)) error,
 ) error {
 	oldDEK := append([]byte(nil), v.dek...)
-	defer zeroBytes(oldDEK)
+	oldDEKCommitted := false
+	defer func() {
+		if !oldDEKCommitted {
+			zeroBytes(oldDEK)
+		}
+	}()
+
+	// Validate existing credentials.vault.enc before persisting pending rotation metadata.
+	credPath := filepath.Join(v.appDir, credentialsVaultFile)
+	if oldCredsRaw, credErr := os.ReadFile(credPath); credErr == nil && len(oldCredsRaw) > 0 {
+		plainCreds, openErr := openAESGCM(oldDEK, oldCredsRaw, []byte(credentialsVaultAAD))
+		if openErr != nil {
+			return fmt.Errorf("decrypt vault credentials before rotation: %w", openErr)
+		}
+		zeroBytes(plainCreds)
+	} else if credErr != nil && !errors.Is(credErr, os.ErrNotExist) {
+		return fmt.Errorf("read vault credentials before rotation: %w", credErr)
+	}
 
 	newDEK := make([]byte, dekSize)
 	if _, err := io.ReadFull(rand.Reader, newDEK); err != nil {
@@ -244,81 +401,54 @@ func (v *Vault) rotateDEKAndEnablePassphraseLocked(
 	kek := argon2.IDKey([]byte(pass), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	defer zeroBytes(kek)
 
-	wrapped, err := sealAESGCM(kek, newDEK, nil)
+	wrappedNew, err := sealAESGCM(kek, newDEK, nil)
 	if err != nil {
-		return fmt.Errorf("wrap dek: %w", err)
+		return fmt.Errorf("wrap new dek: %w", err)
+	}
+	wrappedOld, err := sealAESGCM(kek, oldDEK, []byte(rotationOldDEKAAD))
+	if err != nil {
+		return fmt.Errorf("wrap previous dek: %w", err)
 	}
 
-	credPath := filepath.Join(v.appDir, credentialsVaultFile)
-	oldCredsRaw, credErr := os.ReadFile(credPath)
-	hasCredsFile := false
-	var newCredsRaw []byte
-	if credErr == nil && len(oldCredsRaw) > 0 {
-		plainCreds, openErr := openAESGCM(oldDEK, oldCredsRaw, []byte(credentialsVaultAAD))
-		if openErr != nil {
-			return fmt.Errorf("decrypt vault credentials before rotation: %w", openErr)
-		}
-		sealedCreds, sealErr := sealAESGCM(newDEK, plainCreds, []byte(credentialsVaultAAD))
-		zeroBytes(plainCreds)
-		if sealErr != nil {
-			return fmt.Errorf("re-encrypt vault credentials: %w", sealErr)
-		}
-		hasCredsFile = true
-		newCredsRaw = sealedCreds
-	} else if credErr != nil && !errors.Is(credErr, os.ErrNotExist) {
-		return fmt.Errorf("read vault credentials before rotation: %w", credErr)
+	pendingMeta := vaultMeta{
+		PassphraseEnabled:    true,
+		Salt:                 base64.StdEncoding.EncodeToString(salt),
+		WrappedDEK:           base64.StdEncoding.EncodeToString(wrappedNew),
+		ArgonTime:            argonTime,
+		ArgonMemory:          argonMemory,
+		ArgonThreads:         argonThreads,
+		RotationPending:      true,
+		PendingOldWrappedDEK: base64.StdEncoding.EncodeToString(wrappedOld),
+	}
+	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), pendingMeta); err != nil {
+		return err
 	}
 
-	forward := makeValueReencrypter(oldDEK, newDEK)
-	reverse := makeValueReencrypter(newDEK, oldDEK)
-
-	if reencryptStores != nil {
-		if err := reencryptStores(forward, reverse); err != nil {
-			return err
-		}
-	}
-
-	runRollback := func() error {
-		if rollbackStores == nil {
-			return nil
-		}
-		return rollbackStores(reverse)
-	}
-
-	if hasCredsFile {
-		if err := writeVaultCredentialsFn(credPath, newCredsRaw, 0o600); err != nil {
-			return errors.Join(fmt.Errorf("write rotated vault credentials: %w", err), runRollback())
-		}
-	}
-
-	meta := vaultMeta{
-		PassphraseEnabled: true,
-		Salt:              base64.StdEncoding.EncodeToString(salt),
-		WrappedDEK:        base64.StdEncoding.EncodeToString(wrapped),
-		ArgonTime:         argonTime,
-		ArgonMemory:       argonMemory,
-		ArgonThreads:      argonThreads,
-	}
-	if err := writeVaultMetaFn(filepath.Join(v.appDir, vaultMetaFile), meta); err != nil {
-		var restoreErr error
-		if hasCredsFile {
-			restoreErr = writeVaultCredentialsFn(credPath, oldCredsRaw, 0o600)
-		}
-		return errors.Join(err, restoreErr, runRollback())
-	}
-
+	// Sync memory state immediately with durable pending metadata so both DEKs stay valid
+	// even if a subsequent step fails or the process terminates mid-rotation.
 	zeroBytes(v.dek)
 	v.dek = newDEK
 	newDEKCommitted = true
-	v.meta = meta
+	v.pendingOldDEK = oldDEK
+	oldDEKCommitted = true
+	v.meta = pendingMeta
 	v.passphraseEnabled = true
 	v.failedAttempts = 0
 	v.blockedUntil = time.Time{}
 
-	if err := purgeProtectedDEKCopies(v.appDir, v.kr); err != nil {
-		return fmt.Errorf("passphrase updated, %w: %w", ErrPendingKeyringCleanup, err)
+	if AfterPendingMetaWriteHook != nil {
+		if err := AfterPendingMetaWriteHook(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRotationPending, err)
+		}
 	}
-	return nil
+
+	var wrappedReencrypt func(func(string) (string, error)) error
+	if reencryptStores != nil {
+		wrappedReencrypt = func(forward func(string) (string, error)) error {
+			return reencryptStores(forward, nil)
+		}
+	}
+	return v.finishPendingRotationLocked(wrappedReencrypt)
 }
 
 var (
@@ -388,6 +518,9 @@ func (v *Vault) ChangeMasterPassphrase(currentPass, newPass string) error {
 	if !v.unlocked || len(v.dek) != dekSize {
 		return ErrVaultLocked
 	}
+	if v.meta.RotationPending {
+		return ErrRotationPending
+	}
 	if !v.passphraseEnabled {
 		return v.rotateDEKAndEnablePassphraseLocked(newPass, nil, nil)
 	}
@@ -406,6 +539,9 @@ func (v *Vault) DisableMasterPassphrase(currentPass string) error {
 
 	if !v.unlocked || len(v.dek) != dekSize {
 		return ErrVaultLocked
+	}
+	if v.meta.RotationPending {
+		return ErrRotationPending
 	}
 	if !v.passphraseEnabled {
 		return nil
@@ -552,7 +688,43 @@ func (v *Vault) Unlock(pass string) error {
 		return err
 	}
 
+	var pendingOld []byte
+	if v.meta.RotationPending {
+		if strings.TrimSpace(v.meta.PendingOldWrappedDEK) == "" {
+			zeroBytes(dek)
+			return fmt.Errorf("%w: pending rotation missing previous DEK", ErrRotationPending)
+		}
+		salt, sErr := base64.StdEncoding.DecodeString(v.meta.Salt)
+		wrappedOld, wErr := base64.StdEncoding.DecodeString(v.meta.PendingOldWrappedDEK)
+		if sErr != nil || wErr != nil || len(salt) == 0 || len(wrappedOld) == 0 {
+			zeroBytes(dek)
+			return fmt.Errorf("%w: corrupt pending rotation metadata", ErrRotationPending)
+		}
+		t, m, threads := v.meta.ArgonTime, v.meta.ArgonMemory, v.meta.ArgonThreads
+		if t == 0 {
+			t = argonTime
+		}
+		if m == 0 {
+			m = argonMemory
+		}
+		if threads == 0 {
+			threads = argonThreads
+		}
+		kek := argon2.IDKey([]byte(pass), salt, t, m, threads, argonKeyLen)
+		unwrappedOld, uErr := openAESGCM(kek, wrappedOld, []byte(rotationOldDEKAAD))
+		zeroBytes(kek)
+		if uErr != nil || len(unwrappedOld) != dekSize {
+			zeroBytes(unwrappedOld)
+			zeroBytes(dek)
+			return fmt.Errorf("%w: decrypt previous DEK: %v", ErrRotationPending, uErr)
+		}
+		pendingOld = unwrappedOld
+	}
+
+	zeroBytes(v.dek)
 	v.dek = dek
+	zeroBytes(v.pendingOldDEK)
+	v.pendingOldDEK = pendingOld
 	v.unlocked = true
 	return nil
 }
@@ -598,6 +770,9 @@ func (v *Vault) Decrypt(cipherText string) (string, error) {
 	}
 
 	plain, err := openAESGCM(v.dek, raw, nil)
+	if err != nil && v.meta.RotationPending && len(v.pendingOldDEK) == dekSize {
+		plain, err = openAESGCM(v.pendingOldDEK, raw, nil)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -619,6 +794,9 @@ func (v *Vault) readVaultCredentialsLocked() (map[string]string, bool, error) {
 		return make(map[string]string), true, nil
 	}
 	plain, err := openAESGCM(v.dek, raw, []byte(credentialsVaultAAD))
+	if err != nil && v.meta.RotationPending && len(v.pendingOldDEK) == dekSize {
+		plain, err = openAESGCM(v.pendingOldDEK, raw, []byte(credentialsVaultAAD))
+	}
 	if err != nil {
 		return nil, true, fmt.Errorf("decrypt vault credentials: %w", err)
 	}
@@ -1103,6 +1281,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}()
 
 	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return err
 	}

@@ -657,7 +657,7 @@ func isMySQLNonCallPrefixContext(stmt string, tokens []sqlWordToken, idx int) bo
 	}
 	if idx > 0 && tokens[idx-1].end == p+1 {
 		switch tokens[idx-1].word {
-		case "WITH", "RECURSIVE", "JOIN", "FROM", "AS":
+		case "WITH", "RECURSIVE", "JOIN", "AS":
 			return true
 		}
 	}
@@ -667,12 +667,13 @@ func isMySQLNonCallPrefixContext(stmt string, tokens []sqlWordToken, idx int) bo
 type tableScanFrame struct {
 	inFrom      bool
 	expectTable bool
+	afterAS     bool
 }
 
 // hasMSSQLFourPartTableRef reports whether stmt contains a 4-part dotted linked-server object
 // reference in table position (after FROM, JOIN, APPLY, or a FROM-clause comma, including
-// parenthesized joins) or a 4-part wildcard (a.b.c.d.*). 4-part column references
-// (db.schema.table.col) and XML/CLR method calls (dbo.t.doc.value(...)) remain allowed.
+// parenthesized joins and ODBC { oj ... } joins) or a 4-part wildcard (a.b.c.d.*). 4-part column
+// references (db.schema.table.col) and XML/CLR method calls (dbo.t.doc.value(...)) remain allowed.
 func hasMSSQLFourPartTableRef(stmt string) bool {
 	n := len(stmt)
 	stack := []tableScanFrame{{}}
@@ -687,6 +688,7 @@ func hasMSSQLFourPartTableRef(stmt string) bool {
 			top := &stack[len(stack)-1]
 			childExpect := top.expectTable
 			top.expectTable = false
+			top.afterAS = false
 			stack = append(stack, tableScanFrame{inFrom: childExpect, expectTable: childExpect})
 			i++
 			continue
@@ -701,6 +703,7 @@ func hasMSSQLFourPartTableRef(stmt string) bool {
 			if top.inFrom {
 				top.expectTable = true
 			}
+			top.afterAS = false
 			i++
 			continue
 		case '\'':
@@ -784,12 +787,52 @@ func hasMSSQLFourPartTableRef(stmt string) bool {
 		}
 
 		if dots == 0 {
+			if top.afterAS {
+				top.afterAS = false
+				top.expectTable = false
+				continue
+			}
 			switch firstWord {
 			case "FROM", "JOIN", "APPLY":
 				top.inFrom = true
 				top.expectTable = true
+			case "AS":
+				if top.inFrom {
+					top.afterAS = true
+				}
+				top.expectTable = false
+			case "OJ":
+				// Keep expectTable active for ODBC outer join syntax: FROM { oj SRV.db.dbo.t ... }.
+				if !top.expectTable {
+					top.expectTable = false
+				}
+			case "OFFSET", "FETCH", "WINDOW":
+				// When used as a table alias (e.g. "FROM dbo.a offset, SRV.db.dbo.t"), keep inFrom active.
+				k := i
+				for k < n && stmt[k] <= 0x20 {
+					k++
+				}
+				isAlias := k < n && stmt[k] == ','
+				if !isAlias && k < n {
+					nextStart := k
+					for k < n {
+						cr, csz := utf8.DecodeRuneInString(stmt[k:])
+						if !isIdentContinueRune(cr) {
+							break
+						}
+						k += csz
+					}
+					switch strings.ToUpper(stmt[nextStart:k]) {
+					case "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "APPLY", "ON":
+						isAlias = true
+					}
+				}
+				if !isAlias {
+					top.inFrom = false
+				}
+				top.expectTable = false
 			case "WHERE", "GROUP", "HAVING", "ORDER", "UNION", "EXCEPT", "INTERSECT",
-				"OPTION", "SELECT", "INTO", "SET", "VALUES", "OFFSET", "FETCH", "WINDOW":
+				"OPTION", "SELECT", "INTO", "SET", "VALUES":
 				top.inFrom = false
 				top.expectTable = false
 			case "FOR":
@@ -814,10 +857,23 @@ func hasMSSQLFourPartTableRef(stmt string) bool {
 				top.expectTable = false
 			}
 		} else {
+			top.afterAS = false
 			top.expectTable = false
 		}
 	}
 	return false
+}
+
+func tokensAdjacent(stmt string, a, b sqlWordToken) bool {
+	if b.start < a.end || b.start > len(stmt) {
+		return false
+	}
+	for i := a.end; i < b.start; i++ {
+		if stmt[i] > 0x20 {
+			return false
+		}
+	}
+	return true
 }
 
 func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
@@ -869,11 +925,11 @@ func checkReadOnlyStatement(engine storage.EngineKind, stmt string) error {
 			}
 			if _, bad := mysqlForbiddenStatements[word]; bad {
 				if isMySQLFamily(engine) {
-					if word == "USE" && i+1 < len(tokens) && (tokens[i+1].word == "INDEX" || tokens[i+1].word == "KEY") {
+					if word == "USE" && i+1 < len(tokens) && tokensAdjacent(stmt, tok, tokens[i+1]) && (tokens[i+1].word == "INDEX" || tokens[i+1].word == "KEY") {
 						goto afterMySQLKeywordCheck
 					}
 					if targets, isCond := mysqlConditionalStatementTargets[word]; isCond {
-						if i+1 < len(tokens) {
+						if i+1 < len(tokens) && tokensAdjacent(stmt, tok, tokens[i+1]) {
 							if _, isTarget := targets[tokens[i+1].word]; isTarget {
 								return fmt.Errorf("%w: forbidden MySQL/MariaDB keyword %s", ErrWriteQueryBlocked, word)
 							}
@@ -1198,6 +1254,56 @@ func stripCommentsAndNeutralizeLiterals(s string, engine storage.EngineKind) (st
 			return "", errors.New("control characters are not allowed outside string literals, quoted identifiers and comments")
 		}
 
+		// G2: SQL Server tokenizes numeric literals without requiring whitespace before the next keyword
+		// (e.g. SELECT 0xPRINT 'x', SELECT 1e0DROP TABLE t). Split numeric literals and reject glued 0x<ident>.
+		if allowBrackets && !endsWithIdentRune(b.String()) {
+			if ch == '0' && i+1 < n && (s[i+1] == 'x' || s[i+1] == 'X') {
+				j := i + 2
+				for j < n && isHexDigit(s[j]) {
+					j++
+				}
+				if j < n {
+					nr, _ := utf8.DecodeRuneInString(s[j:])
+					if isIdentStartRune(nr) {
+						return "", errors.New("hex numeric literal immediately followed by identifier is not allowed in SQL Server")
+					}
+				}
+				b.WriteString(s[i:j])
+				b.WriteByte(' ')
+				i = j
+				continue
+			}
+			if (ch >= '0' && ch <= '9') || (ch == '.' && i+1 < n && s[i+1] >= '0' && s[i+1] <= '9') {
+				j := i
+				for j < n && s[j] >= '0' && s[j] <= '9' {
+					j++
+				}
+				if j < n && s[j] == '.' {
+					j++
+					for j < n && s[j] >= '0' && s[j] <= '9' {
+						j++
+					}
+				}
+				if j < n && (s[j] == 'e' || s[j] == 'E') {
+					expEnd := j + 1
+					if expEnd < n && (s[expEnd] == '+' || s[expEnd] == '-') {
+						expEnd++
+					}
+					expDigits := expEnd
+					for expEnd < n && s[expEnd] >= '0' && s[expEnd] <= '9' {
+						expEnd++
+					}
+					if expEnd > expDigits {
+						j = expEnd
+					}
+				}
+				b.WriteString(s[i:j])
+				b.WriteByte(' ')
+				i = j
+				continue
+			}
+		}
+
 		// Allow Unicode letters and digits in bare identifiers (e.g. año, descripción),
 		// while rejecting non-ASCII spaces, format/invisible controls, halfwidth/fullwidth
 		// lookalike forms (U+FF00..U+FFEF), punctuation, and invalid UTF-8.
@@ -1281,6 +1387,10 @@ type sqlWordToken struct {
 
 func isASCIIWhitespace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func tokenizeSQLWordTokens(s string) []sqlWordToken {

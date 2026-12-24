@@ -864,3 +864,112 @@ func TestValidateReadOnlyQueryPR1F1F2F4(t *testing.T) {
 		}
 	}
 }
+
+func TestPR1ReadOnlyGuardG2G3G4(t *testing.T) {
+	// G2: SQL Server numeric literal glued directly to a keyword/statement.
+	g2Blocked := []string{
+		"SELECT 0xPRINT 'x'",
+		"SELECT 1e0PRINT 'x'",
+		"SELECT 0xTRUNCATE TABLE dbo.t",
+		"SELECT 1e0DROP TABLE dbo.t",
+		"SELECT 0xEXEC('SELECT 1')",
+		"SELECT 0xWAITFOR DELAY '01:00'",
+		"SELECT 0xROLLBACK 0xTRUNCATE TABLE dbo.t",
+		"SELECT 1.5e+2DROP TABLE dbo.t",
+		"SELECT .5e0PRINT 'x'",
+		"SELECT 0XDROP TABLE dbo.t",
+	}
+	for _, q := range g2Blocked {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("G2 expected MSSQL blocked for %q, got %v", q, err)
+		}
+	}
+	g2Allowed := []string{
+		"SELECT 0x0102, 1.5e2, .5e-2, col0x1, c1e0 FROM dbo.t",
+		"SELECT 0x, 0xABCDEF, 1e+0, 1.0e-5, 42 FROM dbo.t",
+	}
+	for _, q := range g2Allowed {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); err != nil {
+			t.Fatalf("G2 expected MSSQL allowed for %q, got %v", q, err)
+		}
+	}
+
+	// G3: MySQL/MariaDB dangerous function after FROM must NOT be exempted.
+	g3Blocked := []string{
+		"SELECT EXTRACT(DAY FROM keyring_key_remove('k'))",
+		"SELECT TRIM(BOTH 'z' FROM spider_direct_sql('DELETE FROM t','','x'))",
+		"SELECT EXTRACT(SECOND FROM wait_for_executed_gtid_set('x'))",
+		"SELECT TRIM(LEADING 'a' FROM master_gtid_wait('0-1-1'))",
+	}
+	g3Allowed := []string{
+		"SELECT * FROM master_table",
+		"WITH master_cte (id) AS (SELECT 1) SELECT * FROM master_cte",
+		"SELECT * FROM a JOIN master_x (y) ON 1=1",
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, q := range g3Blocked {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("G3 expected %s blocked for %q, got %v", eng, q, err)
+			}
+		}
+		for _, q := range g3Allowed {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); err != nil {
+				t.Fatalf("G3 expected %s allowed for %q, got %v", eng, q, err)
+			}
+		}
+	}
+
+	// G4.1: MSSQL 4-part linked-server refs inside { oj ... } or after alias named offset/window.
+	g4MSSQLBlocked := []string{
+		"SELECT * FROM { oj SRV.db.dbo.t LEFT OUTER JOIN b ON 1=1 }",
+		"SELECT * FROM dbo.a offset, SRV.db.dbo.t",
+		"SELECT * FROM dbo.a AS window, SRV.db.dbo.t",
+		"SELECT * FROM dbo.a window, SRV.db.dbo.t",
+		"SELECT * FROM dbo.a AS offset, SRV.db.dbo.t",
+		"SELECT * FROM dbo.a fetch, SRV.db.dbo.t",
+	}
+	for _, q := range g4MSSQLBlocked {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); !errors.Is(err, ErrWriteQueryBlocked) {
+			t.Fatalf("G4.1 expected MSSQL blocked for %q, got %v", q, err)
+		}
+	}
+	g4MSSQLAllowed := []string{
+		"SELECT mydb.dbo.tbl.col FROM mydb.dbo.tbl",
+		"SELECT dbo.t.doc.value('x','int') FROM dbo.t",
+		"SELECT * FROM dbo.a ORDER BY id OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY",
+	}
+	for _, q := range g4MSSQLAllowed {
+		if err := ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, q); err != nil {
+			t.Fatalf("G4.1 expected MSSQL allowed for %q, got %v", q, err)
+		}
+	}
+
+	// G4.2: MySQL/MariaDB comma-separated valid column names matching conditional command keywords.
+	g4MySQLAllowed := []string{
+		"SELECT flush, status FROM t",
+		"SELECT start, slave FROM t",
+		"SELECT reset, query FROM t",
+		"SELECT begin, work FROM t",
+		"SELECT change, master FROM t",
+	}
+	g4MySQLBlocked := []string{
+		"FLUSH STATUS",
+		"START SLAVE",
+		"RESET QUERY CACHE",
+		"SELECT 1 FLUSH STATUS",
+		"SELECT 1 START SLAVE",
+		"SELECT 1 RESET QUERY CACHE",
+	}
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		for _, q := range g4MySQLAllowed {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); err != nil {
+				t.Fatalf("G4.2 expected %s allowed for %q, got %v", eng, q, err)
+			}
+		}
+		for _, q := range g4MySQLBlocked {
+			if err := ValidateReadOnlyQueryForEngine(eng, q); !errors.Is(err, ErrWriteQueryBlocked) {
+				t.Fatalf("G4.2 expected %s blocked for %q, got %v", eng, q, err)
+			}
+		}
+	}
+}

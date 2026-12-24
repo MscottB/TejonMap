@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.40.0</code>
+          <code id="header-version-pill" class="brand-ver">v2.40.1</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -214,7 +214,7 @@
                 </article>
                 <article class="help-card" data-help-item>
                   <h3 data-i18n="help.start.c2Title">2. Aviso AS-IS y bóveda cifrada</h3>
-                  <p data-i18n="help.start.c2Body">Al iniciar aceptas el aviso AS-IS y puedes habilitar una Frase Maestra opcional (Argon2id + AES-256-GCM). Sin ella las credenciales usan Windows DPAPI; al activarla, se genera una nueva clave interna (DEK) de 256 bits, se re-cifran atómicamente los datos protegidos de todos los espacios y las credenciales guardadas (invalidando copias previas de vault.key y del keyring). Los metadatos estructurales del catálogo (nombres de BDs, tablas, columnas, relaciones, permisos, conteos y tamaños) permanecen sin cifrar en SQLite y la protección de memoria aplica con la bóveda bloqueada.</p>
+                  <p data-i18n="help.start.c2Body">Al iniciar aceptas el aviso AS-IS y puedes habilitar una Frase Maestra opcional (Argon2id + AES-256-GCM). Sin ella las credenciales usan Windows DPAPI; al activarla, se genera una nueva clave interna (DEK) de 256 bits y se re-cifran de forma reanudable y resistente a cortes los datos protegidos de todos los espacios y las credenciales guardadas (invalidando copias previas de vault.key y del keyring). Los metadatos estructurales del catálogo (nombres de BDs, tablas, columnas, relaciones, permisos, conteos y tamaños) permanecen sin cifrar en SQLite y la protección de memoria aplica con la bóveda bloqueada.</p>
                 </article>
                 <article class="help-card" data-help-item>
                   <h3 data-i18n="help.start.c3Title">3. Cuenta dedicada tejonmap_ro</h3>
@@ -1114,7 +1114,7 @@
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="V">
                   <dt data-i18n="help.gloss.vault.t">Bóveda Local (Frase Maestra)</dt>
-                  <dd data-i18n="help.gloss.vault.d">Cifrado del catálogo SQLite local. Al activar la Frase Maestra se genera una nueva clave interna (DEK) de 256 bits y se re-cifran atómicamente todos los espacios y credenciales guardadas en credentials.vault.enc, eliminando vault.key y el respaldo del Administrador de Credenciales. Límites: los metadatos estructurales del catálogo (nombres de BDs, tablas, columnas, relaciones, permisos, conteos y tamaños) se almacenan sin cifrar en SQLite, y la protección en memoria aplica mientras la bóveda está bloqueada.</dd>
+                  <dd data-i18n="help.gloss.vault.d">Cifrado del catálogo SQLite local. Al activar la Frase Maestra se genera una nueva clave interna (DEK) de 256 bits y se re-cifran de forma reanudable y resistente a cortes todos los espacios, respaldos previos y credenciales guardadas en credentials.vault.enc, eliminando vault.key y el respaldo del Administrador de Credenciales al finalizar. Límites: los metadatos estructurales del catálogo (nombres de BDs, tablas, columnas, relaciones, permisos, conteos y tamaños) se almacenan sin cifrar en SQLite, y la protección en memoria aplica mientras la bóveda está bloqueada.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="V">
                   <dt data-i18n="help.gloss.matview.t">Vista materializada</dt>
@@ -1220,7 +1220,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.40.0</code>
+              <code id="footer-version-meta">2.40.1</code>
             </p>
           </div>
           <div class="footer-brand">

@@ -152,8 +152,10 @@ type Service struct {
 	now                func() time.Time
 	scanThrottleDelay  time.Duration
 
-	mu                 sync.Mutex
-	activeScans        map[string]*activeScan
+	mu                            sync.Mutex
+	rotationInProgress            bool
+	rotationBeforeWSReencryptHook func(string) error
+	activeScans                   map[string]*activeScan
 	activeQueries      map[string]context.CancelFunc
 	activeQueryExports map[string]context.CancelFunc
 	adHocCacheMu       sync.Mutex
@@ -547,6 +549,87 @@ func (s *Service) AcceptDisclaimer() error {
 // UnlockVault unlocks the local DEK using the configured Argon2id passphrase,
 // flushes any pending EULA acceptance audit record, and eagerly migrates any
 // pre-v2.28.0 OS keyring credentials into the encrypted vault.
+func (s *Service) tryBeginRotation() (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rotationInProgress {
+		return nil, errors.New("key rotation already in progress")
+	}
+	s.rotationInProgress = true
+	return func() {
+		s.mu.Lock()
+		s.rotationInProgress = false
+		s.mu.Unlock()
+	}, nil
+}
+
+func (s *Service) isRotationInProgress() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rotationInProgress
+}
+
+// setRotationBeforeWSReencryptHookForTest installs an optional hook invoked before each
+// workspace store is re-encrypted during DEK rotation (used by crash-recovery tests).
+func (s *Service) setRotationBeforeWSReencryptHookForTest(fn func(dbPath string) error) {
+	s.mu.Lock()
+	s.rotationBeforeWSReencryptHook = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) reencryptStoresAndBackups(ctx context.Context, stores []*storage.Store, forward func(string) (string, error)) error {
+	s.mu.Lock()
+	hook := s.rotationBeforeWSReencryptHook
+	s.mu.Unlock()
+	for _, st := range stores {
+		if hook != nil {
+			if err := hook(st.DBPath()); err != nil {
+				return err
+			}
+		}
+		if _, err := st.ReencryptAll(ctx, forward); err != nil {
+			return fmt.Errorf("re-encrypt store %s: %w", st.DBPath(), err)
+		}
+		if err := st.Checkpoint(ctx); err != nil {
+			return fmt.Errorf("checkpoint store %s: %w", st.DBPath(), err)
+		}
+		if dbPath := strings.TrimSpace(st.DBPath()); dbPath != "" {
+			baks, globErr := filepath.Glob(dbPath + ".pre-migrate-*.bak")
+			if globErr != nil {
+				continue
+			}
+			for _, bakPath := range baks {
+				if _, bErr := storage.ReencryptDBFile(ctx, bakPath, forward); bErr != nil {
+					log.Printf("app: removing unreadable pre-migrate backup %s after DEK rotation error: %s", bakPath, scanner.SanitizeSecrets(bErr.Error()))
+					_ = os.Remove(bakPath)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) completePendingRotation(ctx context.Context) error {
+	if s.vault == nil || !s.vault.IsRotationPending() {
+		return nil
+	}
+	doneRot, err := s.tryBeginRotation()
+	if err != nil {
+		return err
+	}
+	defer doneRot()
+
+	stores, closeExtra, err := s.openAllStoresForRotation(ctx)
+	if err != nil {
+		return fmt.Errorf("open stores to complete pending DEK rotation: %w", err)
+	}
+	defer closeExtra()
+
+	return s.vault.CompletePendingRotation(func(forward func(string) (string, error)) error {
+		return s.reencryptStoresAndBackups(ctx, stores, forward)
+	})
+}
+
 func (s *Service) UnlockVault(pass string) error {
 	if s.vault == nil {
 		return errors.New("vault is not initialized")
@@ -555,6 +638,12 @@ func (s *Service) UnlockVault(pass string) error {
 		return err
 	}
 	ctx := s.baseContext()
+	if s.vault.IsRotationPending() {
+		if err := s.completePendingRotation(ctx); err != nil {
+			return err
+		}
+		s.clearLogbookCache()
+	}
 	if err := s.flushPendingDisclaimerAudit(ctx); err != nil {
 		return err
 	}
@@ -631,6 +720,12 @@ func (s *Service) SetMasterPassphrase(pass string) error {
 		return errors.New("master passphrase is already enabled; use ChangeMasterPassphrase")
 	}
 
+	doneRot, err := s.tryBeginRotation()
+	if err != nil {
+		return err
+	}
+	defer doneRot()
+
 	s.clearLogbookCache()
 	snaps := s.snapshotAndCancelActiveWork()
 	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
@@ -646,29 +741,11 @@ func (s *Service) SetMasterPassphrase(pass string) error {
 	}
 	defer closeExtra()
 
-	var rotated []*storage.Store
-	rollback := func(reverse func(string) (string, error)) error {
-		var rbErrs []error
-		for i := len(rotated) - 1; i >= 0; i-- {
-			if _, rErr := rotated[i].ReencryptAll(ctx, reverse); rErr != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback store %s: %w", rotated[i].DBPath(), rErr))
-			}
-		}
-		rotated = nil
-		return errors.Join(rbErrs...)
-	}
-	reencrypt := func(forward, reverse func(string) (string, error)) error {
-		for _, st := range stores {
-			if _, rErr := st.ReencryptAll(ctx, forward); rErr != nil {
-				rbErr := rollback(reverse)
-				return errors.Join(fmt.Errorf("re-encrypt store %s: %w", st.DBPath(), rErr), rbErr)
-			}
-			rotated = append(rotated, st)
-		}
-		return nil
+	reencrypt := func(forward, _ func(string) (string, error)) error {
+		return s.reencryptStoresAndBackups(ctx, stores, forward)
 	}
 
-	passErr := s.vault.SetMasterPassphraseWithRotation(pass, reencrypt, rollback)
+	passErr := s.vault.SetMasterPassphraseWithRotation(pass, reencrypt, nil)
 	if passErr != nil && !s.vault.IsPassphraseEnabled() {
 		return passErr
 	}
@@ -1383,6 +1460,7 @@ func sanitizeAuditReport(report scanner.AuditReport) scanner.AuditReport {
 				Message:  scanner.SanitizeSecrets(iss.Message),
 				Detail:   scanner.SanitizeSecrets(iss.Detail),
 				Scope:    iss.Scope,
+				Database: scanner.SanitizeSecrets(iss.Database),
 			}
 		}
 	}

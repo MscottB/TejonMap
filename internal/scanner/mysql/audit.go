@@ -566,14 +566,14 @@ func engineMismatchWarning(configured storage.EngineKind, ver serverVersionInfo)
 	return ""
 }
 
-// maskQuotedContentPreserveLen replaces every byte inside backtick (`...`) and single-quoted ('...')
-// sections with '_' while keeping exact byte length so regex SubmatchIndex offsets slice the original line safely.
+// maskQuotedContentPreserveLen replaces every byte inside backtick (`...`), double-quoted ("..." under ANSI_QUOTES),
+// and single-quoted ('...') sections with '_' while keeping exact byte length so regex SubmatchIndex offsets slice cleanly.
 func maskQuotedContentPreserveLen(s string) string {
 	buf := []byte(s)
 	n := len(buf)
 	for i := 0; i < n; {
 		q := buf[i]
-		if q != '`' && q != '\'' {
+		if q != '`' && q != '\'' && q != '"' {
 			i++
 			continue
 		}
@@ -656,18 +656,21 @@ func parseGrantLine(line string) parsedGrant {
 func splitCommaOutsideParens(s string) []string {
 	var parts []string
 	depth := 0
-	inTick := false
+	var quote byte
 	start := 0
 	for i := 0; i < len(s); i++ {
-		if s[i] == '`' {
-			if inTick && i+1 < len(s) && s[i+1] == '`' {
-				i++
-				continue
+		if quote != 0 {
+			if s[i] == quote {
+				if i+1 < len(s) && s[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
 			}
-			inTick = !inTick
 			continue
 		}
-		if inTick {
+		if s[i] == '`' || s[i] == '"' {
+			quote = s[i]
 			continue
 		}
 		switch s[i] {
@@ -690,32 +693,39 @@ func splitCommaOutsideParens(s string) []string {
 
 func splitGrantTarget(raw string) (string, string) {
 	s := strings.TrimSpace(raw)
-	inTick := false
+	var quote byte
 	dotIdx := -1
 	for i := 0; i < len(s); i++ {
-		if s[i] == '`' {
-			if inTick && i+1 < len(s) && s[i+1] == '`' {
-				i++
-				continue
+		if quote != 0 {
+			if s[i] == quote {
+				if i+1 < len(s) && s[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
 			}
-			inTick = !inTick
 			continue
 		}
-		if s[i] == '.' && !inTick {
+		if s[i] == '`' || s[i] == '"' {
+			quote = s[i]
+			continue
+		}
+		if s[i] == '.' {
 			dotIdx = i
 			break
 		}
 	}
 	if dotIdx < 0 {
-		return unquoteBackticks(s), "*"
+		return unquoteMySQLGrantIdent(s), "*"
 	}
-	return unquoteBackticks(s[:dotIdx]), unquoteBackticks(s[dotIdx+1:])
+	return unquoteMySQLGrantIdent(s[:dotIdx]), unquoteMySQLGrantIdent(s[dotIdx+1:])
 }
 
-func unquoteBackticks(s string) string {
+func unquoteMySQLGrantIdent(s string) string {
 	trimmed := strings.TrimSpace(s)
-	if len(trimmed) >= 2 && trimmed[0] == '`' && trimmed[len(trimmed)-1] == '`' {
-		return strings.ReplaceAll(trimmed[1:len(trimmed)-1], "``", "`")
+	if len(trimmed) >= 2 && ((trimmed[0] == '`' && trimmed[len(trimmed)-1] == '`') || (trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"')) {
+		q := string(trimmed[0])
+		return strings.ReplaceAll(trimmed[1:len(trimmed)-1], q+q, q)
 	}
 	return trimmed
 }
