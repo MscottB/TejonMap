@@ -94,13 +94,17 @@ func renderCSV(req ReportRequest, data ReportData) string {
 			if r.DaysSinceActivity >= 0 {
 				days = strconv.Itoa(r.DaysSinceActivity)
 			}
+			cleanupSizeStr := ""
+			if r.SizeMeasured || r.SizeMB > 0 {
+				cleanupSizeStr = fmt.Sprintf("%.4f", r.SizeMB)
+			}
 			writeCSVRow(&b, []string{
 				csvCell(r.ServerName),
 				csvCell(r.DatabaseName),
 				csvCell(statusLabel(r.Status, en)),
 				csvCell(r.Reason),
 				strconv.Itoa(r.InboundRefs),
-				fmt.Sprintf("%.4f", r.SizeMB),
+				cleanupSizeStr,
 				fmt.Sprintf("%.4f", r.FreeMB),
 				fmt.Sprintf("%.4f", r.ExcessLogMB),
 				fmt.Sprintf("%.4f", r.ReclaimableMB),
@@ -204,7 +208,11 @@ func renderCSV(req ReportRequest, data ReportData) string {
 						vals = append(vals, "")
 					}
 				case "size_total":
-					vals = append(vals, fmt.Sprintf("%.4f", row.SizeMB))
+					if !row.SizeMeasured && row.SizeMB <= 0 {
+						vals = append(vals, "")
+					} else {
+						vals = append(vals, fmt.Sprintf("%.4f", row.SizeMB))
+					}
 				case "objects_count":
 					vals = append(vals, strconv.Itoa(row.ObjectsCount))
 				case "routines_count":

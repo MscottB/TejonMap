@@ -152,3 +152,41 @@ func TestScanUsageStatsResetNullAndUnavailableB16(t *testing.T) {
 		}
 	}
 }
+
+func TestScanUsageG11IgnoresCatalogCountersAndRollsUpUserTables(t *testing.T) {
+	meta, _ := scanActivityWith(t, "idle_db",
+		queryExpectation{match: has("track_functions"), rows: [][]any{{"none", "", true, false}}},
+		queryExpectation{match: has("pg_stat_database"), rows: [][]any{
+			{"idle_db", "2026-01-01T00:00:00Z", "2026-10-01T00:00:00Z", int64(99999), int64(500), 160004},
+		}},
+	)
+	if len(meta.UsageStats) != 1 {
+		t.Fatalf("expected 1 PG usage stat, got %d", len(meta.UsageStats))
+	}
+	if meta.UsageStats[0].ReadOps != 0 || meta.UsageStats[0].WriteOps != 0 || !meta.UsageStats[0].PreserveCounters {
+		t.Fatalf("G11 FAIL: pg_stat_database counters must not be stored (catalog scan noise): %+v", meta.UsageStats[0])
+	}
+
+	sc := newWithRunner(nil)
+	stats, ok := sc.readDBTableUsage(context.Background(), &mockRunner{expectations: []queryExpectation{
+		{match: has("pg_stat_user_tables"), rows: [][]any{
+			{"public", "orders", "2026-12-20T10:00:00Z", int64(12), int64(3)},
+			{"public", "items", "2026-12-21T15:00:00Z", int64(8), int64(1)},
+		}},
+	}}, "srv-pg", "key", "app_db", 160004)
+	if !ok {
+		t.Fatalf("readDBTableUsage failed")
+	}
+	var dbRowFound bool
+	for _, r := range stats {
+		if r.Scope == "database" {
+			dbRowFound = true
+			if r.ReadOps != 20 || r.WriteOps != 4 || r.LastReadAt != "2026-12-21T15:00:00Z" || r.PreserveCounters {
+				t.Fatalf("G11 FAIL: unexpected user-table rollup row: %+v", r)
+			}
+		}
+	}
+	if !dbRowFound {
+		t.Fatalf("G11 FAIL: expected database rollup row from pg_stat_user_tables")
+	}
+}

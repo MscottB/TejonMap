@@ -108,6 +108,11 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	b.WriteString(`</div></header>`)
 
 	// Executive KPIs
+	if summary.IncompleteData && len(summary.Warnings) > 0 {
+		fmt.Fprintf(&b, `<div class="note-box" style="border-color:#f59e0b;background:#fffbeb;color:#78350f"><strong>%s:</strong> %s</div>`,
+			esc(tern(en, "Incomplete report data", "Datos incompletos en el reporte")),
+			esc(strings.Join(summary.Warnings, " · ")))
+	}
 	if req.Sections.ExecutiveKPIs && len(req.Sections.KPIItems) > 0 {
 		b.WriteString(`<div class="kpis">`)
 		for _, kpi := range req.Sections.KPIItems {
@@ -117,11 +122,28 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 			case "databases":
 				writeKPI(&b, tern(en, "Databases", "Bases de datos"), fmt.Sprintf("%d", summary.DatabasesCount), fmt.Sprintf("%d %s", summary.TablesCount, tern(en, "tables", "tablas")), "")
 			case "total_size":
-				writeKPI(&b, tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en), "")
+				sizeVal := formatSizeMB(summary.TotalSizeMB)
+				sizeHint := formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en)
+				if summary.UnmeasuredSizeDBCount > 0 {
+					if summary.TotalSizeMB <= 0 && summary.UnmeasuredSizeDBCount >= summary.DatabasesCount {
+						sizeVal = tern(en, "Not measured", "Sin medir")
+					}
+					umHint := tern(en,
+						fmt.Sprintf("%d DB unmeasured", summary.UnmeasuredSizeDBCount),
+						fmt.Sprintf("%d BD sin medir", summary.UnmeasuredSizeDBCount),
+					)
+					if sizeHint != "" {
+						sizeHint += " · " + umHint
+					} else {
+						sizeHint = umHint
+					}
+				}
+				writeKPI(&b, tern(en, "Total size", "Peso total"), sizeVal, sizeHint, "")
 			case "identified":
 				covPct := 0
 				if summary.DatabasesCount > 0 {
-					covPct = (summary.IdentifiedDBCount * 100) / summary.DatabasesCount
+					// G15: half-up rounding to match Math.round in ReportPreviewPanel.
+					covPct = (summary.IdentifiedDBCount*100 + summary.DatabasesCount/2) / summary.DatabasesCount
 				}
 				writeKPI(&b, tern(en, "Identified", "Identificadas"), fmt.Sprintf("%d%%", covPct), fmt.Sprintf("%d / %d (%s)", summary.IdentifiedDBCount, summary.DatabasesCount, formatSizeMB(summary.IdentifiedSizeMB)), "")
 			case "cleanup":
@@ -134,10 +156,10 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 						summary.AccessRiskCount, tern(en, "access risks", "riesgos acc."),
 						summary.FailingJobCount, tern(en, "failing jobs", "jobs fallidos"))
 				}
-				formulaHint := tern(en, "Internal free + Log > Data", "Libre interno + Log > Datos") + " · " + riskHint
+				formulaHint := tern(en, "Internal free + Log > (Data + Idx)", "Libre interno + Log > (Datos + Índ.)") + " · " + riskHint
 				reclaimTitle := tern(en,
-					"Sums reserved internal free space plus log excess only when log exceeds data size (Log - Data). PostgreSQL and MySQL/MariaDB do not report per-database log files; check Total size breakdown for total log.",
-					"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a los datos (Log - Datos). PostgreSQL y MySQL/MariaDB no reportan log por base; revisa el desglose bajo Peso total para ver el log total.",
+					"Sums reserved internal free space plus log excess only when log exceeds data plus indexes (Log − (Data + Indexes)). PostgreSQL and MySQL/MariaDB do not report per-database log files; check Total size breakdown for total log.",
+					"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a datos más índices (Log − (Datos + Índices)). PostgreSQL y MySQL/MariaDB no reportan log por base; revisa el desglose bajo Peso total para ver el log total.",
 				)
 				writeKPI(&b, tern(en, "Reclaimable free/log", "Libre / log excesivo"), formatSizeMB(summary.ReclaimableFreeAndLogMB), formulaHint, reclaimTitle)
 			}
@@ -402,9 +424,13 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 				if r.DaysSinceActivity >= 0 && lastUse != "—" {
 					lastUse += fmt.Sprintf(" (%d d)", r.DaysSinceActivity)
 				}
+				cleanupSize := formatSizeMB(r.SizeMB)
+				if !r.SizeMeasured && r.SizeMB <= 0 {
+					cleanupSize = tern(en, "Not measured", "Sin medir")
+				}
 				fmt.Fprintf(&b, `<tr><td>%s</td><td>%s</td><td><span class="pill">%s</span></td><td class="nowrap">%s</td><td>%s</td><td class="num">%d</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td><td class="num">%s</td></tr>`,
 					esc(r.ServerName), esc(r.DatabaseName), esc(statusLabel(r.Status, en)), esc(lastUse), esc(r.Reason), r.InboundRefs,
-					esc(formatSizeMB(r.SizeMB)), esc(formatSizeMB(r.FreeMB)), esc(formatSizeMB(r.ExcessLogMB)), esc(formatSizeMB(r.ReclaimableMB)))
+					esc(cleanupSize), esc(formatSizeMB(r.FreeMB)), esc(formatSizeMB(r.ExcessLogMB)), esc(formatSizeMB(r.ReclaimableMB)))
 			}
 			b.WriteString(`</tbody></table></div>`)
 		}

@@ -327,7 +327,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.reports.b2':
     'Combined scope: entire workspace, one or several servers (with endpoint and DB count), exact cross-server databases, an application, or a bookmark group, plus status, unmapped, and idle-day filters (30, 60, 90, or 180).',
   'helpCenter.mod.reports.b3':
-    'Configurable KPIs, columns, and cleanup rules: pick executive summary cards and columns in both inventory (Host / IP, Port, Instance, Last use, Reads / Writes, Routines, Sessions) and heaviest tables ("Unused (internal)" = Total − Data − Indexes − LOB/TOAST), with visible cleanup criteria and reclaimable formulas.',
+    'Configurable KPIs, columns, and cleanup rules: pick executive summary cards and columns in both inventory (Host / IP, Port, Instance, Last use, Reads / Writes, Routines, Sessions) and heaviest tables ("Unused (internal)" = Total − Data − Indexes − LOB/TOAST), with visible cleanup criteria, reclaimable formulas, and excess-log rule (Log − (Data + Indexes)).',
   'helpCenter.mod.reports.b4':
     'Optional multi-server access risks and failing scheduled tasks sections, exporting self-contained HTML (optional TejonMap logo, print-ready to PDF), per-table UTF-8 BOM CSV, and Markdown.',
   'helpCenter.mod.reports.b5':
@@ -515,7 +515,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
     'The set of servers, databases, tables, views, routines, accounts, and external systems mapped to an application or service in TejonMap, including visibility into assets shared with other apps.',
   'helpCenter.gloss.inactivity.term': 'Inactivity / Last use',
   'helpCenter.gloss.inactivity.def':
-    'Reliable database usage assessment with 0 rows read: preserves latest timestamps across restarts, detects activity via scan-to-scan counter deltas, and classifies as Active, Idle · Nd, Activity seen, Short window, or No data before recommending decommissioning.',
+    'Reliable database usage assessment with 0 rows read: counts idle days up to the scan date (starting at creation for new DBs), excludes PostgreSQL self-scan reads, marks AUTO_CLOSE DBs or servers without read counters (performance_schema off) as No data, handles restarts, and classifies as Active, Idle · Nd, Activity seen, Short window, or No data before recommending decommissioning.',
   'helpCenter.gloss.lineage.term': 'Lineage',
   'helpCenter.gloss.lineage.def': 'Explorer view showing which routines build a table (write to it), where they take their data from, and what the table feeds. Deduced from the code of the scanned routines.',
   'helpCenter.gloss.baseline.term': 'Baseline',

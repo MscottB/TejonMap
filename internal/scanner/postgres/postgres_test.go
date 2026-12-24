@@ -2100,3 +2100,42 @@ func TestPostgresStorageSizingPartitionRollupAndAvgWidth(t *testing.T) {
 		t.Fatalf("unexpected DatabaseStorage: %+v", snap.DatabaseStorage)
 	}
 }
+
+func TestG13PostgresPartialSizingDiscardedAndLowImpactMeasureMissing(t *testing.T) {
+	sc := newWithRunner(func(_ context.Context, _ scanner.ServerConfig, _ string) (queryRunner, error) {
+		return &mockRunner{expectations: []queryExpectation{
+			{match: has("pg_total_relation_size"), rows: [][]any{
+				{"public", "ok_tbl", 10.0, 2.0, 0.0, 12.0},
+				{"public", "bad_tbl", "not-a-float", 0.0, 0.0, 0.0},
+			}},
+			{match: has("pg_stats"), rows: [][]any{}},
+		}}, nil
+	})
+	dbSize, dbSt, updates, warnings, err := sc.readDBStorageSizing(context.Background(), &mockRunner{expectations: []queryExpectation{
+		{match: has("pg_total_relation_size"), rows: [][]any{
+			{"public", "ok_tbl", 10.0, 2.0, 0.0, 12.0},
+			{"public", "bad_tbl", "not-a-float", 0.0, 0.0, 0.0},
+		}},
+		{match: has("pg_stats"), rows: [][]any{}},
+	}}, "2026-12-24T12:00:00Z")
+	if err != nil {
+		t.Fatalf("readDBStorageSizing error: %v", err)
+	}
+	if dbSize != 0 || dbSt != nil || len(updates) != 0 {
+		t.Fatalf("G13 FAIL: partial PG sizing must be discarded, got size=%v st=%+v updates=%+v", dbSize, dbSt, updates)
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "postgres object sizes skipped") {
+		t.Fatalf("G13 FAIL: expected warning for discarded PG sizing, got %v", warnings)
+	}
+
+	// MeasureMissingDBSizes measures DB sizes even when LowImpact=true.
+	dbs := []scanner.DatabaseInfo{{Name: "app", SizeMB: 0, SizeUnknown: true}}
+	if err := sc.loadDatabaseSizesWithRunner(context.Background(), &mockRunner{expectations: []queryExpectation{
+		{match: has("pg_database_size"), rows: [][]any{{"app", 42.5}}},
+	}}, dbs); err != nil {
+		t.Fatalf("loadDatabaseSizesWithRunner: %v", err)
+	}
+	if dbs[0].SizeMB != 42.5 || dbs[0].SizeUnknown {
+		t.Fatalf("G13 FAIL: expected app size 42.5 measured, got %+v", dbs[0])
+	}
+}

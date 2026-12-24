@@ -350,7 +350,26 @@ async function exportFormat(format: ReportFormat): Promise<void> {
   error.value = null
   notice.value = null
   try {
-    const rep = await api.generateCustomReport(applyExportSectionFilter(normalizedPayload(format)))
+    let payload: ReportRequest
+    if (format === 'csv') {
+      // G15: never strip the active csv_target section when exporting CSV.
+      payload = normalizedPayload('csv')
+      const target = payload.branding.csv_target
+      const secKey = (
+        target === 'top_tables' ? 'top_tables'
+          : target === 'cleanup' ? 'cleanup_candidates'
+            : target === 'blockers' ? 'migration_blockers'
+              : target === 'dependencies' ? 'cross_dependencies'
+                : target === 'accounts' ? 'access_accounts'
+                  : target === 'access_risks' ? 'access_risks'
+                    : target === 'failing_jobs' ? 'failing_jobs'
+                      : 'database_inventory'
+      ) as ReportSectionKey
+      payload = { ...payload, sections: { ...payload.sections, [secKey]: true } }
+    } else {
+      payload = applyExportSectionFilter(normalizedPayload(format))
+    }
+    const rep = await api.generateCustomReport(payload)
     const filterName = format === 'html' ? 'HTML' : format === 'csv' ? 'CSV' : 'Markdown'
     const filterPattern = format === 'html' ? '*.html' : format === 'csv' ? '*.csv' : '*.md'
     if (api.saveTextExportFile) {

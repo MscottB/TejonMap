@@ -261,12 +261,9 @@ func maxUsageTimestamp(u *storage.ObjectUsageStatRecord) string {
 	if u == nil {
 		return ""
 	}
-	best := u.LastWriteAt
-	if u.LastReadAt > best {
-		best = u.LastReadAt
-	}
-	if u.DDLModifiedAt > best && best == "" {
-		best = u.DDLModifiedAt
+	best := storage.MaxUsageTimestamp(u.LastWriteAt, u.LastReadAt, u.LastObservedActivityAt)
+	if best == "" {
+		return u.DDLModifiedAt
 	}
 	return best
 }

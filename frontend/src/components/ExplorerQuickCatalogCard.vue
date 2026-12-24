@@ -13,6 +13,7 @@ import {
   buildDatabaseSizingCSV,
   buildDatabaseSizingMarkdown,
   formatSizeMB,
+  isDatabaseSizeMeasured,
   objectTotalSizeMB,
   parseDatabaseStorage,
   parseObjectStorage,
@@ -710,6 +711,14 @@ watch(
               {{ formatSizeMB(db.size_mb) }}
             </span>
             <span
+              v-else-if="!isDatabaseSizeMeasured(db.size_mb, db.metadata_json)"
+              :data-testid="`quick-catalog-db-size-unmeasured-${db.id}`"
+              class="shrink-0 rounded px-1 py-0 text-[9px]"
+              :class="selectedDbId === db.id ? 'bg-white/15 text-slate-200' : 'bg-slate-200/80 text-slate-500'"
+            >
+              {{ t('storage.notMeasured') }}
+            </span>
+            <span
               v-if="dbActivityById[db.id]?.verdict === 'quiet'"
               :data-testid="`quick-catalog-db-activity-${db.id}`"
               class="shrink-0 rounded border px-1 py-0 text-[9px] font-bold"
@@ -813,11 +822,11 @@ watch(
         >
           <span class="font-semibold text-tejon-navy">{{ t('activity.verdict.title') }}:</span>
           <span
-            v-if="formatActivityShortLabel(selectedDbActivity, t)"
+            v-if="formatActivityShortLabel(selectedDbActivity, t, locale)"
             class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
             :class="activityBadgeClass(selectedDbActivity)"
           >
-            {{ formatActivityShortLabel(selectedDbActivity, t) }}
+            {{ formatActivityShortLabel(selectedDbActivity, t, locale) }}
           </span>
           <span v-if="selectedDbActivity.last_activity_at">
             {{

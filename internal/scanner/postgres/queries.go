@@ -130,6 +130,15 @@ WHERE NOT d.datistemplate
   AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
 ORDER BY d.datname`
 
+	queryPGDatabaseSizes = `SELECT
+	d.datname,
+	COALESCE(CAST(pg_catalog.pg_database_size(d.oid) AS double precision) / 1048576.0, 0.0) AS size_mb
+FROM pg_catalog.pg_database d
+WHERE NOT d.datistemplate
+  AND d.datallowconn
+  AND pg_catalog.has_database_privilege(current_user, d.oid, 'CONNECT')
+ORDER BY d.datname`
+
 	queryRoles = `SELECT
 	r.oid,
 	r.rolname,
@@ -668,9 +677,9 @@ ORDER BY j.jobid`
 	COUNT(*)::bigint AS run_count,
 	COUNT(*) FILTER (WHERE d.status = 'failed')::bigint AS fail_count,
 	COALESCE(EXTRACT(EPOCH FROM (now() - MIN(d.start_time)))::bigint, 0) AS window_seconds,
-	COALESCE(to_char(MAX(d.start_time), 'YYYY-MM-DD HH24:MI:SS'), '') AS last_run_at,
+	COALESCE(to_char(MAX(d.start_time) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS last_run_at,
 	COALESCE((array_agg(d.status ORDER BY d.runid DESC))[1], '') AS last_status,
-	COALESCE(to_char(MAX(d.start_time) FILTER (WHERE d.status = 'failed'), 'YYYY-MM-DD HH24:MI:SS'), '') AS last_failed_at,
+	COALESCE(to_char(MAX(d.start_time) FILTER (WHERE d.status = 'failed') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS last_failed_at,
 	COALESCE(LEFT((array_agg(d.return_message ORDER BY d.runid DESC) FILTER (WHERE d.status = 'failed'))[1], 500), '') AS last_error
 FROM cron.job_run_details d
 WHERE d.jobid IS NOT NULL
@@ -678,10 +687,10 @@ GROUP BY d.jobid`
 
 	queryPGUsageServer = `SELECT
 	d.datname,
-	COALESCE(to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS server_started_at,
-	COALESCE(to_char(d.stats_reset AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS stats_since,
-	COALESCE(d.tup_returned + d.tup_fetched, 0)::bigint AS read_ops,
-	COALESCE(d.tup_inserted + d.tup_updated + d.tup_deleted, 0)::bigint AS write_ops,
+	COALESCE(to_char(pg_postmaster_start_time() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS server_started_at,
+	COALESCE(to_char(d.stats_reset AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS stats_since,
+	0::bigint AS read_ops,
+	0::bigint AS write_ops,
 	CAST(current_setting('server_version_num') AS integer) AS server_version_num
 FROM pg_catalog.pg_stat_database d
 INNER JOIN pg_catalog.pg_database db ON db.oid = d.datid
@@ -691,7 +700,7 @@ ORDER BY d.datname`
 	queryPGTableUsage16 = `SELECT
 	COALESCE(t.schemaname::text, '') AS schema_name,
 	COALESCE(t.relname::text, '') AS object_name,
-	COALESCE(to_char(GREATEST(t.last_seq_scan, t.last_idx_scan) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), '') AS last_read_at,
+	COALESCE(to_char(GREATEST(t.last_seq_scan, t.last_idx_scan) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS last_read_at,
 	COALESCE(t.seq_scan + COALESCE(t.idx_scan, 0), 0)::bigint AS read_ops,
 	COALESCE(t.n_tup_ins + t.n_tup_upd + t.n_tup_del, 0)::bigint AS write_ops
 FROM pg_catalog.pg_stat_user_tables t
@@ -744,6 +753,7 @@ func allCatalogQueries() map[string]string {
 		"table_write_privs":         queryTableWritePrivileges,
 		"databases":                 queryDatabases,
 		"databases_low_impact":      queryDatabasesLowImpact,
+		"pg_database_sizes":         queryPGDatabaseSizes,
 		"roles":                     queryRoles,
 		"role_memberships":          queryRoleMemberships,
 		"role_memberships_legacy":   queryRoleMembershipsLegacy,

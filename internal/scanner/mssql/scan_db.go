@@ -85,12 +85,13 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 			return nil
 		}
 		return []storage.ObjectUsageStatRecord{{
-			ID:            makeStableID("usgdb", effectiveServerKey(cfg), strings.ToLower(targetDB)),
-			ServerID:      cfg.ID,
-			Scope:         "database",
-			DatabaseName:  targetDB,
-			DDLModifiedAt: ddlModifiedAt,
-			CapturedAt:    s.utcNow().Format(time.RFC3339),
+			ID:               makeStableID("usgdb", effectiveServerKey(cfg), strings.ToLower(targetDB)),
+			ServerID:         cfg.ID,
+			Scope:            "database",
+			DatabaseName:     targetDB,
+			DDLModifiedAt:    ddlModifiedAt,
+			CapturedAt:       s.utcNow().Format(time.RFC3339),
+			PreserveCounters: true,
 		}}
 	}
 	if fpErr == nil && opts.SkipIfUnchanged && opts.PreviousFingerprint != "" && fp != "" && fp == opts.PreviousFingerprint {
@@ -105,10 +106,11 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		s.scanDBSecuritySection(ctx, ro, cfg.ID, effectiveServerKey(cfg), targetDB, &snap)
 		if !cfg.LowImpact {
 			now := s.utcNow().Format(time.RFC3339)
-			dbSizeMB, dbStorage, objUpdates, szErr := s.readDBStorageSizing(ctx, ro, now)
+			dbSizeMB, dbStorage, objUpdates, szWarnings, szErr := s.readDBStorageSizing(ctx, ro, now)
 			if szErr != nil {
 				return report, scanner.DatabaseSnapshot{}, szErr
 			}
+			snap.Warnings = append(snap.Warnings, szWarnings...)
 			snap.DatabaseSizeMB = dbSizeMB
 			snap.DatabaseStorage = dbStorage
 			snap.ObjectStorageUpdates = objUpdates
@@ -134,6 +136,12 @@ func normalizeMSSQLTimestamp(raw string) string {
 	ts := strings.TrimSpace(raw)
 	if ts == "" {
 		return ""
+	}
+	if _, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+		return ts
+	}
+	if _, err := time.Parse(time.RFC3339, ts); err == nil {
+		return ts
 	}
 	ts = strings.ReplaceAll(ts, "T", " ")
 	if len(ts) > 19 {
@@ -266,7 +274,7 @@ func (s *Scanner) scanDatabaseWithDB(ctx context.Context, ro *scanner.ReadOnlyDB
 	return snap, nil
 }
 
-func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, error) {
+func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, []string, error) {
 	var (
 		sumDataMB   float64
 		sumIndexMB  float64
@@ -274,17 +282,26 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyD
 		sumUnusedMB float64
 		sawObjects  bool
 		updates     []scanner.ObjectStorageUpdate
+		warnings    []string
 	)
 
 	qCtx, cancel := withQueryTimeout(ctx)
 	rows, err := ro.QueryContext(qCtx, queryDBObjectSizes)
-	if err == nil {
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		warnings = append(warnings, fmt.Sprintf("mssql object sizes skipped: %v", err))
+	} else {
+		var iterErr error
 		for rows.Next() {
 			var (
 				schemaName, tableName           string
 				dataMB, indexMB, lobMB, totalMB float64
 			)
 			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
+				iterErr = scanErr
 				break
 			}
 			sawObjects = true
@@ -312,12 +329,19 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyD
 			sumLobMB += lobMB
 			sumUnusedMB += unusedMB
 		}
-		_ = rows.Err()
+		if rErr := rows.Err(); rErr != nil && iterErr == nil {
+			iterErr = rErr
+		}
 		rows.Close()
-	}
-	cancel()
-	if ctx.Err() != nil {
-		return 0, nil, nil, ctx.Err()
+		cancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		// G13: discard partial object-size sums and file breakdown when query iteration fails mid-stream.
+		if iterErr != nil {
+			warnings = append(warnings, fmt.Sprintf("mssql object sizes skipped: %v", iterErr))
+			return 0, nil, nil, warnings, nil
+		}
 	}
 
 	var allocDataMB, usedDataMB, logMB float64
@@ -328,7 +352,7 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyD
 	}
 	fCancel()
 	if ctx.Err() != nil {
-		return 0, nil, nil, ctx.Err()
+		return 0, nil, nil, nil, ctx.Err()
 	}
 
 	if sawFiles {
@@ -350,7 +374,7 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyD
 			LogMB:      logMB,
 			DataFreeMB: dataFreeMB,
 			MeasuredAt: measuredAt,
-		}, updates, nil
+		}, updates, warnings, nil
 	}
 	if sawObjects {
 		return 0, &storage.DatabaseStorageInfo{
@@ -358,16 +382,17 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyD
 			IndexMB:    sumIndexMB,
 			DataFreeMB: sumUnusedMB,
 			MeasuredAt: measuredAt,
-		}, updates, nil
+		}, updates, warnings, nil
 	}
-	return 0, nil, updates, nil
+	return 0, nil, updates, warnings, nil
 }
 
 func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro *scanner.ReadOnlyDB, measuredAt string, snap *scanner.DatabaseSnapshot) error {
-	dbSizeMB, dbStorage, updates, err := s.readDBStorageSizing(ctx, ro, measuredAt)
+	dbSizeMB, dbStorage, updates, warnings, err := s.readDBStorageSizing(ctx, ro, measuredAt)
 	if err != nil {
 		return err
 	}
+	snap.Warnings = append(snap.Warnings, warnings...)
 	objIdxByKey := make(map[string]int, len(snap.Objects))
 	for i := range snap.Objects {
 		objIdxByKey[objectMapKey(snap.Objects[i].SchemaName, snap.Objects[i].Name)] = i
@@ -407,15 +432,16 @@ func (s *Scanner) scanDBTableDDLDates(ctx context.Context, ro *scanner.ReadOnlyD
 			continue
 		}
 		snap.UsageStats = append(snap.UsageStats, storage.ObjectUsageStatRecord{
-			ID:            makeStableID("usgtbl", serverKey, strings.ToLower(dbName), strings.ToLower(schemaName), strings.ToLower(objName)),
-			ServerID:      serverID,
-			Scope:         "table",
-			DatabaseName:  dbName,
-			SchemaName:    schemaName,
-			ObjectName:    objName,
-			CreatedAt:     strings.TrimSpace(createdAt),
-			DDLModifiedAt: strings.TrimSpace(modifiedAt),
-			CapturedAt:    capturedAt,
+			ID:               makeStableID("usgtbl", serverKey, strings.ToLower(dbName), strings.ToLower(schemaName), strings.ToLower(objName)),
+			ServerID:         serverID,
+			Scope:            "table",
+			DatabaseName:     dbName,
+			SchemaName:       schemaName,
+			ObjectName:       objName,
+			CreatedAt:        strings.TrimSpace(createdAt),
+			DDLModifiedAt:    strings.TrimSpace(modifiedAt),
+			CapturedAt:       capturedAt,
+			PreserveCounters: true,
 		})
 	}
 	if err := rows.Err(); err != nil {

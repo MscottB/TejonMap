@@ -59,6 +59,7 @@ import {
   columnWeightBadgeClass,
   columnWeightLabelKey,
   formatSizeMB,
+  isDatabaseSizeMeasured,
   objectTotalSizeMB,
   parseDatabaseStorage,
   parseObjectStorage,
@@ -671,6 +672,12 @@ function routineShortBadge(routineType: string): string {
                 {{ formatSizeMB(srv.total_size_mb) }}
               </span>
               <span
+                v-else-if="(srv.unmeasured_db_count ?? 0) > 0"
+                class="rounded bg-slate-100 px-1 py-0 text-[9px] text-slate-500"
+              >
+                {{ t('storage.notMeasured') }}
+              </span>
+              <span
                 v-if="nodeMarker('server', srv.id)"
                 class="h-2 w-2 rounded-full"
                 :class="markerDotClass(nodeMarker('server', srv.id) as MarkerType)"
@@ -733,6 +740,14 @@ function routineShortBadge(routineType: string): string {
                     "
                   >
                     {{ formatSizeMB(db.size_mb) }}
+                  </span>
+                  <span
+                    v-else-if="!isDatabaseSizeMeasured(db.size_mb, db.metadata_json)"
+                    :data-testid="`logbook-tree-db-size-unmeasured-${db.id}`"
+                    class="rounded px-1 py-0 text-[9px] text-slate-500"
+                    :class="selectedKey === `database|${srv.id}/${db.name}` ? 'bg-white/15 text-slate-200' : 'bg-slate-100'"
+                  >
+                    {{ t('storage.notMeasured') }}
                   </span>
                   <span
                     v-if="dbActivity(db.id)?.verdict === 'quiet'"

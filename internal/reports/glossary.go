@@ -126,13 +126,13 @@ func formatCleanupCriteriaNote(crit *CleanupCriteria, en bool) string {
 	prefix := tern(en, "Flagged when at least one rule matches: ", "Se marca si cumple al menos una regla: ")
 	if len(rules) == 0 {
 		return tern(en,
-			"No cleanup rules active (0 candidates by criteria). Reclaimable = 100% for low status when enabled; otherwise Internal free + max(0, Log − Data).",
-			"Ninguna regla de limpieza activa (0 candidatas por criterio). Recuperable = 100 % si aplica estado bajo; en otro caso, Libre interno + máx(0, Log − Datos).",
+			"No cleanup rules active (0 candidates by criteria). Reclaimable = 100% for low status when enabled; otherwise Internal free + max(0, Log − (Data + Indexes)).",
+			"Ninguna regla de limpieza activa (0 candidatas por criterio). Recuperable = 100 % si aplica estado bajo; en otro caso, Libre interno + máx(0, Log − (Datos + Índices)).",
 		)
 	}
 	suffix := tern(en,
-		". Reclaimable = 100% for low status (when active); otherwise Internal free + max(0, Log − Data).",
-		". Recuperable = 100 % si tiene estado bajo (si la regla está activa); si no, Libre interno + máx(0, Log − Datos).",
+		". Reclaimable = 100% for low status (when active); otherwise Internal free + max(0, Log − (Data + Indexes)).",
+		". Recuperable = 100 % si tiene estado bajo (si la regla está activa); si no, Libre interno + máx(0, Log − (Datos + Índices)).",
 	)
 	return prefix + strings.Join(rules, "; ") + suffix
 }
@@ -144,8 +144,8 @@ func buildReportGlossary(req ReportRequest, en bool) []glossaryEntry {
 			out = append(out, glossaryEntry{
 				Term: tern(en, "Reclaimable free/log", "Libre / log excesivo"),
 				Desc: tern(en,
-					"Sums reserved internal free space plus log excess only when log exceeds data size (Log − Data). PostgreSQL and MySQL/MariaDB do not report per-database log files.",
-					"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a los datos (Log − Datos). PostgreSQL y MySQL/MariaDB no reportan log por base.",
+					"Sums reserved internal free space plus log excess only when log exceeds data plus indexes (Log − (Data + Indexes)). PostgreSQL and MySQL/MariaDB do not report per-database log files.",
+					"Suma el espacio libre interno reservado más el exceso de log únicamente cuando el log supera a datos más índices (Log − (Datos + Índices)). PostgreSQL y MySQL/MariaDB no reportan log por base.",
 				),
 			})
 		}
@@ -221,8 +221,8 @@ func buildReportGlossary(req ReportRequest, en bool) []glossaryEntry {
 		out = append(out, glossaryEntry{
 			Term: tern(en, "Reclaimable (cleanup)", "Recuperable (limpieza)"),
 			Desc: tern(en,
-				"100% of database size when low-status rule matches (Unused, Deprecated, or Decommissioned); otherwise Internal free + max(0, Log − Data).",
-				"100 % del tamaño de la base si aplica la regla de estado bajo (Sin uso, Obsoleta o Dada de baja); en los demás casos, Libre interno + máx(0, Log − Datos).",
+				"100% of database size when low-status rule matches (Unused, Deprecated, or Decommissioned); otherwise Internal free + max(0, Log − (Data + Indexes)).",
+				"100 % del tamaño de la base si aplica la regla de estado bajo (Sin uso, Obsoleta o Dada de baja); en los demás casos, Libre interno + máx(0, Log − (Datos + Índices)).",
 			),
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"tejonmap/internal/reports"
 	"tejonmap/internal/scanner"
 	"tejonmap/internal/storage"
 )
@@ -535,6 +536,55 @@ func latestScanRunSignature(runs []storage.ScanRun) string {
 	}
 	r := runs[0]
 	return strconv.Itoa(len(runs)) + "|" + r.ID + "|" + r.Status + "|" + r.FinishedAt + "|" + r.WarningsJSON
+}
+
+func (s *Service) evaluateServerAccessForReport(ctx context.Context, serverID string) ([]reports.EvaluatedAccessAccount, error) {
+	ac, err := s.getAccessCatalogContext(ctx, serverID, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reports.EvaluatedAccessAccount, 0, len(ac.principals))
+	for _, p := range ac.principals {
+		resolved := resolvePrincipalEvaluation(ac, p, false)
+		acc := resolved.account
+		acc.IsRole = isRolePrincipal(p)
+		if acc.IsRole {
+			if ac.server.Engine == storage.EnginePostgres && p.DatabaseID != "" {
+				if srvRole, ok := ac.pgServerRoleByName[principalNameKey(p.Name, ac.server.Engine)]; ok && srvRole.ID != p.ID {
+					acc.LinkedLoginID = srvRole.ID
+				}
+			}
+		} else if p.DatabaseID != "" {
+			if ac.server.Engine == storage.EnginePostgres {
+				if srvRole, ok := ac.pgServerRoleByName[principalNameKey(p.Name, ac.server.Engine)]; ok && srvRole.ID != p.ID {
+					acc.LinkedLoginID = srvRole.ID
+				}
+			} else if login, ok := findOwningLogin(ac, p); ok {
+				acc.LinkedLoginID = login.ID
+			}
+		}
+		custodian := ""
+		if acc.Custody != nil {
+			custodian = strings.TrimSpace(acc.Custody.AssignedTo)
+		}
+		out = append(out, reports.EvaluatedAccessAccount{
+			ServerID:      p.ServerID,
+			DatabaseID:    p.DatabaseID,
+			DatabaseName:  acc.DatabaseName,
+			PrincipalID:   p.ID,
+			PrincipalName: p.Name,
+			PrincipalType: p.PrincipalType,
+			AccessLevel:   acc.AccessLevel,
+			IsRole:        acc.IsRole,
+			IsSystem:      acc.IsSystem,
+			IsDisabled:    p.IsDisabled,
+			LinkedLoginID: acc.LinkedLoginID,
+			GrantCount:    acc.PermissionCount,
+			DenyCount:     acc.DenyCount,
+			Custodian:     custodian,
+		})
+	}
+	return out, nil
 }
 
 // GetServerAccessGovernance returns account visibility diagnostics, KPIs, custody records,

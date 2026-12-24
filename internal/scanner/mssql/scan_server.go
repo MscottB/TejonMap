@@ -652,6 +652,7 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mssql database file sizes skipped: %v", err))
 		return nil
 	}
 	defer rows.Close()
@@ -672,6 +673,7 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("mssql database file sizes skipped: %v", err))
 			return nil
 		}
 		exact := strings.TrimSpace(name)
@@ -687,6 +689,7 @@ func (s *Scanner) scanDatabaseFileSizes(ctx context.Context, ro *scanner.ReadOnl
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mssql database file sizes skipped: %v", err))
 		return nil
 	}
 

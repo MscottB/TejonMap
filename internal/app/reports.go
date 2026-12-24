@@ -77,21 +77,38 @@ func (s *Service) buildReportDataset(ctx context.Context, includeObjects bool) (
 		}
 		if links, err := st.ListExternalLinks(ctx, srv.ID); err == nil {
 			ds.ExternalLinks = append(ds.ExternalLinks, links...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("external links unavailable (%s): %v", srv.Name, err))
 		}
 		if sessions, err := st.ListSessionSnapshots(ctx, srv.ID); err == nil {
 			ds.Sessions = append(ds.Sessions, sessions...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("sessions unavailable (%s): %v", srv.Name, err))
 		}
 		if prins, err := st.ListPrincipals(ctx, srv.ID); err == nil {
 			ds.Principals = append(ds.Principals, prins...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("principals unavailable (%s): %v", srv.Name, err))
 		}
 		if perms, err := st.ListPermissions(ctx, srv.ID); err == nil {
 			ds.Permissions = append(ds.Permissions, perms...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("permissions unavailable (%s): %v", srv.Name, err))
 		}
 		if mems, err := st.ListMemberships(ctx, srv.ID); err == nil {
 			ds.Memberships = append(ds.Memberships, mems...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("memberships unavailable (%s): %v", srv.Name, err))
 		}
 		if actStats, err := st.ListActivityStats(ctx, srv.ID); err == nil {
 			ds.ActivityStats = append(ds.ActivityStats, actStats...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("activity stats unavailable (%s): %v", srv.Name, err))
+		}
+		if evalAcc, err := s.evaluateServerAccessForReport(ctx, srv.ID); err == nil {
+			ds.EvaluatedAccess = append(ds.EvaluatedAccess, evalAcc...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("access governance evaluation unavailable (%s): %v", srv.Name, err))
 		}
 	}
 	ds.ActivityByDBID = make(map[string]storage.DatabaseActivitySummary, len(dbs))
@@ -101,10 +118,12 @@ func (s *Service) buildReportDataset(ctx context.Context, includeObjects bool) (
 	}
 	now := s.currentTime()
 	for srvID, srvDBs := range dbsBySrv {
-		byID, _, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
+		byID, _, actWarnings, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
 		if actErr != nil {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("database activity unavailable (%s): %v", srvID, actErr))
 			continue
 		}
+		ds.DataWarnings = append(ds.DataWarnings, actWarnings...)
 		for dbID, summary := range byID {
 			ds.ActivityByDBID[dbID] = summary
 		}
@@ -121,19 +140,31 @@ func (s *Service) buildReportDataset(ctx context.Context, includeObjects bool) (
 	for _, db := range dbs {
 		if refs, err := st.ListCodeReferences(ctx, db.ID); err == nil {
 			ds.CodeReferences = append(ds.CodeReferences, refs...)
+		} else {
+			ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("code references unavailable (%s): %v", db.Name, err))
 		}
 	}
 	if manualLinks, err := st.ListManualLinks(ctx); err == nil {
 		ds.ManualLinks = manualLinks
+	} else {
+		ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("manual links unavailable: %v", err))
 	}
 	if usage, err := st.ListAllDatabaseUsageStats(ctx); err == nil {
 		ds.UsageStats = usage
+	} else {
+		ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("usage stats unavailable: %v", err))
 	}
 	if anns, err := st.ListAnnotations(ctx, "", ""); err == nil {
 		ds.Annotations = anns
+	} else {
+		ds.DataWarnings = append(ds.DataWarnings, fmt.Sprintf("annotations unavailable: %v", err))
 	}
 	if ds.PolicyForcedRedaction {
-		ds.Redactor = s.buildCatalogRedactor(ctx)
+		red, err := s.buildCatalogRedactor(ctx)
+		if err != nil {
+			return reports.Dataset{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
+		}
+		ds.Redactor = red
 	}
 	return ds, nil
 }
@@ -161,7 +192,11 @@ func (s *Service) PreviewCustomReport(req reports.ReportRequest) (reports.Report
 		return reports.ReportPreview{}, err
 	}
 	if req.Branding.RedactHosts && ds.Redactor == nil {
-		ds.Redactor = s.buildCatalogRedactor(ctx)
+		red, err := s.buildCatalogRedactor(ctx)
+		if err != nil {
+			return reports.ReportPreview{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
+		}
+		ds.Redactor = red
 	}
 	return reports.BuildReportPreview(ds, req), nil
 }
@@ -177,7 +212,11 @@ func (s *Service) GenerateCustomReport(req reports.ReportRequest) (reports.Gener
 		return reports.GeneratedReport{}, err
 	}
 	if req.Branding.RedactHosts && ds.Redactor == nil {
-		ds.Redactor = s.buildCatalogRedactor(ctx)
+		red, err := s.buildCatalogRedactor(ctx)
+		if err != nil {
+			return reports.GeneratedReport{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
+		}
+		ds.Redactor = red
 	}
 	return reports.GenerateReport(ds, req), nil
 }

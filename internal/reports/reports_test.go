@@ -658,7 +658,7 @@ func TestReportsCustomKPIsTopTablesColumnsGlossaryAndNoWrapIP(t *testing.T) {
 	if strings.Contains(htmlRep.Content, `<div class="lbl">Servidores</div>`) || strings.Contains(htmlRep.Content, `<div class="lbl">Identificadas</div>`) {
 		t.Fatalf("unselected KPIs must not appear in HTML:\n%s", htmlRep.Content)
 	}
-	if !strings.Contains(htmlRep.Content, "Libre interno + Log &gt; Datos") && !strings.Contains(htmlRep.Content, "Libre interno + Log > Datos") {
+	if !strings.Contains(htmlRep.Content, "Libre interno + Log &gt; (Datos + Índ.)") && !strings.Contains(htmlRep.Content, "Libre interno + Log > (Datos + Índ.)") {
 		t.Fatalf("expected visible reclaimable formula subtitle in HTML")
 	}
 
@@ -728,5 +728,153 @@ func TestReportsCustomKPIsTopTablesColumnsGlossaryAndNoWrapIP(t *testing.T) {
 	wantCSV := "Server,Schema,Object,Type,Total_MB,Unused_Internal_MB"
 	if firstLine != wantCSV {
 		t.Fatalf("CSV TopTables header mismatch: got %q, want %q", firstLine, wantCSV)
+	}
+}
+
+func TestPR2ReportsG13G14G15G16(t *testing.T) {
+	ds := Dataset{
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL-01", Engine: storage.EngineMSSQL, Host: "10.0.0.1", Port: 1433},
+		},
+		Databases: []storage.DatabaseRecord{
+			{
+				ID: "db-log", ServerID: "srv-1", Name: "LogHeavy", State: "ONLINE", Accessible: true, SizeMB: 1500,
+				MetadataJSON: `{"size_measured":true,"storage":{"data_mb":100,"index_mb":900,"log_mb":500,"data_free_mb":0,"measured_at":"2026-12-24T10:00:00Z"}}`,
+			},
+			{
+				ID: "db-log2", ServerID: "srv-1", Name: "RealExcess", State: "ONLINE", Accessible: true, SizeMB: 800,
+				MetadataJSON: `{"size_measured":true,"storage":{"data_mb":100,"index_mb":200,"log_mb":500,"data_free_mb":0,"measured_at":"2026-12-24T10:00:00Z"}}`,
+			},
+			{
+				ID: "db-unmeas", ServerID: "srv-1", Name: "UnmeasuredDB", State: "ONLINE", Accessible: true, SizeMB: 0,
+				MetadataJSON: `{"size_measured":false}`,
+			},
+			{
+				ID: "db-gone", ServerID: "srv-1", Name: "GoneDB", State: storage.DatabaseStateNotVisibleInLastScan, Accessible: false, SizeMB: 50,
+				MetadataJSON: `{"size_measured":true}`,
+			},
+		},
+		ObjectsByDB: map[string][]storage.DBObjectRecord{
+			"db-log": {{ID: "o1", DatabaseID: "db-log", SchemaName: "dbo", Name: "NoPK", ObjectType: "table"}},
+		},
+		ColumnsByObj: map[string][]storage.ColumnRecord{
+			"o1": {{ID: "c1", ObjectID: "o1", Name: "val", DataType: "int", IsPK: false}},
+		},
+		Applications:      []storage.ApplicationRecord{{ID: "a1", Name: "AppA"}, {ID: "a2", Name: "AppB"}},
+		ApplicationAssets: []storage.ApplicationAssetRecord{{ID: "aa1", ApplicationID: "a1", AssetKind: "database", AssetKey: storage.AnnotationKeyDatabase("srv-1", "LogHeavy")}, {ID: "aa2", ApplicationID: "a2", AssetKind: "database", AssetKey: storage.AnnotationKeyDatabase("srv-1", "RealExcess")}},
+		Principals: []storage.PrincipalRecord{
+			{ID: "p-writer", ServerID: "srv-1", DatabaseID: "db-log", Name: "writer_user", PrincipalType: "SQL_USER"},
+			{ID: "r-nested", ServerID: "srv-1", DatabaseID: "db-log", Name: "custom_writer_wrap", PrincipalType: "DATABASE_ROLE"},
+			{ID: "r-dw", ServerID: "srv-1", DatabaseID: "db-log", Name: "db_datawriter", PrincipalType: "DATABASE_ROLE"},
+			{ID: "p-readall", ServerID: "srv-1", Name: "readonly_global", PrincipalType: "SQL_LOGIN"},
+			{ID: "p-cust", ServerID: "srv-1", DatabaseID: "db-log", Name: "cust_writer", PrincipalType: "SQL_USER"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "m1", ServerID: "srv-1", MemberPrincipalID: "p-writer", RolePrincipalID: "r-nested"},
+			{ID: "m2", ServerID: "srv-1", MemberPrincipalID: "r-nested", RolePrincipalID: "r-dw"},
+			{ID: "m3", ServerID: "srv-1", MemberPrincipalID: "p-cust", RolePrincipalID: "r-dw"},
+		},
+		Permissions: []storage.PermissionRecord{
+			{ID: "pm1", ServerID: "srv-1", PrincipalID: "p-readall", ScopeType: "SERVER", PermissionName: "SELECT ALL USER SECURABLES", State: "GRANT"},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{ID: "an1", TargetKind: "principal", TargetKey: storage.AnnotationKeyPrincipal("srv-1", "_dbuser", "cust_writer"), Notes: `{"assigned_to":"Ana Perez","ticket_ref":"INC-1"}`},
+		},
+		DataWarnings: []string{"test warning: sessions skipped"},
+		GeneratedAt:  "2026-12-24T12:00:00Z",
+	}
+
+	// G14 & G15: MigrationBlockers=false still counts blockers; Scope.IncludeNotVisible=false still evaluates Cleanup.IncludeNotVisible.
+	crit := DefaultCleanupCriteria()
+	crit.IncludeHighSpace = true
+	crit.MinReclaimMB = 50
+	crit.IncludeNotVisible = true
+	req := ReportRequest{
+		Template: TemplateCustom,
+		Scope:    ReportScope{Mode: ScopeAll, IncludeNotVisible: false},
+		Sections: ReportSections{
+			ExecutiveKPIs:     true,
+			DatabaseInventory: true,
+			MigrationBlockers: false,
+			CleanupCandidates: true,
+			CleanupCriteria:   &crit,
+			AccessRisks:       true,
+		},
+		Branding: ReportBranding{Format: FormatHTML, Locale: "es"},
+	}
+
+	prev := BuildReportPreview(ds, req)
+	// G14: LogHeavy (Data=100+Idx=900=1000 vs Log=500 -> 0 excess); RealExcess (100+200=300 vs Log=500 -> 200 excess).
+	if prev.Summary.ReclaimableFreeAndLogMB != 200 {
+		t.Fatalf("G14 FAIL: expected ReclaimableFreeAndLogMB=200 (Log-(Data+Idx)), got %v", prev.Summary.ReclaimableFreeAndLogMB)
+	}
+	// G15: BlockerCount computed even when MigrationBlockers=false (missing_pk + bloated_log on RealExcess).
+	if prev.Summary.BlockerCount < 2 {
+		t.Fatalf("G15 FAIL: expected BlockerCount>=2 even when MigrationBlockers=false, got %d", prev.Summary.BlockerCount)
+	}
+	// G15: GoneDB must appear in Cleanup when crit.IncludeNotVisible=true.
+	foundGone := false
+	for _, c := range prev.Data.Cleanup {
+		if c.DatabaseName == "GoneDB" {
+			foundGone = true
+		}
+	}
+	if !foundGone {
+		t.Fatalf("G15 FAIL: GoneDB missing from Cleanup candidates: %+v", prev.Data.Cleanup)
+	}
+	// G13: UnmeasuredDB increments UnmeasuredSizeDBCount.
+	if prev.Summary.UnmeasuredSizeDBCount != 1 {
+		t.Fatalf("G13 FAIL: expected UnmeasuredSizeDBCount=1, got %d", prev.Summary.UnmeasuredSizeDBCount)
+	}
+	// G15: HTML identified pct half-up rounding (2/3 = 67%).
+	htmlRep := GenerateReport(ds, req)
+	if !strings.Contains(htmlRep.Content, "67%") {
+		t.Fatalf("G15 FAIL: expected half-up rounded 67%% in HTML")
+	}
+	if !strings.Contains(htmlRep.Content, "Sin medir") {
+		t.Fatalf("G13 FAIL: expected 'Sin medir' in HTML for unmeasured DB")
+	}
+	if !strings.Contains(htmlRep.Content, "Datos incompletos en el reporte") {
+		t.Fatalf("G17 FAIL: expected incomplete banner in HTML")
+	}
+
+	// G15: CSV export of cleanup still returns GoneDB row even when Sections.CleanupCandidates=false.
+	csvReq := req
+	csvReq.Sections.CleanupCandidates = false
+	csvReq.Branding.Format = FormatCSV
+	csvReq.Branding.CSVTarget = CSVTargetCleanup
+	csvRep := GenerateReport(ds, csvReq)
+	if !strings.Contains(csvRep.Content, "GoneDB") {
+		t.Fatalf("G15 FAIL: CSV cleanup export was empty when CleanupCandidates section disabled:\n%s", csvRep.Content)
+	}
+
+	// G13: Inventory CSV leaves unmeasured size blank instead of 0.0000.
+	csvInvReq := req
+	csvInvReq.Sections.InventoryColumns = []string{"database", "size_total"}
+	csvInvReq.Branding.Format = FormatCSV
+	csvInvReq.Branding.CSVTarget = CSVTargetInventory
+	csvInvRep := GenerateReport(ds, csvInvReq)
+	if !strings.Contains(csvInvRep.Content, "UnmeasuredDB,\r\n") {
+		t.Fatalf("G13 FAIL: expected blank Size_MB for UnmeasuredDB in CSV:\n%s", csvInvRep.Content)
+	}
+
+	// G16: nested db_datawriter flagged as write risk, SELECT ALL USER SECURABLES NOT flagged, JSON custody decoded cleanly.
+	var sawNestedWriter, sawReadAll, sawRawJSON bool
+	for _, r := range prev.Data.AccessRisks {
+		if r.PrincipalName == "writer_user" && r.RiskCode == "write_no_custodian" {
+			sawNestedWriter = true
+		}
+		if r.PrincipalName == "readonly_global" {
+			sawReadAll = true
+		}
+		if r.PrincipalName == "cust_writer" {
+			t.Fatalf("G16 FAIL: cust_writer has _dbuser JSON custody 'Ana Perez' and should not be write_no_custodian: %+v", r)
+		}
+		if strings.Contains(r.Custodian, "{") {
+			sawRawJSON = true
+		}
+	}
+	if !sawNestedWriter || sawReadAll || sawRawJSON {
+		t.Fatalf("G16 FAIL: sawNestedWriter=%v sawReadAll=%v sawRawJSON=%v risks=%+v", sawNestedWriter, sawReadAll, sawRawJSON, prev.Data.AccessRisks)
 	}
 }

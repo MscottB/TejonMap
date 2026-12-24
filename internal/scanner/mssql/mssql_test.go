@@ -1725,6 +1725,10 @@ func TestScanServerMetaCapturesRoutineAndJobActivity(t *testing.T) {
 			AddRow("J1", "Carga nocturna", true, int64(30), int64(2), int64(2592000), "2026-12-10 03:00:00", "2026-12-09 03:00:00", 0, "Paso 1", "Timeout expired").
 			AddRow("J2", "Nunca corrio", false, int64(0), int64(0), int64(0), "", "", -1, "", ""),
 	)
+	mock.ExpectQuery(`JOIN sys\.master_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"name", "data_mb", "log_mb"}).
+			AddRow("DWH", 8.0, 2.0),
+	)
 
 	s := newWithOpener(func(cfg scanner.ServerConfig, dbName string) (*sql.DB, error) { return db, nil })
 	meta, err := s.ScanServerMeta(context.Background(), scanner.ServerConfig{ID: "srv-1", Host: "10.0.0.10", AuthMode: storage.AuthSQL, Username: "tejonmap_ro"})
@@ -1861,6 +1865,37 @@ func TestMSSQLStorageSizingPreservesContentHash(t *testing.T) {
 	dbInfo, ok := storage.ExtractDatabaseStorage(meta.Databases[0].MetadataJSON)
 	if !ok || dbInfo.DataMB != 500 || dbInfo.LogMB != 64 || meta.Databases[0].SizeMB != 564 {
 		t.Fatalf("unexpected server DB file sizes: ok=%v size=%v info=%+v", ok, meta.Databases[0].SizeMB, dbInfo)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+}
+
+func TestG13MSSQLPartialObjectSizesDiscardedOnRowsErr(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMSSQL)
+	sc := New()
+
+	mock.ExpectQuery(`FROM sys\.objects t`).WillReturnRows(
+		sqlmock.NewRows([]string{"schema_name", "table_name", "data_mb", "index_mb", "lob_mb", "total_mb"}).
+			AddRow("dbo", "Orders", 100.0, 50.0, 0.0, 150.0).
+			AddRow("dbo", "Cut", 20.0, 5.0, 0.0, 25.0).
+			RowError(1, errors.New("connection reset mid-stream")),
+	)
+
+	_, dbSt, updates, warnings, err := sc.readDBStorageSizing(context.Background(), ro, "2026-12-24T12:00:00Z")
+	if err != nil {
+		t.Fatalf("readDBStorageSizing error: %v", err)
+	}
+	if len(updates) != 0 || dbSt != nil {
+		t.Fatalf("G13 FAIL: partial object updates and DB breakdown must be discarded, got dbSt=%+v updates=%+v", dbSt, updates)
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "mssql object sizes skipped") {
+		t.Fatalf("G13 FAIL: expected warning for discarded MSSQL object sizes, got %v", warnings)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock: %v", err)

@@ -539,7 +539,12 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
                 </span>
               </span>
             </span>
-            <span class="shrink-0 text-[11px] text-slate-500">{{ formatSizeMB(srv.total_size_mb) || '0 MB' }}</span>
+            <span class="shrink-0 text-right text-[11px] text-slate-500">
+              <span class="block">{{ formatSizeMB(srv.total_size_mb) || ((srv.unmeasured_db_count ?? 0) > 0 ? t('storage.notMeasured') : '0 MB') }}</span>
+              <span v-if="(srv.unmeasured_db_count ?? 0) > 0 && formatSizeMB(srv.total_size_mb)" class="block text-[9px] text-amber-800">
+                {{ t('storage.unmeasuredCountHint', { count: srv.unmeasured_db_count ?? 0 }) }}
+              </span>
+            </span>
           </label>
         </div>
         <button
@@ -621,7 +626,7 @@ function applyColumnPreset(preset: 'all' | 'exec' | 'tech'): void {
                 <span class="ml-1 text-[10px] text-slate-500">{{ db.server_name }}</span>
               </span>
             </span>
-            <span class="shrink-0 text-[10px] text-slate-500">{{ formatSizeMB(db.size_mb) || '0 MB' }}</span>
+            <span class="shrink-0 text-[10px] text-slate-500">{{ db.size_measured === false ? t('storage.notMeasured') : (formatSizeMB(db.size_mb) || '0 MB') }}</span>
           </label>
           <button
             v-if="filteredDBs.length > visibleDBs.length"

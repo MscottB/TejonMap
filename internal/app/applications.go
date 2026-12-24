@@ -1287,7 +1287,11 @@ func (s *Service) FormatApplicationReport(appID, format string) (string, error) 
 
 	var redactor *exporter.Redactor
 	if s.currentPolicy().EnforceHostRedaction {
-		redactor = s.buildCatalogRedactor(s.baseContext())
+		var rErr error
+		redactor, rErr = s.buildCatalogRedactor(s.baseContext())
+		if rErr != nil {
+			return "", fmt.Errorf("cannot build anonymization redactor: %w", rErr)
+		}
 		for _, item := range detail.Assets {
 			if item.ServerName != "" {
 				_ = redactor.AnonymizeHost(scanner.SanitizeSecrets(item.ServerName))

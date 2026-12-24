@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -29,6 +30,7 @@ type DatabaseActivitySummary struct {
 	ObservationSince      string `json:"observation_since,omitempty"`
 	ObservationDays       int    `json:"observation_days"`
 	StatsSince            string `json:"stats_since,omitempty"`
+	CapturedAt            string `json:"captured_at,omitempty"`
 	RestartedAfterLastUse bool   `json:"restarted_after_last_use,omitempty"`
 	ReadOps               int64  `json:"read_ops"`
 	WriteOps              int64  `json:"write_ops"`
@@ -38,16 +40,36 @@ type DatabaseActivitySummary struct {
 
 // ActivityClassifyOptions supplies server-wide capture context alongside a database's usage row.
 type ActivityClassifyOptions struct {
-	UsageCapturedAt string
-	UsageNotes      []string
-	ServerStartedAt string
-	ActiveSessions  int
-	InboundRefs     int
+	UsageCapturedAt    string
+	UsageNotes         []string
+	ServerStartedAt    string
+	SessionsCapturedAt string
+	CreatedAt          string
+	AutoClose          bool
+	ActiveSessions     int
+	InboundRefs        int
+}
+
+// IsDatabaseAutoClose reports whether a database's metadata_json records SQL Server AUTO_CLOSE=ON.
+func IsDatabaseAutoClose(metadataJSON string) bool {
+	raw := strings.TrimSpace(metadataJSON)
+	if raw == "" {
+		return false
+	}
+	var parsed struct {
+		AutoClose bool `json:"auto_close"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return false
+	}
+	return parsed.AutoClose
 }
 
 var usageTimestampLayouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05Z07:00",
 	"2006-01-02 15:04:05.999999999",
 	"2006-01-02 15:04:05",
 	"2006-01-02T15:04:05",
@@ -151,6 +173,7 @@ func ClassifyDatabaseActivity(now time.Time, stat *ObjectUsageStatRecord, opts A
 		observedLast  string
 		statsSince    string
 		firstObserved string
+		createdAt     string
 		capturedAt    string
 	)
 	if stat != nil {
@@ -163,12 +186,32 @@ func ClassifyDatabaseActivity(now time.Time, stat *ObjectUsageStatRecord, opts A
 		observedLast = MaxUsageTimestamp(nativeLast, stat.LastObservedActivityAt)
 		statsSince = firstNonEmptyStr(stat.StatsSince, opts.ServerStartedAt)
 		firstObserved = firstNonEmptyStr(stat.FirstObservedAt, stat.CapturedAt)
-		capturedAt = strings.TrimSpace(stat.CapturedAt)
+		createdAt = firstNonEmptyStr(stat.CreatedAt, opts.CreatedAt)
+		capturedAt = firstNonEmptyStr(stat.CapturedAt, opts.UsageCapturedAt)
 	} else {
 		statsSince = strings.TrimSpace(opts.ServerStartedAt)
+		createdAt = strings.TrimSpace(opts.CreatedAt)
+		capturedAt = strings.TrimSpace(opts.UsageCapturedAt)
 	}
 	out.StatsSince = statsSince
 	out.LastActivityAt = observedLast
+
+	// G7: anchor all idle/observation day math to the capture timestamp, not wall-clock today.
+	refTime := now
+	if tCap, okCap := ParseUsageTimestamp(capturedAt); okCap {
+		refTime = tCap
+		out.CapturedAt = capturedAt
+	}
+
+	clampObsSince := func(base string) string {
+		if createdAt == "" {
+			return base
+		}
+		if base == "" {
+			return createdAt
+		}
+		return MaxUsageTimestamp(base, createdAt)
+	}
 
 	if tObsLast, okObs := ParseUsageTimestamp(observedLast); okObs {
 		if tStats, okStats := ParseUsageTimestamp(statsSince); okStats && tStats.Sub(tObsLast) > 60*time.Second {
@@ -184,33 +227,74 @@ func ClassifyDatabaseActivity(now time.Time, stat *ObjectUsageStatRecord, opts A
 		}
 	}
 
-	// Active sessions guarantee current usage regardless of DMV timestamps or restarts.
+	// Active sessions guarantee current usage at the scan instant regardless of DMV timestamps or restarts.
 	if opts.ActiveSessions > 0 {
 		out.Verdict = ActivityVerdictActive
 		out.DaysSinceActivity = 0
 		if out.ActivitySource == "" {
 			out.ActivitySource = "sessions"
 		}
-		obsSince := firstNonEmptyStr(statsSince, firstObserved)
+		if sc := strings.TrimSpace(opts.SessionsCapturedAt); sc != "" {
+			out.CapturedAt = sc
+			if tSC, okSC := ParseUsageTimestamp(sc); okSC {
+				refTime = tSC
+			}
+		}
+		obsSince := clampObsSince(firstNonEmptyStr(statsSince, firstObserved))
 		out.ObservationSince = obsSince
 		if tObs, ok := ParseUsageTimestamp(obsSince); ok {
-			out.ObservationDays = daysBetweenUTC(now, tObs)
+			out.ObservationDays = daysBetweenUTC(refTime, tObs)
 		}
 		return out
 	}
 
 	if observedLast != "" {
-		obsSince := firstNonEmptyStr(statsSince, firstObserved)
+		obsSince := clampObsSince(firstNonEmptyStr(statsSince, firstObserved))
 		out.ObservationSince = obsSince
 		if tObs, ok := ParseUsageTimestamp(obsSince); ok {
-			out.ObservationDays = daysBetweenUTC(now, tObs)
+			out.ObservationDays = daysBetweenUTC(refTime, tObs)
 		}
 		if tLast, ok := ParseUsageTimestamp(observedLast); ok {
-			days := daysBetweenUTC(now, tLast)
+			days := daysBetweenUTC(refTime, tLast)
 			out.DaysSinceActivity = days
 			if days <= DefaultActiveWindowDays {
 				out.Verdict = ActivityVerdictActive
 			} else {
+				// G9: AUTO_CLOSE drops DMV entries whenever the DB closes, so stale dates cannot prove inactivity.
+				if opts.AutoClose {
+					out.Verdict = ActivityVerdictUnknown
+					out.DaysSinceActivity = -1
+					return out
+				}
+				// G8: without read timestamps and with performance_schema unavailable, old write dates cannot prove inactivity.
+				if mysqlCountersUnavailable && out.LastReadAt == "" {
+					out.Verdict = ActivityVerdictUnknown
+					out.DaysSinceActivity = -1
+					return out
+				}
+				// G8: un-timestamped read counters with an old write date stay active_no_date until proven flat for >= 7d.
+				if out.ReadOps > 0 && out.LastReadAt == "" {
+					quietStart := firstObserved
+					tQuiet, okQuiet := ParseUsageTimestamp(quietStart)
+					if stat != nil && strings.TrimSpace(stat.LastObservedActivityAt) != "" {
+						if tDelta, okDelta := ParseUsageTimestamp(stat.LastObservedActivityAt); okDelta && (!okQuiet || tDelta.After(tQuiet)) {
+							quietStart = strings.TrimSpace(stat.LastObservedActivityAt)
+							tQuiet = tDelta
+							okQuiet = true
+						}
+					}
+					if !okQuiet || refTime.Sub(tQuiet) < MinReliableObservationDays*24*time.Hour {
+						out.Verdict = ActivityVerdictActiveNoDate
+						out.DaysSinceActivity = -1
+						return out
+					}
+					spanDays := daysBetweenUTC(refTime, tQuiet)
+					out.Verdict = ActivityVerdictQuiet
+					out.ObservationSince = quietStart
+					out.ObservationDays = spanDays
+					out.DaysSinceActivity = spanDays
+					return out
+				}
 				out.Verdict = ActivityVerdictQuiet
 			}
 		} else {
@@ -220,6 +304,11 @@ func ClassifyDatabaseActivity(now time.Time, stat *ObjectUsageStatRecord, opts A
 	}
 
 	if out.ReadOps > 0 || out.WriteOps > 0 {
+		if opts.AutoClose {
+			out.Verdict = ActivityVerdictUnknown
+			out.DaysSinceActivity = -1
+			return out
+		}
 		out.ActivitySource = "counters"
 		tFirst, okFirst := ParseUsageTimestamp(firstObserved)
 		tCap, okCap := ParseUsageTimestamp(capturedAt)
@@ -231,31 +320,26 @@ func ClassifyDatabaseActivity(now time.Time, stat *ObjectUsageStatRecord, opts A
 			out.DaysSinceActivity = spanDays
 			return out
 		}
-		obsSince := firstNonEmptyStr(statsSince, firstObserved)
+		obsSince := clampObsSince(firstNonEmptyStr(statsSince, firstObserved))
 		out.Verdict = ActivityVerdictActiveNoDate
 		out.ObservationSince = obsSince
 		if tObs, ok := ParseUsageTimestamp(obsSince); ok {
-			out.ObservationDays = daysBetweenUTC(now, tObs)
+			out.ObservationDays = daysBetweenUTC(refTime, tObs)
 		}
 		return out
 	}
 
-	if usageUnavailable || mysqlCountersUnavailable || strings.TrimSpace(opts.UsageCapturedAt) == "" {
+	// G9: AUTO_CLOSE databases lose DMV counters upon closing, so 0 rows never proves inactivity.
+	if opts.AutoClose || usageUnavailable || mysqlCountersUnavailable || strings.TrimSpace(opts.UsageCapturedAt) == "" {
 		out.Verdict = ActivityVerdictUnknown
 		return out
 	}
 
-	// Strictly prefer stats_since so a recent restart never inflates idle duration.
-	obsSince := firstNonEmptyStr(statsSince, firstObserved)
+	// Strictly prefer the newer of stats_since and created_at so restarts or new DBs never inflate idle duration.
+	obsSince := clampObsSince(firstNonEmptyStr(statsSince, firstObserved))
 	out.ObservationSince = obsSince
-	tEnd := now
-	if tCap, ok := ParseUsageTimestamp(capturedAt); ok {
-		tEnd = tCap
-	} else if tUCap, ok := ParseUsageTimestamp(opts.UsageCapturedAt); ok {
-		tEnd = tUCap
-	}
 	if tObs, ok := ParseUsageTimestamp(obsSince); ok {
-		spanDays := daysBetweenUTC(tEnd, tObs)
+		spanDays := daysBetweenUTC(refTime, tObs)
 		out.ObservationDays = spanDays
 		if spanDays >= MinReliableObservationDays {
 			out.Verdict = ActivityVerdictQuiet

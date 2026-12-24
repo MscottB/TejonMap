@@ -374,3 +374,142 @@ func TestUsageScanDeltaDetectsActivityWithoutNativeTimestamps(t *testing.T) {
 		t.Fatalf("first_observed_at drifted: %+v", list[0])
 	}
 }
+
+func TestG10UsageCounterDropsAndOlderStatsSince(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "srv-g10", Name: "PG-G10", Engine: EnginePostgres, Host: "10.0.0.10", Port: 5432, Username: "ro"}
+	if err := st.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	// PG stats_reset NULL: initial 1_000_000 reads -> drops to 500 -> grows to 600.
+	base := ObjectUsageStatRecord{
+		ID:           "usgdb-g10-null",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "livedb",
+		ReadOps:      1000000,
+		WriteOps:     50000,
+		StatsSince:   "",
+		CapturedAt:   "2026-10-01T10:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "livedb", []ObjectUsageStatRecord{base}); err != nil {
+		t.Fatalf("seed null: %v", err)
+	}
+	dropped := base
+	dropped.ReadOps, dropped.WriteOps = 500, 10
+	dropped.CapturedAt = "2026-12-01T10:00:00Z"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "livedb", []ObjectUsageStatRecord{dropped}); err != nil {
+		t.Fatalf("drop null: %v", err)
+	}
+	list, _ := st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].ReadOps != 500 || list[0].WriteOps != 10 {
+		t.Fatalf("G10 FAIL: counter drop with NULL stats_since froze at %+v", list[0])
+	}
+	if list[0].LastObservedActivityAt != "2026-12-01T10:00:00Z" {
+		t.Fatalf("G10 FAIL: counter drop with activity should stamp delta timestamp, got %q", list[0].LastObservedActivityAt)
+	}
+	grown := dropped
+	grown.ReadOps, grown.WriteOps = 600, 12
+	grown.CapturedAt = "2026-12-02T10:00:00Z"
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "livedb", []ObjectUsageStatRecord{grown}); err != nil {
+		t.Fatalf("grow after drop: %v", err)
+	}
+	list, _ = st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if list[0].ReadOps != 600 || list[0].LastObservedActivityAt != "2026-12-02T10:00:00Z" {
+		t.Fatalf("G10 FAIL: growth after counter drop missed: %+v", list[0])
+	}
+
+	// Failover to replica with OLDER stats_since (-30d) must reset counters and update stats_since.
+	srvMS := ServerRecord{ID: "srv-g10-ms", Name: "SQL-G10", Engine: EngineMSSQL, Host: "10.0.0.11", Port: 1433, Username: "ro"}
+	_ = st.UpsertServer(ctx, srvMS)
+	if err := st.UpsertDatabaseUsageStats(ctx, srvMS.ID, "app", []ObjectUsageStatRecord{{
+		ID: "usgdb-g10-fo", ServerID: srvMS.ID, Scope: "database", DatabaseName: "app",
+		ReadOps: 900000, WriteOps: 40000, StatsSince: "2026-12-01T00:00:00Z", CapturedAt: "2026-12-02T10:00:00Z",
+	}}); err != nil {
+		t.Fatalf("seed failover: %v", err)
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srvMS.ID, "app", []ObjectUsageStatRecord{{
+		ID: "usgdb-g10-fo", ServerID: srvMS.ID, Scope: "database", DatabaseName: "app",
+		ReadOps: 42, WriteOps: 3, StatsSince: "2026-11-01T00:00:00Z", CapturedAt: "2026-12-03T10:00:00Z",
+	}}); err != nil {
+		t.Fatalf("failover upsert: %v", err)
+	}
+	foList, _ := st.ListObjectUsageStats(ctx, srvMS.ID, "database")
+	if foList[0].ReadOps != 42 || foList[0].WriteOps != 3 || foList[0].StatsSince != "2026-11-01T00:00:00Z" {
+		t.Fatalf("G10 FAIL: older stats_since failover froze counters: %+v", foList[0])
+	}
+
+	// PG stats_reset NULL starting at 0 ops -> grows to 50 must detect delta.
+	srvZero := ServerRecord{ID: "srv-g10-z", Name: "PG-Z", Engine: EnginePostgres, Host: "10.0.0.12", Port: 5432, Username: "ro"}
+	_ = st.UpsertServer(ctx, srvZero)
+	_ = st.UpsertDatabaseUsageStats(ctx, srvZero.ID, "zdb", []ObjectUsageStatRecord{{
+		ID: "usgdb-g10-z", ServerID: srvZero.ID, Scope: "database", DatabaseName: "zdb",
+		ReadOps: 0, WriteOps: 0, StatsSince: "", CapturedAt: "2026-12-01T10:00:00Z",
+	}})
+	_ = st.UpsertDatabaseUsageStats(ctx, srvZero.ID, "zdb", []ObjectUsageStatRecord{{
+		ID: "usgdb-g10-z", ServerID: srvZero.ID, Scope: "database", DatabaseName: "zdb",
+		ReadOps: 50, WriteOps: 0, StatsSince: "", CapturedAt: "2026-12-02T10:00:00Z",
+	}})
+	zList, _ := st.ListObjectUsageStats(ctx, srvZero.ID, "database")
+	if zList[0].LastObservedActivityAt != "2026-12-02T10:00:00Z" {
+		t.Fatalf("G10 FAIL: 0->50 with NULL stats_since missed delta: %+v", zList[0])
+	}
+}
+
+func TestG12RecreatedDatabaseResetsUsageHistory(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	srv := ServerRecord{ID: "srv-g12", Name: "SQL-G12", Engine: EngineMSSQL, Host: "10.0.0.20", Port: 1433, Username: "ro"}
+	if err := st.UpsertServer(ctx, srv); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	old := ObjectUsageStatRecord{
+		ID:                     "usgdb-recreated",
+		ServerID:               srv.ID,
+		Scope:                  "database",
+		DatabaseName:           "TempApp",
+		LastReadAt:             "2026-06-01T10:00:00Z",
+		LastWriteAt:            "2026-06-02T10:00:00Z",
+		DDLModifiedAt:          "2026-06-01T09:00:00Z",
+		CreatedAt:              "2022-01-01T00:00:00Z",
+		ReadOps:                5000,
+		WriteOps:               1200,
+		StatsSince:             "2026-01-01T00:00:00Z",
+		CapturedAt:             "2026-06-03T10:00:00Z",
+		LastObservedActivityAt: "2026-06-02T10:00:00Z",
+		FirstObservedAt:        "2026-01-10T10:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "TempApp", []ObjectUsageStatRecord{old}); err != nil {
+		t.Fatalf("seed old: %v", err)
+	}
+	recreated := ObjectUsageStatRecord{
+		ID:           "usgdb-recreated",
+		ServerID:     srv.ID,
+		Scope:        "database",
+		DatabaseName: "TempApp",
+		CreatedAt:    "2026-12-20T08:00:00Z",
+		ReadOps:      0,
+		WriteOps:     0,
+		StatsSince:   "2026-01-01T00:00:00Z",
+		CapturedAt:   "2026-12-21T08:00:00Z",
+	}
+	if err := st.UpsertDatabaseUsageStats(ctx, srv.ID, "TempApp", []ObjectUsageStatRecord{recreated}); err != nil {
+		t.Fatalf("recreated upsert: %v", err)
+	}
+	list, _ := st.ListObjectUsageStats(ctx, srv.ID, "database")
+	if len(list) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(list))
+	}
+	got := list[0]
+	if got.LastReadAt != "" || got.LastWriteAt != "" || got.LastObservedActivityAt != "" ||
+		got.ReadOps != 0 || got.WriteOps != 0 || got.FirstObservedAt != "2026-12-21T08:00:00Z" ||
+		got.CreatedAt != "2026-12-20T08:00:00Z" {
+		t.Fatalf("G12 FAIL: recreated DB inherited old history: %+v", got)
+	}
+}

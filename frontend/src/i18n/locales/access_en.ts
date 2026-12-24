@@ -345,6 +345,8 @@ export const accessEn: Record<keyof typeof accessEs, string> = {
   'activity.verdict.activeToday': 'Active · today',
   'activity.verdict.activeDaysAgo': 'Active · {days}d ago',
   'activity.verdict.activeSessions': 'Active · {count} sess.',
+  'activity.verdict.activeSessionsAt': 'Active · {count} sess. ({at})',
+  'activity.verdict.capturedAt': 'Scanned: {at}',
   'activity.verdict.quiet': 'Idle',
   'activity.verdict.quietDays': 'Idle · {days}d',
   'activity.verdict.activeNoDate': 'Activity seen',

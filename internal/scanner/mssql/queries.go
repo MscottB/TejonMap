@@ -157,7 +157,7 @@ OPTION (MAXDOP 1)`
 	ISNULL(OBJECT_NAME(ps.object_id, ps.database_id), '') AS routine_name,
 	CAST(SUM(ps.execution_count) AS BIGINT) AS run_count,
 	CAST(DATEDIFF(SECOND, MIN(ps.cached_time), GETDATE()) AS BIGINT) AS window_seconds,
-	ISNULL(CONVERT(VARCHAR(19), MAX(ps.last_execution_time), 120), '') AS last_run_at
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(ps.last_execution_time) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS last_run_at
 FROM sys.dm_exec_procedure_stats ps
 WHERE ps.database_id > 4 AND ps.database_id < 32767
 GROUP BY ps.database_id, ps.object_id
@@ -183,8 +183,8 @@ LEFT JOIN (
 		COUNT(*) AS run_count,
 		SUM(CASE WHEN x.run_status = 0 THEN 1 ELSE 0 END) AS fail_count,
 		DATEDIFF(SECOND, MIN(x.run_at), GETDATE()) AS window_seconds,
-		CONVERT(VARCHAR(19), MAX(x.run_at), 120) AS last_run_at,
-		CONVERT(VARCHAR(19), MAX(CASE WHEN x.run_status = 0 THEN x.run_at END), 120) AS last_failed_at
+		CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(x.run_at) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127) AS last_run_at,
+		CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(CASE WHEN x.run_status = 0 THEN x.run_at END) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127) AS last_failed_at
 	FROM (
 		SELECT jh.job_id, jh.run_status,
 			DATEADD(SECOND, (jh.run_time / 10000) * 3600 + ((jh.run_time / 100) % 100) * 60 + (jh.run_time % 100),
@@ -409,13 +409,13 @@ LEFT JOIN sys.types ty ON dp.class = 6 AND ty.user_type_id = dp.major_id
 OPTION (MAXDOP 1)`
 
 	queryServerStartTime = sessionGuardrailsPrefix + `SELECT
-	ISNULL(CONVERT(VARCHAR(19), sqlserver_start_time, 120), '') AS server_started_at
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(sqlserver_start_time AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS server_started_at
 FROM sys.dm_os_sys_info
 OPTION (MAXDOP 1)`
 
 	queryDBCreateDates = sessionGuardrailsPrefix + `SELECT
 	ISNULL(d.name, '') AS database_name,
-	ISNULL(CONVERT(VARCHAR(19), d.create_date, 120), '') AS created_at
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(d.create_date AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS created_at
 FROM sys.databases d
 WHERE d.database_id > 4
 ORDER BY d.name
@@ -423,8 +423,8 @@ OPTION (MAXDOP 1)`
 
 	queryIndexUsageByDB = sessionGuardrailsPrefix + `SELECT
 	ISNULL(DB_NAME(u.database_id), '') AS database_name,
-	ISNULL(CONVERT(VARCHAR(19), MAX(v.last_read), 120), '') AS last_read_at,
-	ISNULL(CONVERT(VARCHAR(19), MAX(u.last_user_update), 120), '') AS last_write_at,
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(v.last_read) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS last_read_at,
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(u.last_user_update) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS last_write_at,
 	CAST(SUM(CAST(ISNULL(u.user_seeks, 0) + ISNULL(u.user_scans, 0) + ISNULL(u.user_lookups, 0) AS BIGINT)) AS BIGINT) AS read_ops,
 	CAST(SUM(CAST(ISNULL(u.user_updates, 0) AS BIGINT)) AS BIGINT) AS write_ops
 FROM sys.dm_db_index_usage_stats u
@@ -440,8 +440,8 @@ OPTION (MAXDOP 1)`
 	ISNULL(DB_NAME(u.database_id), '') AS database_name,
 	ISNULL(OBJECT_SCHEMA_NAME(u.object_id, u.database_id), '') AS schema_name,
 	ISNULL(OBJECT_NAME(u.object_id, u.database_id), '') AS object_name,
-	ISNULL(CONVERT(VARCHAR(19), MAX(v.last_read), 120), '') AS last_read_at,
-	ISNULL(CONVERT(VARCHAR(19), MAX(u.last_user_update), 120), '') AS last_write_at,
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(v.last_read) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS last_read_at,
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(MAX(u.last_user_update) AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS last_write_at,
 	CAST(SUM(CAST(ISNULL(u.user_seeks, 0) + ISNULL(u.user_scans, 0) + ISNULL(u.user_lookups, 0) AS BIGINT)) AS BIGINT) AS read_ops,
 	CAST(SUM(CAST(ISNULL(u.user_updates, 0) AS BIGINT)) AS BIGINT) AS write_ops
 FROM sys.dm_db_index_usage_stats u
@@ -457,8 +457,8 @@ OPTION (MAXDOP 1)`
 	queryDBTableDDLDates = sessionGuardrailsPrefix + `SELECT
 	ISNULL(s.name, '') AS schema_name,
 	ISNULL(o.name, '') AS object_name,
-	ISNULL(CONVERT(VARCHAR(19), o.create_date, 120), '') AS created_at,
-	ISNULL(CONVERT(VARCHAR(19), o.modify_date, 120), '') AS ddl_modified_at
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(o.create_date AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS created_at,
+	ISNULL(CONVERT(VARCHAR(33), TODATETIMEOFFSET(CAST(o.modify_date AS DATETIME2(0)), DATEPART(TZOFFSET, SYSDATETIMEOFFSET())), 127), '') AS ddl_modified_at
 FROM sys.objects o
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0

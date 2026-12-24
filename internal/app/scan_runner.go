@@ -213,6 +213,28 @@ func (s *Service) StartScanWithOptions(req StartScanRequest) (string, error) {
 	cfg := scanner.ServerConfigFromRecord(srv, pw, defaultAuditTimeout)
 	cfg.ROOverrideAllowed = effectiveROOverrideActive(srv, pol, now)
 	cfg.LowImpact = req.LoadProfile == ScanLoadProfileUltraLow
+	if cfg.LowImpact {
+		if existingForSizing, listErr := targetStore.ListDatabases(ctx, srv.ID); listErr == nil {
+			needsMeasure := len(existingForSizing) == 0
+			if !needsMeasure {
+				userCount := 0
+				for _, edb := range existingForSizing {
+					if edb.State == storage.DatabaseStateNotVisibleInLastScan || isSystemDatabaseName(srv.Engine, edb.Name) {
+						continue
+					}
+					userCount++
+					if !storage.IsDatabaseSizeMeasured(edb.SizeMB, edb.MetadataJSON) {
+						needsMeasure = true
+						break
+					}
+				}
+				if userCount == 0 {
+					needsMeasure = true
+				}
+			}
+			cfg.MeasureMissingDBSizes = needsMeasure
+		}
+	}
 
 	scanRunID := uuid.NewString()
 	scanCtx, cancel := context.WithCancel(ctx)
@@ -628,6 +650,7 @@ func (s *Service) runScan(
 		countsPartial := !(meta.JobStepsFailed && strings.Contains(lw, "msdb sql agent job steps skipped")) &&
 			!strings.Contains(lw, "routine execution stats skipped") && !strings.Contains(lw, "msdb sql agent job history skipped") &&
 			!strings.Contains(lw, "mysql database sizes skipped:") &&
+			!strings.Contains(lw, "postgres database sizes skipped:") &&
 			!(meta.PrincipalsFallbackOnly && strings.Contains(lw, "account lacks select on mysql.user"))
 		recordWarning("", localizeScannerWarning(loc, w), countsPartial)
 	}
@@ -728,26 +751,35 @@ func (s *Service) runScan(
 			}
 		}
 		sizeMB := info.SizeMB
-		if info.SizeUnknown && hasPrev {
-			if prevRec.SizeMB > 0 {
-				sizeMB = prevRec.SizeMB
-			}
-			if prevStorage, ok := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); ok {
-				mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
-			}
-		} else if hasPrev {
-			if prevStorage, hasPrevSt := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); hasPrevSt {
-				nextStorage, hasNextSt := storage.ExtractDatabaseStorage(info.MetadataJSON)
-				if !hasNextSt {
-					// Preserve prior DB breakdown when server-level meta lacks one (PostgreSQL, MySQL).
-					mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
-				} else if (prevStorage.IndexMB > 0 || prevStorage.DataFreeMB > 0) &&
-					nextStorage.IndexMB == 0 && nextStorage.DataFreeMB == 0 &&
-					storage.RoundStorageMB(prevRec.SizeMB) == storage.RoundStorageMB(sizeMB) {
-					// Preserve richer per-DB breakdown when server-level file scan only has data+log at the same total size.
+		if info.SizeUnknown {
+			if hasPrev && storage.IsDatabaseSizeMeasured(prevRec.SizeMB, prevRec.MetadataJSON) {
+				if prevRec.SizeMB > 0 {
+					sizeMB = prevRec.SizeMB
+				}
+				if prevStorage, ok := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); ok {
 					mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
 				}
+				mergedMeta = storage.WithDatabaseSizeMeasured(mergedMeta, true)
+			} else {
+				sizeMB = 0
+				mergedMeta = storage.WithDatabaseSizeMeasured(mergedMeta, false)
 			}
+		} else {
+			if hasPrev {
+				if prevStorage, hasPrevSt := storage.ExtractDatabaseStorage(prevRec.MetadataJSON); hasPrevSt {
+					nextStorage, hasNextSt := storage.ExtractDatabaseStorage(info.MetadataJSON)
+					if !hasNextSt {
+						// Preserve prior DB breakdown when server-level meta lacks one (PostgreSQL, MySQL).
+						mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
+					} else if (prevStorage.IndexMB > 0 || prevStorage.DataFreeMB > 0) &&
+						nextStorage.IndexMB == 0 && nextStorage.DataFreeMB == 0 &&
+						storage.RoundStorageMB(prevRec.SizeMB) == storage.RoundStorageMB(sizeMB) {
+						// Preserve richer per-DB breakdown when server-level file scan only has data+log at the same total size.
+						mergedMeta = storage.WithDatabaseStorage(mergedMeta, prevStorage)
+					}
+				}
+			}
+			mergedMeta = storage.WithDatabaseSizeMeasured(mergedMeta, true)
 		}
 		rec := storage.DatabaseRecord{
 			ID:           dbID,
@@ -1140,6 +1172,13 @@ func (s *Service) runScan(
 				baseMeta = db.MetadataJSON
 			}
 			nextDBMeta = storage.WithDatabaseStorage(baseMeta, *snap.DatabaseStorage)
+			nextDBMeta = storage.WithDatabaseSizeMeasured(nextDBMeta, true)
+		} else if snap.DatabaseSizeMB > 0 {
+			baseMeta := nextDBMeta
+			if baseMeta == "" {
+				baseMeta = db.MetadataJSON
+			}
+			nextDBMeta = storage.WithDatabaseSizeMeasured(baseMeta, true)
 		}
 		dbSizeMB := 0.0
 		if snap.DatabaseSizeMB > 0 && (db.SizeMB <= 0 || srv.Engine != storage.EnginePostgres) {

@@ -141,7 +141,7 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 	}
 	meta.Databases = dbs
 
-	if !cfg.LowImpact {
+	if !cfg.LowImpact || cfg.MeasureMissingDBSizes {
 		userDBCount := 0
 		for _, d := range meta.Databases {
 			if !isMySQLSystemDB(d.Name) {
@@ -590,6 +590,7 @@ func (s *Scanner) scanDBObjectSizes(ctx context.Context, ro *scanner.ReadOnlyDB,
 }
 
 func (s *Scanner) scanDBTableTimestamps(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey, dbName, capturedAt string, snap *scanner.DatabaseSnapshot) error {
+	tzOffset := s.readServerTZOffset(ctx, ro)
 	qCtx, cancel := withQueryTimeout(ctx)
 	defer cancel()
 	rows, err := ro.QueryContext(qCtx, queryMySQLDBTableTimestamps, dbName)
@@ -606,22 +607,23 @@ func (s *Scanner) scanDBTableTimestamps(ctx context.Context, ro *scanner.ReadOnl
 		if tblName == "" {
 			continue
 		}
-		cTS := normalizeMySQLTimestamp(createdAt)
-		uTS := normalizeMySQLTimestamp(updatedAt)
+		cTS := normalizeMySQLTimestampWithOffset(createdAt, tzOffset)
+		uTS := normalizeMySQLTimestampWithOffset(updatedAt, tzOffset)
 		if cTS == "" && uTS == "" {
 			continue
 		}
 		snap.UsageStats = append(snap.UsageStats, storage.ObjectUsageStatRecord{
-			ID:            makeStableID("usgtbl", serverKey, strings.ToLower(dbName), "", strings.ToLower(tblName)),
-			ServerID:      serverID,
-			Scope:         "table",
-			DatabaseName:  dbName,
-			SchemaName:    "",
-			ObjectName:    tblName,
-			LastWriteAt:   uTS,
-			DDLModifiedAt: cTS,
-			CreatedAt:     cTS,
-			CapturedAt:    capturedAt,
+			ID:               makeStableID("usgtbl", serverKey, strings.ToLower(dbName), "", strings.ToLower(tblName)),
+			ServerID:         serverID,
+			Scope:            "table",
+			DatabaseName:     dbName,
+			SchemaName:       "",
+			ObjectName:       tblName,
+			LastWriteAt:      uTS,
+			DDLModifiedAt:    cTS,
+			CreatedAt:        cTS,
+			CapturedAt:       capturedAt,
+			PreserveCounters: true,
 		})
 	}
 	if err := rows.Err(); err != nil {

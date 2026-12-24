@@ -278,7 +278,7 @@ func (s *Service) buildLogbookDataset(ctx context.Context) (logbook.Dataset, err
 	}
 	now := s.currentTime()
 	for srvID, srvDBs := range dbsBySrv {
-		byID, _, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
+		byID, _, _, actErr := loadAndBuildServerDatabaseActivity(ctx, st, srvID, srvDBs, now)
 		if actErr != nil {
 			continue
 		}

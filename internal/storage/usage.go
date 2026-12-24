@@ -77,26 +77,39 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 	}
 	// Do not stamp CapturedAt on initial insert solely from pre-existing counter totals.
 	rec.LastObservedActivityAt = MaxUsageTimestamp(rec.LastObservedActivityAt, rec.LastReadAt, rec.LastWriteAt)
+	preserveFlag := "0"
+	if rec.PreserveCounters {
+		preserveFlag = "1"
+	}
 	const (
-		newerPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 > 60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since > object_usage_stats.stats_since))`
-		olderPeriodCond = `excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND (julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0 < -60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since < object_usage_stats.stats_since))`
-		hasBaselineCond      = `(object_usage_stats.stats_since <> '' OR object_usage_stats.read_ops > 0 OR object_usage_stats.write_ops > 0)`
-		readDeltaNoNative    = `(excluded.read_ops > object_usage_stats.read_ops AND (excluded.last_read_at = '' OR excluded.last_read_at = object_usage_stats.last_read_at))`
-		writeDeltaNoNative   = `(excluded.write_ops > object_usage_stats.write_ops AND (excluded.last_write_at = '' OR excluded.last_write_at = object_usage_stats.last_write_at))`
+		recreatedCond = `(excluded.created_at <> '' AND object_usage_stats.created_at <> '' AND ((julianday(excluded.created_at) IS NOT NULL AND julianday(object_usage_stats.created_at) IS NOT NULL AND julianday(excluded.created_at) > julianday(object_usage_stats.created_at)) OR ((julianday(excluded.created_at) IS NULL OR julianday(object_usage_stats.created_at) IS NULL) AND excluded.created_at > object_usage_stats.created_at)))`
+		// Symmetric ±60s period change check covers restarts, failovers to replicas with older stats_since,
+		// and preserves the F33 ±1s MySQL uptime drift tolerance.
+		periodChangedCond = `((excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND ((julianday(excluded.stats_since) IS NOT NULL AND julianday(object_usage_stats.stats_since) IS NOT NULL AND ABS((julianday(excluded.stats_since) - julianday(object_usage_stats.stats_since)) * 86400.0) > 60.0) OR ((julianday(excluded.stats_since) IS NULL OR julianday(object_usage_stats.stats_since) IS NULL) AND excluded.stats_since <> object_usage_stats.stats_since))) OR (excluded.stats_since <> '' AND object_usage_stats.stats_since = '' AND (excluded.read_ops < object_usage_stats.read_ops OR excluded.write_ops < object_usage_stats.write_ops)))`
+		sameNonEmptyPeriod = `(excluded.stats_since <> '' AND object_usage_stats.stats_since <> '' AND NOT (` + periodChangedCond + `))`
+		f33ZeroDriftRow    = `(` + sameNonEmptyPeriod + ` AND excluded.read_ops = 0 AND excluded.write_ops = 0)`
+		hasBaselineCond    = `(object_usage_stats.stats_since <> '' OR object_usage_stats.read_ops > 0 OR object_usage_stats.write_ops > 0 OR object_usage_stats.captured_at <> '')`
+		readDeltaNoNative  = `(excluded.read_ops > object_usage_stats.read_ops AND (excluded.last_read_at = '' OR excluded.last_read_at = object_usage_stats.last_read_at))`
+		writeDeltaNoNative = `(excluded.write_ops > object_usage_stats.write_ops AND (excluded.last_write_at = '' OR excluded.last_write_at = object_usage_stats.last_write_at))`
 		restartDeltaNoNative = `((excluded.read_ops > 0 AND excluded.last_read_at = '') OR (excluded.write_ops > 0 AND excluded.last_write_at = ''))`
-		deltaCond            = `((` + hasBaselineCond + ` AND NOT (` + newerPeriodCond + `) AND NOT (` + olderPeriodCond + `) AND (` + readDeltaNoNative + ` OR ` + writeDeltaNoNative + `)) OR ((` + newerPeriodCond + `) AND ` + restartDeltaNoNative + `))`
 	)
-	lastReadExpr := maxTsSQL("object_usage_stats.last_read_at", "excluded.last_read_at")
-	lastWriteExpr := maxTsSQL("object_usage_stats.last_write_at", "excluded.last_write_at")
+	isDateOnlyRow := `(` + preserveFlag + ` = 1 OR (excluded.read_ops = 0 AND excluded.write_ops = 0 AND excluded.stats_since = '' AND (excluded.last_read_at <> '' OR excluded.last_write_at <> '' OR excluded.ddl_modified_at <> '' OR excluded.created_at <> '')))`
+	counterDroppedCond := `(NOT ` + isDateOnlyRow + ` AND NOT ` + f33ZeroDriftRow + ` AND (excluded.read_ops < object_usage_stats.read_ops OR excluded.write_ops < object_usage_stats.write_ops))`
+	newPeriodCond := `(` + periodChangedCond + ` OR ` + counterDroppedCond + `)`
+	deltaCond := `(NOT ` + isDateOnlyRow + ` AND ((` + hasBaselineCond + ` AND NOT ` + newPeriodCond + ` AND (` + readDeltaNoNative + ` OR ` + writeDeltaNoNative + `)) OR (` + newPeriodCond + ` AND ` + restartDeltaNoNative + `)))`
+
+	lastReadExpr := `CASE WHEN ` + recreatedCond + ` THEN excluded.last_read_at ELSE ` + maxTsSQL("object_usage_stats.last_read_at", "excluded.last_read_at") + ` END`
+	lastWriteExpr := `CASE WHEN ` + recreatedCond + ` THEN excluded.last_write_at ELSE ` + maxTsSQL("object_usage_stats.last_write_at", "excluded.last_write_at") + ` END`
+	ddlModExpr := `CASE WHEN ` + recreatedCond + ` THEN excluded.ddl_modified_at ELSE ` + maxTsSQL("object_usage_stats.ddl_modified_at", "excluded.ddl_modified_at") + ` END`
 	deltaTsExpr := `CASE WHEN ` + deltaCond + ` THEN excluded.captured_at ELSE '' END`
-	lastObservedExpr := maxTsSQL(
+	lastObservedExpr := `CASE WHEN ` + recreatedCond + ` THEN excluded.last_observed_activity_at ELSE ` + maxTsSQL(
 		maxTsSQL("object_usage_stats.last_observed_activity_at", "excluded.last_observed_activity_at"),
 		deltaTsExpr,
-	)
-	firstObservedExpr := minTsSQL(
+	) + ` END`
+	firstObservedExpr := `CASE WHEN ` + recreatedCond + ` THEN excluded.first_observed_at ELSE ` + minTsSQL(
 		minTsSQL("object_usage_stats.first_observed_at", "object_usage_stats.captured_at"),
 		"excluded.first_observed_at",
-	)
+	) + ` END`
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO object_usage_stats (
 			id, server_id, scope, database_name, schema_name, object_name,
@@ -110,23 +123,32 @@ func upsertObjectUsageStat(ctx context.Context, tx sqlExecutor, serverID string,
 			object_name               = excluded.object_name,
 			last_read_at              = `+lastReadExpr+`,
 			last_write_at             = `+lastWriteExpr+`,
-			ddl_modified_at           = `+maxTsSQL("object_usage_stats.ddl_modified_at", "excluded.ddl_modified_at")+`,
+			ddl_modified_at           = `+ddlModExpr+`,
 			created_at                = CASE WHEN excluded.created_at <> '' THEN excluded.created_at ELSE object_usage_stats.created_at END,
 			read_ops                  = CASE
-				WHEN `+newerPeriodCond+` THEN excluded.read_ops
-				WHEN `+olderPeriodCond+` THEN object_usage_stats.read_ops
+				WHEN `+recreatedCond+` THEN excluded.read_ops
+				WHEN `+periodChangedCond+` THEN excluded.read_ops
+				WHEN `+isDateOnlyRow+` OR `+f33ZeroDriftRow+` THEN object_usage_stats.read_ops
+				WHEN `+counterDroppedCond+` THEN excluded.read_ops
 				ELSE MAX(object_usage_stats.read_ops, excluded.read_ops)
 			END,
 			write_ops                 = CASE
-				WHEN `+newerPeriodCond+` THEN excluded.write_ops
-				WHEN `+olderPeriodCond+` THEN object_usage_stats.write_ops
+				WHEN `+recreatedCond+` THEN excluded.write_ops
+				WHEN `+periodChangedCond+` THEN excluded.write_ops
+				WHEN `+isDateOnlyRow+` OR `+f33ZeroDriftRow+` THEN object_usage_stats.write_ops
+				WHEN `+counterDroppedCond+` THEN excluded.write_ops
 				ELSE MAX(object_usage_stats.write_ops, excluded.write_ops)
 			END,
 			stats_since               = CASE
-				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR (`+newerPeriodCond+`)) THEN excluded.stats_since
+				WHEN `+recreatedCond+` THEN excluded.stats_since
+				WHEN excluded.stats_since <> '' AND (object_usage_stats.stats_since = '' OR `+periodChangedCond+`) THEN excluded.stats_since
 				ELSE object_usage_stats.stats_since
 			END,
-			captured_at               = excluded.captured_at,
+			captured_at               = CASE
+				WHEN `+recreatedCond+` THEN excluded.captured_at
+				WHEN `+isDateOnlyRow+` AND object_usage_stats.captured_at <> '' THEN object_usage_stats.captured_at
+				ELSE excluded.captured_at
+			END,
 			last_observed_activity_at = `+lastObservedExpr+`,
 			first_observed_at         = `+firstObservedExpr,
 		rec.ID, rec.ServerID, rec.Scope, rec.DatabaseName, rec.SchemaName, rec.ObjectName,

@@ -219,3 +219,61 @@ func TestReportsPhase2PresetsAndLiveInactivityRisksJobs(t *testing.T) {
 		t.Fatalf("expected locked vault error on DeleteReportPreset")
 	}
 }
+
+func TestPR2AppReportsG16ParityAndG17FailClosed(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := h.svc.baseContext()
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "sql-g16-01", Engine: storage.EngineMSSQL, Host: "10.88.0.5", Port: 1433,
+		AuthMode: storage.AuthSQL, Username: "ro_g16", Password: "pw", TLSMode: storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-g16", ServerID: srv.ID, Name: "CoreDB", State: "ONLINE", Accessible: true, SizeMB: 100},
+		},
+		Principals: []storage.PrincipalRecord{
+			{ID: "p-ra", ServerID: srv.ID, Name: "sec_reader", PrincipalType: "SQL_LOGIN"},
+			{ID: "p-u1", ServerID: srv.ID, DatabaseID: "db-g16", Name: "etl_writer", PrincipalType: "SQL_USER"},
+			{ID: "r-dw", ServerID: srv.ID, DatabaseID: "db-g16", Name: "db_datawriter", PrincipalType: "DATABASE_ROLE"},
+		},
+		Memberships: []storage.MembershipRecord{
+			{ID: "m-dw", ServerID: srv.ID, MemberPrincipalID: "p-u1", RolePrincipalID: "r-dw"},
+		},
+		Permissions: []storage.PermissionRecord{
+			{ID: "perm-ra", ServerID: srv.ID, PrincipalID: "p-ra", ScopeType: "SERVER", PermissionName: "SELECT ALL USER SECURABLES", State: "GRANT"},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	prev, err := h.svc.PreviewCustomReport(reports.ReportRequest{
+		Template: reports.TemplateCustom,
+		Sections: reports.ReportSections{AccessRisks: true, AccessAccounts: true},
+		Branding: reports.ReportBranding{Locale: "es"},
+	})
+	if err != nil {
+		t.Fatalf("PreviewCustomReport: %v", err)
+	}
+	var sawWriter, sawReadAll bool
+	for _, r := range prev.Data.AccessRisks {
+		if r.PrincipalName == "etl_writer" && r.RiskCode == "write_no_custodian" {
+			sawWriter = true
+		}
+		if r.PrincipalName == "sec_reader" {
+			sawReadAll = true
+		}
+	}
+	if !sawWriter || sawReadAll {
+		t.Fatalf("G16 app parity FAIL: sawWriter=%v sawReadAll=%v risks=%+v", sawWriter, sawReadAll, prev.Data.AccessRisks)
+	}
+
+	// G17: buildCatalogRedactor must fail closed on DB read error instead of returning an empty redactor.
+	_ = h.store.Close()
+	if _, err := h.svc.buildCatalogRedactor(ctx); err == nil {
+		t.Fatalf("G17 FAIL: expected buildCatalogRedactor to fail closed when store is closed")
+	}
+}

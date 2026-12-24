@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.40.2
+
+### Español
+- **Veredictos de uso más fiables antes de dar de baja una base:** los días sin uso se calculan hasta la fecha del escaneo (no hasta hoy), las bases recién creadas cuentan su antigüedad desde su creación, las bases con `AUTO_CLOSE` o sin medición de lecturas (`performance_schema` desactivado) muestran *Sin datos* en lugar de *Sin uso*, se evita que el propio escaneo de PostgreSQL cuente como actividad real, los contadores se actualizan correctamente tras reinicios o recreación de bases y las fechas conservan la zona horaria del servidor.
+- **Peso inicial en modo ligero y estado «Sin medir»:** incluso con el perfil ligero, TejonMap mide el tamaño total por base en PostgreSQL, MySQL y MariaDB cuando aún no existe medición; las bases todavía sin tamaño muestran *Sin medir* (con el conteo de pendientes junto a cada total) en vez de `0 MB`, y se descartan resultados parciales de tamaño si una consulta se interrumpe.
+- **Reportes más coherentes y transparentes:** *Log excesivo* compara el log contra la suma de datos e índices (`Log − (Datos + Índices)`), los riesgos de acceso y responsables coinciden con el módulo de Accesos, el resumen ejecutivo calcula los riesgos aunque esa sección no se exporte, el CSV incluye la tabla elegida aunque su sección no esté marcada, las bases no visibles pueden evaluarse en limpieza, se igualan vista previa y HTML, se avisa si el reporte quedó incompleto por errores de lectura y la exportación anonimizada se detiene con error si no puede construir el mapa de alias.
+
+### English
+- **More reliable usage verdicts before decommissioning databases:** idle days are counted up to the scan capture date (not today), newly created databases start their observation window at creation time, `AUTO_CLOSE` databases and servers without read counters (`performance_schema` off) report *No data* instead of *Idle*, PostgreSQL catalog scans no longer count as real usage, counters recover cleanly after restarts or database recreation, and timestamps preserve server time zones.
+- **Initial sizing in light mode and honest "Not measured" state:** even under the light profile, TejonMap measures total per-database size on PostgreSQL, MySQL, and MariaDB when no size has been captured yet; unmeasured databases display *Not measured* (with the pending count beneath totals) instead of `0 MB`, and truncated sizing queries are discarded with a warning.
+- **More consistent and transparent reports:** *Excess log* compares the log against data plus indexes (`Log − (Data + Indexes)`), access risks and owners match Access Governance, executive risks are computed even when that section is omitted, CSV exports include the selected table even if its section toggle is off, non-visible databases can be evaluated for cleanup, preview and HTML outputs match, incomplete reads trigger a clear warning banner, and anonymized exports fail closed if the alias map cannot be built.
+
 ## v2.40.1
 
 ### Español

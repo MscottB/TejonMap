@@ -124,6 +124,7 @@ func (s *Scanner) scanScheduledEvents(ctx context.Context, ro *scanner.ReadOnlyD
 	}
 
 	eCtx, eCancel := withQueryTimeout(ctx)
+	tzOffset := s.readServerTZOffset(ctx, ro)
 	rows, err := ro.QueryContext(eCtx, queryScheduledEvents)
 	if err != nil {
 		eCancel()
@@ -158,7 +159,7 @@ func (s *Scanner) scanScheduledEvents(ctx context.Context, ro *scanner.ReadOnlyD
 			Kind:         "job",
 			DatabaseName: schema,
 			Name:         fullName,
-			LastRunAt:    strings.TrimSpace(lastExecuted),
+			LastRunAt:    normalizeMySQLTimestampWithOffset(lastExecuted, tzOffset),
 			Enabled:      enabled,
 			CapturedAt:   capturedAt,
 		})
@@ -208,6 +209,7 @@ func formatEventSchedule(eventType, intervalVal, intervalField string) string {
 // and optional table read/write counts from performance_schema.table_io_waits_summary_by_table.
 func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB, serverID, serverKey string, lowImpact bool, meta *scanner.ServerMeta) error {
 	var serverStartedAt string
+	tzOffset := s.readServerTZOffset(ctx, ro)
 	uCtx, uCancel := withQueryTimeout(ctx)
 	var statusName, statusVal string
 	uErr := ro.QueryRowContext(uCtx, queryServerUptime).Scan(&statusName, &statusVal)
@@ -215,7 +217,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 	capturedAt := now.Format(time.RFC3339)
 	if uErr == nil {
 		if parsed, pErr := strconv.ParseInt(strings.TrimSpace(statusVal), 10, 64); pErr == nil && parsed > 0 {
-			serverStartedAt = now.Add(-time.Duration(parsed) * time.Second).Format("2006-01-02 15:04:05")
+			serverStartedAt = now.Add(-time.Duration(parsed) * time.Second).UTC().Format(time.RFC3339)
 		}
 	}
 	uCancel()
@@ -243,9 +245,9 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 					ServerID:      serverID,
 					Scope:         "database",
 					DatabaseName:  dbName,
-					LastWriteAt:   normalizeMySQLTimestamp(lastWriteAt),
-					DDLModifiedAt: normalizeMySQLTimestamp(ddlMod),
-					CreatedAt:     normalizeMySQLTimestamp(createdAt),
+					LastWriteAt:   normalizeMySQLTimestampWithOffset(lastWriteAt, tzOffset),
+					DDLModifiedAt: normalizeMySQLTimestampWithOffset(ddlMod, tzOffset),
+					CreatedAt:     normalizeMySQLTimestampWithOffset(createdAt, tzOffset),
 					StatsSince:    serverStartedAt,
 					CapturedAt:    capturedAt,
 				}
@@ -273,7 +275,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 				continue
 			}
 			dbName = strings.TrimSpace(dbName)
-			ddlMod = normalizeMySQLTimestamp(ddlMod)
+			ddlMod = normalizeMySQLTimestampWithOffset(ddlMod, tzOffset)
 			if dbName == "" || ddlMod == "" || isMySQLSystemDB(dbName) {
 				continue
 			}
@@ -373,7 +375,7 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 				meta.AddActivityNote("usage", "mysql_usage_table_io_unavailable")
 			}
 			pRows.Close()
-		} else if dbUsageOK {
+		} else {
 			meta.AddActivityNote("usage", "mysql_usage_table_io_unavailable")
 		}
 		pCancel()
@@ -397,6 +399,46 @@ func (s *Scanner) scanUsageActivity(ctx context.Context, ro *scanner.ReadOnlyDB,
 		meta.ActivityKinds = append(meta.ActivityKinds, "usage")
 	}
 	return nil
+}
+
+func (s *Scanner) readServerTZOffset(ctx context.Context, ro *scanner.ReadOnlyDB) string {
+	tCtx, cancel := withQueryTimeout(ctx)
+	defer cancel()
+	var diffSec int64
+	if err := ro.QueryRowContext(tCtx, queryServerTZOffsetSeconds).Scan(&diffSec); err != nil {
+		return ""
+	}
+	return formatOffsetISO(diffSec)
+}
+
+func formatOffsetISO(offsetSeconds int64) string {
+	// Round to nearest minute so clock jitter between UTC_TIMESTAMP() and NOW() never yields ±00:01.
+	mins := int64(0)
+	if offsetSeconds >= 0 {
+		mins = (offsetSeconds + 30) / 60
+	} else {
+		mins = (offsetSeconds - 30) / 60
+	}
+	if mins == 0 {
+		return "Z"
+	}
+	sign := "+"
+	if mins < 0 {
+		sign = "-"
+		mins = -mins
+	}
+	return fmt.Sprintf("%s%02d:%02d", sign, mins/60, mins%60)
+}
+
+func normalizeMySQLTimestampWithOffset(raw, offset string) string {
+	base := normalizeMySQLTimestamp(raw)
+	if base == "" || offset == "" {
+		return base
+	}
+	if len(base) == 19 && base[10] == ' ' {
+		return base[:10] + "T" + base[11:] + offset
+	}
+	return base
 }
 
 func normalizeMySQLTimestamp(raw string) string {

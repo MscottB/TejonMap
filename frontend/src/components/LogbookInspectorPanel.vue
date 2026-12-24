@@ -982,7 +982,7 @@ function openSavedQueryInQueries(): void {
               class="rounded border px-1.5 py-0.5 text-[10px] font-bold"
               :class="activityBadgeClass(selectedDbActivity)"
             >
-              {{ formatActivityShortLabel(selectedDbActivity, t) || t('activity.verdict.unknown') }}
+              {{ formatActivityShortLabel(selectedDbActivity, t, locale) || t('activity.verdict.unknown') }}
             </span>
             <span v-if="selectedDbActivity.last_activity_at">
               {{

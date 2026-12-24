@@ -302,6 +302,16 @@ function onDetailsToggle(event: Event): void {
               :title="t('storage.serverTotalSizeTooltip')"
               class="rounded bg-slate-100 px-1.5 py-0 font-mono text-[11px] font-semibold text-slate-700"
             >{{ formatSizeMB(server.total_size_mb) }}</span>
+            <span
+              v-else-if="(server.unmeasured_db_count ?? 0) > 0"
+              data-testid="server-total-size-unmeasured"
+              class="rounded bg-slate-100 px-1.5 py-0 text-[11px] text-slate-500"
+            >{{ t('storage.notMeasured') }}</span>
+            <span
+              v-if="(server.unmeasured_db_count ?? 0) > 0 && formatSizeMB(server.total_size_mb)"
+              data-testid="server-unmeasured-count"
+              class="text-[10px] text-amber-800"
+            >({{ t('storage.unmeasuredCountHint', { count: server.unmeasured_db_count ?? 0 }) }})</span>
             <span aria-hidden="true">·</span>
             <span :data-testid="`last-scanned-${server.id}`" class="text-[11px] text-slate-500">
               {{ lastScannedLabel }}

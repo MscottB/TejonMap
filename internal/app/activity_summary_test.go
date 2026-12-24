@@ -97,7 +97,7 @@ func TestListServerDatabaseActivityAndIntegrations(t *testing.T) {
 	if idle.InboundRefs != 2 {
 		t.Fatalf("expected 2 inbound refs (1 code ref + 1 job_step), got %d", idle.InboundRefs)
 	}
-	if byID["db-active"].Verdict != storage.ActivityVerdictActive || byID["db-active"].DaysSinceActivity != 4 {
+	if byID["db-active"].Verdict != storage.ActivityVerdictActive || byID["db-active"].DaysSinceActivity != 0 {
 		t.Fatalf("unexpected db-active verdict: %+v", byID["db-active"])
 	}
 	if byID["db-sess"].Verdict != storage.ActivityVerdictActive || byID["db-sess"].ActiveSessions != 2 {
