@@ -557,6 +557,7 @@ func (s *Store) CreateBaseline(ctx context.Context, rec BaselineRecord, payload 
 	if err != nil {
 		return BaselineRecord{}, err
 	}
+	defer s.lockWrite()()
 	payloadEnc, gzBytes, uncompressedBytes, contentHash, err := encodeBaselinePayload(s.vault, payload)
 	if err != nil {
 		return BaselineRecord{}, err
@@ -749,6 +750,7 @@ func (s *Store) UpdateBaselineMeta(ctx context.Context, id, label, category, not
 	}
 	normCategory := NormalizeBaselineCategory(category)
 
+	defer s.lockWrite()()
 	encNotes := notes
 	if s.vault != nil {
 		if err := encryptStrings(s.vault, &encNotes); err != nil {

@@ -41,12 +41,11 @@ func (s *Store) UpsertCatalogDependency(ctx context.Context, dep CatalogDependen
 		dep.UpdatedAt = nowUTC()
 	}
 
-	notesEnc := dep.Notes
-	if err := encryptStrings(s.vault, &notesEnc); err != nil {
-		return CatalogDependencyRecord{}, fmt.Errorf("encrypt catalog dependency notes: %w", err)
-	}
-
 	if err := s.withTx(ctx, "UpsertCatalogDependency", func(tx sqlExecutor) error {
+		notesEnc := dep.Notes
+		if err := encryptStrings(s.vault, &notesEnc); err != nil {
+			return fmt.Errorf("encrypt catalog dependency notes: %w", err)
+		}
 		var existingID string
 		err := tx.QueryRowContext(ctx, `
 			SELECT id FROM catalog_dependencies

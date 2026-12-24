@@ -68,7 +68,7 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 			return report, scanner.DatabaseSnapshot{}, nil
 		}
 	}
-	if report.Status == storage.AuditAmber && !opts.AllowAmber {
+	if report.Status == storage.AuditAmber && !opts.AllowsAmber(report) {
 		return report, scanner.DatabaseSnapshot{}, nil
 	}
 

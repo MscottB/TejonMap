@@ -1334,6 +1334,7 @@ export const en: Record<MessageKey, string> = {
   'amberModal.missingItemReason': 'reason (min 8 chars)',
   'amberModal.missingItemResponsibility': 'accept responsibility',
   'amberModal.missingItemName': 'exact server name',
+  'amberModal.findingsChangedNotice': 'The audit findings changed while this dialog was open. Review the updated list and re-confirm responsibility and the exact server name.',
 
   // Security audit log modal
   'securityAudit.title': 'Security & Operations Audit Log',

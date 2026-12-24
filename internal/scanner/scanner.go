@@ -55,6 +55,7 @@ type AuditIssue struct {
 	Message  string `json:"message"`
 	Detail   string `json:"detail"`
 	Scope    string `json:"scope,omitempty"`
+	Database string `json:"database,omitempty"`
 }
 
 // AuditReport summarizes the pre-flight read-only permission and version check.
@@ -155,11 +156,23 @@ type DatabaseSnapshot struct {
 // and incremental schema fingerprint checks.
 type ScanDatabaseOptions struct {
 	AllowAmber           bool
+	IsAmberAllowed       func(AuditReport) bool
 	SkipIfUnchanged      bool
 	PreviousFingerprint  string
 	InterQueryDelay      time.Duration
 	WaitIfPaused         func(ctx context.Context) error
 	WaitIfPausedWithHook func(ctx context.Context, onPaused func()) error
+}
+
+// AllowsAmber reports whether scanning may proceed when a per-database audit returns AMBER.
+func (o ScanDatabaseOptions) AllowsAmber(report AuditReport) bool {
+	if !o.AllowAmber {
+		return false
+	}
+	if o.IsAmberAllowed != nil {
+		return o.IsAmberAllowed(report)
+	}
+	return true
 }
 
 // SingleSessionDatabaseScanner combines per-DB audit, optional schema fingerprint check,

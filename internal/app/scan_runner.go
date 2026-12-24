@@ -166,6 +166,9 @@ func (s *Service) StartScanWithOptions(req StartScanRequest) (string, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return "", err
 	}
+	if s.isRotationInProgress() {
+		return "", errors.New("key rotation in progress")
+	}
 	id := strings.TrimSpace(req.ServerID)
 	if id == "" {
 		return "", errors.New("server_id is required")
@@ -851,8 +854,29 @@ func (s *Service) runScan(
 		amberBlockedDBs    []string
 		amberBlockedIssues []scanner.AuditIssue
 		amberBlockedSeen   = make(map[string]bool)
+		auditedDBKeys      = make(map[string]bool)
 		observedAnyDBAmber bool
 	)
+	recordDBAmberIssues := func(dbName string, issues []scanner.AuditIssue) {
+		for _, iss := range issues {
+			if !strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
+				continue
+			}
+			key := strings.TrimSpace(iss.Code) + "|" + strings.TrimSpace(dbName) + "|" + strings.TrimSpace(iss.Message)
+			if amberBlockedSeen[key] {
+				continue
+			}
+			amberBlockedSeen[key] = true
+			iss.Scope = auditIssueScopeDBScan
+			iss.Database = dbName
+			amberBlockedIssues = append(amberBlockedIssues, iss)
+		}
+	}
+	reconcileAmber := func(clearLegacy bool) {
+		if len(auditedDBKeys) > 0 || len(amberBlockedIssues) > 0 || clearLegacy {
+			s.reconcilePerDBAmberFindings(targetStore, srv.Engine, srv.ID, auditedDBKeys, amberBlockedIssues, clearLegacy)
+		}
+	}
 
 	for i, db := range accessibleDBs {
 		if err := active.waitIfPaused(scanCtx); err != nil {
@@ -883,7 +907,18 @@ func (s *Service) runScan(
 			Message:  msg(loc, "scan.phase_database", db.Name, i+1, total),
 		})
 
-		allowAmber := effectiveROOverrideActive(srv, s.currentPolicy(), s.currentTime())
+		curSrv := srv
+		if latestSrv, gErr := targetStore.GetServer(scanCtx, srv.ID); gErr == nil {
+			curSrv = latestSrv
+		}
+		allowAmber := effectiveROOverrideActive(curSrv, s.currentPolicy(), s.currentTime())
+		approvedCodesRaw := curSrv.ROOverrideAuditCodes
+		if cfg.ROOverrideAllowed && !allowAmber {
+			reconcileAmber(false)
+			addWarning("", msg(loc, "scan.amber_override_revoked_during_scan"))
+			finishRun("cancelled", msg(loc, "scan.amber_override_revoked_during_scan"))
+			return
+		}
 		prevFP := extractMetadataString(existingMetaByDBID[db.ID], "schema_fingerprint")
 
 		var (
@@ -894,7 +929,11 @@ func (s *Service) runScan(
 
 		if hasSingleSession {
 			dbAudit, snap, scanErr = singleSessionScanner.AuditAndScanDatabase(scanCtx, cfg, db.Name, scanner.ScanDatabaseOptions{
-				AllowAmber:           allowAmber,
+				AllowAmber: allowAmber,
+				IsAmberAllowed: func(rep scanner.AuditReport) bool {
+					esc, _ := detectPerDBAmberEscalation(approvedCodesRaw, rep)
+					return !esc
+				},
 				SkipIfUnchanged:      !req.ForceFullScan,
 				PreviousFingerprint:  prevFP,
 				InterQueryDelay:      interQueryDelay,
@@ -937,26 +976,52 @@ func (s *Service) runScan(
 			missingConnectDBs = append(missingConnectDBs, db.Name)
 			continue
 		}
+		auditedDBKeys[dbNameLookupKey(srv.Engine, db.Name)] = true
 		if dbAudit.Status == storage.AuditAmber {
 			observedAnyDBAmber = true
-		}
-		if dbAudit.Status == storage.AuditAmber && !allowAmber {
-			stats.DatabasesSkipped++
-			markDBFailed(db.Name)
-			amberBlockedDBs = append(amberBlockedDBs, db.Name)
-			for _, iss := range dbAudit.Issues {
-				if !strings.EqualFold(strings.TrimSpace(iss.Severity), string(storage.AuditAmber)) {
+			if allowAmber {
+				if escalated, newFPs := detectPerDBAmberEscalation(approvedCodesRaw, dbAudit); escalated {
+					prevMode := curSrv.ROOverrideMode
+					prevTicket := curSrv.ROOverrideTicket
+					prevAccepted := curSrv.ROOverrideAcceptedAt
+					prevCodes := parseROOverrideAuditCodes(approvedCodesRaw)
+					clearServerROOverrideFields(&curSrv)
+					if uErr := targetStore.UpsertServer(context.Background(), curSrv); uErr != nil {
+						log.Printf("scan[%s] server=%s: revoke escalated override failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(uErr.Error()))
+					}
+					_ = s.recordAuditEvent(
+						context.Background(),
+						"amber_override_revoked_escalation",
+						"critical",
+						curSrv.ID,
+						curSrv.Name,
+						db.Name,
+						fmt.Sprintf("Revoked AMBER override due to per-DB privilege escalation on %s (%s)", curSrv.Name, db.Name),
+						map[string]any{
+							"database":             db.Name,
+							"new_fingerprints":     newFPs,
+							"approved_codes":       prevCodes,
+							"previous_mode":        prevMode,
+							"previous_ticket_id":   prevTicket,
+							"previous_accepted_at": prevAccepted,
+						},
+					)
+					stats.DatabasesSkipped++
+					markDBFailed(db.Name)
+					recordDBAmberIssues(db.Name, dbAudit.Issues)
+					addWarning(db.Name, msg(loc, "scan.amber_escalation_revoked", strings.Join(newFPs, ", ")))
 					continue
 				}
-				key := strings.TrimSpace(iss.Code) + "|" + strings.TrimSpace(iss.Message)
-				if amberBlockedSeen[key] {
-					continue
+				if !approvedCoversAllDatabases(approvedCodesRaw) {
+					recordDBAmberIssues(db.Name, dbAudit.Issues)
 				}
-				amberBlockedSeen[key] = true
-				iss.Scope = auditIssueScopeDBScan
-				amberBlockedIssues = append(amberBlockedIssues, iss)
+			} else {
+				stats.DatabasesSkipped++
+				markDBFailed(db.Name)
+				amberBlockedDBs = append(amberBlockedDBs, db.Name)
+				recordDBAmberIssues(db.Name, dbAudit.Issues)
+				continue
 			}
-			continue
 		}
 		if dbAudit.Status == storage.AuditRed {
 			emittedOther := false
@@ -1159,11 +1224,7 @@ func (s *Service) runScan(
 		return
 	}
 
-	if len(amberBlockedIssues) > 0 {
-		s.mergePerDBAmberFindings(targetStore, srv.ID, amberBlockedIssues)
-	} else if scanCtx.Err() == nil && !observedAnyDBAmber && len(req.TargetDatabases) == 0 && stats.DatabasesSkipped == 0 {
-		s.clearStalePerDBAmberFindings(targetStore, srv.ID)
-	}
+	reconcileAmber(!observedAnyDBAmber && len(req.TargetDatabases) == 0 && stats.DatabasesSkipped == 0)
 
 	if total > 0 && stats.DatabasesScanned == 0 && stats.DatabasesUnchanged == 0 {
 		finishRun("failed", msg(loc, "scan.no_db_scanned"))
@@ -1304,6 +1365,67 @@ func (s *Service) consumeSingleScanAmberOverride(targetStore *storage.Store, sca
 		details,
 	); err != nil {
 		log.Printf("scan[%s] server=%s: record amber_override_consumed_single_scan failed: %s", scanRunID, srv.ID, scanner.SanitizeSecrets(err.Error()))
+	}
+}
+
+func (s *Service) reconcilePerDBAmberFindings(
+	targetStore *storage.Store,
+	engine storage.EngineKind,
+	serverID string,
+	auditedDBKeys map[string]bool,
+	newDBIssues []scanner.AuditIssue,
+	clearLegacy bool,
+) {
+	ctx := context.Background()
+	latestSrv, err := targetStore.GetServer(ctx, serverID)
+	if err != nil {
+		return
+	}
+	var rep scanner.AuditReport
+	if strings.TrimSpace(latestSrv.LastAuditJSON) != "" {
+		_ = json.Unmarshal([]byte(latestSrv.LastAuditJSON), &rep)
+	}
+	kept := make([]scanner.AuditIssue, 0, len(rep.Issues))
+	removedAny := false
+	for _, iss := range rep.Issues {
+		if iss.Scope != auditIssueScopeDBScan {
+			kept = append(kept, iss)
+			continue
+		}
+		if strings.TrimSpace(iss.Database) != "" {
+			if auditedDBKeys[dbNameLookupKey(engine, iss.Database)] {
+				removedAny = true
+				continue
+			}
+			kept = append(kept, iss)
+			continue
+		}
+		if clearLegacy {
+			removedAny = true
+			continue
+		}
+		kept = append(kept, iss)
+	}
+	if !removedAny && len(newDBIssues) == 0 {
+		return
+	}
+	rep.Issues = mergeAuditIssues(kept, newDBIssues)
+	rep.Status = computeAuditStatusFromIssues(rep.Issues)
+	if strings.TrimSpace(rep.AuditedAt) == "" {
+		rep.AuditedAt = s.currentTime().UTC().Format(time.RFC3339)
+	}
+	rep = sanitizeAuditReport(rep)
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		return
+	}
+	latestSrv.LastAuditStatus = rep.Status
+	latestSrv.LastAuditJSON = string(raw)
+	if rep.Status != storage.AuditAmber && hasAnyROOverrideState(latestSrv) {
+		clearServerROOverrideFields(&latestSrv)
+	}
+	if err := targetStore.UpsertServer(ctx, latestSrv); err != nil {
+		log.Printf("scan server=%s: reconcile per-DB AMBER findings failed: %s", serverID, scanner.SanitizeSecrets(err.Error()))
 	}
 }
 

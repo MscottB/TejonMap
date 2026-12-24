@@ -6,11 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zalando/go-keyring"
 	_ "modernc.org/sqlite"
 	"tejonmap/internal/ai"
+	"tejonmap/internal/scanner"
 	"tejonmap/internal/secrets"
 	"tejonmap/internal/storage"
 )
@@ -262,5 +265,294 @@ func TestSetMasterPassphraseAbortsOnUnopenableWorkspaceDB(t *testing.T) {
 	}
 	if h.vault.IsPassphraseEnabled() {
 		t.Fatal("expected passphrase to remain disabled when preflight workspace open fails")
+	}
+}
+
+func TestDEKRotationCrashResilienceAtEveryStepTwoWorkspaces(t *testing.T) {
+	ctx := context.Background()
+	stages := []string{
+		"after_pending_meta",
+		"after_root_store",
+		"after_all_stores_and_backups",
+		"after_creds_reencrypt",
+		"after_final_meta_before_purge",
+	}
+
+	for _, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			appDir := t.TempDir()
+			kr := newMemKeyring()
+			dp := xorProtector{mask: 0x3C}
+
+			v1, err := secrets.NewVault(appDir, kr, dp)
+			if err != nil {
+				t.Fatalf("NewVault: %v", err)
+			}
+			rootPath := filepath.Join(appDir, "tejonmap.db")
+			rootStore, err := storage.Open(rootPath, v1)
+			if err != nil {
+				t.Fatalf("storage.Open root: %v", err)
+			}
+			reg := scanner.NewRegistry()
+			reg.Register(&fakeScanner{engine: storage.EngineMSSQL})
+			svc1 := NewService(rootStore, v1, reg)
+
+			// Seed server + credential + audit event in root DB.
+			srv, err := svc1.SaveServer(SaveServerRequest{
+				Name:         "RootSQL",
+				Engine:       storage.EngineMSSQL,
+				Host:         "10.30.0.1",
+				Port:         1433,
+				AuthMode:     storage.AuthSQL,
+				Username:     "ro_user",
+				Password:     "Root!Secret",
+				TLSMode:      storage.TLSStrict,
+				SavePassword: true,
+			})
+			if err != nil {
+				t.Fatalf("SaveServer: %v", err)
+			}
+			if _, err := rootStore.AppendSecurityAuditEvent(ctx, storage.SecurityAuditRecord{
+				EventType:   "server_saved",
+				Severity:    "info",
+				WorkspaceID: DefaultWorkspaceID,
+				ActorOS:     "tester",
+				ServerID:    srv.ID,
+				ServerName:  "RootSQL",
+				Summary:     "Initial",
+				DetailsJSON: `{"stage":"init"}`,
+			}); err != nil {
+				t.Fatalf("AppendSecurityAuditEvent: %v", err)
+			}
+
+			// Seed secondary workspace DB + encrypted annotation.
+			wsID := "ws-00000000-0000-0000-0000-0000000000aa"
+			wsPath, err := svc1.workspaceDBPath(wsID)
+			if err != nil {
+				t.Fatalf("workspaceDBPath: %v", err)
+			}
+			wsStore, err := storage.Open(wsPath, v1)
+			if err != nil {
+				t.Fatalf("storage.Open ws: %v", err)
+			}
+			if _, err := wsStore.UpsertAnnotation(ctx, storage.AnnotationRecord{
+				TargetKind: "database",
+				TargetKey:  "ws-srv/HR",
+				Notes:      "confidential hr note",
+				Source:     "human",
+			}); err != nil {
+				_ = wsStore.Close()
+				t.Fatalf("UpsertAnnotation ws: %v", err)
+			}
+			if err := wsStore.Checkpoint(ctx); err != nil {
+				_ = wsStore.Close()
+				t.Fatalf("wsStore.Checkpoint: %v", err)
+			}
+			_ = wsStore.Close()
+			if err := svc1.saveWorkspaceRegistry(ctx, []workspaceRegistryEntry{{
+				ID:         wsID,
+				Name:       "HR Workspace",
+				ImportedAt: "2026-12-01T00:00:00Z",
+			}}); err != nil {
+				t.Fatalf("saveWorkspaceRegistry: %v", err)
+			}
+			if err := rootStore.Checkpoint(ctx); err != nil {
+				t.Fatalf("rootStore.Checkpoint: %v", err)
+			}
+
+			// Create a pre-migrate backup copy encrypted with old DEK.
+			bakPath := rootPath + ".pre-migrate-20261224-000000.000.bak"
+			rawRoot, err := os.ReadFile(rootPath)
+			if err != nil {
+				t.Fatalf("read root db: %v", err)
+			}
+			if err := os.WriteFile(bakPath, rawRoot, 0o600); err != nil {
+				t.Fatalf("write bak: %v", err)
+			}
+
+			// Seed credentials.vault.enc with an existing secret.
+			if err := svc1.SaveAIConfig(ai.ProviderConfig{
+				Enabled:    true,
+				ProviderID: "openai",
+				BaseURL:    "https://api.openai.com/v1",
+				Model:      "gpt-4o-mini",
+			}, "sk-crash-key"); err != nil {
+				t.Fatalf("SaveAIConfig: %v", err)
+			}
+
+			// Simulate abrupt process death at the exact stage (no Lock()).
+			crashErr := errors.New("simulated crash at " + stage)
+			const pass = "CrashSafe!2026"
+			stopAt := func(s string) func() error {
+				return func() error {
+					if s == stage {
+						return crashErr
+					}
+					return nil
+				}
+			}
+			origPending := secrets.AfterPendingMetaWriteHook
+			origStores := secrets.AfterStoresReencryptHook
+			origCreds := secrets.AfterCredsReencryptHook
+			origFinal := secrets.AfterFinalMetaWriteHook
+			t.Cleanup(func() {
+				secrets.AfterPendingMetaWriteHook = origPending
+				secrets.AfterStoresReencryptHook = origStores
+				secrets.AfterCredsReencryptHook = origCreds
+				secrets.AfterFinalMetaWriteHook = origFinal
+			})
+			secrets.AfterPendingMetaWriteHook = stopAt("after_pending_meta")
+			secrets.AfterCredsReencryptHook = stopAt("after_creds_reencrypt")
+			secrets.AfterFinalMetaWriteHook = stopAt("after_final_meta_before_purge")
+			if stage == "after_root_store" {
+				// Trigger crash right after root DB was re-encrypted before ws-1.
+				secrets.AfterStoresReencryptHook = func() error { return nil }
+			} else {
+				secrets.AfterStoresReencryptHook = stopAt("after_all_stores_and_backups")
+			}
+			svc1.setRotationBeforeWSReencryptHookForTest(func(dbPath string) error {
+				if stage == "after_root_store" && filepath.Clean(dbPath) == filepath.Clean(wsPath) {
+					return crashErr
+				}
+				return nil
+			})
+
+			_ = svc1.SetMasterPassphrase(pass)
+			_ = rootStore.Close()
+
+			// Clear hooks to simulate fresh process restart.
+			secrets.AfterPendingMetaWriteHook = nil
+			secrets.AfterStoresReencryptHook = nil
+			secrets.AfterCredsReencryptHook = nil
+			secrets.AfterFinalMetaWriteHook = nil
+
+			// Restart fresh vault + store + service and unlock.
+			v2, err := secrets.NewVault(appDir, kr, dp)
+			if err != nil {
+				t.Fatalf("restart NewVault: %v", err)
+			}
+			rootStore2, err := storage.Open(rootPath, v2)
+			if err != nil {
+				t.Fatalf("restart storage.Open root: %v", err)
+			}
+			defer rootStore2.Close()
+			svc2 := NewService(rootStore2, v2, reg)
+			if err := svc2.UnlockVault(pass); err != nil {
+				t.Fatalf("restart UnlockVault: %v", err)
+			}
+
+			// Verify root DB, secondary WS DB, .bak DB, credentials, audit chain, and vault.key purge.
+			srvs, err := svc2.ListServers()
+			if err != nil || len(srvs) != 1 || srvs[0].Host != "10.30.0.1" {
+				t.Fatalf("root servers unreadable after crash at %s: %+v err=%v", stage, srvs, err)
+			}
+			if pw, pErr := v2.GetServerPassword(srv.ID); pErr != nil || pw != "Root!Secret" {
+				t.Fatalf("server password lost after crash at %s: %q err=%v", stage, pw, pErr)
+			}
+			if key, kErr := v2.GetAIAPIKey("openai"); kErr != nil || key != "sk-crash-key" {
+				t.Fatalf("ai key lost after crash at %s: %q err=%v", stage, key, kErr)
+			}
+			ws2, err := storage.Open(wsPath, v2)
+			if err != nil {
+				t.Fatalf("reopen ws2 after crash at %s: %v", stage, err)
+			}
+			defer ws2.Close()
+			anns, err := ws2.ListAnnotations(ctx, "database", "ws-srv/HR")
+			if err != nil || len(anns) != 1 || anns[0].Notes != "confidential hr note" {
+				t.Fatalf("ws2 annotation unreadable after crash at %s: %+v err=%v", stage, anns, err)
+			}
+			bakStore, err := storage.Open(bakPath, v2)
+			if err != nil {
+				t.Fatalf("reopen bakStore after crash at %s: %v", stage, err)
+			}
+			defer bakStore.Close()
+			bakSrvs, err := bakStore.ListServers(ctx)
+			if err != nil || len(bakSrvs) != 1 || bakSrvs[0].Host != "10.30.0.1" {
+				t.Fatalf("bak server unreadable after crash at %s: %+v err=%v", stage, bakSrvs, err)
+			}
+			if ver, vErr := rootStore2.VerifySecurityAuditChain(ctx); vErr != nil || !ver.Valid {
+				t.Fatalf("audit chain invalid after crash at %s: %+v err=%v", stage, ver, vErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(appDir, "vault.key")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("expected vault.key purged after recovery from %s, statErr=%v", stage, statErr)
+			}
+			if v2.IsRotationPending() {
+				t.Fatalf("expected IsRotationPending()=false after recovery from %s", stage)
+			}
+		})
+	}
+}
+
+func TestDEKRotationBlocksConcurrentServiceWrites(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := context.Background()
+
+	var stopWriters atomic.Bool
+	var wg sync.WaitGroup
+	var savedNotes atomic.Int64
+
+	// Hammer UpsertAnnotation & SaveServer concurrently while SetMasterPassphrase rotates DEK.
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; !stopWriters.Load() && i < 60; i++ {
+				key := "srv/db"
+				if id == 1 {
+					_, err := h.svc.SaveServer(SaveServerRequest{
+						Name:     "ConcSrv",
+						Engine:   storage.EngineMSSQL,
+						Host:     "10.40.0.1",
+						Port:     1433,
+						AuthMode: storage.AuthSQL,
+						Username: "ro",
+						TLSMode:  storage.TLSStrict,
+					})
+					if err == nil {
+						savedNotes.Add(1)
+					}
+					continue
+				}
+				if _, err := h.store.UpsertAnnotation(ctx, storage.AnnotationRecord{
+					TargetKind: "database",
+					TargetKey:  key,
+					Notes:      "concurrent-secret-note",
+					Source:     "human",
+				}); err == nil {
+					savedNotes.Add(1)
+				}
+			}
+		}(w)
+	}
+
+	if err := h.svc.SetMasterPassphrase("Concurrent!2026"); err != nil {
+		stopWriters.Store(true)
+		wg.Wait()
+		t.Fatalf("SetMasterPassphrase: %v", err)
+	}
+	stopWriters.Store(true)
+	wg.Wait()
+
+	if err := h.svc.LockVault(); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	if err := h.svc.UnlockVault("Concurrent!2026"); err != nil {
+		t.Fatalf("UnlockVault: %v", err)
+	}
+	anns, err := h.store.ListAnnotations(ctx, "database", "srv/db")
+	if err != nil {
+		t.Fatalf("ListAnnotations after rotation: %v", err)
+	}
+	if len(anns) > 0 && anns[0].Notes != "concurrent-secret-note" {
+		t.Fatalf("unexpected annotation after rotation: %+v", anns)
+	}
+	srvs, err := h.svc.ListServers()
+	if err != nil {
+		t.Fatalf("ListServers after rotation: %v", err)
+	}
+	for _, s := range srvs {
+		if s.Host != "10.40.0.1" {
+			t.Fatalf("unexpected server host after rotation: %+v", s)
+		}
 	}
 }

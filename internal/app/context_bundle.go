@@ -141,6 +141,9 @@ func (s *Service) ImportTeamBundle(req ImportTeamBundleRequest) (ImportBundleRes
 	if err := s.requireUnlocked(); err != nil {
 		return ImportBundleResult{}, err
 	}
+	if s.isRotationInProgress() {
+		return ImportBundleResult{}, errors.New("key rotation in progress")
+	}
 	selected := s.currentSelectedBundlePath()
 	if selected == "" {
 		return ImportBundleResult{}, errors.New("el archivo debe seleccionarse usando el selector nativo")
@@ -151,6 +154,9 @@ func (s *Service) ImportTeamBundle(req ImportTeamBundleRequest) (ImportBundleRes
 func (s *Service) importTeamBundleFromPath(filePath string, req ImportTeamBundleRequest) (ImportBundleResult, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return ImportBundleResult{}, err
+	}
+	if s.isRotationInProgress() {
+		return ImportBundleResult{}, errors.New("key rotation in progress")
 	}
 	wantSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 	if wantSHA == "" {

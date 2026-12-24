@@ -163,6 +163,7 @@ export interface AuditIssue {
   message: string
   detail: string
   scope?: string
+  database?: string
 }
 
 export interface AuditReport {

@@ -255,12 +255,11 @@ func (s *Store) SaveApplication(ctx context.Context, rec ApplicationRecord) (App
 		rec.UpdatedAt = now
 	}
 
-	ownerEnc, repoEnc, notesEnc := rec.Owner, rec.RepoURL, rec.Notes
-	if err := encryptStrings(s.vault, &ownerEnc, &repoEnc, &notesEnc); err != nil {
-		return ApplicationRecord{}, fmt.Errorf("encrypt application metadata: %w", err)
-	}
-
 	if err := s.withTx(ctx, "SaveApplication", func(tx sqlExecutor) error {
+		ownerEnc, repoEnc, notesEnc := rec.Owner, rec.RepoURL, rec.Notes
+		if err := encryptStrings(s.vault, &ownerEnc, &repoEnc, &notesEnc); err != nil {
+			return fmt.Errorf("encrypt application metadata: %w", err)
+		}
 		var clashID string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM applications WHERE slug = ?`, rec.Slug).Scan(&clashID)
 		if err == nil && clashID != rec.ID {

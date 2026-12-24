@@ -1239,6 +1239,35 @@ func TestMySQLPR1F5AndF6(t *testing.T) {
 		}
 	})
 
+	// G5: ANSI_QUOTES double-quoted column/schema names containing " ON " or "," or "." must NOT hide write grants.
+	t.Run("g5_ansi_quotes_grant_audit", func(t *testing.T) {
+		lines := []string{
+			`GRANT SELECT ("a ON b"), DELETE ON "db".* TO "u"@"%"`,
+			`GRANT SELECT ("a), INSERT", "b ON c"), DELETE ON "db".* TO "u"@"%"`,
+			`GRANT SELECT, DELETE ON "db TO x".* TO "u"@"%"`,
+			`GRANT SELECT ("a""ON""b"), UPDATE ON "my.db".* TO "u"@"%"`,
+		}
+		for _, line := range lines {
+			pg := parseGrantLine(line)
+			if !pg.valid {
+				t.Fatalf("G5 expected valid parsedGrant for %q", line)
+			}
+			issues, _ := evaluateGrants([]parsedGrant{pg}, parseServerVersion("8.4.2", ""), "")
+			status := computeAuditStatus(issues)
+			if status != storage.AuditAmber {
+				t.Fatalf("G5 expected AMBER for %q, got %q (parsed=%+v, issues=%+v)", line, status, pg, issues)
+			}
+		}
+		pgRO := parseGrantLine(`GRANT SELECT ("a ON b") ON "my.db"."tbl" TO "u"@"%"`)
+		if !pgRO.valid || pgRO.targetDB != "my.db" || pgRO.targetObj != "tbl" {
+			t.Fatalf("G5 expected target my.db.tbl for ANSI_QUOTES RO grant, got %+v", pgRO)
+		}
+		issuesRO, _ := evaluateGrants([]parsedGrant{pgRO}, parseServerVersion("8.4.2", ""), "")
+		if computeAuditStatus(issuesRO) == storage.AuditAmber {
+			t.Fatalf("G5 expected non-AMBER for RO ANSI_QUOTES grant, got %+v", issuesRO)
+		}
+	})
+
 	// F6.1: MySQL 8 Create_role_priv/Drop_role_priv/Create_tablespace_priv & MariaDB 10.5+ granular global privileges.
 	t.Run("f6_1_mysql8_and_mariadb_global_privileges", func(t *testing.T) {
 		for _, col := range []string{"Create_role_priv", "Drop_role_priv", "Create_tablespace_priv"} {

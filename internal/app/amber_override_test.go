@@ -1312,3 +1312,274 @@ func TestTestAndAuditServerSanitizesReportFieldsWithoutBreakingJSONOrEscalation(
 		t.Fatalf("expected completed scan, got %q (%s)", done.Status, done.ErrorMessage)
 	}
 }
+
+func TestPerDBAmberOverrideDetectsNewDBPrivilegeAndRevokes(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0.1000.6"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "AppDB", State: "ONLINE", Accessible: true},
+				{Name: "PayrollDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"AppDB": {
+				Status: storage.AuditAmber,
+				Issues: []scanner.AuditIssue{{
+					Code:     "EXCESSIVE_DB_ROLE",
+					Severity: "amber",
+					Message:  `User belongs to write/admin role "db_owner" in AppDB`,
+				}},
+			},
+			"PayrollDB": {
+				Status: storage.AuditAmber,
+				Issues: []scanner.AuditIssue{{
+					Code:     "EXCESSIVE_DB_ROLE",
+					Severity: "amber",
+					Message:  `User belongs to write/admin role "db_owner" in PayrollDB`,
+				}},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB":     {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "Items", ObjectType: "table"}}},
+			"PayrollDB": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "Salaries", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-G6-ESC",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.20.0.81",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "cat_reader",
+		Password:     "pw-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	// Seed approved AMBER issue ONLY for AppDB.
+	h.svc.mergePerDBAmberFindings(h.store, srv.ID, []scanner.AuditIssue{{
+		Code:     "EXCESSIVE_DB_ROLE",
+		Severity: "amber",
+		Message:  `User belongs to write/admin role "db_owner" in AppDB`,
+		Scope:    auditIssueScopeDBScan,
+		Database: "AppDB",
+	}})
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Approved only for AppDB db_owner",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("GrantAmberOverride: %v", err)
+	}
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := h.waitForScanDone(t, 5*time.Second)
+	if done.Status != "partial" && done.Status != "failed" {
+		t.Fatalf("expected non-completed status on per-DB escalation, got %q", done.Status)
+	}
+	assertServerOverrideClearedInDB(t, h.store, srv.ID)
+	assertAuditEventExists(t, h.svc, srv.ID, "amber_override_revoked_escalation", "critical")
+
+	fake.mu.Lock()
+	scanned := append([]string(nil), fake.scannedDBs...)
+	fake.mu.Unlock()
+	for _, dbName := range scanned {
+		if dbName == "PayrollDB" {
+			t.Fatalf("PayrollDB must NOT be scanned after unapproved AMBER escalation; scanned=%v", scanned)
+		}
+	}
+	rec, err := h.store.GetServer(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("GetServer: %v", err)
+	}
+	if !strings.Contains(rec.LastAuditJSON, "PayrollDB") {
+		t.Fatalf("expected PayrollDB AMBER finding persisted in LastAuditJSON: %s", rec.LastAuditJSON)
+	}
+
+	// Server-level sysadmin/CONTROL SERVER override still scans DBs without false per-DB escalation.
+	fake.mu.Lock()
+	fake.scannedDBs = nil
+	fake.serverAudit = newAmberAuditReport(scanner.AuditIssue{
+		Code:     "EXCESSIVE_SERVER_ROLE",
+		Severity: "amber",
+		Message:  `Login belongs to privileged server role "sysadmin"`,
+	})
+	fake.mu.Unlock()
+	if _, err := h.svc.TestAndAuditServer(srv.ID, ""); err != nil {
+		t.Fatalf("TestAndAuditServer sysadmin: %v", err)
+	}
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Sysadmin covers all databases during emergency discovery",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("GrantAmberOverride sysadmin: %v", err)
+	}
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan sysadmin: %v", err)
+	}
+	done2 := h.waitForScanDone(t, 5*time.Second)
+	if done2.Status != "completed" || done2.DBCount != 2 {
+		t.Fatalf("expected sysadmin override to complete both DBs, got status=%q dbCount=%d err=%s", done2.Status, done2.DBCount, done2.ErrorMessage)
+	}
+}
+
+func TestRevokeAmberOverrideStopsInProgressScan(t *testing.T) {
+	startedCh := make(chan string, 4)
+	fake := &fakeScanner{
+		engine:        storage.EngineMSSQL,
+		serverAudit:   newAmberAuditReport(),
+		scanDelay:     250 * time.Millisecond,
+		startedDBScan: startedCh,
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "DB1", State: "ONLINE", Accessible: true},
+				{Name: "DB2", State: "ONLINE", Accessible: true},
+				{Name: "DB3", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"DB1": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "T1", ObjectType: "table"}}},
+			"DB2": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "T2", ObjectType: "table"}}},
+			"DB3": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "T3", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv := saveAndAuditAmberServer(t, h, "SQL-G6-REVOKE-MIDSCAN")
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Mid-scan manual revoke verification test",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("GrantAmberOverride: %v", err)
+	}
+
+	if _, err := h.svc.StartScan(srv.ID, ""); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	select {
+	case first := <-startedCh:
+		if first != "DB1" {
+			t.Fatalf("expected DB1 to start first, got %q", first)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DB1 scan start")
+	}
+	if _, err := h.svc.RevokeAmberOverride(srv.ID); err != nil {
+		t.Fatalf("RevokeAmberOverride mid-scan: %v", err)
+	}
+
+	done := h.waitForScanDone(t, 5*time.Second)
+	if done.Status != "cancelled" {
+		t.Fatalf("expected scan cancelled after mid-scan revoke, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+	fake.mu.Lock()
+	scanned := append([]string(nil), fake.scannedDBs...)
+	fake.mu.Unlock()
+	for _, dbName := range scanned {
+		if dbName == "DB2" || dbName == "DB3" {
+			t.Fatalf("expected DB2/DB3 skipped after mid-scan revoke, got scanned=%v", scanned)
+		}
+	}
+}
+
+func TestSelectiveScanPreservesUnauditedDBAmberFindings(t *testing.T) {
+	fake := &fakeScanner{
+		engine:      storage.EngineMSSQL,
+		serverAudit: scanner.AuditReport{Status: storage.AuditGreen, EngineVersion: "16.0.1000.6"},
+		meta: scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "AppDB", State: "ONLINE", Accessible: true},
+				{Name: "SalesDB", State: "ONLINE", Accessible: true},
+			},
+		},
+		dbAudits: map[string]scanner.AuditReport{
+			"AppDB":   {Status: storage.AuditGreen},
+			"SalesDB": {Status: storage.AuditGreen},
+		},
+		dbSnaps: map[string]scanner.DatabaseSnapshot{
+			"AppDB": {Objects: []storage.DBObjectRecord{{SchemaName: "dbo", Name: "T1", ObjectType: "table"}}},
+		},
+	}
+	h := newTestHarness(t, fake)
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name:         "SQL-G6-SELECTIVE",
+		Engine:       storage.EngineMSSQL,
+		Host:         "10.20.0.82",
+		Port:         1433,
+		DefaultDB:    "master",
+		AuthMode:     storage.AuthSQL,
+		Username:     "cat_reader",
+		Password:     "pw-secret",
+		TLSMode:      storage.TLSTrue,
+		SavePassword: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	h.svc.mergePerDBAmberFindings(h.store, srv.ID, []scanner.AuditIssue{
+		{
+			Code:     "EXCESSIVE_DB_ROLE",
+			Severity: "amber",
+			Message:  `User belongs to write/admin role "db_owner" in AppDB`,
+			Scope:    auditIssueScopeDBScan,
+			Database: "AppDB",
+		},
+		{
+			Code:     "EXCESSIVE_DB_ROLE",
+			Severity: "amber",
+			Message:  `User belongs to write/admin role "db_owner" in SalesDB`,
+			Scope:    auditIssueScopeDBScan,
+			Database: "SalesDB",
+		},
+	})
+
+	if _, err := h.svc.GrantAmberOverride(GrantAmberOverrideRequest{
+		ServerID:               srv.ID,
+		ConfirmServerName:      srv.Name,
+		DurationMode:           "24h",
+		Reason:                 "Selective rescan test on AppDB only",
+		ResponsibilityAccepted: true,
+	}); err != nil {
+		t.Fatalf("GrantAmberOverride: %v", err)
+	}
+
+	if _, err := h.svc.StartScanWithOptions(StartScanRequest{
+		ServerID:        srv.ID,
+		TargetDatabases: []string{"AppDB"},
+	}); err != nil {
+		t.Fatalf("StartScanWithOptions: %v", err)
+	}
+	done := h.waitForScanDone(t, 5*time.Second)
+	if done.Status != "completed" {
+		t.Fatalf("expected selective scan completed, got %q (%s)", done.Status, done.ErrorMessage)
+	}
+
+	rec, err := h.store.GetServer(context.Background(), srv.ID)
+	if err != nil {
+		t.Fatalf("GetServer: %v", err)
+	}
+	if rec.LastAuditStatus != storage.AuditAmber {
+		t.Fatalf("expected server to stay AMBER because SalesDB was not audited, got %q (json=%s)", rec.LastAuditStatus, rec.LastAuditJSON)
+	}
+	if strings.Contains(rec.LastAuditJSON, "in AppDB") || !strings.Contains(rec.LastAuditJSON, "in SalesDB") {
+		t.Fatalf("expected AppDB cleared and SalesDB preserved, got %s", rec.LastAuditJSON)
+	}
+}

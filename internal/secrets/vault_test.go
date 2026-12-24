@@ -901,86 +901,88 @@ func TestVaultDEKRotationReencryptsAndRollsBack(t *testing.T) {
 		t.Fatalf("Encrypt: %v", err)
 	}
 
-	// 1. Failure in writeVaultMetaFn must restore credentials.vault.enc and invoke rollbackStores.
+	// 1. Failure in initial pending writeVaultMetaFn must abort cleanly without changing state or creds.
 	origWrite := writeVaultMetaFn
 	writeVaultMetaFn = func(string, vaultMeta) error { return errors.New("meta write failed") }
 	t.Cleanup(func() { writeVaultMetaFn = origWrite })
 
-	rolledBack := false
-	err = v.SetMasterPassphraseWithRotation(
+	if err := v.SetMasterPassphraseWithRotation(
 		"new-pass-1",
-		func(forward, _ func(string) (string, error)) error {
-			next, rErr := forward(ct)
-			if rErr != nil {
-				return rErr
-			}
-			ct = next
+		func(_, _ func(string) (string, error)) error {
+			t.Fatal("reencryptStores must not run if pending meta write fails")
 			return nil
 		},
-		func(reverse func(string) (string, error)) error {
-			rolledBack = true
-			prev, rErr := reverse(ct)
-			if rErr != nil {
-				return rErr
-			}
-			ct = prev
-			return nil
-		},
-	)
-	if err == nil || !rolledBack {
-		t.Fatalf("expected error and rollback on writeVaultMeta failure, err=%v rolledBack=%v", err, rolledBack)
+		nil,
+	); err == nil {
+		t.Fatal("expected error when initial pending meta write fails")
 	}
-	if v.IsPassphraseEnabled() {
-		t.Fatal("expected passphrase to stay disabled after rollback")
+	if v.IsPassphraseEnabled() || v.IsRotationPending() {
+		t.Fatal("expected passphrase and rotation_pending to stay false after pending meta write failure")
 	}
 	if got, gErr := v.Decrypt(ct); gErr != nil || got != "rotate-me" {
-		t.Fatalf("expected rolled-back ciphertext decryptable under old DEK, got %q err=%v", got, gErr)
+		t.Fatalf("expected ciphertext decryptable under old DEK, got %q err=%v", got, gErr)
 	}
-	restoredCredsRaw := mustReadFile(t, credPath)
-	if _, oErr := openAESGCM(oldDEK, restoredCredsRaw, []byte(credentialsVaultAAD)); oErr != nil {
-		t.Fatalf("expected credentials.vault.enc restored under old DEK, got %v", oErr)
+	if _, oErr := openAESGCM(oldDEK, mustReadFile(t, credPath), []byte(credentialsVaultAAD)); oErr != nil {
+		t.Fatalf("expected credentials.vault.enc untouched under old DEK, got %v", oErr)
 	}
 
-	// 2. Failure in reencryptStores aborts without modifying vault state or credentials.vault.enc.
+	// 2. Failure in reencryptStores leaves durable rotation_pending=true recoverable on restart+Unlock+CompletePendingRotation.
 	writeVaultMetaFn = origWrite
 	if err := v.SetMasterPassphraseWithRotation(
 		"new-pass-2",
 		func(_, _ func(string) (string, error)) error { return errors.New("store fail") },
-		func(_ func(string) (string, error)) error { t.Fatal("unexpected rollback call"); return nil },
-	); err == nil {
-		t.Fatal("expected error when reencryptStores fails")
-	}
-	if v.IsPassphraseEnabled() {
-		t.Fatal("expected passphrase to stay disabled on store fail")
-	}
-
-	// 3. Successful rotation re-encrypts store value and credentials.vault.enc under a distinct DEK.
-	if err := v.SetMasterPassphraseWithRotation(
-		"new-pass-ok",
-		func(forward, _ func(string) (string, error)) error {
-			next, rErr := forward(ct)
-			if rErr != nil {
-				return rErr
-			}
-			ct = next
-			return nil
-		},
 		nil,
-	); err != nil {
-		t.Fatalf("SetMasterPassphraseWithRotation: %v", err)
+	); !errors.Is(err, ErrRotationPending) {
+		t.Fatalf("expected ErrRotationPending when reencryptStores fails, got %v", err)
 	}
-	if !v.IsPassphraseEnabled() {
-		t.Fatal("expected passphrase enabled")
+	if !v.IsPassphraseEnabled() || !v.IsRotationPending() {
+		t.Fatal("expected passphrase enabled and rotation_pending=true after mid-rotation failure")
 	}
 	if got, gErr := v.Decrypt(ct); gErr != nil || got != "rotate-me" {
+		t.Fatalf("expected old ciphertext still decryptable while rotation_pending=true, got %q err=%v", got, gErr)
+	}
+
+	// Simulated restart: open a fresh Vault, Unlock, and finish pending rotation idempotently.
+	vRestart, err := NewVault(dir, kr, dp)
+	if err != nil {
+		t.Fatalf("restart NewVault: %v", err)
+	}
+	if err := vRestart.Unlock("new-pass-2"); err != nil {
+		t.Fatalf("restart Unlock: %v", err)
+	}
+	if !vRestart.IsRotationPending() {
+		t.Fatal("expected rotation_pending=true after restart before CompletePendingRotation")
+	}
+	if err := vRestart.CompletePendingRotation(func(forward func(string) (string, error)) error {
+		next, rErr := forward(ct)
+		if rErr != nil {
+			return rErr
+		}
+		ct = next
+		// Calling forward a second time on already-rotated ciphertext must be a safe no-op.
+		again, rErr := forward(ct)
+		if rErr != nil || again != ct {
+			t.Fatalf("expected idempotent forward re-encryption, got %q err=%v", again, rErr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("CompletePendingRotation: %v", err)
+	}
+	if vRestart.IsRotationPending() {
+		t.Fatal("expected rotation_pending cleared after CompletePendingRotation")
+	}
+	if got, gErr := vRestart.Decrypt(ct); gErr != nil || got != "rotate-me" {
 		t.Fatalf("expected rotated ciphertext decryptable under new DEK, got %q err=%v", got, gErr)
 	}
 	newCredsRaw := mustReadFile(t, credPath)
 	if _, oErr := openAESGCM(oldDEK, newCredsRaw, []byte(credentialsVaultAAD)); oErr == nil {
 		t.Fatal("expected old DEK unable to decrypt post-rotation credentials.vault.enc")
 	}
-	if got, gErr := v.GetServerPassword("pre"); gErr != nil || got != "pre-secret" {
+	if got, gErr := vRestart.GetServerPassword("pre"); gErr != nil || got != "pre-secret" {
 		t.Fatalf("expected pre-existing vault credential preserved after rotation, got %q err=%v", got, gErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, vaultKeyFile)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected vault.key purged after CompletePendingRotation, got %v", statErr)
 	}
 }
 

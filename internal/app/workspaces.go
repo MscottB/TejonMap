@@ -142,7 +142,7 @@ func (s *Service) activeWorkspaceMetaLocked(ctx context.Context) (id, name strin
 
 func (s *Service) checkWorkspaceBusy() error {
 	s.mu.Lock()
-	busy := len(s.activeScans) > 0 || len(s.activeQueries) > 0 || len(s.activeQueryExports) > 0
+	busy := s.rotationInProgress || len(s.activeScans) > 0 || len(s.activeQueries) > 0 || len(s.activeQueryExports) > 0
 	s.mu.Unlock()
 	if busy {
 		return errors.New(msg(s.currentLocale(), "workspace.busy_switch"))

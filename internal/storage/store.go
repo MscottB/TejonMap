@@ -70,9 +70,19 @@ func (s *Store) exec() sqlExecutor {
 	return s.db
 }
 
+func (s *Store) lockWrite() func() {
+	if s.tx != nil || s.vault == nil {
+		return func() {}
+	}
+	return s.vault.RLockWrite()
+}
+
 func (s *Store) withTx(ctx context.Context, opName string, fn func(ex sqlExecutor) error) error {
 	if s.tx != nil {
 		return fn(s.tx)
+	}
+	if opName != "ReencryptAll" {
+		defer s.lockWrite()()
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -95,6 +105,7 @@ func (s *Store) RunInTx(ctx context.Context, opName string, fn func(txStore *Sto
 	if s.tx != nil {
 		return fn(s)
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin %s: %w", opName, err)
@@ -361,6 +372,7 @@ func (s *Store) UpsertServer(ctx context.Context, srv ServerRecord) error {
 	if srv.ID == "" {
 		return errors.New("server id must not be empty")
 	}
+	defer s.lockWrite()()
 	if err := encryptStrings(
 		s.vault,
 		&srv.Host,
@@ -648,12 +660,11 @@ func (s *Store) UpsertAnnotation(ctx context.Context, ann AnnotationRecord) (Ann
 		ann.UpdatedAt = nowUTC()
 	}
 
-	notesEnc := ann.Notes
-	if err := encryptStrings(s.vault, &notesEnc); err != nil {
-		return AnnotationRecord{}, fmt.Errorf("encrypt annotation notes: %w", err)
-	}
-
 	if err := s.withTx(ctx, "UpsertAnnotation", func(tx sqlExecutor) error {
+		notesEnc := ann.Notes
+		if err := encryptStrings(s.vault, &notesEnc); err != nil {
+			return fmt.Errorf("encrypt annotation notes: %w", err)
+		}
 		var existingID string
 		var existingRev int
 		err := tx.QueryRowContext(ctx,

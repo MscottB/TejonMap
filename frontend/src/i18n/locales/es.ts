@@ -1334,6 +1334,7 @@ export const es = {
   'amberModal.missingItemReason': 'motivo (mín. 8 caracteres)',
   'amberModal.missingItemResponsibility': 'aceptar la responsabilidad',
   'amberModal.missingItemName': 'nombre exacto del servidor',
+  'amberModal.findingsChangedNotice': 'Los hallazgos de la auditoría cambiaron mientras esta ventana estaba abierta. Revisa la lista actualizada y vuelve a aceptar la responsabilidad y escribir el nombre del servidor.',
 
   // Security audit log modal
   'securityAudit.title': 'Registro de Auditoría de Operaciones',

@@ -55,6 +55,15 @@ const responsibilityAccepted = ref(false)
 const copiedScript = ref(false)
 const copyError = ref<string | null>(null)
 const showAllIssues = ref(false)
+const findingsChanged = ref(false)
+
+const findingsSignature = computed(() => {
+  const issues = props.report?.issues ?? []
+  return issues
+    .map((iss) => `${(iss.severity ?? '').toLowerCase()}|${iss.code}|${iss.database ?? ''}|${iss.message}`)
+    .sort()
+    .join('\n')
+})
 
 function resetForm(): void {
   durationMode.value = 'single_scan'
@@ -65,6 +74,7 @@ function resetForm(): void {
   copiedScript.value = false
   copyError.value = null
   showAllIssues.value = false
+  findingsChanged.value = false
 }
 
 watch(
@@ -79,6 +89,15 @@ watch(
   },
   { immediate: true }
 )
+
+watch(findingsSignature, (next, prev) => {
+  if (!props.open || prev === undefined || next === prev) return
+  if (responsibilityAccepted.value || confirmServerName.value.length > 0) {
+    findingsChanged.value = true
+  }
+  responsibilityAccepted.value = false
+  confirmServerName.value = ''
+})
 
 const reasonRuneCount = computed(() => [...reason.value.trim()].length)
 const ticketRuneCount = computed(() => [...ticketId.value.trim()].length)
@@ -227,6 +246,15 @@ function handleSubmit(): void {
               })
             }}
           </p>
+
+          <div
+            v-if="findingsChanged"
+            role="alert"
+            data-testid="amber-findings-changed-notice"
+            class="rounded-lg border border-amber-400 bg-amber-100 px-3 py-2 text-[11px] font-medium text-amber-950"
+          >
+            {{ t('amberModal.findingsChangedNotice') }}
+          </div>
 
           <div
             v-if="!hasVerifiableAmberFindings"
