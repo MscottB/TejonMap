@@ -98,4 +98,16 @@ describe('accessExport redaction (D8)', () => {
     expect(md).toContain('Total DENY')
     expect(md).toContain('3')
   })
+
+  it('G23 quotes semicolon CSV values and escapes angle brackets in Markdown', () => {
+    const acc: AccessAccountSummary[] = [{
+      ...sampleAccounts[0]!,
+      custody: { ...sampleAccounts[0]!.custody!, owner_area: 'Ops;Core <script>x</script>' },
+    }]
+    const csv = buildAccessGovernanceCSV(sampleReport, acc, { redactHosts: false })
+    const md = buildAccessGovernanceMarkdown(sampleReport, acc, '', { redactHosts: false })
+    expect(csv).toContain('"Ops;Core <script>x</script>"')
+    expect(md).not.toContain('<script>')
+    expect(md).toContain('&lt;script&gt;')
+  })
 })

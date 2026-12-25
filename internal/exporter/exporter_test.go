@@ -1184,3 +1184,14 @@ func TestMermaidRoutineSummaryModeF13(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactorJobErrorHostsAndUsersG23(t *testing.T) {
+	red := NewRedactor(nil, nil)
+	raw := `Executed as user: CORP\svc_etl. Login failed for user 'sa_batch'. OLE DB provider for linked server "HR-SQL-02" (sql-prod.corp.local) failed. Access denied for user 'app_rw'@'app-node.corp.local'.`
+	out := red.RedactText(raw)
+	for _, leaked := range []string{`CORP\svc_etl`, "svc_etl", "sa_batch", "HR-SQL-02", "sql-prod.corp.local", "app_rw", "app-node.corp.local"} {
+		if strings.Contains(strings.ToLower(out), strings.ToLower(leaked)) {
+			t.Fatalf("G23 leaked %q in redacted job error: %s", leaked, out)
+		}
+	}
+}

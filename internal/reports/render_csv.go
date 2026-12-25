@@ -14,7 +14,7 @@ func csvCell(raw string) string {
 			safe = "'" + safe
 		}
 	}
-	if strings.ContainsAny(safe, "\",\r\n") {
+	if strings.ContainsAny(safe, "\",;\r\n") {
 		return `"` + strings.ReplaceAll(safe, `"`, `""`) + `"`
 	}
 	return safe

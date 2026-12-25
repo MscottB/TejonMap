@@ -216,6 +216,42 @@ describe('storageSizing', () => {
     expect(md.indexOf('=SUM(A1)')).toBeLessThan(md.indexOf('Small'))
   })
 
+  it('G23 quotes semicolon CSV values and escapes HTML angle brackets in Markdown', () => {
+    const csv = buildDatabaseSizingCSV({
+      serverName: 'srv;main',
+      databaseName: 'db;erp',
+      databaseSizeMB: 10,
+      databaseStorage: null,
+      objects: [
+        {
+          id: 'o1', database_id: 'd1', schema_name: 'dbo', name: 'tbl<script>x</script>',
+          object_type: 'table', parent_object_id: '', row_estimate: 1, description: '',
+          is_encrypted: false, metadata_json: JSON.stringify({ storage: { total_mb: 1, data_mb: 1 } }),
+          content_hash: '', last_seen_at: '',
+        },
+      ],
+    })
+    expect(csv).toContain('"srv;main"')
+    expect(csv).toContain('"db;erp"')
+    const md = buildDatabaseSizingMarkdown({
+      serverName: 'srv;main',
+      databaseName: 'db<tag>',
+      databaseSizeMB: 10,
+      databaseStorage: null,
+      objects: [
+        {
+          id: 'o1', database_id: 'd1', schema_name: 'dbo', name: 'tbl<script>x</script>',
+          object_type: 'table', parent_object_id: '', row_estimate: 1, description: '',
+          is_encrypted: false, metadata_json: JSON.stringify({ storage: { total_mb: 1, data_mb: 1 } }),
+          content_hash: '', last_seen_at: '',
+        },
+      ],
+    })
+    expect(md).not.toContain('<script>')
+    expect(md).not.toContain('<tag>')
+    expect(md).toContain('&lt;script&gt;')
+  })
+
   it('deduplicates bookmarked storage across server, database, and object tiers and maps category badges', () => {
     const items = [
       { target_kind: 'server', target_id: 'srv-1', server_id: 'srv-1', database_id: '', size_mb: 2048 },

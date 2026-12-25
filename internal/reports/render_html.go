@@ -97,8 +97,8 @@ footer{margin-top:26px;padding-top:10px;border-top:1px solid #E2E8F0;display:fle
 	}
 	fmt.Fprintf(&b, `<div class="badge">%s</div></div></div>`, esc(privacyBadge))
 	b.WriteString(`<div class="meta">`)
-	if ds.WorkspaceName != "" {
-		fmt.Fprintf(&b, `<div><strong>%s:</strong> %s</div>`, esc(tern(en, "Workspace", "Espacio")), esc(ds.WorkspaceName))
+	if summary.WorkspaceName != "" {
+		fmt.Fprintf(&b, `<div><strong>%s:</strong> %s</div>`, esc(tern(en, "Workspace", "Espacio")), esc(summary.WorkspaceName))
 	}
 	fmt.Fprintf(&b, `<div><strong>%s:</strong> %s</div>`, esc(tern(en, "Scope", "Alcance")), esc(scopeLabel))
 	fmt.Fprintf(&b, `<div><strong>%s:</strong> %s</div>`, esc(tern(en, "Generated", "Generado")), esc(summary.GeneratedAt))

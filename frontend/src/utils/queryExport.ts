@@ -44,7 +44,7 @@ function escapeCSVField(raw: string, typedValue?: unknown): string {
     typeof typedValue === 'number' || typeof typedValue === 'bigint'
       ? raw
       : sanitizeSpreadsheetFormula(raw)
-  if (safe.includes('"') || safe.includes(',') || safe.includes('\n') || safe.includes('\r')) {
+  if (safe.includes('"') || safe.includes(',') || safe.includes(';') || safe.includes('\n') || safe.includes('\r')) {
     return `"${safe.replaceAll('"', '""')}"`
   }
   return safe

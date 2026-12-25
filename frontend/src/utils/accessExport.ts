@@ -3,7 +3,7 @@ import type { AccessAccountSummary, AccessGovernanceReport } from '../types/api'
 function escapeCsvCell(raw: string): string {
   const val = String(raw ?? '')
   const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val
-  if (/[",\r\n]/.test(safe)) {
+  if (/[",;\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`
   }
   return safe
@@ -12,6 +12,8 @@ function escapeCsvCell(raw: string): string {
 function escapeMdCell(raw: string): string {
   return String(raw ?? '')
     .replace(/\|/g, '\\|')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .replace(/\r?\n/g, ' ')
     .trim()
 }

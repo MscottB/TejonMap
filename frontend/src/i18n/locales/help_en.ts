@@ -331,7 +331,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.reports.b4':
     'Optional multi-server access risks and failing scheduled tasks sections, exporting self-contained HTML (optional TejonMap logo, print-ready to PDF), per-table UTF-8 BOM CSV, and Markdown.',
   'helpCenter.mod.reports.b5':
-    'Selective export and built-in guide: export all active sections, a subset without changing your preview, or a single section in one click (HTML/CSV/MD), open the inline quick guide or append the glossary in HTML/Markdown, keep Host / IP addresses unwrapped when printing to PDF, and anonymize on demand or under IT policy.',
+    'Selective export and hardened privacy: export all active sections, a subset, or a single section (HTML/CSV/MD), open the inline quick guide or append the glossary in HTML/Markdown; anonymization also masks the workspace name, server ports, and hosts/accounts inside job errors, escapes HTML (< and >) in Markdown, and quotes ";" values in CSV.',
   'helpCenter.mod.reports.caption':
     'Offline Reports module with templates, granular scope, and HTML/CSV/Markdown preview.',
 

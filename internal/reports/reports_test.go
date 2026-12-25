@@ -878,3 +878,82 @@ func TestPR2ReportsG13G14G15G16(t *testing.T) {
 		t.Fatalf("G16 FAIL: sawNestedWriter=%v sawReadAll=%v sawRawJSON=%v risks=%+v", sawNestedWriter, sawReadAll, sawRawJSON, prev.Data.AccessRisks)
 	}
 }
+
+func TestPR4G23ReportRedactionMarkdownEscapeAndCSVSemicolon(t *testing.T) {
+	ds := Dataset{
+		WorkspaceName: "Banco Acme Producción",
+		AppVersion:    "2.40.4",
+		GeneratedAt:   "2026-12-25T10:00:00Z",
+		Servers: []storage.ServerRecord{
+			{ID: "srv-1", Name: "SQL-FIN-01", Engine: storage.EngineMSSQL, Host: "10.20.30.40", Port: 14331},
+		},
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-1", ServerID: "srv-1", Name: "CoreDB", State: "ONLINE", Accessible: true, SizeMB: 100, MetadataJSON: `{"size_measured":true}`},
+		},
+		Annotations: []storage.AnnotationRecord{
+			{TargetKind: "database", TargetKey: "srv-1/CoreDB", Notes: "Nota;con;puntoycoma <script>alert(1)</script> <img src=x>", Source: "human"},
+		},
+		ActivityStats: []storage.ActivityStatRecord{
+			{
+				ID: "job-1", ServerID: "srv-1", Kind: "job", Name: "NightlyJob", Enabled: true,
+				RunCount: 5, FailCount: 2, LastRunAt: "2026-12-25T02:00:00Z", LastFailedAt: "2026-12-25T02:00:00Z",
+				LastStatus: "failed",
+				LastError:  `Executed as user: CORP\svc_etl. Login failed for user 'sa_batch'. OLE DB provider for linked server "HR-SQL-02" (sql-prod.corp.local) failed.`,
+			},
+		},
+	}
+
+	req := ReportRequest{
+		Template: TemplateCustom,
+		Sections: ReportSections{
+			ExecutiveKPIs:     true,
+			DatabaseInventory: true,
+			InventoryColumns:  []string{"server", "server_host", "server_port", "database", "description"},
+			FailingJobs:       true,
+		},
+		Branding: ReportBranding{
+			Title:       "Reporte <script>x</script>",
+			Locale:      "es",
+			RedactHosts: true,
+			Format:      FormatHTML,
+		},
+	}
+
+	prev := BuildReportPreview(ds, req)
+	if prev.Summary.WorkspaceName != "WORKSPACE_01" {
+		t.Fatalf("G23 FAIL: expected redacted WorkspaceName WORKSPACE_01 in preview summary, got %q", prev.Summary.WorkspaceName)
+	}
+	if len(prev.Data.Databases) != 1 || prev.Data.Databases[0].ServerPort != 0 {
+		t.Fatalf("G23 FAIL: expected ServerPort masked to 0 when redacted, got %+v", prev.Data.Databases)
+	}
+
+	htmlRep := GenerateReport(ds, req)
+	for _, leaked := range []string{"Banco Acme Producción", "14331", "svc_etl", "sa_batch", "HR-SQL-02", "sql-prod.corp.local"} {
+		if strings.Contains(strings.ToLower(htmlRep.Content), strings.ToLower(leaked)) {
+			t.Fatalf("G23 FAIL: HTML leaked %q", leaked)
+		}
+	}
+
+	mdReq := req
+	mdReq.Branding.Format = FormatMarkdown
+	mdRep := GenerateReport(ds, mdReq)
+	for _, leaked := range []string{"Banco Acme Producción", "14331", "svc_etl", "sa_batch", "HR-SQL-02", "sql-prod.corp.local", "<script>", "<img "} {
+		if strings.Contains(strings.ToLower(mdRep.Content), strings.ToLower(leaked)) {
+			t.Fatalf("G23 FAIL: Markdown leaked %q in:\n%s", leaked, mdRep.Content)
+		}
+	}
+	if !strings.Contains(mdRep.Content, "&lt;script&gt;") {
+		t.Fatalf("G23 FAIL: expected escaped &lt;script&gt; in Markdown:\n%s", mdRep.Content)
+	}
+
+	csvReq := req
+	csvReq.Branding.Format = FormatCSV
+	csvReq.Branding.CSVTarget = CSVTargetInventory
+	csvRep := GenerateReport(ds, csvReq)
+	if strings.Contains(csvRep.Content, "14331") {
+		t.Fatalf("G23 FAIL: CSV leaked ServerPort 14331:\n%s", csvRep.Content)
+	}
+	if !strings.Contains(csvRep.Content, `"Nota;con;puntoycoma`) {
+		t.Fatalf("G23 FAIL: expected semicolon CSV value quoted:\n%s", csvRep.Content)
+	}
+}

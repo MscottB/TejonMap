@@ -13,7 +13,7 @@ const redactedValue = "***REDACTED***"
 // as space-separated SQL PASSWORD '...' / "..." / N'...' and IDENTIFIED BY/USING/AS clauses.
 var secretKeyPattern = regexp.MustCompile(
 	`(?i)(^|[^A-Za-z0-9_])(?:` +
-		`(@?(?:[A-Za-z0-9_]*(?:password|passwd|passphrase)|(?:[A-Za-z0-9_]*_)?(?:pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|signing_?key|shared_?access_?key|sig|contrase[ñÑn]a|clave)))(\s*:?=\s*)` +
+		`(@?(?:[A-Za-z0-9_]*(?:password|passwd|passphrase)|(?:[A-Za-z0-9_]*_)?(?:password_?hash|passwd_?hash|pwd_?hash|pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|signing_?key|shared_?access_?key|sig|contrase[ñÑn]a|clave)))(\s*:?=\s*)` +
 		`|IDENTIFIED\s+(?:(?:WITH|VIA)\s+[A-Za-z0-9_'"` + "`" + `-]+\s+)?(?:BY|USING|AS)\s+` +
 		`|PASSWORD\s+([NnEe]?['"]|\$[A-Za-z0-9_]*\$)` +
 		`)`,
@@ -45,18 +45,23 @@ var (
 
 // SQL DECLARE typed variable defaults, SET PASSWORD, IDENTIFIED ... PASSWORD(), and UPDATE key-value secrets.
 var (
-	declareSecretSinglePattern = regexp.MustCompile(`(?i)(\b(?:DECLARE\s+)?@?(?:[A-Za-z0-9_]*(?:password|passwd|passphrase)|(?:[A-Za-z0-9_]*_)?(?:pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|contrase[ñÑn]a|clave))\s+(?:(?:NVARCHAR|VARCHAR|NCHAR|CHAR|SYSNAME|TEXT|VARBINARY|BINARY|STRING|CHARACTER\s+VARYING)\s*(?:\([^)]*\))?)\s*(?::?=|DEFAULT)\s*)([NnEe]?)'(?:''|\\.|[^'])*'`)
+	declareSecretSinglePattern = regexp.MustCompile(`(?i)(\b(?:DECLARE\s+)?@?(?:[A-Za-z0-9_]*(?:password|passwd|passphrase)|(?:[A-Za-z0-9_]*_)?(?:password_?hash|passwd_?hash|pwd_?hash|pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|contrase[ñÑn]a|clave))\s+(?:AS\s+)?(?:[\["` + "`" + `]?(?:NVARCHAR|VARCHAR|NCHAR|CHAR|SYSNAME|TEXT|VARBINARY|BINARY|STRING|CHARACTER\s+VARYING)[\]"` + "`" + `]?\s*(?:\([^)]*\))?)\s*(?::?=|DEFAULT)\s*)([NnEe]?)'(?:''|\\.|[^'])*'`)
+	declareSecretDoublePattern = regexp.MustCompile(`(?i)(\b(?:DECLARE\s+)?@?(?:[A-Za-z0-9_]*(?:password|passwd|passphrase)|(?:[A-Za-z0-9_]*_)?(?:password_?hash|passwd_?hash|pwd_?hash|pass|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|contrase[ñÑn]a|clave))\s+(?:AS\s+)?(?:[\["` + "`" + `]?(?:NVARCHAR|VARCHAR|NCHAR|CHAR|SYSNAME|TEXT|VARBINARY|BINARY|STRING|CHARACTER\s+VARYING)[\]"` + "`" + `]?\s*(?:\([^)]*\))?)\s*(?::?=|DEFAULT)\s*)"(?:""|\\.|[^"])*"`)
 	setPasswordSinglePattern   = regexp.MustCompile(`(?i)(\bSET\s+PASSWORD(?:\s+FOR\s+[^\s=]+(?:\s*@\s*[^\s=]+)?)?\s*=\s*(?:(?:OLD_)?PASSWORD\s*\(\s*)?)([NnEe]?)'(?:''|\\.|[^'])*'`)
 	setPasswordDoublePattern   = regexp.MustCompile(`(?i)(\bSET\s+PASSWORD(?:\s+FOR\s+[^\s=]+(?:\s*@\s*[^\s=]+)?)?\s*=\s*(?:(?:OLD_)?PASSWORD\s*\(\s*)?)"(?:""|\\.|[^"])*"`)
 	identifiedAuthFuncPattern  = regexp.MustCompile(`(?i)(\bIDENTIFIED\s+(?:WITH|VIA)\s+[A-Za-z0-9_'"` + "`" + `-]+\s+(?:BY|USING|AS)\s+(?:OLD_)?PASSWORD\s*\(\s*)([NnEe]?)'(?:''|\\.|[^'])*'`)
-	sqlUpdateSecretKVPattern   = regexp.MustCompile(`(?is)(\bUPDATE\b[^;]*?\bSET\b[^;]*?=\s*)([NnEe]?)'(?:''|\\.|[^'])*'([^;]*?\bWHERE\b[^;]*?=\s*[NnEe]?'(?:[A-Za-z0-9_.:/-]*[_./:-])?(?:password|passwd|passphrase|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|contrase[ñÑn]a|clave)')`)
+	updateSecretKVStmtPattern  = regexp.MustCompile(`(?is)\bUPDATE\s+(?:[\[\]` + "`" + `"A-Za-z0-9_$.]+\s+(?:(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*\s+)?)?SET\s+(.*?)\s+WHERE\s+([^;]+)`)
+	updateWhereKeyNamePattern  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(?:[\[\]` + "`" + `"]?(?:[A-Za-z0-9_]*_)?(?:name|nombre|key|clave|param|parameter|setting|config_key|prop|property|code|codigo|id|option_name|k)[\[\]` + "`" + `"]?)\s*=\s*[NnEe]?'(?:[A-Za-z0-9_.:/-]*[_./:-])?(?:password|passwd|passphrase|pwd|secret_?key|secret|token|api_?key|access_?key|account_?key|private_?key|contrase[ñÑn]a|clave)'`)
+	cryptoFuncCallPattern      = regexp.MustCompile(`(?i)\b(ENCRYPTBYPASSPHRASE|DECRYPTBYPASSPHRASE|PWDENCRYPT|PWDCOMPARE|AES_ENCRYPT|AES_DECRYPT|pgp_sym_encrypt_bytea|pgp_sym_decrypt_bytea|pgp_sym_encrypt|pgp_sym_decrypt)\s*\(`)
 	insertSecretHeadPattern    = regexp.MustCompile(`(?is)\bINSERT\s+(?:IGNORE\s+)?(?:INTO\s+)?(?:[\[\]` + "`" + `"A-Za-z0-9_$.]+)\s*\(([^)]+)\)\s*VALUES\s*\(`)
+	insertSelectHeadPattern    = regexp.MustCompile(`(?is)\bINSERT\s+(?:IGNORE\s+)?(?:INTO\s+)?(?:[\[\]` + "`" + `"A-Za-z0-9_$.]+)\s*\(([^)]+)\)\s*SELECT\s+(?:(?:DISTINCT|ALL)\s+)?(?:TOP\s*(?:\([^)]*\)|\d+)\s+(?:PERCENT\s+)?)?`)
 )
 
 // CLI password flags inside xp_cmdshell or embedded shell commands.
 var (
 	cliSQLCmdPasswordPattern = regexp.MustCompile(`(?i)(\b(?:sqlcmd|bcp|osql|isql)\b[^\r\n;]*?\s-P\s+)(?:"[^"]*"|''[^']*''|[^\s'";,)]+)`)
-	cliMySQLPasswordPattern  = regexp.MustCompile(`(?i)(\b(?:mysql|mysqldump|mariadb)\b[^\r\n;]*?\s(?:-p|--password=|--password\s+))(?:"[^"]*"|[^\s'";,)]+)`)
+	cliMySQLPasswordPattern  = regexp.MustCompile(`(?i)(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb|mariadb-admin)\b[^\r\n;]*?\s(?:-p|--password=|--password\s+))(?:"[^"]*"|[^\s'";,)]+)`)
+	cliCurlUserPattern       = regexp.MustCompile(`(?i)(\bcurl\b[^\r\n;]*?\s(?:-u\s*|--user(?:=|\s+))(?:"|')?[^:\s'";,)]+:)([^\s'";,)]+)`)
 	netUseAfterSharePattern  = regexp.MustCompile(`(?i)(\bnet\s+use\s+(?:[A-Za-z]:\s+)?\\\\[^\s'"]+\\[^\s'"]+\s+)(?:"[^"]*"|'[^']*'|[^/\s*'",;)\r\n][^\s'",;)\r\n]*)`)
 	netUseAfterUserPattern   = regexp.MustCompile(`(?i)(\bnet\s+use\b[^\r\n;'"]*?\s/user:[^\s'",;)]+\s+)(?:"[^"]*"|'[^']*'|[^/\s*'",;)\r\n][^\s'",;)\r\n]*)`)
 )
@@ -91,13 +96,17 @@ func SanitizeSecrets(input string) string {
 	input = spPasswordNamedArgPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
 	input = spPasswordNamedArgPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
 	input = declareSecretSinglePattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
+	input = declareSecretDoublePattern.ReplaceAllString(input, `${1}"`+redactedValue+`"`)
 	input = setPasswordSinglePattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
 	input = setPasswordDoublePattern.ReplaceAllString(input, `${1}"`+redactedValue+`"`)
 	input = identifiedAuthFuncPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'")
+	input = sanitizeCryptoFuncCalls(input)
 	input = sanitizeInsertSecretColumns(input)
-	input = sqlUpdateSecretKVPattern.ReplaceAllString(input, "${1}${2}'"+redactedValue+"'${3}")
+	input = sanitizeInsertSelectSecretColumns(input)
+	input = sanitizeUpdateSecretKV(input)
 	input = cliSQLCmdPasswordPattern.ReplaceAllString(input, "${1}"+redactedValue)
 	input = cliMySQLPasswordPattern.ReplaceAllString(input, "${1}"+redactedValue)
+	input = cliCurlUserPattern.ReplaceAllString(input, "${1}"+redactedValue)
 	input = netUseAfterSharePattern.ReplaceAllString(input, "${1}"+redactedValue)
 	input = netUseAfterUserPattern.ReplaceAllString(input, "${1}"+redactedValue)
 	input = authHeaderPattern.ReplaceAllString(input, "${1}"+redactedValue)
@@ -162,7 +171,7 @@ func SanitizeSecrets(input string) string {
 
 func isStrictLiteralSecretKey(rawKey string) bool {
 	k := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rawKey), "@"))
-	for _, base := range []string{"token", "sig", "secret_key", "secretkey", "api_key", "apikey", "clave"} {
+	for _, base := range []string{"token", "sig", "secret_key", "secretkey", "api_key", "apikey", "clave", "password_hash", "passwordhash", "passwd_hash", "passwdhash", "pwd_hash", "pwdhash"} {
 		if k == base || strings.HasSuffix(k, "_"+base) {
 			return true
 		}
@@ -212,7 +221,7 @@ func consumeBareTokenEnd(s string, start int) int {
 	i := start
 	for i < len(s) {
 		ch := s[i]
-		if ch == ';' || ch == '\'' || ch == '"' || ch == ')' || ch == ',' ||
+		if ch == ';' || ch == '\'' || ch == '"' || ch == '(' || ch == ')' || ch == ',' ||
 			ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
 			break
 		}
@@ -221,9 +230,20 @@ func consumeBareTokenEnd(s string, start int) int {
 	return i
 }
 
-// consumeSecretValueStrictLiteral redacts token/sig/secret_key/api_key/clave assignments only when
+func findFuncOpenParen(s string, end int) int {
+	k := end
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+		k++
+	}
+	if k < len(s) && s[k] == '(' {
+		return k
+	}
+	return -1
+}
+
+// consumeSecretValueStrictLiteral redacts token/sig/secret_key/api_key/clave/password_hash assignments only when
 // the RHS is a literal (quoted or numeric), a URL query param (?key=val / &key=val), or a non-identifier
-// secret token; SQL column/variable identifiers (e.g. a.token = b.token, secret_key = k.secret_key) stay intact.
+// secret token; SQL column/variable identifiers and function calls (except CONCAT/CONCAT_WS) stay intact.
 func consumeSecretValueStrictLiteral(s string, start int, prevChar byte, op string) (int, string) {
 	if start >= len(s) {
 		return start, ""
@@ -243,6 +263,16 @@ func consumeSecretValueStrictLiteral(s string, start int, prevChar byte, op stri
 	if tok == "" {
 		return start, ""
 	}
+	// Function calls (e.g., NEWID(), HASHBYTES(...), dbo.fn_key(@id)): preserve unless CONCAT/CONCAT_WS.
+	if isIdentStartTokenByte(tok[0]) {
+		if openIdx := findFuncOpenParen(s, end); openIdx >= 0 {
+			if strings.EqualFold(tok, "CONCAT") || strings.EqualFold(tok, "CONCAT_WS") {
+				closeIdx, rewritten := sanitizeSecretConcatCall(s, openIdx)
+				return closeIdx, s[start:openIdx] + rewritten
+			}
+			return end, tok
+		}
+	}
 	// Numeric literal (e.g., sig = 998877, token = 12345).
 	if tok[0] >= '0' && tok[0] <= '9' {
 		return end, redactedValue
@@ -253,19 +283,9 @@ func consumeSecretValueStrictLiteral(s string, start int, prevChar byte, op stri
 		op == "=" && !isDottedSQLIdentifier(tok) && tok[0] != '@' && tok[0] != '[' && tok[0] != '`' {
 		return end, redactedValue
 	}
-	// Never redact SQL variables, function calls, bracketed/backticked identifiers, or plain/dotted SQL identifiers.
+	// Never redact SQL variables, bracketed/backticked identifiers, or plain/dotted SQL identifiers.
 	if tok[0] == '@' || tok[0] == '[' || tok[0] == '`' || isPlainSQLIdentifier(tok) || isDottedSQLIdentifier(tok) {
 		return end, tok
-	}
-	// Function call like COALESCE(...).
-	if isIdentStartTokenByte(tok[0]) {
-		k := end
-		for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
-			k++
-		}
-		if k < len(s) && s[k] == '(' {
-			return end, tok
-		}
 	}
 	// Unquoted value containing non-identifier secret punctuation (e.g. base64/URL-encoded % + / - = !).
 	return end, redactedValue
@@ -275,8 +295,19 @@ func consumeSecretValueWithContext(s string, start int, prevChar byte, op string
 	if start < len(s) && isIdentStartTokenByte(s[start]) {
 		end := consumeBareTokenEnd(s, start)
 		tok := s[start:end]
-		// Preserve dotted SQL column comparisons (e.g., ON a.password = b.password WHERE a.secret = b.secret).
-		if isDottedSQLIdentifier(tok) && (prevChar == '.' || strings.ContainsAny(op, " \t")) {
+		if openIdx := findFuncOpenParen(s, end); openIdx >= 0 {
+			if strings.EqualFold(tok, "CONCAT") || strings.EqualFold(tok, "CONCAT_WS") {
+				closeIdx, rewritten := sanitizeSecretConcatCall(s, openIdx)
+				return closeIdx, s[start:openIdx] + rewritten
+			}
+			return end, tok
+		}
+		// Preserve SQL column/identifier comparisons (e.g. ON a.password = b.password or SET password = new_hash),
+		// never treating N'/n'/E'/e' string-literal prefixes as bare identifiers.
+		isQuotedPrefix := (end == start+1) && end < len(s) && s[end] == '\'' &&
+			(tok == "N" || tok == "n" || tok == "E" || tok == "e")
+		if !isQuotedPrefix && (prevChar == '.' || strings.ContainsAny(op, " \t")) &&
+			(isPlainSQLIdentifier(tok) || isDottedSQLIdentifier(tok)) {
 			return end, tok
 		}
 	}
@@ -290,7 +321,7 @@ func isSensitiveColumnName(raw string) bool {
 	if clean == "" {
 		return false
 	}
-	for _, suf := range []string{"password", "passwd", "passphrase"} {
+	for _, suf := range []string{"password", "passwd", "passphrase", "password_hash", "passwordhash", "passwd_hash", "passwdhash", "pwd_hash", "pwdhash"} {
 		if strings.HasSuffix(clean, suf) {
 			return true
 		}
@@ -301,6 +332,401 @@ func isSensitiveColumnName(raw string) bool {
 		}
 	}
 	return false
+}
+
+func isGenericValueColumnName(raw string) bool {
+	clean := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "[]`\""))
+	switch clean {
+	case "value", "val", "valor", "setting_value", "config_value", "param_value", "prop_value", "secret_value", "data", "content", "contenido", "text", "texto":
+		return true
+	}
+	return isSensitiveColumnName(clean)
+}
+
+func findBalancedParenEnd(s string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != '(' {
+		return -1
+	}
+	depth := 0
+	pos := openIdx
+	for pos < len(s) {
+		ch := s[pos]
+		if ch == '\'' {
+			pos++
+			for pos < len(s) {
+				if s[pos] == '\\' && pos+1 < len(s) {
+					pos += 2
+					continue
+				}
+				if s[pos] == '\'' {
+					if pos+1 < len(s) && s[pos+1] == '\'' {
+						pos += 2
+						continue
+					}
+					pos++
+					break
+				}
+				pos++
+			}
+			continue
+		}
+		if ch == '"' {
+			pos++
+			for pos < len(s) {
+				if s[pos] == '\\' && pos+1 < len(s) {
+					pos += 2
+					continue
+				}
+				if s[pos] == '"' {
+					if pos+1 < len(s) && s[pos+1] == '"' {
+						pos += 2
+						continue
+					}
+					pos++
+					break
+				}
+				pos++
+			}
+			continue
+		}
+		if ch == '$' {
+			if tag, ok := parseDollarTag(s[pos:]); ok {
+				body := pos + len(tag)
+				if endIdx := strings.Index(s[body:], tag); endIdx >= 0 {
+					pos = body + endIdx + len(tag)
+					continue
+				}
+				return len(s)
+			}
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return pos + 1
+			}
+		}
+		pos++
+	}
+	return -1
+}
+
+func splitTopLevelCSV(s string) [][2]int {
+	var spans [][2]int
+	start := 0
+	depth := 0
+	pos := 0
+	for pos < len(s) {
+		ch := s[pos]
+		if ch == '\'' || ch == '"' {
+			q := ch
+			pos++
+			for pos < len(s) {
+				if s[pos] == '\\' && pos+1 < len(s) {
+					pos += 2
+					continue
+				}
+				if s[pos] == q {
+					if pos+1 < len(s) && s[pos+1] == q {
+						pos += 2
+						continue
+					}
+					pos++
+					break
+				}
+				pos++
+			}
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' && depth > 0 {
+			depth--
+		} else if ch == ',' && depth == 0 {
+			spans = append(spans, [2]int{start, pos})
+			start = pos + 1
+		}
+		pos++
+	}
+	spans = append(spans, [2]int{start, len(s)})
+	return spans
+}
+
+func redactSecretExpr(raw string) string {
+	lead := 0
+	for lead < len(raw) && (raw[lead] == ' ' || raw[lead] == '\t' || raw[lead] == '\r' || raw[lead] == '\n') {
+		lead++
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	trail := len(raw) - lead - len(trimmed)
+	prefix := raw[:lead]
+	suffix := ""
+	if trail > 0 {
+		suffix = raw[len(raw)-trail:]
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'' {
+		if len(trimmed) == 2 {
+			return raw // keep empty literal ''
+		}
+		return prefix + "'" + redactedValue + "'" + suffix
+	}
+	if len(trimmed) >= 3 && (trimmed[0] == 'N' || trimmed[0] == 'n' || trimmed[0] == 'E' || trimmed[0] == 'e') && trimmed[1] == '\'' && trimmed[len(trimmed)-1] == '\'' {
+		if len(trimmed) == 3 {
+			return raw
+		}
+		return prefix + trimmed[:1] + "'" + redactedValue + "'" + suffix
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		if len(trimmed) == 2 {
+			return raw
+		}
+		return prefix + `"` + redactedValue + `"` + suffix
+	}
+	if trimmed[0] == '$' {
+		if tag, ok := parseDollarTag(trimmed); ok && len(trimmed) >= 2*len(tag) && strings.HasSuffix(trimmed, tag) {
+			if len(trimmed) == 2*len(tag) {
+				return raw
+			}
+			return prefix + tag + redactedValue + tag + suffix
+		}
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "CONCAT(") || strings.HasPrefix(upper, "CONCAT_WS(") ||
+		strings.HasPrefix(upper, "CONCAT ") || strings.HasPrefix(upper, "CONCAT_WS ") {
+		if openRel := strings.IndexByte(trimmed, '('); openRel >= 0 {
+			if closeRel, rewritten := sanitizeSecretConcatCall(trimmed, openRel); closeRel == len(trimmed) {
+				return prefix + trimmed[:openRel] + rewritten + suffix
+			}
+		}
+	}
+	return raw
+}
+
+// sanitizeSecretConcatCall redacts non-empty string literal arguments inside CONCAT(...) / CONCAT_WS(...).
+func sanitizeSecretConcatCall(s string, openIdx int) (int, string) {
+	endIdx := findBalancedParenEnd(s, openIdx)
+	if endIdx < 0 {
+		return openIdx + 1, s[openIdx : openIdx+1]
+	}
+	inner := s[openIdx+1 : endIdx-1]
+	spans := splitTopLevelCSV(inner)
+	var b strings.Builder
+	b.WriteByte('(')
+	for i, sp := range spans {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(redactSecretExpr(inner[sp[0]:sp[1]]))
+	}
+	b.WriteByte(')')
+	return endIdx, b.String()
+}
+
+// sanitizeCryptoFuncCalls redacts literal or CONCAT passphrase/key arguments in SQL crypto functions.
+func sanitizeCryptoFuncCalls(input string) string {
+	locs := cryptoFuncCallPattern.FindAllStringSubmatchIndex(input, -1)
+	if len(locs) == 0 {
+		return input
+	}
+	var b strings.Builder
+	b.Grow(len(input))
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] < cursor {
+			continue
+		}
+		fnName := strings.ToLower(input[loc[2]:loc[3]])
+		targetArgIdx := 1
+		switch fnName {
+		case "encryptbypassphrase", "decryptbypassphrase", "pwdencrypt", "pwdcompare":
+			targetArgIdx = 0
+		}
+		openIdx := loc[1] - 1
+		endIdx := findBalancedParenEnd(input, openIdx)
+		if endIdx < 0 {
+			continue
+		}
+		inner := input[openIdx+1 : endIdx-1]
+		spans := splitTopLevelCSV(inner)
+		if targetArgIdx >= len(spans) {
+			continue
+		}
+		b.WriteString(input[cursor : openIdx+1])
+		for i, sp := range spans {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			part := inner[sp[0]:sp[1]]
+			if i == targetArgIdx {
+				part = redactSecretExpr(part)
+			}
+			b.WriteString(part)
+		}
+		b.WriteByte(')')
+		cursor = endIdx
+	}
+	b.WriteString(input[cursor:])
+	return b.String()
+}
+
+var selectClauseEndKeywords = map[string]bool{
+	"FROM": true, "WHERE": true, "UNION": true, "INTERSECT": true, "EXCEPT": true,
+	"GROUP": true, "ORDER": true, "HAVING": true, "LIMIT": true, "INTO": true,
+}
+
+func findSelectListEnd(s string, start int) int {
+	depth := 0
+	pos := start
+	for pos < len(s) {
+		ch := s[pos]
+		if ch == '\'' || ch == '"' {
+			q := ch
+			pos++
+			for pos < len(s) {
+				if s[pos] == '\\' && pos+1 < len(s) {
+					pos += 2
+					continue
+				}
+				if s[pos] == q {
+					if pos+1 < len(s) && s[pos+1] == q {
+						pos += 2
+						continue
+					}
+					pos++
+					break
+				}
+				pos++
+			}
+			continue
+		}
+		if ch == '(' {
+			depth++
+			pos++
+			continue
+		}
+		if ch == ')' {
+			if depth == 0 {
+				return pos
+			}
+			depth--
+			pos++
+			continue
+		}
+		if ch == ';' && depth == 0 {
+			return pos
+		}
+		if depth == 0 && isIdentStartTokenByte(ch) {
+			prevOK := pos == start || !isPlainIdentByte(s[pos-1])
+			if prevOK {
+				j := pos
+				for j < len(s) && isPlainIdentByte(s[j]) {
+					j++
+				}
+				word := strings.ToUpper(s[pos:j])
+				if selectClauseEndKeywords[word] {
+					return pos
+				}
+				pos = j
+				continue
+			}
+		}
+		pos++
+	}
+	return len(s)
+}
+
+// sanitizeInsertSelectSecretColumns redacts string literals aligned with sensitive columns
+// in INSERT INTO tbl (col1, [password]) SELECT 'a', 'secret' statements.
+func sanitizeInsertSelectSecretColumns(input string) string {
+	locs := insertSelectHeadPattern.FindAllStringSubmatchIndex(input, -1)
+	if len(locs) == 0 {
+		return input
+	}
+	var b strings.Builder
+	b.Grow(len(input))
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] < cursor {
+			continue
+		}
+		cols := strings.Split(input[loc[2]:loc[3]], ",")
+		sensIdx := make(map[int]bool)
+		for idx, col := range cols {
+			if isSensitiveColumnName(col) {
+				sensIdx[idx] = true
+			}
+		}
+		if len(sensIdx) == 0 {
+			continue
+		}
+		selStart := loc[1]
+		selEnd := findSelectListEnd(input, selStart)
+		selRaw := input[selStart:selEnd]
+		spans := splitTopLevelCSV(selRaw)
+		b.WriteString(input[cursor:selStart])
+		for i, sp := range spans {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			expr := selRaw[sp[0]:sp[1]]
+			if sensIdx[i] {
+				expr = redactSecretExpr(expr)
+			}
+			b.WriteString(expr)
+		}
+		cursor = selEnd
+	}
+	b.WriteString(input[cursor:])
+	return b.String()
+}
+
+// sanitizeUpdateSecretKV redacts only generic value/secret columns inside UPDATE ... SET ... WHERE <key> = '<secret_name>'.
+func sanitizeUpdateSecretKV(input string) string {
+	locs := updateSecretKVStmtPattern.FindAllStringSubmatchIndex(input, -1)
+	if len(locs) == 0 {
+		return input
+	}
+	var b strings.Builder
+	b.Grow(len(input))
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] < cursor {
+			continue
+		}
+		setStart, setEnd := loc[2], loc[3]
+		whereRaw := input[loc[4]:loc[5]]
+		if !updateWhereKeyNamePattern.MatchString(whereRaw) {
+			continue
+		}
+		setRaw := input[setStart:setEnd]
+		spans := splitTopLevelCSV(setRaw)
+		b.WriteString(input[cursor:setStart])
+		for i, sp := range spans {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			assign := setRaw[sp[0]:sp[1]]
+			eqIdx := strings.IndexByte(assign, '=')
+			if eqIdx > 0 {
+				lhs := assign[:eqIdx]
+				colName := lhs
+				if dot := strings.LastIndexByte(colName, '.'); dot >= 0 {
+					colName = colName[dot+1:]
+				}
+				if isGenericValueColumnName(colName) {
+					assign = lhs + "=" + redactSecretExpr(assign[eqIdx+1:])
+				}
+			}
+			b.WriteString(assign)
+		}
+		cursor = setEnd
+	}
+	b.WriteString(input[cursor:])
+	return b.String()
 }
 
 // sanitizeInsertSecretColumns redacts string literal values aligned with sensitive column names
@@ -611,6 +1037,23 @@ func SanitizeSQLComment(s string) string {
 }
 
 func consumeSingleQuoted(s string, start int) (int, string) {
+	// G22: handle SQL-escaped inner single quotes (e.g. dblink_connect('... password=''secret'' ...')).
+	if start+2 < len(s) && s[start+1] == '\'' {
+		next := s[start+2]
+		if next != '\'' && next != ',' && next != ';' && next != ')' &&
+			next != ' ' && next != '\t' && next != '\r' && next != '\n' {
+			i := start + 2
+			for i+1 < len(s) {
+				if s[i] == '\r' || s[i] == '\n' {
+					break
+				}
+				if s[i] == '\'' && s[i+1] == '\'' {
+					return i + 2, "''" + redactedValue + "''"
+				}
+				i++
+			}
+		}
+	}
 	i := start + 1
 	for i < len(s) {
 		if s[i] == '\\' && i+1 < len(s) {

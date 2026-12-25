@@ -25,10 +25,14 @@ var (
 	openQueryRe  = regexp.MustCompile(`(?i)\bOPENQUERY\s*\(\s*(?:\[([^\]]+)\]|"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_$-]*))\s*,`)
 	fourPartBrRe = regexp.MustCompile(`(?i)\[([A-Za-z0-9._\\,-]{2,128})\]\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)(\s*\()?`)
 	fourPartUnRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|EXEC|EXECUTE|INTO|UPDATE)\s+([A-Za-z_][A-Za-z0-9_$-]{1,63})\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)?\s*\.\s*(?:[A-Za-z_][A-Za-z0-9_$]*)(\s*\()?`)
-	cliSrvFlagRe = regexp.MustCompile(`(?i)\b(?:sqlcmd|bcp|osql|isql)\b[^\r\n;]*?\s-S\s+(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
-	cliHostFlgRe = regexp.MustCompile(`(?i)\b(?:mysql|mysqldump|mariadb|psql|pg_dump)\b[^\r\n;]*?\s(?:-h\s+|--host=|--host\s+)(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
-	uriAuthRe    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.:-]*)://([^/\s'"` + "`" + `;)>]+)`)
-	aliasTokRe   = regexp.MustCompile(`^(?:HOST|IP|LOGIN|EMAIL)_\d+$`)
+	cliSrvFlagRe      = regexp.MustCompile(`(?i)\b(?:sqlcmd|bcp|osql|isql)\b[^\r\n;]*?\s-S\s+(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
+	cliHostFlgRe      = regexp.MustCompile(`(?i)\b(?:mysql|mysqldump|mariadb|psql|pg_dump)\b[^\r\n;]*?\s(?:-h\s+|--host=|--host\s+)(?:"([^"]+)"|'([^']+)'|([^\s'"` + "`" + `,;)]+))`)
+	uriAuthRe         = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.:-]*)://([^/\s'"` + "`" + `;)>]+)`)
+	errUserRe         = regexp.MustCompile(`(?i)\b(?:login\s+failed|access\s+denied|password\s+authentication\s+failed|permission\s+denied)\s+for\s+(?:user|login|role)\s+(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9._\\$-]+))(?:@(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9._%-]+)))?`)
+	errExecutedAsRe   = regexp.MustCompile(`(?i)\b(?:executed\s+as\s+(?:user|login)\s*:\s*|requested\s+by\s+the\s+login\s+)(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9._\\$-]+))`)
+	errLinkedSrvRe    = regexp.MustCompile(`(?i)\b(?:linked\s+server|could\s+not\s+find\s+server|connecting\s+to\s+(?:server|host))\s+(?:"([^"]+)"|'([^']+)'|\[([^\]]+)\])`)
+	infraFQDNRe       = regexp.MustCompile(`(?i)\b([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\.(?:local|internal|corp|lan|intra|priv|home|com|net|org|io|cloud|gov|edu|mil))\b`)
+	aliasTokRe        = regexp.MustCompile(`^(?:HOST|IP|LOGIN|EMAIL)_\d+$`)
 )
 
 // Redactor deterministically anonymizes server names, hostnames, IP addresses, emails, and logins
@@ -424,6 +428,38 @@ func (r *Redactor) extractAndRegisterEmbedded(cleaned string, rewriteSingleCharU
 			continue
 		}
 		r.RegisterLogin(cleaned[start:end])
+	}
+	for _, m := range errUserRe.FindAllStringSubmatch(cleaned, -1) {
+		user := firstNonEmptyGroup(m[1:4])
+		if user != "" && !isPlaceholderAlias(user) && !IsBuiltInSQLRole(user) {
+			r.RegisterLogin(user)
+		}
+		host := firstNonEmptyGroup(m[4:7])
+		if host != "" && host != "%" && !strings.EqualFold(host, "localhost") && !isPlaceholderAlias(host) {
+			r.RegisterHost(host)
+		}
+	}
+	for _, m := range errExecutedAsRe.FindAllStringSubmatch(cleaned, -1) {
+		user := strings.TrimRight(firstNonEmptyGroup(m[1:]), ".,;:")
+		if user != "" && !isPlaceholderAlias(user) && !IsBuiltInSQLRole(user) {
+			r.RegisterLogin(user)
+		}
+	}
+	for _, m := range errLinkedSrvRe.FindAllStringSubmatch(cleaned, -1) {
+		host := firstNonEmptyGroup(m[1:])
+		if host != "" && !isPlaceholderAlias(host) && !IsBuiltInSQLRole(host) {
+			r.RegisterHost(host)
+		}
+	}
+	for _, idx := range infraFQDNRe.FindAllStringIndex(cleaned, -1) {
+		// Skip email domain suffixes (preceded by '@').
+		if idx[0] > 0 && cleaned[idx[0]-1] == '@' {
+			continue
+		}
+		host := cleaned[idx[0]:idx[1]]
+		if host != "" && !isPlaceholderAlias(host) {
+			r.RegisterHost(host)
+		}
 	}
 	return cleaned
 }

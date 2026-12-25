@@ -408,3 +408,164 @@ func TestSanitizeSecretsPR2F11(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeSecretsPR4G22(t *testing.T) {
+	secretCases := []struct {
+		name     string
+		input    string
+		absent   []string
+		contains string
+	}{
+		{
+			name:     "dblink_connect_doubled_quotes",
+			input:    "SELECT * FROM dblink_connect('host=pg1 user=app password=''DbLinkPass01'' dbname=erp')",
+			absent:   []string{"DbLinkPass01"},
+			contains: "password=''***REDACTED***''",
+		},
+		{
+			name:     "declare_as_varchar",
+			input:    "DECLARE @pwd AS varchar(20) = 'DeclAsPass02'",
+			absent:   []string{"DeclAsPass02"},
+			contains: "DECLARE @pwd AS varchar(20) = '***REDACTED***'",
+		},
+		{
+			name:     "declare_bracketed_nvarchar",
+			input:    "DECLARE @pwd [nvarchar](20) = 'DeclBrktPass03'",
+			absent:   []string{"DeclBrktPass03"},
+			contains: "DECLARE @pwd [nvarchar](20) = '***REDACTED***'",
+		},
+		{
+			name:     "declare_bracketed_nvarchar_max_n",
+			input:    "DECLARE @pwd [nvarchar](max) = N'DeclBrktNPass03b'",
+			absent:   []string{"DeclBrktNPass03b"},
+			contains: "N'***REDACTED***'",
+		},
+		{
+			name:     "set_pwd_concat",
+			input:    "SET @pwd = CONCAT('ConcatSec04a', 'ConcatSec04b')",
+			absent:   []string{"ConcatSec04a", "ConcatSec04b"},
+			contains: "CONCAT('***REDACTED***', '***REDACTED***')",
+		},
+		{
+			name:     "set_pwd_concat_empty_second",
+			input:    "SET @pwd = CONCAT('ConcatSec04c', '')",
+			absent:   []string{"ConcatSec04c"},
+			contains: "CONCAT('***REDACTED***', '')",
+		},
+		{
+			name:     "encryptbypassphrase",
+			input:    "SELECT ENCRYPTBYPASSPHRASE('EncPhrase05', col) FROM t",
+			absent:   []string{"EncPhrase05"},
+			contains: "ENCRYPTBYPASSPHRASE('***REDACTED***', col)",
+		},
+		{
+			name:     "decryptbypassphrase",
+			input:    "SELECT DECRYPTBYPASSPHRASE('DecPhrase05', col) FROM t",
+			absent:   []string{"DecPhrase05"},
+			contains: "DECRYPTBYPASSPHRASE('***REDACTED***', col)",
+		},
+		{
+			name:     "aes_encrypt_mysql",
+			input:    "SELECT AES_ENCRYPT(col, 'AesKey06') FROM t",
+			absent:   []string{"AesKey06"},
+			contains: "AES_ENCRYPT(col, '***REDACTED***')",
+		},
+		{
+			name:     "aes_decrypt_mysql",
+			input:    "SELECT AES_DECRYPT(CAST(col AS BINARY), 'AesDec06') FROM t",
+			absent:   []string{"AesDec06"},
+			contains: "'***REDACTED***')",
+		},
+		{
+			name:     "pgp_sym_encrypt",
+			input:    "SELECT pgp_sym_encrypt(col, 'PgpKey07') FROM t",
+			absent:   []string{"PgpKey07"},
+			contains: "pgp_sym_encrypt(col, '***REDACTED***')",
+		},
+		{
+			name:     "pgp_sym_decrypt",
+			input:    "SELECT pgp_sym_decrypt(col, 'PgpDec07', 'cipher-algo=aes256') FROM t",
+			absent:   []string{"PgpDec07"},
+			contains: "pgp_sym_decrypt(col, '***REDACTED***', 'cipher-algo=aes256')",
+		},
+		{
+			name:     "pwdencrypt",
+			input:    "SELECT PWDENCRYPT('PwdEnc08')",
+			absent:   []string{"PwdEnc08"},
+			contains: "PWDENCRYPT('***REDACTED***')",
+		},
+		{
+			name:     "pwdcompare",
+			input:    "SELECT PWDCOMPARE('PwdCmp08', hash_col)",
+			absent:   []string{"PwdCmp08"},
+			contains: "PWDCOMPARE('***REDACTED***', hash_col)",
+		},
+		{
+			name:     "insert_select_bracketed_password",
+			input:    "INSERT INTO dbo.users (name, [password]) SELECT 'a', 'InsSelPass09'",
+			absent:   []string{"InsSelPass09"},
+			contains: "SELECT 'a', '***REDACTED***'",
+		},
+		{
+			name:     "password_hash_literal",
+			input:    "UPDATE dbo.users SET password_hash = 'HashLit10' WHERE id = 1",
+			absent:   []string{"HashLit10"},
+			contains: "password_hash = '***REDACTED***'",
+		},
+		{
+			name:     "curl_basic_auth_flag",
+			input:    "EXEC xp_cmdshell 'curl -u admin:CurlPass11 https://api.corp.local/v1'",
+			absent:   []string{"CurlPass11"},
+			contains: "curl -u admin:***REDACTED***",
+		},
+		{
+			name:     "curl_long_user_quoted",
+			input:    `EXEC xp_cmdshell 'curl --user "admin:CurlPass11b" https://api.corp.local/v1'`,
+			absent:   []string{"CurlPass11b"},
+			contains: `curl --user "admin:***REDACTED***"`,
+		},
+		{
+			name:     "mysqladmin_inline_p",
+			input:    "EXEC xp_cmdshell 'mysqladmin -pMyAdminPass12 ping'",
+			absent:   []string{"MyAdminPass12"},
+			contains: "mysqladmin -p***REDACTED*** ping",
+		},
+		{
+			name:     "update_cfg_keeps_other_set_column",
+			input:    "UPDATE cfg SET updated_by='alice', value='CfgSec13' WHERE name='smtp_password'",
+			absent:   []string{"CfgSec13"},
+			contains: "updated_by='alice', value='***REDACTED***'",
+		},
+	}
+
+	for _, tc := range secretCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeSecrets(tc.input)
+			for _, bad := range tc.absent {
+				if strings.Contains(got, bad) {
+					t.Fatalf("G22 leaked %q in:\n  in:  %s\n  out: %s", bad, tc.input, got)
+				}
+			}
+			if !strings.Contains(got, tc.contains) {
+				t.Fatalf("G22 expected %q in:\n  in:  %s\n  out: %s", tc.contains, tc.input, got)
+			}
+		})
+	}
+
+	normalSQL := []string{
+		"SET @token = NEWID();",
+		"SET @token = HASHBYTES('SHA2_256', @payload);",
+		"SET @token = dbo.fn_key(@id);",
+		"SET @pwd = NEWID();",
+		"UPDATE t SET a='conservar' WHERE name='password'",
+		"UPDATE u SET password = new_hash WHERE id = 1",
+		"UPDATE u SET password_hash = new_hash WHERE id = 1",
+		"INSERT INTO dbo.users (name, [password]) SELECT username, password FROM staging",
+		"SELECT AES_ENCRYPT(col, @key_var), pgp_sym_encrypt(col, key_col), ENCRYPTBYPASSPHRASE(@pass, col) FROM t",
+	}
+	for _, raw := range normalSQL {
+		if got := SanitizeSecrets(raw); got != raw {
+			t.Fatalf("G22 normal SQL was altered:\n  in:  %s\n  out: %s", raw, got)
+		}
+	}
+}

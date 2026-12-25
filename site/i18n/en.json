@@ -413,7 +413,7 @@
   "help.mod.12.b2": "Combined scope: entire workspace, one or several servers (with endpoint and DB count), exact cross-server databases, an application, or a bookmark group, plus status, unmapped, and idle-day filters (30, 60, 90, or 180).",
   "help.mod.12.b3": "Configurable KPIs, columns, and cleanup rules: pick executive summary cards and columns in both inventory (Host / IP, Port, Instance, Last use, Reads / Writes, Routines, Sessions) and heaviest tables (\"Unused (internal)\" = Total − Data − Indexes − LOB/TOAST), with visible cleanup criteria, reclaimable formulas, and excess-log rule (Log − (Data + Indexes)).",
   "help.mod.12.b4": "Optional multi-server access risks and failing jobs sections, exporting self-contained HTML (optional TejonMap logo, print-ready to PDF), per-table UTF-8 BOM CSV, and Markdown.",
-  "help.mod.12.b5": "Selective export and built-in guide: export a subset of active sections without losing your on-screen configuration or export a single section in one click (HTML/CSV/MD), toggle the inline quick guide or append the glossary in HTML/Markdown, redact secrets / anonymize hosts, and keep Host / IP intact when printing to PDF.",
+  "help.mod.12.b5": "Selective export and hardened privacy: export a subset or a single section (HTML/CSV/MD), append the glossary, and keep Host / IP intact when printing to PDF; anonymization also masks the workspace name, server ports, and hosts/accounts in job errors, escapes HTML (< and >) in Markdown, and quotes \";\" values in CSV.",
   "help.mod.12.caption": "Offline Reports module with templates, granular scope, and HTML/CSV/Markdown preview.",
   "help.processes.title": "Step-by-step processes",
   "help.processes.lead": "Guided workflows to get value from day one.",

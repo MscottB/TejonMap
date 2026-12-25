@@ -9,6 +9,9 @@ func mdCell(raw string) string {
 	s := strings.ReplaceAll(strings.TrimSpace(raw), "|", "\\|")
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
 	return s
 }
 
@@ -23,8 +26,8 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 	if req.Branding.Subtitle != "" {
 		fmt.Fprintf(&b, "> %s\n\n", mdCell(req.Branding.Subtitle))
 	}
-	if ds.WorkspaceName != "" {
-		fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Workspace", "Espacio"), mdCell(ds.WorkspaceName))
+	if summary.WorkspaceName != "" {
+		fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Workspace", "Espacio"), mdCell(summary.WorkspaceName))
 	}
 	fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Scope", "Alcance"), mdCell(scopeLabel))
 	fmt.Fprintf(&b, "- **%s:** %s\n", tern(en, "Generated", "Generado"), summary.GeneratedAt)
