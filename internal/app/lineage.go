@@ -105,7 +105,7 @@ func (s *Service) GetServerActivity(serverID string) (ServerActivity, error) {
 	if dbErr != nil {
 		dbs = nil
 	}
-	_, dbActivityByLower := buildServerDatabaseActivityFromLoaded(ctx, st, id, dbs, dbUsage, caps, s.currentTime())
+	_, dbActivityByLower, _ := buildServerDatabaseActivityFromLoaded(ctx, st, id, dbs, dbUsage, caps, s.currentTime())
 
 	// Ensure every cataloged database appears in DatabaseUsage when DML usage capture actually succeeded,
 	// so databases with zero recorded reads/writes are explicitly visible for discarding.

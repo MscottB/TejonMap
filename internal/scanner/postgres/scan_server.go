@@ -70,6 +70,45 @@ func (s *Scanner) listDatabasesWithRunner(ctx context.Context, ro queryRunner, l
 	return out, nil
 }
 
+const pgDBSizesTimeout = 3 * time.Second
+
+func (s *Scanner) loadDatabaseSizesWithRunner(ctx context.Context, ro queryRunner, dbs []scanner.DatabaseInfo) error {
+	qCtx, cancel := context.WithTimeout(ctx, pgDBSizesTimeout)
+	defer cancel()
+
+	rows, err := ro.Query(qCtx, queryPGDatabaseSizes)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	idxByName := make(map[string]int, len(dbs))
+	for i := range dbs {
+		idxByName[dbs[i].Name] = i
+	}
+	sizes := make(map[int]float64, len(dbs))
+	for rows.Next() {
+		var (
+			name   string
+			sizeMB float64
+		)
+		if err := rows.Scan(&name, &sizeMB); err != nil {
+			return err
+		}
+		if idx, ok := idxByName[name]; ok {
+			sizes[idx] = storage.RoundStorageMB(sizeMB)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for idx, sz := range sizes {
+		dbs[idx].SizeMB = sz
+		dbs[idx].SizeUnknown = false
+	}
+	return nil
+}
+
 // ScanServerMeta extracts accessible databases, cluster roles/memberships, database ACLs,
 // and active client sessions from pg_stat_activity.
 func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) (scanner.ServerMeta, error) {
@@ -87,6 +126,14 @@ func (s *Scanner) ScanServerMeta(ctx context.Context, cfg scanner.ServerConfig) 
 		return scanner.ServerMeta{}, err
 	}
 	meta.Databases = dbs
+	if cfg.LowImpact && cfg.MeasureMissingDBSizes && len(meta.Databases) > 0 {
+		if szErr := s.loadDatabaseSizesWithRunner(ctx, ro, meta.Databases); szErr != nil {
+			if ctx.Err() != nil {
+				return scanner.ServerMeta{}, ctx.Err()
+			}
+			meta.Warnings = append(meta.Warnings, fmt.Sprintf("postgres database sizes skipped: %v", szErr))
+		}
+	}
 
 	principalMap := make(map[uint32]string)
 	roleInheritMap := make(map[uint32]bool)

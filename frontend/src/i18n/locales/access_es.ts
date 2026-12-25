@@ -343,6 +343,8 @@ export const accessEs = {
   'activity.verdict.activeToday': 'Activa · hoy',
   'activity.verdict.activeDaysAgo': 'Activa · hace {days} d',
   'activity.verdict.activeSessions': 'Activa · {count} ses.',
+  'activity.verdict.activeSessionsAt': 'Activa · {count} ses. ({at})',
+  'activity.verdict.capturedAt': 'Escaneado: {at}',
   'activity.verdict.quiet': 'Sin actividad',
   'activity.verdict.quietDays': 'Sin uso · {days} d',
   'activity.verdict.activeNoDate': 'Con actividad',

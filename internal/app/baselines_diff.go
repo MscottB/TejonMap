@@ -175,7 +175,10 @@ func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) 
 		RedactHosts: redactHosts,
 	}
 	if redactHosts {
-		red := s.buildCatalogRedactor(s.baseContext())
+		red, rErr := s.buildCatalogRedactor(s.baseContext())
+		if rErr != nil {
+			return "", fmt.Errorf("cannot build anonymization redactor: %w", rErr)
+		}
 		// Pre-register linked servers / remote hosts from all baseline routines (covers deleted servers).
 		for _, rt := range leftPayload.Routines {
 			red.PreRegisterFromSQL(rt.Signature)
@@ -202,10 +205,16 @@ func (s *Service) FormatDiffReport(req FormatDiffReportRequest) (string, error) 
 	}
 }
 
-func (s *Service) buildCatalogRedactor(ctx context.Context) *exporter.Redactor {
+func (s *Service) buildCatalogRedactor(ctx context.Context) (*exporter.Redactor, error) {
 	st := s.activeStore()
-	servers, _ := st.ListServers(ctx)
-	dbs, _ := st.ListAllDatabases(ctx)
+	servers, err := st.ListServers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list servers for redactor: %w", err)
+	}
+	dbs, err := st.ListAllDatabases(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list databases for redactor: %w", err)
+	}
 
 	var (
 		snaps      []storage.SessionSnapshotRecord
@@ -214,22 +223,30 @@ func (s *Service) buildCatalogRedactor(ctx context.Context) *exporter.Redactor {
 		principals []storage.PrincipalRecord
 	)
 	for _, srv := range servers {
-		if l, err := st.ListExternalLinks(ctx, srv.ID); err == nil {
-			links = append(links, l...)
+		l, err := st.ListExternalLinks(ctx, srv.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list external links for redactor (%s): %w", srv.ID, err)
 		}
-		if sn, err := st.ListSessionSnapshots(ctx, srv.ID); err == nil {
-			snaps = append(snaps, sn...)
+		links = append(links, l...)
+		sn, err := st.ListSessionSnapshots(ctx, srv.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list sessions for redactor (%s): %w", srv.ID, err)
 		}
-		if pr, err := st.ListPrincipals(ctx, srv.ID); err == nil {
-			principals = append(principals, pr...)
+		snaps = append(snaps, sn...)
+		pr, err := st.ListPrincipals(ctx, srv.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list principals for redactor (%s): %w", srv.ID, err)
 		}
+		principals = append(principals, pr...)
 	}
 	for _, db := range dbs {
-		if r, err := st.ListCodeReferences(ctx, db.ID); err == nil {
-			refs = append(refs, r...)
+		r, err := st.ListCodeReferences(ctx, db.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list code references for redactor (%s): %w", db.ID, err)
 		}
+		refs = append(refs, r...)
 	}
 	redactor := exporter.NewRedactorWithTargets(servers, snaps, links, refs)
 	redactor.RegisterPrincipals(principals)
-	return redactor
+	return redactor, nil
 }

@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -43,9 +44,14 @@ var (
 		"pg_write_server_files":     true,
 	}
 
+	writeRoleSet = map[string]bool{
+		"db_datawriter":     true,
+		"pg_write_all_data": true,
+	}
+
 	writePermissionKeywords = []string{
 		"INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL", "CREATE", "DROP",
-		"EXECUTE", "ALL", "SUPER", "FILE", "SHUTDOWN", "RELOAD", "TRUNCATE", "TRIGGER",
+		"SUPER", "FILE", "SHUTDOWN", "RELOAD", "TRUNCATE", "TRIGGER",
 	}
 )
 
@@ -276,7 +282,19 @@ func buildIndexedContext(ds Dataset) *indexedContext {
 			ic.noteByDBKey[key] = strings.TrimSpace(ann.Notes)
 		}
 		if kind == "principal" {
-			ic.custodianByPK[key] = strings.TrimSpace(ann.Notes)
+			raw := strings.TrimSpace(ann.Notes)
+			if strings.HasPrefix(raw, "{") {
+				var c struct {
+					AssignedTo string `json:"assigned_to"`
+				}
+				if err := json.Unmarshal([]byte(raw), &c); err == nil {
+					if a := strings.TrimSpace(c.AssignedTo); a != "" {
+						ic.custodianByPK[key] = a
+					}
+					continue
+				}
+			}
+			ic.custodianByPK[key] = raw
 		}
 	}
 
@@ -315,12 +333,20 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 
 	dbCountBySrv := make(map[string]int, len(ds.Servers))
 	dbSizeBySrv := make(map[string]float64, len(ds.Servers))
+	dbUnmeasuredBySrv := make(map[string]int, len(ds.Servers))
 	for _, db := range ds.Databases {
 		srv := ic.srvByID[db.ServerID]
 		isSys := IsSystemDatabase(srv.Engine, db.Name)
+		measured := storage.IsDatabaseSizeMeasured(db.SizeMB, db.MetadataJSON)
 		dbCountBySrv[db.ServerID]++
-		if !isSys && db.State != storage.DatabaseStateNotVisibleInLastScan && db.SizeMB > 0 {
-			dbSizeBySrv[db.ServerID] += db.SizeMB
+		if !isSys && db.State != storage.DatabaseStateNotVisibleInLastScan {
+			if measured {
+				if db.SizeMB > 0 {
+					dbSizeBySrv[db.ServerID] += db.SizeMB
+				}
+			} else {
+				dbUnmeasuredBySrv[db.ServerID]++
+			}
 		}
 		appNames := strings.Join(ic.appsByDBID[db.ID], ", ")
 		meta.Databases = append(meta.Databases, CatalogDatabaseOption{
@@ -333,6 +359,7 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 			State:             db.State,
 			OperationalStatus: ic.dbStatusByID[db.ID],
 			SizeMB:            storage.RoundStorageMB(db.SizeMB),
+			SizeMeasured:      measured,
 			HasApp:            len(ic.appsByDBID[db.ID]) > 0,
 			AppNames:          appNames,
 			IsFavorite:        ic.favDBIDs[db.ID],
@@ -348,14 +375,15 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 
 	for _, srv := range ds.Servers {
 		meta.Servers = append(meta.Servers, CatalogServerOption{
-			ID:            srv.ID,
-			Name:          srv.Name,
-			Host:          srv.Host,
-			Port:          srv.Port,
-			InstanceName:  srv.InstanceName,
-			Engine:        string(srv.Engine),
-			DatabaseCount: dbCountBySrv[srv.ID],
-			TotalSizeMB:   storage.RoundStorageMB(dbSizeBySrv[srv.ID]),
+			ID:                srv.ID,
+			Name:              srv.Name,
+			Host:              srv.Host,
+			Port:              srv.Port,
+			InstanceName:      srv.InstanceName,
+			Engine:            string(srv.Engine),
+			DatabaseCount:     dbCountBySrv[srv.ID],
+			TotalSizeMB:       storage.RoundStorageMB(dbSizeBySrv[srv.ID]),
+			UnmeasuredDBCount: dbUnmeasuredBySrv[srv.ID],
 		})
 	}
 	sort.Slice(meta.Servers, func(i, j int) bool {
@@ -431,6 +459,10 @@ func BuildReportPreview(ds Dataset, req ReportRequest) ReportPreview {
 // GenerateReport builds the full scoped report, applies privacy redaction, and renders HTML, CSV, or Markdown.
 func GenerateReport(ds Dataset, req ReportRequest) GeneratedReport {
 	norm := NormalizeRequest(req)
+	// G15: CSV export must always populate the selected csv_target even if export filtering omitted its section.
+	if norm.Branding.Format == FormatCSV {
+		ensureCSVTargetSectionEnabled(&norm.Sections, norm.Branding.CSVTarget)
+	}
 	summary, data, scopeLabel := buildReportModel(ds, norm)
 	data.TotalDatabases = len(data.Databases)
 	data.TotalTopTables = len(data.TopTables)
@@ -600,7 +632,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		activityByDBID[db.ID] = resolveDBActivity(ds, ic, inboundCount, db, nowTime)
 	}
 
-	scopedDBs, scopeLabel := filterDatabases(ds, ic, req.Scope, activityByDBID, en)
+	scopedDBs, notVisibleForCleanup, scopeLabel := filterDatabases(ds, ic, req.Scope, activityByDBID, en)
 	scopedDBSet := make(map[string]bool, len(scopedDBs))
 	scopedSrvSet := make(map[string]bool)
 	for _, db := range scopedDBs {
@@ -624,6 +656,8 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		DatabasesCount:        len(scopedDBs),
 		Redacted:              req.Branding.RedactHosts || ds.PolicyForcedRedaction,
 		PolicyForcedRedaction: ds.PolicyForcedRedaction,
+		IncompleteData:        len(ds.DataWarnings) > 0,
+		Warnings:              append([]string(nil), ds.DataWarnings...),
 		GeneratedAt:           genAt,
 	}
 
@@ -633,6 +667,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	}
 
 	var allTables []TableRow
+	var allBlockers []BlockerRow
 	for _, db := range scopedDBs {
 		srv := ic.srvByID[db.ServerID]
 		objs := ds.ObjectsByDB[db.ID]
@@ -703,12 +738,12 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 						MaxPGColEstMB: storage.RoundStorageMB(maxPGColMB),
 					})
 				}
-				if req.Sections.MigrationBlockers && t == "table" && len(cols) > 0 && !hasPK {
+				if t == "table" && len(cols) > 0 && !hasPK {
 					detail := "Tabla sin clave primaria (PK)"
 					if en {
 						detail = "Table without primary key (PK)"
 					}
-					data.Blockers = append(data.Blockers, BlockerRow{
+					allBlockers = append(allBlockers, BlockerRow{
 						Severity:     "medium",
 						Category:     "missing_pk",
 						ServerName:   srv.Name,
@@ -730,85 +765,87 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			}
 			if rt.IsEncrypted {
 				encRtCount++
-				if req.Sections.MigrationBlockers {
-					detail := "Definición cifrada (sin código fuente legible)"
-					if en {
-						detail = "Encrypted definition (source code unavailable)"
-					}
-					data.Blockers = append(data.Blockers, BlockerRow{
-						Severity:     "high",
-						Category:     "encrypted_routine",
-						ServerName:   srv.Name,
-						DatabaseName: db.Name,
-						ItemName:     qualifiedName(rt.SchemaName, rt.Name),
-						Detail:       detail,
-					})
+				detail := "Definición cifrada (sin código fuente legible)"
+				if en {
+					detail = "Encrypted definition (source code unavailable)"
 				}
+				allBlockers = append(allBlockers, BlockerRow{
+					Severity:     "high",
+					Category:     "encrypted_routine",
+					ServerName:   srv.Name,
+					DatabaseName: db.Name,
+					ItemName:     qualifiedName(rt.SchemaName, rt.Name),
+					Detail:       detail,
+				})
 			}
 		}
-		if req.Sections.MigrationBlockers {
-			if trigCount > 0 {
-				detail := fmt.Sprintf("%d trigger(s) activo(s) a validar en destino", trigCount)
-				if en {
-					detail = fmt.Sprintf("%d trigger(s) to verify on target", trigCount)
-				}
-				data.Blockers = append(data.Blockers, BlockerRow{
-					Severity:     "medium",
-					Category:     "triggers",
-					ServerName:   srv.Name,
-					DatabaseName: db.Name,
-					ItemName:     db.Name,
-					Detail:       detail,
-				})
+		if trigCount > 0 {
+			detail := fmt.Sprintf("%d trigger(s) activo(s) a validar en destino", trigCount)
+			if en {
+				detail = fmt.Sprintf("%d trigger(s) to verify on target", trigCount)
 			}
-			if encObjCount > 0 {
-				detail := fmt.Sprintf("%d vista(s)/objeto(s) cifrado(s)", encObjCount)
-				if en {
-					detail = fmt.Sprintf("%d encrypted view(s)/object(s)", encObjCount)
-				}
-				data.Blockers = append(data.Blockers, BlockerRow{
-					Severity:     "high",
-					Category:     "encrypted_object",
-					ServerName:   srv.Name,
-					DatabaseName: db.Name,
-					ItemName:     db.Name,
-					Detail:       detail,
-				})
+			allBlockers = append(allBlockers, BlockerRow{
+				Severity:     "medium",
+				Category:     "triggers",
+				ServerName:   srv.Name,
+				DatabaseName: db.Name,
+				ItemName:     db.Name,
+				Detail:       detail,
+			})
+		}
+		if encObjCount > 0 {
+			detail := fmt.Sprintf("%d vista(s)/objeto(s) cifrado(s)", encObjCount)
+			if en {
+				detail = fmt.Sprintf("%d encrypted view(s)/object(s)", encObjCount)
 			}
-			if hasSt && stInfo.LogMB > stInfo.DataMB && stInfo.LogMB >= 50 {
-				detail := fmt.Sprintf("Log %.2f MB supera a datos %.2f MB", stInfo.LogMB, stInfo.DataMB)
-				if en {
-					detail = fmt.Sprintf("Log %.2f MB exceeds data %.2f MB", stInfo.LogMB, stInfo.DataMB)
-				}
-				data.Blockers = append(data.Blockers, BlockerRow{
-					Severity:     "medium",
-					Category:     "bloated_log",
-					ServerName:   srv.Name,
-					DatabaseName: db.Name,
-					ItemName:     db.Name,
-					Detail:       detail,
-					SizeMB:       storage.RoundStorageMB(stInfo.LogMB),
-				})
+			allBlockers = append(allBlockers, BlockerRow{
+				Severity:     "high",
+				Category:     "encrypted_object",
+				ServerName:   srv.Name,
+				DatabaseName: db.Name,
+				ItemName:     db.Name,
+				Detail:       detail,
+			})
+		}
+		// G14: compare log size against Data + Indexes (not Data alone).
+		dataPlusIdx := stInfo.DataMB + stInfo.IndexMB
+		if hasSt && stInfo.LogMB > dataPlusIdx && stInfo.LogMB >= 50 {
+			detail := fmt.Sprintf("Log %.2f MB supera a datos+índices %.2f MB", stInfo.LogMB, dataPlusIdx)
+			if en {
+				detail = fmt.Sprintf("Log %.2f MB exceeds data+indexes %.2f MB", stInfo.LogMB, dataPlusIdx)
 			}
-			if hasSt && stInfo.DataFreeMB >= 50 {
-				detail := fmt.Sprintf("Espacio libre reservado: %.2f MB", stInfo.DataFreeMB)
-				if en {
-					detail = fmt.Sprintf("Reserved free space: %.2f MB", stInfo.DataFreeMB)
-				}
-				data.Blockers = append(data.Blockers, BlockerRow{
-					Severity:     "low",
-					Category:     "free_space",
-					ServerName:   srv.Name,
-					DatabaseName: db.Name,
-					ItemName:     db.Name,
-					Detail:       detail,
-					SizeMB:       storage.RoundStorageMB(stInfo.DataFreeMB),
-				})
+			allBlockers = append(allBlockers, BlockerRow{
+				Severity:     "medium",
+				Category:     "bloated_log",
+				ServerName:   srv.Name,
+				DatabaseName: db.Name,
+				ItemName:     db.Name,
+				Detail:       detail,
+				SizeMB:       storage.RoundStorageMB(stInfo.LogMB),
+			})
+		}
+		if hasSt && stInfo.DataFreeMB >= 50 {
+			detail := fmt.Sprintf("Espacio libre reservado: %.2f MB", stInfo.DataFreeMB)
+			if en {
+				detail = fmt.Sprintf("Reserved free space: %.2f MB", stInfo.DataFreeMB)
 			}
+			allBlockers = append(allBlockers, BlockerRow{
+				Severity:     "low",
+				Category:     "free_space",
+				ServerName:   srv.Name,
+				DatabaseName: db.Name,
+				ItemName:     db.Name,
+				Detail:       detail,
+				SizeMB:       storage.RoundStorageMB(stInfo.DataFreeMB),
+			})
 		}
 
 		// Totals & governance KPIs
 		sz := storage.RoundStorageMB(db.SizeMB)
+		sizeMeasured := storage.IsDatabaseSizeMeasured(db.SizeMB, db.MetadataJSON)
+		if !sizeMeasured {
+			summary.UnmeasuredSizeDBCount++
+		}
 		summary.TotalSizeMB += sz
 		summary.DataMB += stInfo.DataMB
 		summary.IndexMB += stInfo.IndexMB
@@ -823,8 +860,8 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			summary.UnmappedSizeMB += sz
 		}
 		excessLog := 0.0
-		if hasSt && stInfo.LogMB > stInfo.DataMB {
-			excessLog = stInfo.LogMB - stInfo.DataMB
+		if hasSt && stInfo.LogMB > dataPlusIdx {
+			excessLog = stInfo.LogMB - dataPlusIdx
 		}
 		summary.ReclaimableFreeAndLogMB += stInfo.DataFreeMB + excessLog
 
@@ -854,6 +891,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			Owner:                 db.Owner,
 			Description:           ic.noteByDBKey[dbNoteKey],
 			SizeMB:                sz,
+			SizeMeasured:          sizeMeasured,
 			DataMB:                storage.RoundStorageMB(stInfo.DataMB),
 			IndexMB:               storage.RoundStorageMB(stInfo.IndexMB),
 			LogMB:                 storage.RoundStorageMB(stInfo.LogMB),
@@ -879,9 +917,9 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		isStatusCandidate := opStatus == "unused" || opStatus == "deprecated" || opStatus == "decommissioned"
 		if crit.IncludeLowStatus && isStatusCandidate {
 			if en {
-				reasons = append(reasons, "status:"+opStatus)
+				reasons = append(reasons, "status: "+statusLabel(opStatus, true))
 			} else {
-				reasons = append(reasons, "estado:"+opStatus)
+				reasons = append(reasons, "estado: "+statusLabel(opStatus, false))
 			}
 		}
 		if crit.IncludeIdle && act.Verdict == storage.ActivityVerdictQuiet && act.DaysSinceActivity >= crit.IdleDays {
@@ -942,6 +980,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 					Reason:                strings.Join(reasons, " · "),
 					InboundRefs:           act.InboundRefs,
 					SizeMB:                sz,
+					SizeMeasured:          sizeMeasured,
 					FreeMB:                storage.RoundStorageMB(stInfo.DataFreeMB),
 					ExcessLogMB:           storage.RoundStorageMB(excessLog),
 					ReclaimableMB:         storage.RoundStorageMB(reclaim),
@@ -972,6 +1011,45 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			})
 		}
 		_ = encRtCount
+	}
+
+	// G15: evaluate databases marked NOT_VISIBLE_IN_LAST_SCAN for cleanup even when excluded from inventory scope.
+	if crit.IncludeNotVisible && len(notVisibleForCleanup) > 0 {
+		for _, db := range notVisibleForCleanup {
+			srv := ic.srvByID[db.ServerID]
+			stInfo, hasSt := storage.ExtractDatabaseStorage(db.MetadataJSON)
+			sz := storage.RoundStorageMB(db.SizeMB)
+			sizeMeasured := storage.IsDatabaseSizeMeasured(db.SizeMB, db.MetadataJSON)
+			dataPlusIdx := stInfo.DataMB + stInfo.IndexMB
+			excessLog := 0.0
+			if hasSt && stInfo.LogMB > dataPlusIdx {
+				excessLog = stInfo.LogMB - dataPlusIdx
+			}
+			reclaim := stInfo.DataFreeMB + excessLog
+			act := activityByDBID[db.ID]
+			summary.CleanupCandidateCount++
+			summary.CleanupCandidateMB += sz
+			if req.Sections.CleanupCandidates {
+				data.Cleanup = append(data.Cleanup, CleanupRow{
+					ServerName:            srv.Name,
+					DatabaseName:          db.Name,
+					Status:                ic.dbStatusByID[db.ID],
+					Reason:                tern(en, "not visible in last scan", "no visible en último escaneo"),
+					InboundRefs:           act.InboundRefs,
+					SizeMB:                sz,
+					SizeMeasured:          sizeMeasured,
+					FreeMB:                storage.RoundStorageMB(stInfo.DataFreeMB),
+					ExcessLogMB:           storage.RoundStorageMB(excessLog),
+					ReclaimableMB:         storage.RoundStorageMB(reclaim),
+					Applications:          strings.Join(ic.appsByDBID[db.ID], ", "),
+					ActivityVerdict:       act.Verdict,
+					LastActivityAt:        act.LastActivityAt,
+					DaysSinceActivity:     act.DaysSinceActivity,
+					ObservationSince:      act.ObservationSince,
+					RestartedAfterLastUse: act.RestartedAfterLastUse,
+				})
+			}
+		}
 	}
 
 	// Sort inventory largest first, then server/name.
@@ -1027,7 +1105,9 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 			return data.Cleanup[i].SizeMB > data.Cleanup[j].SizeMB
 		})
 	}
+	summary.BlockerCount = len(allBlockers)
 	if req.Sections.MigrationBlockers {
+		data.Blockers = allBlockers
 		sevRank := map[string]int{"high": 0, "medium": 1, "low": 2}
 		sort.Slice(data.Blockers, func(i, j int) bool {
 			if sevRank[data.Blockers[i].Severity] != sevRank[data.Blockers[j].Severity] {
@@ -1046,7 +1126,6 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	summary.UnmappedSizeMB = storage.RoundStorageMB(summary.UnmappedSizeMB)
 	summary.CleanupCandidateMB = storage.RoundStorageMB(summary.CleanupCandidateMB)
 	summary.ReclaimableFreeAndLogMB = storage.RoundStorageMB(summary.ReclaimableFreeAndLogMB)
-	summary.BlockerCount = len(data.Blockers)
 
 	if !req.Sections.DatabaseInventory {
 		data.Databases = []DatabaseRow{}
@@ -1074,7 +1153,37 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 	}
 
 	scrubReport(ds, summary.Redacted, &scopeLabel, &data)
+	if len(summary.Warnings) > 0 {
+		red := (*exporter.Redactor)(nil)
+		if summary.Redacted {
+			red = buildReportRedactor(ds)
+		}
+		for i := range summary.Warnings {
+			summary.Warnings[i] = scrubText(red, summary.Warnings[i])
+		}
+	}
 	return summary, data, scopeLabel
+}
+
+func ensureCSVTargetSectionEnabled(sec *ReportSections, target string) {
+	switch target {
+	case CSVTargetTopTables:
+		sec.TopTables = true
+	case CSVTargetCleanup:
+		sec.CleanupCandidates = true
+	case CSVTargetBlockers:
+		sec.MigrationBlockers = true
+	case CSVTargetDependencies:
+		sec.CrossDependencies = true
+	case CSVTargetAccounts:
+		sec.AccessAccounts = true
+	case CSVTargetAccessRisks:
+		sec.AccessRisks = true
+	case CSVTargetFailingJobs:
+		sec.FailingJobs = true
+	default:
+		sec.DatabaseInventory = true
+	}
 }
 
 func buildCrossDependencies(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map[string]bool, out *[]DependencyRow) {
@@ -1160,6 +1269,45 @@ func buildCrossDependencies(ds Dataset, ic *indexedContext, scopedDBSet, scopedS
 }
 
 func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map[string]bool, out *[]AccountRow) {
+	if len(ds.EvaluatedAccess) > 0 {
+		for _, ev := range ds.EvaluatedAccess {
+			if ev.LinkedLoginID != "" {
+				continue
+			}
+			if ev.DatabaseID != "" && !scopedDBSet[ev.DatabaseID] {
+				continue
+			}
+			if ev.DatabaseID == "" && !scopedSrvSet[ev.ServerID] {
+				continue
+			}
+			srv := ic.srvByID[ev.ServerID]
+			*out = append(*out, AccountRow{
+				ServerName:    srv.Name,
+				DatabaseName:  ev.DatabaseName,
+				PrincipalName: ev.PrincipalName,
+				PrincipalType: ev.PrincipalType,
+				IsPrivileged:  ev.AccessLevel == "admin",
+				IsDisabled:    ev.IsDisabled,
+				GrantCount:    ev.GrantCount,
+				DenyCount:     ev.DenyCount,
+				Custodian:     ev.Custodian,
+			})
+		}
+		sort.Slice(*out, func(i, j int) bool {
+			a, b := (*out)[i], (*out)[j]
+			if a.IsPrivileged != b.IsPrivileged {
+				return a.IsPrivileged
+			}
+			if a.DenyCount != b.DenyCount {
+				return a.DenyCount > b.DenyCount
+			}
+			if a.ServerName != b.ServerName {
+				return strings.ToLower(a.ServerName) < strings.ToLower(b.ServerName)
+			}
+			return strings.ToLower(a.PrincipalName) < strings.ToLower(b.PrincipalName)
+		})
+		return
+	}
 	grantsByPr := make(map[string]int)
 	deniesByPr := make(map[string]int)
 	for _, perm := range ds.Permissions {
@@ -1169,16 +1317,7 @@ func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map
 			grantsByPr[perm.PrincipalID]++
 		}
 	}
-	privViaRole := make(map[string]bool)
-	prByID := make(map[string]storage.PrincipalRecord, len(ds.Principals))
-	for _, p := range ds.Principals {
-		prByID[p.ID] = p
-	}
-	for _, m := range ds.Memberships {
-		if role, ok := prByID[m.RolePrincipalID]; ok && privilegedRoleSet[strings.ToLower(strings.TrimSpace(role.Name))] {
-			privViaRole[m.MemberPrincipalID] = true
-		}
-	}
+	privViaRole, _ := computeTransitiveRoles(ds.Principals, ds.Memberships)
 
 	for _, p := range ds.Principals {
 		if p.DatabaseID != "" && !scopedDBSet[p.DatabaseID] {
@@ -1193,7 +1332,7 @@ func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map
 			dbName = ic.dbByID[p.DatabaseID].Name
 		}
 		isPriv := p.IsSuperuserOrSysadmin || privViaRole[p.ID] || privilegedRoleSet[strings.ToLower(strings.TrimSpace(p.Name))]
-		cKey := strings.ToLower(storage.AnnotationKeyPrincipal(p.ServerID, dbName, p.Name))
+		custodian := lookupFallbackCustodian(ic, p.ServerID, dbName, p.Name, isPureRoleDefinition(p))
 		*out = append(*out, AccountRow{
 			ServerName:    srv.Name,
 			DatabaseName:  dbName,
@@ -1203,7 +1342,7 @@ func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map
 			IsDisabled:    p.IsDisabled,
 			GrantCount:    grantsByPr[p.ID],
 			DenyCount:     deniesByPr[p.ID],
-			Custodian:     ic.custodianByPK[cKey],
+			Custodian:     custodian,
 		})
 	}
 	sort.Slice(*out, func(i, j int) bool {
@@ -1219,6 +1358,68 @@ func buildAccounts(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map
 		}
 		return strings.ToLower(a.PrincipalName) < strings.ToLower(b.PrincipalName)
 	})
+}
+
+func computeTransitiveRoles(principals []storage.PrincipalRecord, memberships []storage.MembershipRecord) (privViaRole, writeViaRole map[string]bool) {
+	prByID := make(map[string]storage.PrincipalRecord, len(principals))
+	for _, p := range principals {
+		prByID[p.ID] = p
+	}
+	rolesByMember := make(map[string][]string, len(memberships))
+	for _, m := range memberships {
+		rolesByMember[m.MemberPrincipalID] = append(rolesByMember[m.MemberPrincipalID], m.RolePrincipalID)
+	}
+	privViaRole = make(map[string]bool)
+	writeViaRole = make(map[string]bool)
+	for _, p := range principals {
+		visited := map[string]bool{p.ID: true}
+		queue := []string{p.ID}
+		for len(queue) > 0 {
+			curr := queue[0]
+			queue = queue[1:]
+			for _, roleID := range rolesByMember[curr] {
+				if visited[roleID] {
+					continue
+				}
+				visited[roleID] = true
+				queue = append(queue, roleID)
+				role, ok := prByID[roleID]
+				if !ok {
+					continue
+				}
+				low := strings.ToLower(strings.TrimSpace(role.Name))
+				if role.IsSuperuserOrSysadmin || privilegedRoleSet[low] {
+					privViaRole[p.ID] = true
+				}
+				if writeRoleSet[low] {
+					writeViaRole[p.ID] = true
+				}
+			}
+		}
+	}
+	return privViaRole, writeViaRole
+}
+
+func lookupFallbackCustodian(ic *indexedContext, serverID, dbName, principalName string, isRole bool) string {
+	cKey := strings.ToLower(storage.AnnotationKeyPrincipal(serverID, dbName, principalName))
+	if c := ic.custodianByPK[cKey]; c != "" {
+		return c
+	}
+	if dbName != "" {
+		scope := "_dbuser"
+		if isRole {
+			scope = "_dbrole"
+		}
+		if c := ic.custodianByPK[strings.ToLower(storage.AnnotationKeyPrincipal(serverID, scope, principalName))]; c != "" {
+			return c
+		}
+		if !isRole {
+			if c := ic.custodianByPK[strings.ToLower(storage.AnnotationKeyPrincipal(serverID, "", principalName))]; c != "" {
+				return c
+			}
+		}
+	}
+	return ""
 }
 
 func resolveDBActivity(ds Dataset, ic *indexedContext, inboundCount map[string]int, db storage.DatabaseRecord, now time.Time) storage.DatabaseActivitySummary {
@@ -1240,6 +1441,7 @@ func resolveDBActivity(ds Dataset, ic *indexedContext, inboundCount map[string]i
 	}
 	return storage.ClassifyDatabaseActivity(now, usagePtr, storage.ActivityClassifyOptions{
 		UsageCapturedAt: capturedAt,
+		AutoClose:       storage.IsDatabaseAutoClose(db.MetadataJSON),
 		ActiveSessions:  ic.sessByDBKey[key],
 		InboundRefs:     inboundCount[db.ID],
 	})
@@ -1262,6 +1464,13 @@ func isWritePermissionName(name string) bool {
 	if upper == "" {
 		return false
 	}
+	// G16: never treat SELECT ALL USER SECURABLES (read-only) as a write permission.
+	if upper == "SELECT ALL USER SECURABLES" {
+		return false
+	}
+	if upper == "ALL" || upper == "ALL PRIVILEGES" {
+		return true
+	}
 	for _, kw := range writePermissionKeywords {
 		if strings.Contains(upper, kw) {
 			return true
@@ -1270,7 +1479,80 @@ func isWritePermissionName(name string) bool {
 	return false
 }
 
+func appendAccessRiskRow(out *[]AccessRiskRow, en bool, serverName, dbName, principalName, principalType string, isDisabled, isPriv, isWrite bool, grants, denies int, custodian string) {
+	var sev, code, detail string
+	switch {
+	case isDisabled && isPriv:
+		sev, code = "low", "disabled_privileged"
+		detail = tern(en, "Disabled account still holds privileged role/flags", "Cuenta deshabilitada que aún conserva privilegios elevados")
+	case isPriv && custodian == "":
+		sev, code = "high", "privileged_no_custodian"
+		detail = tern(en, "Privileged account without assigned custodian", "Cuenta privilegiada sin responsable asignado")
+	case isPriv:
+		sev, code = "medium", "privileged_account"
+		detail = tern(en, "Privileged account (custodian recorded)", "Cuenta privilegiada (con responsable registrado)")
+	case isWrite && custodian == "":
+		sev, code = "medium", "write_no_custodian"
+		detail = tern(en, "Write/DDL permissions without assigned custodian", "Permisos de escritura/DDL sin responsable asignado")
+	case denies > 0:
+		sev, code = "medium", "deny_override"
+		detail = tern(en, fmt.Sprintf("%d explicit DENY rule(s) active", denies), fmt.Sprintf("%d regla(s) DENY explícita(s) activa(s)", denies))
+	default:
+		return
+	}
+	if code != "deny_override" && denies > 0 {
+		detail += tern(en, fmt.Sprintf(" · %d DENY", denies), fmt.Sprintf(" · %d DENY", denies))
+	}
+	*out = append(*out, AccessRiskRow{
+		Severity:      sev,
+		RiskCode:      code,
+		ServerName:    serverName,
+		DatabaseName:  dbName,
+		PrincipalName: principalName,
+		PrincipalType: principalType,
+		Detail:        detail,
+		GrantCount:    grants,
+		DenyCount:     denies,
+		Custodian:     custodian,
+	})
+}
+
+func sortAccessRiskRows(out *[]AccessRiskRow) {
+	sevRank := map[string]int{"high": 0, "medium": 1, "low": 2}
+	sort.Slice(*out, func(i, j int) bool {
+		a, b := (*out)[i], (*out)[j]
+		if sevRank[a.Severity] != sevRank[b.Severity] {
+			return sevRank[a.Severity] < sevRank[b.Severity]
+		}
+		if a.ServerName != b.ServerName {
+			return strings.ToLower(a.ServerName) < strings.ToLower(b.ServerName)
+		}
+		return strings.ToLower(a.PrincipalName) < strings.ToLower(b.PrincipalName)
+	})
+}
+
 func buildAccessRisks(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet map[string]bool, en bool, out *[]AccessRiskRow) {
+	// G16: prefer canonical effective access levels computed by Access Governance when supplied.
+	if len(ds.EvaluatedAccess) > 0 {
+		for _, ev := range ds.EvaluatedAccess {
+			if ev.IsRole || ev.IsSystem || ev.LinkedLoginID != "" {
+				continue
+			}
+			if ev.DatabaseID != "" && !scopedDBSet[ev.DatabaseID] {
+				continue
+			}
+			if ev.DatabaseID == "" && !scopedSrvSet[ev.ServerID] {
+				continue
+			}
+			srv := ic.srvByID[ev.ServerID]
+			isPriv := ev.AccessLevel == "admin"
+			isWrite := ev.AccessLevel == "write"
+			appendAccessRiskRow(out, en, srv.Name, ev.DatabaseName, ev.PrincipalName, ev.PrincipalType, ev.IsDisabled, isPriv, isWrite, ev.GrantCount, ev.DenyCount, ev.Custodian)
+		}
+		sortAccessRiskRows(out)
+		return
+	}
+
 	grantsByPr := make(map[string]int)
 	deniesByPr := make(map[string]int)
 	writeByPr := make(map[string]bool)
@@ -1284,16 +1566,7 @@ func buildAccessRisks(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet 
 			}
 		}
 	}
-	prByID := make(map[string]storage.PrincipalRecord, len(ds.Principals))
-	for _, p := range ds.Principals {
-		prByID[p.ID] = p
-	}
-	privViaRole := make(map[string]bool)
-	for _, m := range ds.Memberships {
-		if role, ok := prByID[m.RolePrincipalID]; ok && privilegedRoleSet[strings.ToLower(strings.TrimSpace(role.Name))] {
-			privViaRole[m.MemberPrincipalID] = true
-		}
-	}
+	privViaRole, writeViaRole := computeTransitiveRoles(ds.Principals, ds.Memberships)
 
 	for _, p := range ds.Principals {
 		if isPureRoleDefinition(p) {
@@ -1310,57 +1583,13 @@ func buildAccessRisks(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet 
 		if p.DatabaseID != "" {
 			dbName = ic.dbByID[p.DatabaseID].Name
 		}
-		isPriv := p.IsSuperuserOrSysadmin || privViaRole[p.ID] || privilegedRoleSet[strings.ToLower(strings.TrimSpace(p.Name))]
-		cKey := strings.ToLower(storage.AnnotationKeyPrincipal(p.ServerID, dbName, p.Name))
-		custodian := ic.custodianByPK[cKey]
-		denies := deniesByPr[p.ID]
-		var sev, code, detail string
-		switch {
-		case p.IsDisabled && isPriv:
-			sev, code = "low", "disabled_privileged"
-			detail = tern(en, "Disabled account still holds privileged role/flags", "Cuenta deshabilitada que aún conserva privilegios elevados")
-		case isPriv && custodian == "":
-			sev, code = "high", "privileged_no_custodian"
-			detail = tern(en, "Privileged account without assigned custodian", "Cuenta privilegiada sin responsable asignado")
-		case isPriv:
-			sev, code = "medium", "privileged_account"
-			detail = tern(en, "Privileged account (custodian recorded)", "Cuenta privilegiada (con responsable registrado)")
-		case writeByPr[p.ID] && custodian == "":
-			sev, code = "medium", "write_no_custodian"
-			detail = tern(en, "Write/DDL permissions without assigned custodian", "Permisos de escritura/DDL sin responsable asignado")
-		case denies > 0:
-			sev, code = "medium", "deny_override"
-			detail = tern(en, fmt.Sprintf("%d explicit DENY rule(s) active", denies), fmt.Sprintf("%d regla(s) DENY explícita(s) activa(s)", denies))
-		default:
-			continue
-		}
-		if code != "deny_override" && denies > 0 {
-			detail += tern(en, fmt.Sprintf(" · %d DENY", denies), fmt.Sprintf(" · %d DENY", denies))
-		}
-		*out = append(*out, AccessRiskRow{
-			Severity:      sev,
-			RiskCode:      code,
-			ServerName:    srv.Name,
-			DatabaseName:  dbName,
-			PrincipalName: p.Name,
-			PrincipalType: p.PrincipalType,
-			Detail:        detail,
-			GrantCount:    grantsByPr[p.ID],
-			DenyCount:     denies,
-			Custodian:     custodian,
-		})
+		low := strings.ToLower(strings.TrimSpace(p.Name))
+		isPriv := p.IsSuperuserOrSysadmin || privViaRole[p.ID] || privilegedRoleSet[low]
+		isWrite := writeByPr[p.ID] || writeViaRole[p.ID] || writeRoleSet[low]
+		custodian := lookupFallbackCustodian(ic, p.ServerID, dbName, p.Name, false)
+		appendAccessRiskRow(out, en, srv.Name, dbName, p.Name, p.PrincipalType, p.IsDisabled, isPriv, isWrite, grantsByPr[p.ID], deniesByPr[p.ID], custodian)
 	}
-	sevRank := map[string]int{"high": 0, "medium": 1, "low": 2}
-	sort.Slice(*out, func(i, j int) bool {
-		a, b := (*out)[i], (*out)[j]
-		if sevRank[a.Severity] != sevRank[b.Severity] {
-			return sevRank[a.Severity] < sevRank[b.Severity]
-		}
-		if a.ServerName != b.ServerName {
-			return strings.ToLower(a.ServerName) < strings.ToLower(b.ServerName)
-		}
-		return strings.ToLower(a.PrincipalName) < strings.ToLower(b.PrincipalName)
-	})
+	sortAccessRiskRows(out)
 }
 
 func buildFailingJobs(ds Dataset, ic *indexedContext, scopedSrvSet map[string]bool, out *[]FailingJobRow) {
@@ -1439,7 +1668,7 @@ func formatLastUseCell(verdict, lastAt, obsSince string, restarted, en bool) str
 	}
 }
 
-func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activityByDBID map[string]storage.DatabaseActivitySummary, en bool) ([]storage.DatabaseRecord, string) {
+func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activityByDBID map[string]storage.DatabaseActivitySummary, en bool) ([]storage.DatabaseRecord, []storage.DatabaseRecord, string) {
 	srvSet := toSet(scope.ServerIDs)
 	dbSet := toSet(scope.DatabaseIDs)
 	statusSet := toSet(scope.OperationalStatuses)
@@ -1584,12 +1813,10 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 	label := strings.Join(parts, " · ")
 
 	out := make([]storage.DatabaseRecord, 0, len(ds.Databases))
+	var notVisible []storage.DatabaseRecord
 	for _, db := range ds.Databases {
 		srv := ic.srvByID[db.ServerID]
 		if !scope.IncludeSystemDBs && IsSystemDatabase(srv.Engine, db.Name) {
-			continue
-		}
-		if !scope.IncludeNotVisible && db.State == storage.DatabaseStateNotVisibleInLastScan {
 			continue
 		}
 		switch scope.Mode {
@@ -1625,9 +1852,13 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 				continue
 			}
 		}
+		if !scope.IncludeNotVisible && db.State == storage.DatabaseStateNotVisibleInLastScan {
+			notVisible = append(notVisible, db)
+			continue
+		}
 		out = append(out, db)
 	}
-	return out, label
+	return out, notVisible, label
 }
 
 func scrubReport(ds Dataset, redact bool, scopeLabel *string, data *ReportData) {
@@ -2004,6 +2235,9 @@ func inventoryColValue(row DatabaseRow, col string, en bool) string {
 	case "description":
 		return row.Description
 	case "size_total":
+		if !row.SizeMeasured && row.SizeMB <= 0 {
+			return tern(en, "Not measured", "Sin medir")
+		}
 		return formatSizeMB(row.SizeMB)
 	case "size_breakdown":
 		return formatBreakdown(row.DataMB, row.IndexMB, row.LogMB, row.FreeMB, en)

@@ -273,15 +273,18 @@ func (s *Scanner) scanUsageServer(ctx context.Context, ro queryRunner, serverID,
 		since := strings.TrimSpace(statsSince)
 		// B16: in PostgreSQL, NULL stats_reset means reset date is unknown (stats survive clean restarts),
 		// NOT pg_postmaster_start_time(). Keep StatsSince empty when stats_reset is NULL.
+		// G11: do NOT store pg_stat_database tup_returned/tup_fetched here because catalog scans
+		// (including TejonMap itself) increment them. User-table counters come from readDBTableUsage.
+		_ = readOps
+		_ = writeOps
 		meta.UsageStats = append(meta.UsageStats, storage.ObjectUsageStatRecord{
-			ID:           makeStableID("usgdb", serverKey, dbName),
-			ServerID:     serverID,
-			Scope:        "database",
-			DatabaseName: dbName,
-			ReadOps:      readOps,
-			WriteOps:     writeOps,
-			StatsSince:   since,
-			CapturedAt:   capturedAt,
+			ID:               makeStableID("usgdb", serverKey, dbName),
+			ServerID:         serverID,
+			Scope:            "database",
+			DatabaseName:     dbName,
+			StatsSince:       since,
+			CapturedAt:       capturedAt,
+			PreserveCounters: true,
 		})
 		count++
 	}
@@ -324,8 +327,10 @@ func (s *Scanner) readDBTableUsage(ctx context.Context, ro queryRunner, serverID
 
 	capturedAt := s.utcNow().Format(time.RFC3339)
 	var (
-		out         []storage.ObjectUsageStatRecord
-		maxDBReadAt string
+		out           []storage.ObjectUsageStatRecord
+		maxDBReadAt   string
+		totalReadOps  int64
+		totalWriteOps int64
 	)
 	for rows.Next() {
 		var (
@@ -341,8 +346,10 @@ func (s *Scanner) readDBTableUsage(ctx context.Context, ro queryRunner, serverID
 		if objName == "" {
 			continue
 		}
-		if lastReadAt > maxDBReadAt {
-			maxDBReadAt = lastReadAt
+		totalReadOps += readOps
+		totalWriteOps += writeOps
+		if lastReadAt != "" {
+			maxDBReadAt = storage.MaxUsageTimestamp(maxDBReadAt, lastReadAt)
 		}
 		out = append(out, storage.ObjectUsageStatRecord{
 			ID:           makeStableID("usgtbl", serverKey, dbName, schemaName, objName),
@@ -360,16 +367,17 @@ func (s *Scanner) readDBTableUsage(ctx context.Context, ro queryRunner, serverID
 	if rows.Err() != nil {
 		return nil, false
 	}
-	if maxDBReadAt != "" {
-		out = append(out, storage.ObjectUsageStatRecord{
-			ID:           makeStableID("usgdb", serverKey, dbName),
-			ServerID:     serverID,
-			Scope:        "database",
-			DatabaseName: dbName,
-			LastReadAt:   maxDBReadAt,
-			CapturedAt:   capturedAt,
-		})
-	}
+	// G11: always emit the database-level rollup from pg_stat_user_tables so catalog scans never count as usage.
+	out = append(out, storage.ObjectUsageStatRecord{
+		ID:           makeStableID("usgdb", serverKey, dbName),
+		ServerID:     serverID,
+		Scope:        "database",
+		DatabaseName: dbName,
+		LastReadAt:   maxDBReadAt,
+		ReadOps:      totalReadOps,
+		WriteOps:     totalWriteOps,
+		CapturedAt:   capturedAt,
+	})
 	return out, true
 }
 

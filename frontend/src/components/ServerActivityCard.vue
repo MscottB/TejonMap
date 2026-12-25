@@ -195,10 +195,28 @@ function isUnknownStat(u: ObjectUsageStat): boolean {
   return !u.last_write_at && !u.last_read_at && u.read_ops === 0 && u.write_ops === 0
 }
 
+function parseTimestampMs(raw: string | null | undefined): number {
+  const clean = (raw || '').trim()
+  if (!clean) return NaN
+  const ms = Date.parse(clean)
+  return Number.isFinite(ms) ? ms : NaN
+}
+
+function compareTimestampAsc(a: string | null | undefined, b: string | null | undefined): number {
+  const ma = parseTimestampMs(a)
+  const mb = parseTimestampMs(b)
+  if (Number.isFinite(ma) && Number.isFinite(mb)) {
+    return ma === mb ? 0 : ma < mb ? -1 : 1
+  }
+  return (a || '').localeCompare(b || '')
+}
+
 function maxDMLDate(u: ObjectUsageStat): string {
-  const native = u.last_write_at >= u.last_read_at ? u.last_write_at : u.last_read_at
+  const native = compareTimestampAsc(u.last_write_at, u.last_read_at) >= 0 ? u.last_write_at : u.last_read_at
   const obs = u.last_observed_activity_at ?? ''
-  return obs > native ? obs : native
+  if (!obs) return native
+  if (!native) return obs
+  return compareTimestampAsc(obs, native) > 0 ? obs : native
 }
 
 function hasDeltaOnlyActivity(u: ObjectUsageStat): boolean {
@@ -220,7 +238,7 @@ const usageRows = computed(() => {
       return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
     }
     if (usageSort.value === 'ddl_recent') {
-      if (a.ddl_modified_at !== b.ddl_modified_at) return b.ddl_modified_at.localeCompare(a.ddl_modified_at)
+      if (a.ddl_modified_at !== b.ddl_modified_at) return compareTimestampAsc(b.ddl_modified_at, a.ddl_modified_at)
       return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
     }
     const aDml = maxDMLDate(a)
@@ -234,12 +252,12 @@ const usageRows = computed(() => {
       const aEmpty = isUnusedStat(a)
       const bEmpty = isUnusedStat(b)
       if (aEmpty !== bEmpty) return aEmpty ? -1 : 1
-      if (aDml !== bDml) return aDml.localeCompare(bDml)
+      if (aDml !== bDml) return compareTimestampAsc(aDml, bDml)
       return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())
     }
     // recent_write (default)
-    if (a.last_write_at !== b.last_write_at) return b.last_write_at.localeCompare(a.last_write_at)
-    if (aDml !== bDml) return bDml.localeCompare(aDml)
+    if (a.last_write_at !== b.last_write_at) return compareTimestampAsc(b.last_write_at, a.last_write_at)
+    if (aDml !== bDml) return compareTimestampAsc(bDml, aDml)
     if (a.write_ops !== b.write_ops) return b.write_ops - a.write_ops
     if (a.read_ops !== b.read_ops) return b.read_ops - a.read_ops
     return usageTargetLabel(a).toLowerCase().localeCompare(usageTargetLabel(b).toLowerCase())

@@ -35,6 +35,19 @@ export function formatSizeMB(mb: number | null | undefined): string {
   return `${(gb / 1024).toFixed(2)} TB`
 }
 
+export function isDatabaseSizeMeasured(sizeMB: number | null | undefined, metadataJSON?: string | null): boolean {
+  if (sizeMB != null && Number.isFinite(sizeMB) && sizeMB > 0) return true
+  const raw = (metadataJSON ?? '').trim()
+  if (!raw) return false
+  try {
+    const parsed = JSON.parse(raw) as { size_measured?: boolean; storage?: { measured_at?: string } }
+    if (typeof parsed.size_measured === 'boolean') return parsed.size_measured
+    return Boolean(parsed.storage?.measured_at)
+  } catch {
+    return false
+  }
+}
+
 export function parseDatabaseStorage(metadataJSON?: string | null): DatabaseStorageInfo | null {
   const raw = (metadataJSON ?? '').trim()
   if (!raw) return null

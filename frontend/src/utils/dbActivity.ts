@@ -23,11 +23,18 @@ export function activityBadgeClass(act: DatabaseActivitySummary): string {
 
 export function formatActivityShortLabel(
   act: DatabaseActivitySummary | null | undefined,
-  t: Translate
+  t: Translate,
+  locale?: string
 ): string {
   if (!act || act.verdict === 'unknown') return ''
   if (act.verdict === 'active') {
     if (act.active_sessions > 0) {
+      if (act.captured_at) {
+        return t('activity.verdict.activeSessionsAt', {
+          count: act.active_sessions,
+          at: formatLocalDateTime(act.captured_at, locale),
+        })
+      }
       return t('activity.verdict.activeSessions', { count: act.active_sessions })
     }
     if (act.days_since_activity === 0) return t('activity.verdict.activeToday')
@@ -59,7 +66,7 @@ export function formatActivityTooltip(
 ): string {
   if (!act) return ''
   const parts: string[] = []
-  const short = formatActivityShortLabel(act, t)
+  const short = formatActivityShortLabel(act, t, locale)
   if (short) parts.push(short)
   if (act.last_activity_at) {
     const formatted = formatLocalDateTime(act.last_activity_at, locale)
@@ -73,6 +80,13 @@ export function formatActivityTooltip(
     parts.push(
       t('activity.verdict.observedSince', {
         since: formatLocalDateTime(act.observation_since, locale),
+      })
+    )
+  }
+  if (act.captured_at) {
+    parts.push(
+      t('activity.verdict.capturedAt', {
+        at: formatLocalDateTime(act.captured_at, locale),
       })
     )
   }

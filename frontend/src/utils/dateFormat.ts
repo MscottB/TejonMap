@@ -25,7 +25,11 @@ export function formatLocalDate(
 ): string {
   const clean = (raw || '').trim()
   if (!clean) return ''
-  const dt = new Date(clean)
+  // G18: parse date-only ISO strings as local calendar dates so UTC-3/UTC-4 never shifts back 1 day.
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean)
+  const dt = dateOnly
+    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+    : new Date(clean)
   if (Number.isNaN(dt.getTime())) return clean
   return dt.toLocaleDateString(dateLocaleFor(appLocale), {
     year: 'numeric',

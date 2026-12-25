@@ -1459,6 +1459,8 @@ export const en: Record<MessageKey, string> = {
   'storage.estimatedFootprintTooltip': 'Deduplicated sum of linked servers, DBs, and tables (no double counting)',
   'storage.readOnlyMetaHint': 'Estimated from engine metadata (0 rows read)',
   'storage.serverTotalSizeTooltip': 'Sum of cataloged user databases',
+  'storage.notMeasured': 'Not measured',
+  'storage.unmeasuredCountHint': '{count} DB unmeasured',
   'storage.colSizingTitle': 'Column sizing hints',
   'storage.fixedBytesTooltip': 'Theoretical fixed width per row: ~{bytes} bytes (metadata)',
   'storage.inspectorSummaryTitle': 'Estimated storage',

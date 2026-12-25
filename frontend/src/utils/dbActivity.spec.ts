@@ -53,8 +53,11 @@ describe('dbActivity utils', () => {
       verdict: 'active',
       active_sessions: 4,
       days_since_activity: 0,
+      captured_at: '2026-12-18T15:00:00Z',
     }
-    expect(formatActivityShortLabel(sessActive, t)).toContain('4')
+    expect(formatActivityShortLabel(sessActive, t, 'es')).toContain('4')
+    expect(formatActivityShortLabel(sessActive, t, 'es')).toContain('2026')
+    expect(formatActivityTooltip(sessActive, t, 'es')).toContain('Escaneado:')
 
     const shortWin: DatabaseActivitySummary = {
       ...base,

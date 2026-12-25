@@ -190,6 +190,46 @@ function colHint(col: string): string | undefined {
   }
 }
 
+function formatReportLastUse(
+  verdict: string | undefined,
+  lastAt: string | undefined,
+  obsSince: string | undefined,
+  restarted: boolean | undefined,
+  daysInactive: number | undefined,
+  includeDays: boolean,
+): string {
+  const dt = fmtDate(lastAt)
+  let base: string
+  switch (verdict) {
+    case 'active':
+      base = dt || t('activity.verdict.active')
+      break
+    case 'quiet':
+      if (dt) {
+        base = dt
+      } else if (obsSince) {
+        base = `${t('activity.verdict.quiet')} (${fmtDate(obsSince) || obsSince})`
+      } else {
+        base = t('activity.verdict.quiet')
+      }
+      break
+    case 'active_no_date':
+      base = dt || t('activity.verdict.activeNoDate')
+      break
+    case 'short_window':
+      base = t('activity.verdict.shortWindow')
+      break
+    default:
+      base = dt || '—'
+      break
+  }
+  if (restarted && base !== '—') base += ' ↺'
+  if (includeDays && daysInactive !== undefined && daysInactive >= 0 && base !== '—') {
+    base += ` (${daysInactive} d)`
+  }
+  return base
+}
+
 function colCell(row: ReportDatabaseRow, col: string): string {
   switch (col) {
     case 'server': return row.server_name
@@ -202,7 +242,8 @@ function colCell(row: ReportDatabaseRow, col: string): string {
     case 'applications': return row.applications
     case 'owner': return row.owner
     case 'description': return row.description
-    case 'size_total': return formatSizeMB(row.size_mb) || '0 MB'
+    case 'size_total':
+      return row.size_measured === false && row.size_mb <= 0 ? t('storage.notMeasured') : (formatSizeMB(row.size_mb) || '0 MB')
     case 'size_breakdown': {
       const parts: string[] = []
       if (row.data_mb > 0) parts.push(`${t('storage.data')} ${formatSizeMB(row.data_mb)}`)
@@ -214,14 +255,8 @@ function colCell(row: ReportDatabaseRow, col: string): string {
     case 'objects_count': return String(row.objects_count)
     case 'routines_count': return String(row.routines_count)
     case 'activity': return row.read_ops === 0 && row.write_ops === 0 ? '—' : `${row.read_ops} / ${row.write_ops}`
-    case 'last_use': {
-      const dt = fmtDate(row.last_activity_at)
-      const restart = row.restarted_after_last_use ? ' ↺' : ''
-      if (dt) return `${dt}${restart}`
-      if (row.activity_verdict === 'short_window') return t('activity.verdict.shortWindow')
-      if (row.activity_verdict === 'active_no_date') return t('activity.verdict.activeNoDate')
-      return '—'
-    }
+    case 'last_use':
+      return formatReportLastUse(row.activity_verdict, row.last_activity_at, row.observation_since, row.restarted_after_last_use, row.days_since_activity, false)
     case 'days_inactive':
       return row.days_since_activity !== undefined && row.days_since_activity >= 0 ? String(row.days_since_activity) : '—'
     case 'sessions': return String(row.active_sessions)
@@ -503,6 +538,15 @@ const glossaryItems = computed(() => [
           </dl>
         </div>
 
+        <div
+          v-if="preview.summary.incomplete_data && preview.summary.warnings?.length"
+          data-testid="report-incomplete-banner"
+          class="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 shadow-sm"
+        >
+          <span class="font-semibold">{{ t('reports.incompleteDataTitle') }}:</span>
+          <span class="ml-1">{{ preview.summary.warnings.join(' · ') }}</span>
+        </div>
+
         <div v-if="request.sections.executive_kpis && effectiveKPIs.length" class="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">
           <template v-for="kpi in effectiveKPIs" :key="kpi">
             <div v-if="kpi === 'servers'" data-testid="report-kpi-servers" class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -516,8 +560,17 @@ const glossaryItems = computed(() => [
             </div>
             <div v-else-if="kpi === 'total_size'" data-testid="report-kpi-total_size" class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiTotalSize') }}</div>
-              <div class="mt-1 text-xl font-bold text-teal-800">{{ formatSizeMB(preview.summary.total_size_mb) || '0 MB' }}</div>
+              <div class="mt-1 text-xl font-bold text-teal-800">
+                {{
+                  preview.summary.total_size_mb <= 0 && (preview.summary.unmeasured_size_db_count ?? 0) > 0 && (preview.summary.unmeasured_size_db_count ?? 0) >= preview.summary.databases_count
+                    ? t('storage.notMeasured')
+                    : (formatSizeMB(preview.summary.total_size_mb) || '0 MB')
+                }}
+              </div>
               <div v-if="totalBreakdown" data-testid="report-kpi-total-breakdown" class="mt-0.5 break-words text-[10px] text-slate-500">{{ totalBreakdown }}</div>
+              <div v-if="(preview.summary.unmeasured_size_db_count ?? 0) > 0" data-testid="report-kpi-unmeasured-count" class="mt-0.5 text-[10px] font-medium text-amber-800">
+                {{ t('storage.unmeasuredCountHint', { count: preview.summary.unmeasured_size_db_count ?? 0 }) }}
+              </div>
             </div>
             <div v-else-if="kpi === 'identified'" data-testid="report-kpi-identified" class="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{{ t('reports.kpiIdentified') }}</div>
@@ -874,10 +927,10 @@ const glossaryItems = computed(() => [
                   <td class="whitespace-nowrap px-2 py-1.5">{{ r.server_name }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 font-medium text-slate-800">{{ r.database_name }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5">{{ statusDisplayLabel(r.status, t) }}</td>
-                  <td class="whitespace-nowrap px-2 py-1.5">{{ fmtDate(r.last_activity_at) || '—' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5">{{ formatReportLastUse(r.activity_verdict, r.last_activity_at, r.observation_since, r.restarted_after_last_use, r.days_since_activity, true) }}</td>
                   <td class="max-w-[240px] break-words px-2 py-1.5 text-slate-600">{{ r.reason }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ r.inbound_refs }}</td>
-                  <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.size_mb) || '0 MB' }}</td>
+                  <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ r.size_measured === false && r.size_mb <= 0 ? t('storage.notMeasured') : (formatSizeMB(r.size_mb) || '0 MB') }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.free_mb) || '—' }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{{ formatSizeMB(r.excess_log_mb) || '—' }}</td>
                   <td class="whitespace-nowrap px-2 py-1.5 text-right font-semibold tabular-nums text-amber-800">{{ formatSizeMB(r.reclaimable_mb) || '0 MB' }}</td>

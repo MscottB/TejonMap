@@ -145,6 +145,7 @@ func (idx *Index) buildDatabaseSummary(db storage.DatabaseRecord, b *dbDocsBucke
 		DatabaseName: db.Name,
 		CanonicalKey: storage.AnnotationKeyDatabase(db.ServerID, db.Name),
 		SizeMB:       storage.RoundStorageMB(db.SizeMB),
+		SizeMeasured: storage.IsDatabaseSizeMeasured(db.SizeMB, db.MetadataJSON),
 		UpdatedAt:    strings.TrimSpace(db.LastSeenAt),
 	}
 	if stInfo, ok := storage.ExtractDatabaseStorage(db.MetadataJSON); ok {
@@ -226,6 +227,7 @@ func buildDatabaseDetail(
 		DBStatus:                 sum.DBStatus,
 		DatabaseState:            sum.DatabaseState,
 		SizeMB:                   sum.SizeMB,
+		SizeMeasured:             sum.SizeMeasured,
 		Storage:                  sum.Storage,
 		Activity:                 sum.Activity,
 		TopObjectsBySize:         buildTopObjectsBySize(db.ID, allObjects, 15),

@@ -1054,6 +1054,7 @@ func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 		"info_schema_column_privs":      queryInfoSchemaColumnPrivs,
 		"perf_schema_setting":     queryPerfSchemaSetting,
 		"server_uptime":           queryServerUptime,
+		"server_tz_offset":        queryServerTZOffsetSeconds,
 		"perf_schema_programs":    queryPerfSchemaProgramStats,
 		"event_scheduler_setting": queryEventSchedulerSetting,
 		"scheduled_events":        queryScheduledEvents,

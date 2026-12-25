@@ -325,7 +325,7 @@ export const helpEs = {
   'helpCenter.mod.reports.b2':
     'Alcance combinado: todo el espacio, uno o varios servidores (con endpoint y conteo de BDs), bases exactas multiservidor, aplicación o grupo de favoritos, más filtros de estado, sin dueño y días sin uso (30, 60, 90 o 180).',
   'helpCenter.mod.reports.b3':
-    'KPIs, columnas y criterios ajustables: elige indicadores del resumen ejecutivo y columnas tanto en inventario (Host / IP, Puerto, Instancia, Último uso, Lecturas / Escrituras, Rutinas, Sesiones) como en tablas pesadas («Sin usar (interno)» = Total − Datos − Índices − LOB/TOAST), con reglas y fórmula visibles de candidatas a limpieza.',
+    'KPIs, columnas y criterios ajustables: elige indicadores del resumen ejecutivo y columnas tanto en inventario (Host / IP, Puerto, Instancia, Último uso, Lecturas / Escrituras, Rutinas, Sesiones) como en tablas pesadas («Sin usar (interno)» = Total − Datos − Índices − LOB/TOAST), con reglas y fórmula visibles de candidatas a limpieza y de log excesivo (Log − (Datos + Índices)).',
   'helpCenter.mod.reports.b4':
     'Bloques opcionales de riesgos de acceso multiservidor y tareas programadas con fallos, con exportación a HTML autocontenido (logo de TejonMap opcional y listo para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown.',
   'helpCenter.mod.reports.b5':
@@ -513,7 +513,7 @@ export const helpEs = {
     'Conjunto de servidores, bases de datos, tablas, vistas, rutinas, cuentas y sistemas externos vinculados a una aplicación o servicio en TejonMap, con visibilidad de activos compartidos con otras apps.',
   'helpCenter.gloss.inactivity.term': 'Inactividad / Último uso',
   'helpCenter.gloss.inactivity.def':
-    'Evaluación confiable del uso real de cada BD sin leer filas: conserva las fechas más recientes tras reinicios, detecta actividad por variación de contadores entre escaneos y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.',
+    'Evaluación confiable del uso real de cada BD sin leer filas: cuenta los días hasta la fecha del escaneo (y desde su creación si es reciente), excluye lecturas del propio escaneo en PostgreSQL, marca Sin datos ante AUTO_CLOSE o sin contadores de lectura (performance_schema apagado), conserva fechas tras reinicios y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.',
   'helpCenter.gloss.lineage.term': 'Linaje',
   'helpCenter.gloss.lineage.def': 'Vista del Explorador que muestra qué rutinas forman una tabla (escriben en ella), de dónde toman los datos y a qué alimenta. Se deduce del código de las rutinas escaneadas.',
   'helpCenter.gloss.baseline.term': 'Línea base (Baseline)',

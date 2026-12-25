@@ -270,7 +270,11 @@ func (s *Service) ExportSavedQueriesJSON(ids []string) (string, error) {
 	}
 	var redactor *exporter.Redactor
 	if s.currentPolicy().EnforceHostRedaction {
-		redactor = s.buildCatalogRedactor(ctx)
+		var rErr error
+		redactor, rErr = s.buildCatalogRedactor(ctx)
+		if rErr != nil {
+			return "", fmt.Errorf("cannot build anonymization redactor: %w", rErr)
+		}
 		for _, q := range all {
 			if q.RecommendedAccount != "" {
 				redactor.RegisterLogin(scanner.SanitizeSecrets(q.RecommendedAccount))

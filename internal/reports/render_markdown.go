@@ -38,6 +38,11 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 		summary.Redacted,
 	)
 
+	if summary.IncompleteData && len(summary.Warnings) > 0 {
+		fmt.Fprintf(&b, "> **%s:** %s\n\n",
+			tern(en, "Incomplete report data", "Datos incompletos en el reporte"),
+			mdCell(strings.Join(summary.Warnings, " · ")))
+	}
 	if req.Sections.ExecutiveKPIs && len(req.Sections.KPIItems) > 0 {
 		fmt.Fprintf(&b, "## %s\n\n", tern(en, "Executive Summary", "Resumen Ejecutivo"))
 		fmt.Fprintf(&b, "| %s | %s |\n| --- | ---: |\n", tern(en, "Metric", "Métrica"), tern(en, "Value", "Valor"))
@@ -49,7 +54,14 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases", "Bases de datos"), summary.DatabasesCount)
 				fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Tables", "Tablas"), summary.TablesCount)
 			case "total_size":
-				fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
+				if summary.TotalSizeMB <= 0 && summary.UnmeasuredSizeDBCount > 0 && summary.UnmeasuredSizeDBCount >= summary.DatabasesCount {
+					fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Total size", "Peso total"), tern(en, "Not measured", "Sin medir"))
+				} else {
+					fmt.Fprintf(&b, "| %s | %s (%.4f MB) |\n", tern(en, "Total size", "Peso total"), formatSizeMB(summary.TotalSizeMB), summary.TotalSizeMB)
+				}
+				if summary.UnmeasuredSizeDBCount > 0 {
+					fmt.Fprintf(&b, "| %s | %d |\n", tern(en, "Databases without measured size", "Bases sin tamaño medido"), summary.UnmeasuredSizeDBCount)
+				}
 				if breakdown := formatBreakdown(summary.DataMB, summary.IndexMB, summary.LogMB, summary.FreeMB, en); breakdown != "" {
 					fmt.Fprintf(&b, "| %s | %s |\n", tern(en, "Storage breakdown", "Desglose (Datos / Índices / Log / Libre)"), mdCell(breakdown))
 				}
@@ -240,9 +252,13 @@ func renderMarkdown(req ReportRequest, ds Dataset, summary ReportSummary, data R
 				if r.DaysSinceActivity >= 0 && lastUse != "—" {
 					lastUse += fmt.Sprintf(" (%d d)", r.DaysSinceActivity)
 				}
+				cleanupSize := formatSizeMB(r.SizeMB)
+				if !r.SizeMeasured && r.SizeMB <= 0 {
+					cleanupSize = tern(en, "Not measured", "Sin medir")
+				}
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s | %s |\n",
 					mdCell(r.ServerName), mdCell(r.DatabaseName), mdCell(statusLabel(r.Status, en)), mdCell(lastUse), mdCell(r.Reason), r.InboundRefs,
-					formatSizeMB(r.SizeMB), formatSizeMB(r.FreeMB), formatSizeMB(r.ExcessLogMB), formatSizeMB(r.ReclaimableMB))
+					cleanupSize, formatSizeMB(r.FreeMB), formatSizeMB(r.ExcessLogMB), formatSizeMB(r.ReclaimableMB))
 			}
 			b.WriteByte('\n')
 		}

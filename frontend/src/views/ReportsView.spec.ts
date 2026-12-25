@@ -549,7 +549,7 @@ describe('ReportsView', () => {
     expect(breakdown).toContain('Índices')
     expect(breakdown).toContain('Log')
     expect(breakdown).toContain('Libre')
-    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').attributes('title')).toContain('Log − Datos')
+    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').attributes('title')).toContain('Log − (Datos + Índices)')
 
     // Cleanup template exposes configurable cleanup criteria.
     await wrapper.get('[data-testid="report-tpl-cleanup"]').trigger('click')
@@ -743,7 +743,7 @@ describe('ReportsView', () => {
     await wrapper.get('[data-testid="report-kpi-opt-cleanup"]').setValue(false)
     expect(wrapper.find('[data-testid="report-kpi-reclaimable"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="report-kpi-cleanup"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').text()).toContain('Libre interno + Log > Datos')
+    expect(wrapper.get('[data-testid="report-kpi-reclaimable"]').text()).toContain('Libre interno + Log > (Datos + Índ.)')
 
     // Top Tables column selection + renamed "Sin usar (interno)".
     const unusedLabel = wrapper.get('[data-testid="report-toptbl-col-unused"]').element.parentElement?.textContent ?? ''
@@ -802,5 +802,114 @@ describe('ReportsView', () => {
     const onlyCsvReq = generateSpy.mock.calls.at(-1)?.[0]
     expect(onlyCsvReq.branding.format).toBe('csv')
     expect(onlyCsvReq.branding.csv_target).toBe('top_tables')
+  })
+
+  it('PR2 (G13/G15/G17): shows Not measured counts, incomplete banner, Cleanup active last_use, and keeps CSV target enabled', async () => {
+    const generateSpy = vi.fn().mockResolvedValue({
+      format: 'csv', content: 'x', suggested_filename: 'r.csv', byte_size: 1,
+      summary: { servers_count: 1, databases_count: 2, tables_count: 0, total_size_mb: 0, data_mb: 0, index_mb: 0, log_mb: 0, free_mb: 0, identified_db_count: 0, identified_size_mb: 0, unmapped_db_count: 2, unmapped_size_mb: 0, cleanup_candidate_count: 1, cleanup_candidate_mb: 0, reclaimable_free_and_log_mb: 0, blocker_count: 1, idle_db_count: 0, access_risk_count: 0, failing_job_count: 0, redacted: false, policy_forced_redaction: false, generated_at: '2026-12-24T12:00:00Z' },
+    })
+    setApiOverride({
+      ...createFallbackMockApi(),
+      getReportCatalogMeta: vi.fn().mockResolvedValue({
+        servers: [{ id: 'srv-1', name: 'PG-01', engine: 'postgres', database_count: 2, total_size_mb: 0, unmeasured_db_count: 2 }],
+        databases: [{ id: 'db-1', server_id: 'srv-1', server_name: 'PG-01', engine: 'postgres', name: 'app', state: 'ONLINE', operational_status: 'active', size_mb: 0, size_measured: false, has_app: false, app_names: '', is_favorite: false, is_system: false }],
+        applications: [],
+        bookmark_groups: [],
+        workspace_name: 'WS',
+        enforce_host_redaction: false,
+      }),
+      listReportPresets: vi.fn().mockResolvedValue([]),
+      previewCustomReport: vi.fn().mockResolvedValue({
+        scope_label: 'Todo',
+        preview_limit: 100,
+        summary: {
+          servers_count: 1,
+          databases_count: 2,
+          tables_count: 0,
+          total_size_mb: 0,
+          unmeasured_size_db_count: 2,
+          data_mb: 0,
+          index_mb: 0,
+          log_mb: 0,
+          free_mb: 0,
+          identified_db_count: 0,
+          identified_size_mb: 0,
+          unmapped_db_count: 2,
+          unmapped_size_mb: 0,
+          cleanup_candidate_count: 1,
+          cleanup_candidate_mb: 0,
+          reclaimable_free_and_log_mb: 0,
+          blocker_count: 1,
+          idle_db_count: 0,
+          access_risk_count: 0,
+          failing_job_count: 0,
+          redacted: false,
+          policy_forced_redaction: false,
+          incomplete_data: true,
+          warnings: ['sessions unavailable (PG-01)'],
+          generated_at: '2026-12-24T12:00:00Z',
+        },
+        data: {
+          databases: [{
+            server_id: 'srv-1', server_name: 'PG-01', engine: 'postgres', engine_version: '16',
+            database_id: 'db-1', database_name: 'app', state: 'ONLINE', operational_status: 'active',
+            applications: '', owner: '', description: '', size_mb: 0, size_measured: false,
+            data_mb: 0, index_mb: 0, log_mb: 0, free_mb: 0, objects_count: 0, views_count: 0,
+            routines_count: 0, read_ops: 0, write_ops: 0, last_activity_at: '', activity_verdict: 'active',
+            days_since_activity: 0, inbound_refs: 0, active_sessions: 1, last_scanned_at: '2026-12-24T12:00:00Z',
+            is_favorite: false,
+          }],
+          top_tables: [],
+          blockers: [],
+          dependencies: [],
+          accounts: [],
+          access_risks: [],
+          failing_jobs: [],
+          cleanup: [{
+            server_name: 'PG-01', database_name: 'app', status: 'active', reason: 'test', inbound_refs: 0,
+            size_mb: 0, size_measured: false, free_mb: 0, excess_log_mb: 0, reclaimable_mb: 0,
+            applications: '', activity_verdict: 'active', last_activity_at: '', days_since_activity: 0,
+          }],
+          total_databases: 1,
+          total_top_tables: 0,
+          total_blockers: 0,
+          total_dependencies: 0,
+          total_accounts: 0,
+          total_access_risks: 0,
+          total_failing_jobs: 0,
+          total_cleanup: 1,
+        },
+      }),
+      generateCustomReport: generateSpy,
+      saveTextExportFile: vi.fn().mockResolvedValue('C:/tmp/r.csv'),
+    })
+
+    const wrapper = mount(ReportsView, { global: { stubs: { teleport: true } } })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="report-kpi-total_size"]').text()).toContain('Sin medir')
+    expect(wrapper.get('[data-testid="report-kpi-unmeasured-count"]').text()).toContain('2 BD sin medir')
+    expect(wrapper.get('[data-testid="report-incomplete-banner"]').text()).toContain('sessions unavailable (PG-01)')
+    expect(wrapper.get('[data-testid="report-preview-database_inventory"]').text()).toContain('Activa')
+    // Switch to cleanup template so cleanup preview is shown.
+    await wrapper.get('[data-testid="report-sec-cleanup"]').setValue(true)
+    await wrapper.get('[data-testid="report-sec-top_tables"]').setValue(true)
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="report-preview-cleanup"]').text()).toContain('Activa')
+
+    // Export scope omits top_tables, yet CSV target = top_tables must stay enabled!
+    await wrapper.get('[data-testid="report-export-scope-btn"]').trigger('click')
+    await wrapper.get('[data-testid="report-export-sec-top_tables"]').setValue(false)
+    await wrapper.get('[data-testid="report-csv-target"]').setValue('top_tables')
+    await wrapper.get('[data-testid="report-save-csv"]').trigger('click')
+    await flushPromises()
+    const csvReq = generateSpy.mock.calls.at(-1)?.[0]
+    expect(csvReq.branding.format).toBe('csv')
+    expect(csvReq.branding.csv_target).toBe('top_tables')
+    expect(csvReq.sections.top_tables).toBe(true)
   })
 })

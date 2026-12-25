@@ -23,9 +23,10 @@ type ServerConfig struct {
 	Password          string
 	TLSMode           storage.TLSMode
 	TrustServerCert   bool
-	ROOverrideAllowed bool
-	LowImpact         bool
-	Timeout           time.Duration
+	ROOverrideAllowed     bool
+	LowImpact             bool
+	MeasureMissingDBSizes bool
+	Timeout               time.Duration
 }
 
 // ServerConfigFromRecord maps a persisted ServerRecord and runtime credentials into ServerConfig.

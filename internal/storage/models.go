@@ -344,6 +344,7 @@ type ObjectUsageStatRecord struct {
 	CapturedAt             string `json:"captured_at"`
 	LastObservedActivityAt string `json:"last_observed_activity_at"`
 	FirstObservedAt        string `json:"first_observed_at"`
+	PreserveCounters       bool   `json:"-"` // partial DDL/meta-only upsert: never zero or overwrite existing DML counters
 }
 
 type ServerMetaSnapshot struct {

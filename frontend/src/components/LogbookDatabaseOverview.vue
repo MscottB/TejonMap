@@ -345,6 +345,13 @@ function routineBadge(routineType: string): string {
                   {{ formatSizeMB(db.size_mb) }}
                 </span>
                 <span
+                  v-else-if="db.size_measured === false"
+                  :data-testid="`overview-db-size-unmeasured-${db.database_id}`"
+                  class="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-500"
+                >
+                  {{ t('storage.notMeasured') }}
+                </span>
+                <span
                   v-if="db.database_state === 'NOT_VISIBLE_IN_LAST_SCAN'"
                   :data-testid="`overview-db-not-visible-badge-${db.database_id}`"
                   class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-900"
@@ -360,7 +367,7 @@ function routineBadge(routineType: string): string {
                   {{ dbStatusLabel(resolveDbStatus(db.database_id, db.db_status) as DatabaseStatus) }}
                 </span>
                 <span
-                  v-if="db.activity && formatActivityShortLabel(db.activity, t)"
+                  v-if="db.activity && formatActivityShortLabel(db.activity, t, locale)"
                   :data-testid="`overview-db-activity-badge-${db.database_id}`"
                   :title="formatActivityTooltip(db.activity, t, locale)"
                   class="rounded border px-1.5 py-0.5 text-[9px] font-bold"

@@ -105,6 +105,43 @@ func ExtractDatabaseStorage(metadataJSON string) (DatabaseStorageInfo, bool) {
 	return norm, true
 }
 
+// IsDatabaseSizeMeasured reports whether a database's size has actually been measured
+// (non-zero size_mb, explicit size_measured=true, or a recorded storage.measured_at timestamp).
+func IsDatabaseSizeMeasured(sizeMB float64, metadataJSON string) bool {
+	if sizeMB > 0 {
+		return true
+	}
+	raw := strings.TrimSpace(metadataJSON)
+	if raw == "" {
+		return false
+	}
+	var envelope struct {
+		SizeMeasured *bool                `json:"size_measured"`
+		Storage      *DatabaseStorageInfo `json:"storage"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		return false
+	}
+	if envelope.SizeMeasured != nil {
+		return *envelope.SizeMeasured
+	}
+	return envelope.Storage != nil && strings.TrimSpace(envelope.Storage.MeasuredAt) != ""
+}
+
+// WithDatabaseSizeMeasured records whether a database's size has been measured in MetadataJSON.
+func WithDatabaseSizeMeasured(metadataJSON string, measured bool) string {
+	m := map[string]any{}
+	if raw := strings.TrimSpace(metadataJSON); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &m)
+	}
+	m["size_measured"] = measured
+	b, err := json.Marshal(m)
+	if err != nil {
+		return metadataJSON
+	}
+	return string(b)
+}
+
 // WithDatabaseStorage merges DatabaseStorageInfo into MetadataJSON["storage"] while preserving all other keys.
 func WithDatabaseStorage(metadataJSON string, info DatabaseStorageInfo) string {
 	norm := normalizeDatabaseStorage(info)
@@ -249,6 +286,9 @@ func (s *Store) UpdateDatabaseStorageSizing(
 				return fmt.Errorf("read database metadata %s: %w", dbID, err)
 			}
 			nextMeta := WithDatabaseStorage(existingMeta, *dbStorage)
+			if dbSizeMB > 0 || dbStorage.MeasuredAt != "" {
+				nextMeta = WithDatabaseSizeMeasured(nextMeta, true)
+			}
 			if nextMeta != existingMeta {
 				if _, err := tx.ExecContext(ctx, `UPDATE databases SET metadata_json = ? WHERE id = ?`, nextMeta, dbID); err != nil {
 					return fmt.Errorf("update database storage metadata %s: %w", dbID, err)
@@ -258,6 +298,15 @@ func (s *Store) UpdateDatabaseStorageSizing(
 		if dbSizeMB > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE databases SET size_mb = ? WHERE id = ?`, RoundStorageMB(dbSizeMB), dbID); err != nil {
 				return fmt.Errorf("update database size %s: %w", dbID, err)
+			}
+			if dbStorage == nil {
+				var existingMeta string
+				if err := tx.QueryRowContext(ctx, `SELECT metadata_json FROM databases WHERE id = ?`, dbID).Scan(&existingMeta); err == nil {
+					nextMeta := WithDatabaseSizeMeasured(existingMeta, true)
+					if nextMeta != existingMeta {
+						_, _ = tx.ExecContext(ctx, `UPDATE databases SET metadata_json = ? WHERE id = ?`, nextMeta, dbID)
+					}
+				}
 			}
 		}
 		if len(updates) == 0 {

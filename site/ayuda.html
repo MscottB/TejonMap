@@ -22,7 +22,7 @@
             <img src="assets/appicon.png" alt="" width="28" height="28" />
           </span>
           <span class="brand-name">Tejon<span class="brand-map">Map</span></span>
-          <code id="header-version-pill" class="brand-ver">v2.40.1</code>
+          <code id="header-version-pill" class="brand-ver">v2.40.2</code>
         </a>
 
         <nav class="site-nav" aria-label="Navegación principal" data-i18n-attr="aria-label:nav.ariaLabel">
@@ -1046,7 +1046,7 @@
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="I">
                   <dt data-i18n="help.gloss.inactivity.t">Inactividad / Último uso</dt>
-                  <dd data-i18n="help.gloss.inactivity.d">Evaluación confiable del uso real de cada BD sin leer filas: conserva las fechas más recientes tras reinicios, detecta actividad por variación de contadores entre escaneos y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.</dd>
+                  <dd data-i18n="help.gloss.inactivity.d">Evaluación confiable del uso real de cada BD sin leer filas: cuenta los días hasta la fecha del escaneo (y desde su creación si es reciente), excluye lecturas del propio escaneo en PostgreSQL, marca Sin datos ante AUTO_CLOSE o sin contadores de lectura (performance_schema apagado), conserva fechas tras reinicios y clasifica en Activa, Sin uso · N días, Con actividad, Ventana corta o Sin datos antes de proponer una baja.</dd>
                 </div>
                 <div class="help-gloss-card" data-help-item data-letter="L">
                   <dt data-i18n="help.gloss.lineage.t">Linaje</dt>
@@ -1220,7 +1220,7 @@
             </p>
             <p class="footer-meta">
               <span data-i18n="footer.metaPrefix">Versión del sitio:</span>
-              <code id="footer-version-meta">2.40.1</code>
+              <code id="footer-version-meta">2.40.2</code>
             </p>
           </div>
           <div class="footer-brand">

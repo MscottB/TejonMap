@@ -1459,6 +1459,8 @@ export const es = {
   'storage.estimatedFootprintTooltip': 'Suma deduplicada de servidores, BDs y tablas vinculadas (sin doble conteo)',
   'storage.readOnlyMetaHint': 'Estimado desde metadatos del motor (0 filas leídas)',
   'storage.serverTotalSizeTooltip': 'Suma de bases de usuario catalogadas',
+  'storage.notMeasured': 'Sin medir',
+  'storage.unmeasuredCountHint': '{count} BD sin medir',
   'storage.colSizingTitle': 'Peso estimado de columna',
   'storage.fixedBytesTooltip': 'Ancho fijo teórico por fila: ~{bytes} bytes (metadatos)',
   'storage.inspectorSummaryTitle': 'Almacenamiento estimado',

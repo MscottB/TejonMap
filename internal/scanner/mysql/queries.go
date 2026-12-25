@@ -259,6 +259,8 @@ WHERE cp.Db = ?`
 
 	queryServerUptime = `SHOW GLOBAL STATUS LIKE 'Uptime'`
 
+	queryServerTZOffsetSeconds = `SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())`
+
 	queryPerfSchemaProgramStats = `
 SELECT
 	OBJECT_SCHEMA,

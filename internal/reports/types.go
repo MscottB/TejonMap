@@ -233,8 +233,9 @@ type CatalogServerOption struct {
 	Port          int     `json:"port,omitempty"`
 	InstanceName  string  `json:"instance_name,omitempty"`
 	Engine        string  `json:"engine"`
-	DatabaseCount int     `json:"database_count"`
-	TotalSizeMB   float64 `json:"total_size_mb"`
+	DatabaseCount     int     `json:"database_count"`
+	TotalSizeMB       float64 `json:"total_size_mb"`
+	UnmeasuredDBCount int     `json:"unmeasured_db_count,omitempty"`
 }
 
 // CatalogDatabaseOption describes one cataloged database for granular scope selection.
@@ -248,6 +249,7 @@ type CatalogDatabaseOption struct {
 	State             string  `json:"state"`
 	OperationalStatus string  `json:"operational_status"`
 	SizeMB            float64 `json:"size_mb"`
+	SizeMeasured      bool    `json:"size_measured"`
 	HasApp            bool    `json:"has_app"`
 	AppNames          string  `json:"app_names"`
 	IsFavorite        bool    `json:"is_favorite"`
@@ -268,6 +270,7 @@ type ReportSummary struct {
 	DatabasesCount          int     `json:"databases_count"`
 	TablesCount             int     `json:"tables_count"`
 	TotalSizeMB             float64 `json:"total_size_mb"`
+	UnmeasuredSizeDBCount   int     `json:"unmeasured_size_db_count,omitempty"`
 	DataMB                  float64 `json:"data_mb"`
 	IndexMB                 float64 `json:"index_mb"`
 	LogMB                   float64 `json:"log_mb"`
@@ -283,9 +286,11 @@ type ReportSummary struct {
 	IdleDBCount             int     `json:"idle_db_count"`
 	AccessRiskCount         int     `json:"access_risk_count"`
 	FailingJobCount         int     `json:"failing_job_count"`
-	Redacted                bool    `json:"redacted"`
-	PolicyForcedRedaction   bool    `json:"policy_forced_redaction"`
-	GeneratedAt             string  `json:"generated_at"`
+	Redacted                bool     `json:"redacted"`
+	PolicyForcedRedaction   bool     `json:"policy_forced_redaction"`
+	IncompleteData          bool     `json:"incomplete_data,omitempty"`
+	Warnings                []string `json:"warnings,omitempty"`
+	GeneratedAt             string   `json:"generated_at"`
 }
 
 // DatabaseRow represents one database in the master inventory table.
@@ -305,6 +310,7 @@ type DatabaseRow struct {
 	Owner             string  `json:"owner"`
 	Description       string  `json:"description"`
 	SizeMB            float64 `json:"size_mb"`
+	SizeMeasured      bool    `json:"size_measured"`
 	DataMB            float64 `json:"data_mb"`
 	IndexMB           float64 `json:"index_mb"`
 	LogMB             float64 `json:"log_mb"`
@@ -386,6 +392,7 @@ type CleanupRow struct {
 	Reason                string  `json:"reason"`
 	InboundRefs           int     `json:"inbound_refs"`
 	SizeMB                float64 `json:"size_mb"`
+	SizeMeasured          bool    `json:"size_measured"`
 	FreeMB                float64 `json:"free_mb"`
 	ExcessLogMB           float64 `json:"excess_log_mb"`
 	ReclaimableMB         float64 `json:"reclaimable_mb"`
@@ -462,6 +469,24 @@ type GeneratedReport struct {
 	Summary           ReportSummary `json:"summary"`
 }
 
+// EvaluatedAccessAccount carries canonical effective-access and custody data computed by Access Governance.
+type EvaluatedAccessAccount struct {
+	ServerID      string
+	DatabaseID    string
+	DatabaseName  string
+	PrincipalID   string
+	PrincipalName string
+	PrincipalType string
+	AccessLevel   string
+	IsRole        bool
+	IsSystem      bool
+	IsDisabled    bool
+	LinkedLoginID string
+	GrantCount    int
+	DenyCount     int
+	Custodian     string
+}
+
 // Dataset holds all local catalog data required to build a report without hitting remote servers.
 type Dataset struct {
 	Servers               []storage.ServerRecord
@@ -481,8 +506,10 @@ type Dataset struct {
 	Principals            []storage.PrincipalRecord
 	Permissions           []storage.PermissionRecord
 	Memberships           []storage.MembershipRecord
+	EvaluatedAccess       []EvaluatedAccessAccount
 	ActivityByDBID        map[string]storage.DatabaseActivitySummary
 	ActivityStats         []storage.ActivityStatRecord
+	DataWarnings          []string
 	Redactor              *exporter.Redactor
 	WorkspaceName         string
 	AppVersion            string

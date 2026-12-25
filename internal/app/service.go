@@ -1049,10 +1049,17 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	}
 	dbCounts := make(map[string]int, len(servers))
 	dbSizeTotals := make(map[string]float64, len(servers))
+	dbUnmeasuredCounts := make(map[string]int, len(servers))
 	for _, db := range dbs {
 		dbCounts[db.ServerID]++
-		if db.SizeMB > 0 && db.State != storage.DatabaseStateNotVisibleInLastScan && !isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
-			dbSizeTotals[db.ServerID] += db.SizeMB
+		if db.State != storage.DatabaseStateNotVisibleInLastScan && !isSystemDatabaseName(srvEngineByID[db.ServerID], db.Name) {
+			if storage.IsDatabaseSizeMeasured(db.SizeMB, db.MetadataJSON) {
+				if db.SizeMB > 0 {
+					dbSizeTotals[db.ServerID] += db.SizeMB
+				}
+			} else {
+				dbUnmeasuredCounts[db.ServerID]++
+			}
 		}
 	}
 
@@ -1060,6 +1067,7 @@ func (s *Service) ListServers() ([]ServerView, error) {
 	for _, srv := range servers {
 		view := s.toServerView(srv, dbCounts[srv.ID])
 		view.TotalSizeMB = storage.RoundStorageMB(dbSizeTotals[srv.ID])
+		view.UnmeasuredDBCount = dbUnmeasuredCounts[srv.ID]
 		if run, ok := latestRuns[srv.ID]; ok {
 			view.LastScanFailedDBs = extractFailedDatabasesFromStatsJSON(run.StatsJSON)
 		}

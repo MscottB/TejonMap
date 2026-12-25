@@ -30,10 +30,11 @@ func parseUsageCaptureMeta(caps map[string]storage.ActivityCapture, dbUsage []st
 	return capturedAt, serverStartedAt, notes, unavailable
 }
 
-func countServerInboundDBRefs(ctx context.Context, st *storage.Store, serverID string, dbs []storage.DatabaseRecord) map[string]int {
+func countServerInboundDBRefs(ctx context.Context, st *storage.Store, serverID string, dbs []storage.DatabaseRecord) (map[string]int, []string) {
 	inbound := make(map[string]int)
+	var warnings []string
 	if len(dbs) == 0 {
-		return inbound
+		return inbound, nil
 	}
 	dbIDByLower := make(map[string]string, len(dbs))
 	for _, db := range dbs {
@@ -45,6 +46,7 @@ func countServerInboundDBRefs(ctx context.Context, st *storage.Store, serverID s
 	for _, db := range dbs {
 		refs, err := st.ListCodeReferences(ctx, db.ID)
 		if err != nil {
+			warnings = append(warnings, "code references unavailable for "+db.Name+": "+err.Error())
 			continue
 		}
 		for _, r := range refs {
@@ -78,8 +80,10 @@ func countServerInboundDBRefs(ctx context.Context, st *storage.Store, serverID s
 				inbound[targetID]++
 			}
 		}
+	} else {
+		warnings = append(warnings, "external links unavailable for server "+serverID+": "+err.Error())
 	}
-	return inbound
+	return inbound, warnings
 }
 
 func buildServerDatabaseActivityFromLoaded(
@@ -90,12 +94,13 @@ func buildServerDatabaseActivityFromLoaded(
 	dbUsage []storage.ObjectUsageStatRecord,
 	caps map[string]storage.ActivityCapture,
 	now time.Time,
-) (byDBID map[string]storage.DatabaseActivitySummary, byLowerName map[string]storage.DatabaseActivitySummary) {
+) (byDBID map[string]storage.DatabaseActivitySummary, byLowerName map[string]storage.DatabaseActivitySummary, warnings []string) {
 	byDBID = make(map[string]storage.DatabaseActivitySummary, len(dbs))
 	byLowerName = make(map[string]storage.DatabaseActivitySummary, len(dbs))
 
 	capturedAt, serverStartedAt, notes, _ := parseUsageCaptureMeta(caps, dbUsage)
 	sessByLower := make(map[string]int)
+	sessCapByLower := make(map[string]string)
 	if sessions, err := st.ListSessionSnapshots(ctx, serverID); err == nil {
 		for _, s := range sessions {
 			low := strings.ToLower(strings.TrimSpace(s.DatabaseName))
@@ -107,9 +112,16 @@ func buildServerDatabaseActivityFromLoaded(
 				cnt = 1
 			}
 			sessByLower[low] += cnt
+			if sc := strings.TrimSpace(s.CapturedAt); sc != "" {
+				sessCapByLower[low] = storage.MaxUsageTimestamp(sessCapByLower[low], sc)
+			}
 		}
+	} else {
+		warnings = append(warnings, "session snapshots unavailable for server "+serverID+": "+err.Error())
 	}
-	inboundByID := countServerInboundDBRefs(ctx, st, serverID, dbs)
+	defaultSessCap := strings.TrimSpace(caps["sessions"].CapturedAt)
+	inboundByID, inboundWarnings := countServerInboundDBRefs(ctx, st, serverID, dbs)
+	warnings = append(warnings, inboundWarnings...)
 
 	usageByLower := make(map[string]*storage.ObjectUsageStatRecord, len(dbUsage))
 	for i := range dbUsage {
@@ -125,12 +137,18 @@ func buildServerDatabaseActivityFromLoaded(
 
 	for _, db := range dbs {
 		low := strings.ToLower(strings.TrimSpace(db.Name))
+		sessCap := sessCapByLower[low]
+		if sessCap == "" {
+			sessCap = defaultSessCap
+		}
 		summary := storage.ClassifyDatabaseActivity(now, usageByLower[low], storage.ActivityClassifyOptions{
-			UsageCapturedAt: capturedAt,
-			UsageNotes:      notes,
-			ServerStartedAt: serverStartedAt,
-			ActiveSessions:  sessByLower[low],
-			InboundRefs:     inboundByID[db.ID],
+			UsageCapturedAt:    capturedAt,
+			UsageNotes:         notes,
+			ServerStartedAt:    serverStartedAt,
+			SessionsCapturedAt: sessCap,
+			AutoClose:          storage.IsDatabaseAutoClose(db.MetadataJSON),
+			ActiveSessions:     sessByLower[low],
+			InboundRefs:        inboundByID[db.ID],
 		})
 		byDBID[db.ID] = summary
 		if low != "" {
@@ -141,14 +159,19 @@ func buildServerDatabaseActivityFromLoaded(
 		if _, exists := byLowerName[low]; exists {
 			continue
 		}
+		sessCap := sessCapByLower[low]
+		if sessCap == "" {
+			sessCap = defaultSessCap
+		}
 		byLowerName[low] = storage.ClassifyDatabaseActivity(now, rec, storage.ActivityClassifyOptions{
-			UsageCapturedAt: capturedAt,
-			UsageNotes:      notes,
-			ServerStartedAt: serverStartedAt,
-			ActiveSessions:  sessByLower[low],
+			UsageCapturedAt:    capturedAt,
+			UsageNotes:         notes,
+			ServerStartedAt:    serverStartedAt,
+			SessionsCapturedAt: sessCap,
+			ActiveSessions:     sessByLower[low],
 		})
 	}
-	return byDBID, byLowerName
+	return byDBID, byLowerName, warnings
 }
 
 func loadAndBuildServerDatabaseActivity(
@@ -157,17 +180,17 @@ func loadAndBuildServerDatabaseActivity(
 	serverID string,
 	dbs []storage.DatabaseRecord,
 	now time.Time,
-) (map[string]storage.DatabaseActivitySummary, map[string]storage.DatabaseActivitySummary, error) {
+) (map[string]storage.DatabaseActivitySummary, map[string]storage.DatabaseActivitySummary, []string, error) {
 	caps, err := st.ListActivityCaptures(ctx, serverID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	dbUsage, err := st.ListObjectUsageStats(ctx, serverID, "database")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	byDBID, byLowerName := buildServerDatabaseActivityFromLoaded(ctx, st, serverID, dbs, dbUsage, caps, now)
-	return byDBID, byLowerName, nil
+	byDBID, byLowerName, warnings := buildServerDatabaseActivityFromLoaded(ctx, st, serverID, dbs, dbUsage, caps, now)
+	return byDBID, byLowerName, warnings, nil
 }
 
 // ListServerDatabaseActivity returns restart-resilient last-use and inactivity verdicts keyed by database ID.
@@ -185,7 +208,7 @@ func (s *Service) ListServerDatabaseActivity(serverID string) (map[string]storag
 	if err != nil {
 		return nil, err
 	}
-	byDBID, _, err := loadAndBuildServerDatabaseActivity(ctx, st, id, dbs, s.currentTime())
+	byDBID, _, _, err := loadAndBuildServerDatabaseActivity(ctx, st, id, dbs, s.currentTime())
 	if err != nil {
 		return nil, err
 	}

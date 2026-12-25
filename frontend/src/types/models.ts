@@ -89,6 +89,7 @@ export interface ServerView {
   last_scanned_at: string
   database_count: number
   total_size_mb?: number
+  unmeasured_db_count?: number
   last_scan_failed_dbs?: string[]
   scanning: boolean
 }
@@ -1176,6 +1177,7 @@ export interface DatabaseActivitySummary {
   observation_since?: string
   observation_days: number
   stats_since?: string
+  captured_at?: string
   restarted_after_last_use?: boolean
   read_ops: number
   write_ops: number
@@ -1196,6 +1198,7 @@ export interface LogbookDatabaseSummary {
   db_status?: string
   database_state?: string
   size_mb?: number
+  size_measured?: boolean
   storage?: DatabaseStorageInfo
   object_count: number
   routine_count: number
@@ -1279,6 +1282,7 @@ export interface LogbookDatabaseDetail {
   db_status?: string
   database_state?: string
   size_mb?: number
+  size_measured?: boolean
   storage?: DatabaseStorageInfo
   top_objects_by_size?: LogbookObjectSizeItem[]
   total_objects: number
@@ -2343,6 +2347,7 @@ export interface CatalogServerOption {
   engine: string
   database_count: number
   total_size_mb: number
+  unmeasured_db_count?: number
 }
 
 export interface CatalogDatabaseOption {
@@ -2355,6 +2360,7 @@ export interface CatalogDatabaseOption {
   state: string
   operational_status: string
   size_mb: number
+  size_measured?: boolean
   has_app: boolean
   app_names: string
   is_favorite: boolean
@@ -2382,6 +2388,7 @@ export interface ReportSummary {
   databases_count: number
   tables_count: number
   total_size_mb: number
+  unmeasured_size_db_count?: number
   data_mb: number
   index_mb: number
   log_mb: number
@@ -2399,6 +2406,8 @@ export interface ReportSummary {
   failing_job_count?: number
   redacted: boolean
   policy_forced_redaction: boolean
+  incomplete_data?: boolean
+  warnings?: string[]
   generated_at: string
 }
 
@@ -2418,6 +2427,7 @@ export interface ReportDatabaseRow {
   owner: string
   description: string
   size_mb: number
+  size_measured?: boolean
   data_mb: number
   index_mb: number
   log_mb: number
@@ -2536,6 +2546,7 @@ export interface ReportCleanupRow {
   reason: string
   inbound_refs: number
   size_mb: number
+  size_measured?: boolean
   free_mb: number
   excess_log_mb: number
   reclaimable_mb: number

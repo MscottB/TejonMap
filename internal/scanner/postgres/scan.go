@@ -106,10 +106,11 @@ func (s *Scanner) AuditAndScanDatabase(ctx context.Context, cfg scanner.ServerCo
 		}
 		if !cfg.LowImpact {
 			seenAt := s.utcNow().Format(time.RFC3339)
-			dbSizeMB, dbStorage, objUpdates, szErr := s.readDBStorageSizing(ctx, ro, seenAt)
+			dbSizeMB, dbStorage, objUpdates, szWarnings, szErr := s.readDBStorageSizing(ctx, ro, seenAt)
 			if szErr != nil {
 				return report, scanner.DatabaseSnapshot{}, szErr
 			}
+			snap.Warnings = append(snap.Warnings, szWarnings...)
 			snap.DatabaseSizeMB = dbSizeMB
 			snap.DatabaseStorage = dbStorage
 			snap.ObjectStorageUpdates = objUpdates
@@ -286,20 +287,31 @@ func (s *Scanner) scanDatabaseWithRunner(ctx context.Context, ro queryRunner, cf
 	return snap, nil
 }
 
-func (s *Scanner) readDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, error) {
+func (s *Scanner) readDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string) (float64, *storage.DatabaseStorageInfo, []scanner.ObjectStorageUpdate, []string, error) {
 	idxByKey := make(map[string]int)
-	var updates []scanner.ObjectStorageUpdate
+	var (
+		updates  []scanner.ObjectStorageUpdate
+		warnings []string
+	)
 	sawSizes := false
 
 	qCtx, cancel := withQueryTimeout(ctx)
 	rows, err := ro.Query(qCtx, queryDBObjectSizes)
-	if err == nil {
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		warnings = append(warnings, fmt.Sprintf("postgres object sizes skipped: %v", err))
+	} else {
+		var iterErr error
 		for rows.Next() {
 			var (
 				schemaName, tableName           string
 				dataMB, indexMB, lobMB, totalMB float64
 			)
 			if scanErr := rows.Scan(&schemaName, &tableName, &dataMB, &indexMB, &lobMB, &totalMB); scanErr != nil {
+				iterErr = scanErr
 				break
 			}
 			sawSizes = true
@@ -324,53 +336,90 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro queryRunner, measu
 				updates = append(updates, upd)
 			}
 		}
-		_ = rows.Err()
+		if rErr := rows.Err(); rErr != nil && iterErr == nil {
+			iterErr = rErr
+		}
 		rows.Close()
-	}
-	cancel()
-	if ctx.Err() != nil {
-		return 0, nil, nil, ctx.Err()
+		cancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		// G13: discard partial object-size results when query iteration fails mid-stream.
+		if iterErr != nil {
+			sawSizes = false
+			updates = nil
+			idxByKey = make(map[string]int)
+			warnings = append(warnings, fmt.Sprintf("postgres object sizes skipped: %v", iterErr))
+		}
 	}
 
 	wCtx, wCancel := withQueryTimeout(ctx)
 	wRows, wErr := ro.Query(wCtx, queryDBColumnAvgWidths)
-	if wErr == nil {
+	if wErr != nil {
+		wCancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		warnings = append(warnings, fmt.Sprintf("postgres column widths skipped: %v", wErr))
+	} else {
+		var wIterErr error
+		widthEntries := make(map[string]map[string]int)
 		for wRows.Next() {
 			var (
 				schemaName, tableName, colName string
 				avgWidth                       int
 			)
 			if scanErr := wRows.Scan(&schemaName, &tableName, &colName, &avgWidth); scanErr != nil {
+				wIterErr = scanErr
 				break
 			}
 			if avgWidth <= 0 || strings.TrimSpace(colName) == "" {
 				continue
 			}
 			key := objectMapKey(schemaName, tableName)
-			idx, exists := idxByKey[key]
-			if !exists {
-				idx = len(updates)
-				idxByKey[key] = idx
-				updates = append(updates, scanner.ObjectStorageUpdate{
-					SchemaName: schemaName,
-					ObjectName: tableName,
-				})
+			if widthEntries[key] == nil {
+				widthEntries[key] = make(map[string]int)
 			}
-			if updates[idx].Storage.ColumnAvgWidth == nil {
-				updates[idx].Storage.ColumnAvgWidth = make(map[string]int)
-			}
-			updates[idx].Storage.ColumnAvgWidth[colName] = avgWidth
+			widthEntries[key][colName] = avgWidth
 		}
-		_ = wRows.Err()
+		if rErr := wRows.Err(); rErr != nil && wIterErr == nil {
+			wIterErr = rErr
+		}
 		wRows.Close()
-	}
-	wCancel()
-	if ctx.Err() != nil {
-		return 0, nil, nil, ctx.Err()
+		wCancel()
+		if ctx.Err() != nil {
+			return 0, nil, nil, nil, ctx.Err()
+		}
+		if wIterErr != nil {
+			warnings = append(warnings, fmt.Sprintf("postgres column widths skipped: %v", wIterErr))
+		} else {
+			for key, cols := range widthEntries {
+				idx, exists := idxByKey[key]
+				if !exists {
+					parts := strings.SplitN(key, "\x00", 2)
+					sName, tName := "", key
+					if len(parts) == 2 {
+						sName, tName = parts[0], parts[1]
+					}
+					idx = len(updates)
+					idxByKey[key] = idx
+					updates = append(updates, scanner.ObjectStorageUpdate{
+						SchemaName: sName,
+						ObjectName: tName,
+					})
+				}
+				if updates[idx].Storage.ColumnAvgWidth == nil {
+					updates[idx].Storage.ColumnAvgWidth = make(map[string]int, len(cols))
+				}
+				for c, w := range cols {
+					updates[idx].Storage.ColumnAvgWidth[c] = w
+				}
+			}
+		}
 	}
 
 	if !sawSizes {
-		return 0, nil, updates, nil
+		return 0, nil, updates, warnings, nil
 	}
 	// queryDBObjectSizes filters relkind IN ('r','m'), so every row is a leaf table/matview (no relkind='p' double-count).
 	var sumData, sumIndex, sumLob, sumTotal float64
@@ -388,17 +437,18 @@ func (s *Scanner) readDBStorageSizing(ctx context.Context, ro queryRunner, measu
 		DataMB:     sumData + sumLob,
 		IndexMB:    sumIndex,
 		MeasuredAt: measuredAt,
-	}, updates, nil
+	}, updates, warnings, nil
 }
 
 func (s *Scanner) scanDBStorageSizing(ctx context.Context, ro queryRunner, measuredAt string, snap *scanner.DatabaseSnapshot) error {
 	if len(snap.Objects) == 0 {
 		return nil
 	}
-	_, _, updates, err := s.readDBStorageSizing(ctx, ro, measuredAt)
+	_, _, updates, warnings, err := s.readDBStorageSizing(ctx, ro, measuredAt)
 	if err != nil {
 		return err
 	}
+	snap.Warnings = append(snap.Warnings, warnings...)
 	objIdxByKey := make(map[string]int, len(snap.Objects))
 	objIdxByID := make(map[string]int, len(snap.Objects))
 	for i := range snap.Objects {

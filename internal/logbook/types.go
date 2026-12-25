@@ -138,6 +138,7 @@ type DatabaseSummary struct {
 	DBStatus           string                       `json:"db_status,omitempty"`
 	DatabaseState      string                       `json:"database_state,omitempty"`
 	SizeMB             float64                      `json:"size_mb,omitempty"`
+	SizeMeasured       bool                         `json:"size_measured"`
 	Storage            *storage.DatabaseStorageInfo `json:"storage,omitempty"`
 	ObjectCount        int                          `json:"object_count"`
 	RoutineCount       int                          `json:"routine_count"`
@@ -226,6 +227,7 @@ type DatabaseDetail struct {
 	DBStatus                 string                       `json:"db_status,omitempty"`
 	DatabaseState            string                       `json:"database_state,omitempty"`
 	SizeMB                   float64                      `json:"size_mb,omitempty"`
+	SizeMeasured             bool                         `json:"size_measured"`
 	Storage                  *storage.DatabaseStorageInfo `json:"storage,omitempty"`
 	TopObjectsBySize         []ObjectSizeItem             `json:"top_objects_by_size,omitempty"`
 	TotalObjects             int                          `json:"total_objects"`

@@ -80,6 +80,7 @@ type ServerView struct {
 	LastScannedAt        string              `json:"last_scanned_at"`
 	DatabaseCount        int                 `json:"database_count"`
 	TotalSizeMB          float64             `json:"total_size_mb,omitempty"`
+	UnmeasuredDBCount    int                 `json:"unmeasured_db_count,omitempty"`
 	LastScanFailedDBs    []string            `json:"last_scan_failed_dbs,omitempty"`
 	Scanning             bool                `json:"scanning"`
 }
