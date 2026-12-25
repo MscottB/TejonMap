@@ -104,6 +104,7 @@ export * from './models'
 export interface TejonApi {
   getAppStatus(): Promise<AppStatus>
   setLocale?(locale: string): Promise<string>
+  setUnsavedChanges?(dirty: boolean): Promise<void>
   acceptDisclaimer(): Promise<void>
   unlockVault(pass: string): Promise<void>
   setMasterPassphrase(pass: string): Promise<void>
@@ -269,6 +270,7 @@ export interface TejonApi {
 interface WailsServiceProxy {
   GetAppStatus(): Promise<AppStatus>
   SetLocale(locale: string): Promise<string>
+  SetUnsavedChanges(dirty: boolean): Promise<void>
   AcceptDisclaimer(): Promise<void>
   UnlockVault(pass: string): Promise<void>
   SetMasterPassphrase(pass: string): Promise<void>
@@ -457,6 +459,7 @@ function wailsApi(): TejonApi | null {
   return {
     getAppStatus: () => svc.GetAppStatus(),
     setLocale: (locale) => svc.SetLocale(locale),
+    setUnsavedChanges: (dirty) => svc.SetUnsavedChanges(dirty),
     acceptDisclaimer: () => svc.AcceptDisclaimer(),
     unlockVault: (pass) => svc.UnlockVault(pass),
     setMasterPassphrase: (pass) => svc.SetMasterPassphrase(pass),
@@ -673,6 +676,10 @@ function requireMethod<K extends keyof TejonApi>(name: K): NonNullable<TejonApi[
 export const api: Required<TejonApi> = {
   getAppStatus: () => getApi().getAppStatus(),
   setLocale: (locale) => requireMethod('setLocale')(locale),
+  setUnsavedChanges: (dirty) => {
+    const fn = getApi().setUnsavedChanges
+    return typeof fn === 'function' ? fn(dirty) : Promise.resolve()
+  },
   acceptDisclaimer: () => getApi().acceptDisclaimer(),
   unlockVault: (pass) => getApi().unlockVault(pass),
   setMasterPassphrase: (pass) => getApi().setMasterPassphrase(pass),

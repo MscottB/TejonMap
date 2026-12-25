@@ -469,6 +469,8 @@ func (s *Service) runScan(
 		anyDBPartialFailed bool
 		catalogMutated     bool
 		isSelective        bool
+		metaLoaded         bool
+		discoveredDBKeys   = make(map[string]bool)
 		priorFailedDBs     []string
 		attemptedDBKeys    = make(map[string]bool)
 		failedDBs          []string
@@ -537,6 +539,10 @@ func (s *Service) runScan(
 			for _, prev := range priorFailedDBs {
 				key := dbNameLookupKey(srv.Engine, prev)
 				if attemptedDBKeys[key] || seen[key] {
+					continue
+				}
+				// G21.3: clear previously failed DBs that no longer exist on the server.
+				if metaLoaded && len(discoveredDBKeys) > 0 && !discoveredDBKeys[key] {
 					continue
 				}
 				seen[key] = true
@@ -642,6 +648,12 @@ func (s *Service) runScan(
 		finishRun("failed", err.Error())
 		return
 	}
+	metaLoaded = true
+	for _, info := range meta.Databases {
+		if clean := strings.TrimSpace(info.Name); clean != "" {
+			discoveredDBKeys[dbNameLookupKey(srv.Engine, clean)] = true
+		}
+	}
 
 	for _, w := range meta.Warnings {
 		lw := strings.ToLower(w)
@@ -718,8 +730,11 @@ func (s *Service) runScan(
 			claimedExistingIDs[prevRec.ID] = true
 		}
 
-		if !isSelective && !req.IncludeSystemDBs && isSystemDatabaseName(srv.Engine, info.Name) {
-			skippedSystemNames = append(skippedSystemNames, info.Name)
+		inTarget := !isSelective || targetSetExact[trimmedName] || (srv.Engine != storage.EnginePostgres && !collidesInScan && targetSetLower[lowerName])
+		if !req.IncludeSystemDBs && isSystemDatabaseName(srv.Engine, info.Name) && !(isSelective && inTarget) {
+			if !isSelective {
+				skippedSystemNames = append(skippedSystemNames, info.Name)
+			}
 			if hasPrev {
 				// Preserve previously cataloged system DB without scanning or marking it missing.
 				dbRecords = append(dbRecords, prevRec)
@@ -794,7 +809,6 @@ func (s *Service) runScan(
 			LastSeenAt:   scannedAt,
 		}
 		dbRecords = append(dbRecords, rec)
-		inTarget := !isSelective || targetSetExact[trimmedName] || (srv.Engine != storage.EnginePostgres && !collidesInScan && targetSetLower[lowerName])
 		if rec.Accessible && inTarget {
 			accessibleDBs = append(accessibleDBs, rec)
 		}

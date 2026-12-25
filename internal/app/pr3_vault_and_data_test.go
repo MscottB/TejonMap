@@ -416,3 +416,106 @@ func TestF19LegacyApplicationSlugNoDuplicateOnMigrateAndImport(t *testing.T) {
 		t.Fatalf("expected still 2 apps after bundle import, got %+v err=%v", appsAfterImp, err)
 	}
 }
+
+func TestG19AppCDoesNotMergeIntoLegacyCSharpInMigrationOrBundlePreview(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	vault, err := secrets.NewVault(filepath.Join(dir, "vault"), newMemKeyring(), xorProtector{mask: 0x42})
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	dbPath := filepath.Join(dir, "tejonmap.db")
+	st, err := storage.Open(dbPath, vault)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := NewService(st, vault, nil)
+
+	rawDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+	if _, err := rawDB.Exec(`
+		INSERT INTO applications (id, name, slug, kind, environment, criticality, lifecycle, owner, repo_url, tags_json, notes, created_at, updated_at)
+		VALUES ('app-csharp-old', 'C#', 'c', 'application', 'production', 'medium', 'active', '', '', '[]', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+	`); err != nil {
+		t.Fatalf("seed legacy C#: %v", err)
+	}
+	if err := st.UpsertServer(ctx, storage.ServerRecord{ID: "srv-g19", Name: "SQL", Engine: storage.EngineMSSQL, Host: "10.0.0.1"}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := st.ReplaceServerMeta(ctx, "srv-g19", storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{{ID: "db-g19", ServerID: "srv-g19", Name: "AppC", State: "ONLINE", Accessible: true}},
+		ScannedAt: "2026-12-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+	if _, err := st.UpsertCatalogBookmark(ctx, storage.CatalogBookmarkRecord{
+		TargetKind: "database", TargetID: "db-g19", ServerID: "srv-g19", DatabaseID: "db-g19", Label: "AppC", Tags: []string{"app:C"},
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark: %v", err)
+	}
+
+	// Bundle preview containing "C" must see ApplicationsAdded=1, NOT update legacy "C#".
+	ds := bundle.BundleDataset{
+		Applications: []storage.ApplicationBundleEntry{
+			{Application: storage.ApplicationRecord{Name: "C", Slug: "c", Kind: "application"}},
+		},
+	}
+	raw, err := bundle.ExportBundle(ds, bundle.ExportOptions{ExportedBy: "alice", Passphrase: "bundle-passphrase"})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	local, err := svc.buildBundleLocalState(ctx)
+	if err != nil {
+		t.Fatalf("buildBundleLocalState: %v", err)
+	}
+	prev, _, err := bundle.PreviewImport(raw, "bundle-passphrase", local)
+	if err != nil {
+		t.Fatalf("PreviewImport: %v", err)
+	}
+	if prev.DiffSummary.ApplicationsAdded != 1 || prev.DiffSummary.ApplicationsUpdated != 0 {
+		t.Fatalf("G19.4 expected bundle preview to add 'C' separately from legacy 'C#', got %+v", prev.DiffSummary)
+	}
+
+	// Migration of bookmark tag "app:C" must create a new app "C", NOT link into legacy "C#".
+	migRes, err := svc.MigrateBookmarkAppLabelsToApplications()
+	if err != nil {
+		t.Fatalf("MigrateBookmarkAppLabelsToApplications: %v", err)
+	}
+	if migRes.CreatedApps != 1 {
+		t.Fatalf("G19.4 expected migration to create app 'C', got %+v", migRes)
+	}
+	apps, err := st.ListApplications(ctx, storage.ApplicationFilter{})
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("G19.4 expected 2 apps (C# and C), got %+v err=%v", apps, err)
+	}
+}
+
+func TestG21UpsertCatalogDependencyPreservesExistingNotesWhenEmpty(t *testing.T) {
+	h := newTestHarness(t, nil)
+	if _, err := h.svc.UpsertCatalogDependency(UpsertCatalogDependencyRequest{
+		SourceKind: "object",
+		SourceKey:  "srv-1/Sales/dbo.Orders",
+		TargetKind: "external",
+		TargetKey:  "BillingAPI",
+		Notes:      "Envía facturas diarias",
+	}); err != nil {
+		t.Fatalf("UpsertCatalogDependency initial: %v", err)
+	}
+	updated, err := h.svc.UpsertCatalogDependency(UpsertCatalogDependencyRequest{
+		SourceKind: "object",
+		SourceKey:  "srv-1/Sales/dbo.Orders",
+		TargetKind: "external",
+		TargetKey:  "BillingAPI",
+		Notes:      "   ",
+	})
+	if err != nil {
+		t.Fatalf("UpsertCatalogDependency empty note: %v", err)
+	}
+	if updated.Notes != "Envía facturas diarias" {
+		t.Fatalf("G21.1 expected existing dependency notes preserved, got %q", updated.Notes)
+	}
+}

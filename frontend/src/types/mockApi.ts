@@ -93,6 +93,9 @@ export function createFallbackMockApi(): TejonApi {
       appStatus = { ...appStatus, locale: normalized }
       return normalized
     },
+    async setUnsavedChanges() {
+      // No-op in browser mock
+    },
     async acceptDisclaimer() {
       appStatus = {
         ...appStatus,

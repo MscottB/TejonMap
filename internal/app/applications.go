@@ -389,10 +389,11 @@ func (s *Service) MigrateBookmarkAppLabelsToApplications() (MigrateAppLabelsResu
 			if nameKey != "" {
 				appByName[nameKey] = a
 			}
-			if a.Slug != "" {
+			normSlug := strings.ToLower(storage.NormalizeApplicationSlug(a.Name))
+			if a.Slug != "" && strings.EqualFold(a.Slug, normSlug) {
 				appBySlug[strings.ToLower(a.Slug)] = a
 			}
-			if normSlug := strings.ToLower(storage.NormalizeApplicationSlug(a.Name)); normSlug != "" {
+			if normSlug != "" {
 				if _, exists := appBySlug[normSlug]; !exists {
 					appBySlug[normSlug] = a
 				}

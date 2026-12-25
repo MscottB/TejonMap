@@ -418,11 +418,21 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 		return bundle.LocalState{}, err
 	}
 	existingServers := make(map[string]storage.ServerRecord, len(servers))
+	existingServerLinks := make(map[string][]storage.ExternalLinkRecord, len(servers))
 	scanTimes := make(map[string]string, len(servers))
 	for _, srv := range servers {
 		existingServers[srv.ID] = srv
 		if srv.LastScannedAt != "" {
 			scanTimes[srv.ID] = srv.LastScannedAt
+		}
+		links, lErr := st.ListExternalLinks(ctx, srv.ID)
+		if lErr != nil {
+			return bundle.LocalState{}, lErr
+		}
+		for _, lnk := range links {
+			if lnk.SourceDatabaseID == "" {
+				existingServerLinks[srv.ID] = append(existingServerLinks[srv.ID], lnk)
+			}
 		}
 	}
 
@@ -527,10 +537,11 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 	}
 	existingApplications := make(map[string]storage.ApplicationRecord, len(appsList)*2)
 	for _, a := range appsList {
-		if a.Slug != "" {
+		normSlug := storage.NormalizeApplicationSlug(a.Name)
+		if a.Slug != "" && strings.EqualFold(a.Slug, normSlug) {
 			existingApplications[a.Slug] = a
 		}
-		if normSlug := storage.NormalizeApplicationSlug(a.Name); normSlug != "" {
+		if normSlug != "" {
 			if _, exists := existingApplications[normSlug]; !exists {
 				existingApplications[normSlug] = a
 			}
@@ -538,11 +549,12 @@ func (s *Service) buildBundleLocalState(ctx context.Context) (bundle.LocalState,
 	}
 
 	return bundle.LocalState{
-		ImportedHashes:         hashes,
-		ServerScanTimes:        scanTimes,
-		Annotations:            annMap,
-		Dependencies:           depMap,
-		ExistingServers:        existingServers,
+		ImportedHashes:              hashes,
+		ServerScanTimes:             scanTimes,
+		Annotations:                 annMap,
+		Dependencies:                depMap,
+		ExistingServers:             existingServers,
+		ExistingServerLinksByServer: existingServerLinks,
 		ExistingDatabases:      existingDBs,
 		ExistingObjectsByDB:    existingObjsByDB,
 		ExistingRoutinesByDB:   existingRtsByDB,

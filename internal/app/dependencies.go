@@ -56,12 +56,24 @@ func (s *Service) UpsertCatalogDependency(req UpsertCatalogDependencyRequest) (s
 		return storage.CatalogDependencyRecord{}, errors.New(msg(s.currentLocale(), "dep.self_not_allowed"))
 	}
 
-	rec, err := s.activeStore().UpsertCatalogDependency(s.baseContext(), storage.CatalogDependencyRecord{
+	ctx := s.baseContext()
+	st := s.activeStore()
+	notes := strings.TrimSpace(req.Notes)
+	if notes == "" {
+		existing, found, err := st.GetCatalogDependency(ctx, srcKind, srcKey, dstKind, dstKey)
+		if err != nil {
+			return storage.CatalogDependencyRecord{}, err
+		}
+		if found && strings.TrimSpace(existing.Notes) != "" {
+			notes = existing.Notes
+		}
+	}
+	rec, err := st.UpsertCatalogDependency(ctx, storage.CatalogDependencyRecord{
 		SourceKind: srcKind,
 		SourceKey:  srcKey,
 		TargetKind: dstKind,
 		TargetKey:  dstKey,
-		Notes:      strings.TrimSpace(req.Notes),
+		Notes:      notes,
 		Source:     "human",
 	})
 	if err != nil {

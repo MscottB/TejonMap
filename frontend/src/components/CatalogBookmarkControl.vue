@@ -94,7 +94,7 @@ async function saveRecord(overrideFav?: boolean, overrideMarker?: MarkerType | '
       target_id: props.targetId,
       server_id: props.serverId ?? props.bookmark?.server_id ?? '',
       database_id: props.databaseId ?? props.bookmark?.database_id ?? '',
-      label: props.label,
+      label: props.bookmark?.label?.trim() || props.label,
       group_name: groupName.value.trim(),
       // tagsText hides system tags, so db status and the app label are re-attached from the stored bookmark.
       tags: applyAppLabel(

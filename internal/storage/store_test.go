@@ -1473,6 +1473,54 @@ func TestMigration003BookmarksSetNullDeleteServerCleansAnnotationsAndPreservesCo
 	}
 }
 
+func TestG21DeleteDatabaseCaseSensitiveOnPostgres(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := openTestStore(t)
+	defer store.Close()
+
+	if err := store.UpsertServer(ctx, ServerRecord{
+		ID: "srv-pg-cs", Name: "PG", Engine: EnginePostgres, Host: "10.0.0.2", Port: 5432,
+	}); err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+	if err := store.ReplaceServerMeta(ctx, "srv-pg-cs", ServerMetaSnapshot{
+		Databases: []DatabaseRecord{
+			{ID: "db-lower", ServerID: "srv-pg-cs", Name: "app", State: "ONLINE", Accessible: true},
+			{ID: "db-upper", ServerID: "srv-pg-cs", Name: "App", State: "ONLINE", Accessible: true},
+		},
+		UsageStats: []ObjectUsageStatRecord{
+			{ID: "u-lower", ServerID: "srv-pg-cs", Scope: "database", DatabaseName: "app", ReadOps: 5, CapturedAt: "2026-12-01T00:00:00Z"},
+			{ID: "u-upper", ServerID: "srv-pg-cs", Scope: "database", DatabaseName: "App", ReadOps: 99, CapturedAt: "2026-12-01T00:00:00Z"},
+		},
+		Activity: []ActivityStatRecord{
+			{ID: "a-lower", ServerID: "srv-pg-cs", Kind: "routine", DatabaseName: "app", Name: "fn1", RunCount: 1, CapturedAt: "2026-12-01T00:00:00Z"},
+			{ID: "a-upper", ServerID: "srv-pg-cs", Kind: "routine", DatabaseName: "App", Name: "fn2", RunCount: 42, CapturedAt: "2026-12-01T00:00:00Z"},
+		},
+		ActivityKinds: []string{"routine"},
+		ScannedAt:     "2026-12-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	if err := store.DeleteDatabase(ctx, "db-lower"); err != nil {
+		t.Fatalf("DeleteDatabase(db-lower): %v", err)
+	}
+	usage, err := store.ListObjectUsageStats(ctx, "srv-pg-cs", "database")
+	if err != nil {
+		t.Fatalf("ListObjectUsageStats: %v", err)
+	}
+	if len(usage) != 1 || usage[0].DatabaseName != "App" {
+		t.Fatalf("G21.4 expected App usage stats preserved after deleting app, got %+v", usage)
+	}
+	act, err := store.ListActivityStats(ctx, "srv-pg-cs")
+	if err != nil {
+		t.Fatalf("ListActivityStats: %v", err)
+	}
+	if len(act) != 1 || act[0].DatabaseName != "App" {
+		t.Fatalf("G21.4 expected App activity stats preserved after deleting app, got %+v", act)
+	}
+}
+
 func TestServerOverrideFieldsEncryptedRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store, dbPath, _ := openTestStore(t)

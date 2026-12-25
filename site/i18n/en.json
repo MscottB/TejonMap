@@ -371,7 +371,7 @@
   "help.mod.7.badge": ".tejonmap · Multi-workspace",
   "help.mod.7.summary": "Share catalogs, maps, notes, and queries via encrypted .tejonmap files without credentials or API keys.",
   "help.mod.7.b1": "Import with diff preview, SHA-256 verification, and anti-downgrade guard.",
-  "help.mod.7.b2": "Choose between a Separate Workspace (isolated) or Merge into your current workspace.",
+  "help.mod.7.b2": "Choose between a Separate Workspace (isolated; warns if notes are unsaved) or Merge into your current workspace while preserving local linked servers, job steps, metadata keys, and omitted/empty dependency notes.",
   "help.mod.7.b3": "Sidebar workspace switcher to toggle between teams or clients.",
   "help.mod.7.caption": "Team Bundle modal for exporting and importing encrypted .tejonmap packages.",
   "help.mod.8.title": "8. Updates & IT Governance",

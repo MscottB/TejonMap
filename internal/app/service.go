@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -153,6 +154,7 @@ type Service struct {
 	scanThrottleDelay  time.Duration
 
 	mu                            sync.Mutex
+	hasUnsavedChanges             atomic.Bool
 	rotationInProgress            bool
 	rotationBeforeWSReencryptHook func(string) error
 	activeScans                   map[string]*activeScan
@@ -977,6 +979,7 @@ func (s *Service) LockVault() error {
 	}
 	s.invalidateAdHocAuditCache("")
 	s.vault.Lock()
+	s.hasUnsavedChanges.Store(false)
 	s.clearLogbookCache()
 	return nil
 }

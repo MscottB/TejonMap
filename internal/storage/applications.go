@@ -260,10 +260,27 @@ func (s *Store) SaveApplication(ctx context.Context, rec ApplicationRecord) (App
 		if err := encryptStrings(s.vault, &ownerEnc, &repoEnc, &notesEnc); err != nil {
 			return fmt.Errorf("encrypt application metadata: %w", err)
 		}
-		var clashID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM applications WHERE slug = ?`, rec.Slug).Scan(&clashID)
+		var clashID, clashName string
+		err := tx.QueryRowContext(ctx, `SELECT id, name FROM applications WHERE slug = ?`, rec.Slug).Scan(&clashID, &clashName)
 		if err == nil && clashID != rec.ID {
-			return fmt.Errorf("application %q already exists", rec.Name)
+			// G19.4: heal pre-N7 stale slugs (e.g. "C#" stored with slug "c") so a distinct app like "C" can be saved.
+			canonClash := NormalizeApplicationSlug(clashName)
+			if canonClash != "" && canonClash != rec.Slug {
+				healedSlug := canonClash
+				var takenID string
+				if tErr := tx.QueryRowContext(ctx, `SELECT id FROM applications WHERE slug = ? AND id <> ?`, healedSlug, clashID).Scan(&takenID); tErr == nil {
+					shortID := clashID
+					if len(shortID) > 8 {
+						shortID = shortID[:8]
+					}
+					healedSlug = canonClash + "-" + shortID
+				}
+				if _, uErr := tx.ExecContext(ctx, `UPDATE applications SET slug = ? WHERE id = ?`, healedSlug, clashID); uErr != nil {
+					return fmt.Errorf("heal legacy application slug: %w", uErr)
+				}
+			} else {
+				return fmt.Errorf("application %q already exists", rec.Name)
+			}
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("check application slug: %w", err)
@@ -393,23 +410,30 @@ func (s *Store) GetApplicationBySlug(ctx context.Context, slug string) (Applicat
 	return rec, true, nil
 }
 
-// FindApplicationMatch matches by normalized slug first, then case-insensitive trimmed name
-// so pre-N7 legacy slugs (e.g. "C#" stored as "c") merge without duplicating or colliding with "C++".
+// FindApplicationMatch matches by case-insensitive trimmed name first, then canonical slug
+// so pre-N7 legacy slugs (e.g. "C#" stored as "c") match "C#" without hijacking "C".
 func (s *Store) FindApplicationMatch(ctx context.Context, name, slug string) (ApplicationRecord, bool, error) {
-	if rec, found, err := s.GetApplicationBySlug(ctx, slug); err != nil || found {
-		return rec, found, err
-	}
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
+	if trimmed != "" {
+		row := s.exec().QueryRowContext(ctx, selectApplicationWithCountSQL+` WHERE LOWER(TRIM(a.name)) = LOWER(TRIM(?)) LIMIT 1`, trimmed)
+		rec, err := s.scanApplicationRow(row)
+		if err == nil {
+			return rec, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ApplicationRecord{}, false, fmt.Errorf("find application by name: %w", err)
+		}
+	}
+	normQuery := NormalizeApplicationSlug(slug)
+	if normQuery == "" {
 		return ApplicationRecord{}, false, nil
 	}
-	row := s.exec().QueryRowContext(ctx, selectApplicationWithCountSQL+` WHERE LOWER(TRIM(a.name)) = LOWER(TRIM(?)) LIMIT 1`, trimmed)
-	rec, err := s.scanApplicationRow(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ApplicationRecord{}, false, nil
+	rec, found, err := s.GetApplicationBySlug(ctx, normQuery)
+	if err != nil || !found {
+		return ApplicationRecord{}, false, err
 	}
-	if err != nil {
-		return ApplicationRecord{}, false, fmt.Errorf("find application by name: %w", err)
+	if NormalizeApplicationSlug(rec.Name) != normQuery {
+		return ApplicationRecord{}, false, nil
 	}
 	return rec, true, nil
 }
