@@ -288,6 +288,7 @@ type ReportSummary struct {
 	FailingJobCount         int     `json:"failing_job_count"`
 	Redacted                bool     `json:"redacted"`
 	PolicyForcedRedaction   bool     `json:"policy_forced_redaction"`
+	WorkspaceName           string   `json:"workspace_name,omitempty"`
 	IncompleteData          bool     `json:"incomplete_data,omitempty"`
 	Warnings                []string `json:"warnings,omitempty"`
 	GeneratedAt             string   `json:"generated_at"`

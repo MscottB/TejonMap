@@ -329,7 +329,7 @@ export const helpEs = {
   'helpCenter.mod.reports.b4':
     'Bloques opcionales de riesgos de acceso multiservidor y tareas programadas con fallos, con exportación a HTML autocontenido (logo de TejonMap opcional y listo para imprimir a PDF), CSV con BOM UTF-8 por tabla y Markdown.',
   'helpCenter.mod.reports.b5':
-    'Exportación selectiva y guía integrada: exporta todas las secciones activas, un subconjunto sin alterar tu vista previa o una sola sección en un clic (HTML/CSV/MD), consulta la guía rápida en pantalla o inclúyela en HTML/Markdown; mantiene las direcciones Host / IP sin cortes al imprimir a PDF y aplica anonimización bajo demanda o por política TI.',
+    'Exportación selectiva y privacidad reforzada: exporta todas las secciones activas, un subconjunto o una sola sección (HTML/CSV/MD), consulta la guía rápida en pantalla o inclúyela en HTML/Markdown; al anonimizar también oculta el espacio de trabajo, los puertos y los hosts/cuentas dentro de errores de jobs, escapa HTML (< y >) en Markdown y entrecomilla valores con «;» en CSV.',
   'helpCenter.mod.reports.caption':
     'Módulo Reportes offline con plantillas, alcance granular y vista previa HTML/CSV/Markdown.',
 

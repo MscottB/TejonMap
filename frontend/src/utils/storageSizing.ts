@@ -352,7 +352,7 @@ export function analyzeColumnSizing(
 function escapeCsvCell(raw: string): string {
   const val = String(raw ?? '')
   const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val
-  if (/[",\r\n]/.test(safe)) {
+  if (/[",;\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`
   }
   return safe
@@ -361,6 +361,8 @@ function escapeCsvCell(raw: string): string {
 function escapeMdCell(raw: string): string {
   return String(raw ?? '')
     .replace(/\|/g, '\\|')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
     .replace(/\r?\n/g, ' ')
     .trim()
 }
@@ -498,7 +500,7 @@ export function buildDatabaseSizingMarkdown(
   const rows = buildSortedExportRows(input.objects)
 
   const lines: string[] = [
-    `# Storage Sizing: ${srv} / ${clean(input.databaseName)}`,
+    `# Storage Sizing: ${escapeMdCell(srv)} / ${escapeMdCell(clean(input.databaseName))}`,
     '',
     `- **Database Total:** ${formatSizeMB(input.databaseSizeMB) || '0 MB'} (${roundMB(input.databaseSizeMB).toFixed(2)} MB)`,
   ]

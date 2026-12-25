@@ -412,7 +412,7 @@ func BuildCatalogMeta(ds Dataset) CatalogMeta {
 // BuildReportPreview computes KPIs and capped preview rows with honest total counts.
 func BuildReportPreview(ds Dataset, req ReportRequest) ReportPreview {
 	norm := NormalizeRequest(req)
-	summary, data, scopeLabel := buildReportModel(ds, norm)
+	summary, data, scopeLabel, _ := buildReportModel(ds, norm)
 	data.TotalDatabases = len(data.Databases)
 	data.TotalTopTables = len(data.TopTables)
 	data.TotalBlockers = len(data.Blockers)
@@ -463,7 +463,7 @@ func GenerateReport(ds Dataset, req ReportRequest) GeneratedReport {
 	if norm.Branding.Format == FormatCSV {
 		ensureCSVTargetSectionEnabled(&norm.Sections, norm.Branding.CSVTarget)
 	}
-	summary, data, scopeLabel := buildReportModel(ds, norm)
+	summary, data, scopeLabel, red := buildReportModel(ds, norm)
 	data.TotalDatabases = len(data.Databases)
 	data.TotalTopTables = len(data.TopTables)
 	data.TotalBlockers = len(data.Blockers)
@@ -476,7 +476,6 @@ func GenerateReport(ds Dataset, req ReportRequest) GeneratedReport {
 	title := norm.Branding.Title
 	subtitle := norm.Branding.Subtitle
 	if summary.Redacted {
-		red := buildReportRedactor(ds)
 		title = scrubText(red, title)
 		subtitle = scrubText(red, subtitle)
 	} else {
@@ -547,6 +546,15 @@ func buildReportRedactor(ds Dataset) *exporter.Redactor {
 			red.RegisterLogin(o)
 		}
 	}
+	for _, s := range ds.Sessions {
+		red.RegisterHost(s.ClientIP)
+		red.RegisterHost(s.ClientHost)
+		red.RegisterLogin(s.LoginName)
+	}
+	for _, a := range ds.ActivityStats {
+		red.PreRegisterFromSQL(a.LastError)
+		red.PreRegisterFromSQL(a.Name)
+	}
 	for _, ref := range ds.CodeReferences {
 		red.RegisterHost(ref.TargetServerRaw)
 		red.PreRegisterFromSQL(ref.TargetObjectRaw)
@@ -587,7 +595,7 @@ func scrubLogin(red *exporter.Redactor, v string) string {
 	return scanner.SanitizeSecrets(v)
 }
 
-func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData, string) {
+func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData, string, *exporter.Redactor) {
 	ic := buildIndexedContext(ds)
 	en := isEnglish(req.Branding.Locale)
 	genAt := strings.TrimSpace(ds.GeneratedAt)
@@ -656,6 +664,7 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		DatabasesCount:        len(scopedDBs),
 		Redacted:              req.Branding.RedactHosts || ds.PolicyForcedRedaction,
 		PolicyForcedRedaction: ds.PolicyForcedRedaction,
+		WorkspaceName:         ds.WorkspaceName,
 		IncompleteData:        len(ds.DataWarnings) > 0,
 		Warnings:              append([]string(nil), ds.DataWarnings...),
 		GeneratedAt:           genAt,
@@ -1152,17 +1161,17 @@ func buildReportModel(ds Dataset, req ReportRequest) (ReportSummary, ReportData,
 		data.Cleanup = []CleanupRow{}
 	}
 
-	scrubReport(ds, summary.Redacted, &scopeLabel, &data)
+	var red *exporter.Redactor
+	if summary.Redacted {
+		red = buildReportRedactor(ds)
+	}
+	scrubReport(red, &summary, &scopeLabel, &data)
 	if len(summary.Warnings) > 0 {
-		red := (*exporter.Redactor)(nil)
-		if summary.Redacted {
-			red = buildReportRedactor(ds)
-		}
 		for i := range summary.Warnings {
 			summary.Warnings[i] = scrubText(red, summary.Warnings[i])
 		}
 	}
-	return summary, data, scopeLabel
+	return summary, data, scopeLabel, red
 }
 
 func ensureCSVTargetSectionEnabled(sec *ReportSections, target string) {
@@ -1861,10 +1870,13 @@ func filterDatabases(ds Dataset, ic *indexedContext, scope ReportScope, activity
 	return out, notVisible, label
 }
 
-func scrubReport(ds Dataset, redact bool, scopeLabel *string, data *ReportData) {
-	var red *exporter.Redactor
-	if redact {
-		red = buildReportRedactor(ds)
+func scrubReport(red *exporter.Redactor, summary *ReportSummary, scopeLabel *string, data *ReportData) {
+	if red != nil {
+		if strings.TrimSpace(summary.WorkspaceName) != "" {
+			summary.WorkspaceName = "WORKSPACE_01"
+		}
+	} else {
+		summary.WorkspaceName = scanner.SanitizeSecrets(summary.WorkspaceName)
 	}
 	*scopeLabel = scrubText(red, *scopeLabel)
 	for i := range data.Databases {
@@ -1872,6 +1884,9 @@ func scrubReport(ds Dataset, redact bool, scopeLabel *string, data *ReportData) 
 		r.ServerName = scrubHost(red, r.ServerName)
 		r.ServerHost = scrubHost(red, r.ServerHost)
 		r.ServerInstance = scrubHost(red, r.ServerInstance)
+		if red != nil {
+			r.ServerPort = 0
+		}
 		r.DatabaseName = scrubText(red, r.DatabaseName)
 		r.Applications = scrubText(red, r.Applications)
 		r.Owner = scrubLogin(red, r.Owner)

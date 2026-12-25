@@ -1,5 +1,15 @@
 # Novedades / Release Notes
 
+## v2.40.4
+
+### Español
+- **Detección más precisa de secretos en código SQL:** oculta contraseñas y claves en `dblink_connect`, declaraciones `DECLARE ... AS` o con tipos entre corchetes, concatenaciones `CONCAT`, funciones de cifrado (`ENCRYPTBYPASSPHRASE`, `AES_ENCRYPT`, `pgp_sym_encrypt`, `PWDENCRYPT`), `INSERT ... SELECT`, `password_hash`, `curl -u` y `mysqladmin -p`; a la vez deja intacto SQL legítimo como `NEWID()`, `HASHBYTES`, llamadas a funciones, columnas asignadas entre sí y actualizaciones no sensibles.
+- **Reportes anonimizados y exportaciones más seguras:** al activar la anonimización también se ocultan el nombre del espacio de trabajo, los puertos de servidor y los servidores o cuentas citados dentro de errores de tareas programadas; los reportes Markdown escapan etiquetas HTML (`<` y `>`) y los archivos CSV entrecomillan valores con `;` para abrirse correctamente en Excel en español.
+
+### English
+- **More accurate secret redaction in SQL code:** masks passwords and keys in `dblink_connect`, `DECLARE ... AS` or bracketed type declarations, `CONCAT` expressions, crypto functions (`ENCRYPTBYPASSPHRASE`, `AES_ENCRYPT`, `pgp_sym_encrypt`, `PWDENCRYPT`), `INSERT ... SELECT`, `password_hash`, `curl -u`, and `mysqladmin -p`, while leaving legitimate SQL such as `NEWID()`, `HASHBYTES`, function calls, column-to-column assignments, and non-secret updates untouched.
+- **Complete report anonymization and safer exports:** enabling anonymization now also masks the workspace name, server ports, and server or account names inside scheduled job error messages; Markdown exports escape HTML angle brackets (`<` and `>`), and CSV exports quote values containing `;` for clean parsing in localized Excel.
+
 ## v2.40.3
 
 ### Español
