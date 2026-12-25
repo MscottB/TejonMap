@@ -1043,6 +1043,8 @@ func TestAllMySQLCatalogQueriesPassReadOnlyGuard(t *testing.T) {
 		"mysql_global_grants":           queryMySQLGlobalGrants,
 		"mariadb_global_priv":           queryMariaDBGlobalPriv,
 		"mysql_proxies_priv":            queryMySQLProxiesPriv,
+		"mysql_partial_revokes":         queryMySQLPartialRevokes,
+		"mysql_mandatory_roles":         queryMySQLMandatoryRoles,
 		"mysql_db_grants":               queryMySQLDBGrants,
 		"mysql_tables_priv":             queryMySQLTablesPriv,
 		"mysql_procs_priv":              queryMySQLProcsPriv,
@@ -1460,4 +1462,130 @@ func TestMySQLObjectSizesPreservesContentHash(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock: %v", err)
 	}
+}
+
+func TestG27MySQLPartialRevokesAndMandatoryRoles(t *testing.T) {
+	for _, eng := range []storage.EngineKind{storage.EngineMySQL, storage.EngineMariaDB} {
+		if err := scanner.ValidateReadOnlyQueryForEngine(eng, queryMySQLPartialRevokes); err != nil {
+			t.Fatalf("G27: queryMySQLPartialRevokes failed guard for %s: %v", eng, err)
+		}
+		if err := scanner.ValidateReadOnlyQueryForEngine(eng, queryMySQLMandatoryRoles); err != nil {
+			t.Fatalf("G27: queryMySQLMandatoryRoles failed guard for %s: %v", eng, err)
+		}
+	}
+
+	// MySQL 8.4: mandatory_roles + partial revokes JSON Restrictions (literal match only, no wildcard expansion).
+	t.Run("mysql8_parses_mandatory_roles_and_partial_revokes", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		userCols := []string{
+			"User", "Host", "Super", "Grant", "Locked", "IsRole",
+			"Sel", "Ins", "Upd", "Del", "Cre", "Drp", "Alt", "Exe",
+			"Proc", "ShowV", "Trg", "Evt", "CreR", "AltR",
+			"File", "Reload", "Shut", "Ref", "Idx", "Tmp", "Lock",
+			"RepS", "RepC", "CreV", "CreU", "ShowDB",
+			"CreTS", "CreRole", "DrpRole", "DelHist",
+		}
+		mock.ExpectQuery(`FROM mysql\.user`).WillReturnRows(sqlmock.NewRows(userCols).
+			AddRow("app_ro", "%", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
+			AddRow("u_plain", "%", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
+			AddRow("role_mand", "%", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N").
+			AddRow("mysql.sys", "localhost", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
+		mock.ExpectQuery(`FROM mysql\.role_edges`).WillReturnRows(sqlmock.NewRows([]string{"fu", "fh", "tu", "th"}))
+		mock.ExpectQuery(`@@mandatory_roles`).WillReturnRows(sqlmock.NewRows([]string{"mr"}).AddRow("`role_mand`"))
+		mock.ExpectQuery(`FROM mysql\.global_grants`).WillReturnRows(sqlmock.NewRows([]string{"u", "h", "p", "g"}))
+		mock.ExpectQuery(`FROM mysql\.proxies_priv`).WillReturnRows(sqlmock.NewRows([]string{"h", "u", "ph", "pu", "g"}))
+		mock.ExpectQuery(`FROM mysql\.db`).WillReturnRows(sqlmock.NewRows([]string{"h", "d", "u", "s", "i", "up", "dl", "c", "dr", "a", "e", "g", "t", "ev", "cv", "sv", "cr", "ar", "r", "ix", "tm", "lk"}))
+		mock.ExpectQuery(`User_attributes`).WillReturnRows(sqlmock.NewRows([]string{"u", "h", "r"}).
+			AddRow("app_ro", "%", `[{"Database":"h_r","Privileges":["SELECT"]},{"Database":"hr\\_prod","Privileges":["SELECT","INSERT"]}]`))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+		meta := scanner.ServerMeta{
+			Databases: []scanner.DatabaseInfo{
+				{Name: "hXr"},
+				{Name: "h_r"},
+				{Name: "hr_prod"},
+				{Name: "sales"},
+			},
+		}
+		if err := sc.scanServerSecurity(context.Background(), ro, "srv-my8", "srv-my8", &meta); err != nil {
+			t.Fatalf("scanServerSecurity: %v", err)
+		}
+
+		// Verify mandatory_roles applied to non-role, non-system users only.
+		roleID := mysqlPrincipalID("srv-my8", "role_mand@%")
+		uPlainID := mysqlPrincipalID("srv-my8", "u_plain@%")
+		appID := mysqlPrincipalID("srv-my8", "app_ro@%")
+		sysID := mysqlPrincipalID("srv-my8", "mysql.sys@localhost")
+		gotMembers := map[string]bool{}
+		for _, m := range meta.Memberships {
+			if m.RolePrincipalID == roleID {
+				gotMembers[m.MemberPrincipalID] = true
+			}
+		}
+		if !gotMembers[uPlainID] || !gotMembers[appID] || gotMembers[roleID] || gotMembers[sysID] {
+			t.Fatalf("G27 unexpected mandatory_roles members: %+v", meta.Memberships)
+		}
+
+		// Verify partial revokes emitted DENY for literal DBs only (not wildcard hXr).
+		denies := map[string]bool{}
+		for _, p := range meta.Permissions {
+			if p.PrincipalID == appID && p.ScopeType == "DATABASE" && p.State == "DENY" {
+				denies[p.ObjectName+"|"+p.PermissionName] = true
+			}
+		}
+		if !denies["h_r|SELECT"] || !denies["hr_prod|SELECT"] || !denies["hr_prod|INSERT"] || denies["hXr|SELECT"] {
+			t.Fatalf("G27 unexpected partial revoke DENYs: %+v (all=%+v)", denies, meta.Permissions)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("G27 sqlmock: %v", err)
+		}
+	})
+
+	// MySQL 5.7 fallback: unknown column User_attributes (1054) and unknown system variable mandatory_roles (1193) must be silently ignored.
+	t.Run("mysql57_ignores_missing_mandatory_roles_and_user_attributes", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+
+		userCols := []string{
+			"User", "Host", "Super", "Grant", "Locked", "IsRole",
+			"Sel", "Ins", "Upd", "Del", "Cre", "Drp", "Alt", "Exe",
+			"Proc", "ShowV", "Trg", "Evt", "CreR", "AltR",
+			"File", "Reload", "Shut", "Ref", "Idx", "Tmp", "Lock",
+			"RepS", "RepC", "CreV", "CreU", "ShowDB",
+			"CreTS", "CreRole", "DrpRole", "DelHist",
+		}
+		mock.ExpectQuery(`FROM mysql\.user`).WillReturnRows(sqlmock.NewRows(userCols).
+			AddRow("app_ro", "%", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N"))
+		mock.ExpectQuery(`FROM mysql\.role_edges`).WillReturnError(errors.New("Error 1146: Table 'mysql.role_edges' doesn't exist"))
+		mock.ExpectQuery(`FROM mysql\.roles_mapping`).WillReturnError(errors.New("Error 1146: Table 'mysql.roles_mapping' doesn't exist"))
+		mock.ExpectQuery(`@@mandatory_roles`).WillReturnError(errors.New("Error 1193 (HY000): Unknown system variable 'mandatory_roles'"))
+		mock.ExpectQuery(`FROM mysql\.global_grants`).WillReturnError(errors.New("Error 1146: Table 'mysql.global_grants' doesn't exist"))
+		mock.ExpectQuery(`FROM mysql\.global_priv`).WillReturnError(errors.New("Error 1146: Table 'mysql.global_priv' doesn't exist"))
+		mock.ExpectQuery(`FROM information_schema\.USER_PRIVILEGES`).WillReturnRows(sqlmock.NewRows([]string{"g", "p", "ig"}))
+		mock.ExpectQuery(`FROM mysql\.proxies_priv`).WillReturnRows(sqlmock.NewRows([]string{"h", "u", "ph", "pu", "g"}))
+		mock.ExpectQuery(`FROM mysql\.db`).WillReturnRows(sqlmock.NewRows([]string{"h", "d", "u", "s", "i", "up", "dl", "c", "dr", "a", "e", "g", "t", "ev", "cv", "sv", "cr", "ar", "r", "ix", "tm", "lk"}))
+		mock.ExpectQuery(`User_attributes`).WillReturnError(errors.New("Error 1054 (42S22): Unknown column 'User_attributes' in 'field list'"))
+
+		sc := newWithOpener(storage.EngineMySQL, func(_ scanner.ServerConfig, _ string) (*sql.DB, error) { return db, nil })
+		ro := scanner.WrapReadOnlyDBForEngine(db, storage.EngineMySQL)
+		var meta scanner.ServerMeta
+		if err := sc.scanServerSecurity(context.Background(), ro, "srv-my57", "srv-my57", &meta); err != nil {
+			t.Fatalf("scanServerSecurity 5.7: %v", err)
+		}
+		if meta.PermissionsFailed || meta.MembershipsFailed {
+			t.Fatalf("G27: MySQL 5.7 missing mandatory_roles/User_attributes must not mark failed: %+v", meta)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("G27 5.7 sqlmock: %v", err)
+		}
+	})
 }

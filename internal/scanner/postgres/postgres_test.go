@@ -581,7 +581,7 @@ func TestScanDatabasePartitionsAndFDWScrub(t *testing.T) {
 					},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 					rows: [][]any{
 						{"public", "orders", "r", uint32(0), "SELECT", false},
 						{"public", "orders", "r", uint32(16384), "SELECT", false},
@@ -722,7 +722,7 @@ func TestScanDatabasePG96UsesLegacyCatalogQueries(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 				rows:  [][]any{},
 			},
 			{
@@ -932,7 +932,7 @@ func TestOverloadedRoutinesUniqueCodeReferenceIDs(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 				rows:  [][]any{},
 			},
 			{
@@ -1050,7 +1050,7 @@ func TestMultiGrantorACLAndMembershipDeduplication(t *testing.T) {
 					rows:  [][]any{},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 					rows: [][]any{
 						{"public", "orders", "r", uint32(16384), "SELECT", false},
 						{"public", "orders", "r", uint32(16384), "SELECT", false}, // duplicate from second grantor
@@ -1146,7 +1146,7 @@ func TestOrphanColumnFKAndFDWUserMappingErr(t *testing.T) {
 				rows:  [][]any{},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 				rows:  [][]any{},
 			},
 			{
@@ -1635,7 +1635,7 @@ func TestScanDatabaseRoutinePermissionsAndGracefulSkip(t *testing.T) {
 			{match: func(s string) bool { return strings.Contains(s, "pg_catalog.pg_roles") }, rows: [][]any{
 				{uint32(16384), "svc_billing", "LOGIN_ROLE", false, false, false, false, false, false, true},
 			}},
-			{match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") }, rows: [][]any{
+			{match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") }, rows: [][]any{
 				{"public", "invoices", "r", uint32(16384), "SELECT", false},
 			}},
 			proaclExp,
@@ -1762,7 +1762,7 @@ func TestLowImpactDefaultsAndSingleSessionAuditScan(t *testing.T) {
 					rows:  [][]any{{uint32(16384), "tejonmap_ro", "LOGIN_ROLE", false, false, false, false, false, false, true}},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 					rows:  [][]any{},
 				},
 				{
@@ -1861,7 +1861,7 @@ func TestBuildConnConfigDefaultTimeoutAndPauseClosesIdleRunner(t *testing.T) {
 					rows:  [][]any{},
 				},
 				{
-					match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+					match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 					rows:  [][]any{},
 				},
 				{
@@ -1988,8 +1988,8 @@ func TestTxRowsFreeConnectionWhenExhausted(t *testing.T) {
 }
 
 func TestPostgresSequencePermissionsIncludedF6(t *testing.T) {
-	if strings.Contains(queryDBTablePermissions, "'S'") {
-		t.Fatalf("F6 regression: queryDBTablePermissions must NOT exclude relkind 'S' (sequences):\n%s", queryDBTablePermissions)
+	if !strings.Contains(queryDBTablePermissions, "c.relkind NOT IN ('i', 'I', 't', 'c')") || strings.Contains(queryDBTablePermissions, "NOT IN ('S'") {
+		t.Fatalf("F6 regression: queryDBTablePermissions must include relkind 'S' (sequences):\n%s", queryDBTablePermissions)
 	}
 	if got := mapPGObjectType("S"); got != "sequence" {
 		t.Fatalf("F6: mapPGObjectType(\"S\") = %q, want \"sequence\"", got)
@@ -2002,7 +2002,7 @@ func TestPostgresSequencePermissionsIncludedF6(t *testing.T) {
 				rows:  [][]any{{uint32(101), "app_ro", "LOGIN", false, false, false, false, false, false, true}},
 			},
 			{
-				match: func(s string) bool { return strings.Contains(s, "c.relacl IS NOT NULL") },
+				match: func(s string) bool { return strings.Contains(s, "aclexplode(\n\tCOALESCE(\n\t\tc.relacl") },
 				rows: [][]any{
 					{"public", "orders_id_seq", "S", uint32(101), "USAGE", false},
 					{"public", "orders_id_seq", "S", uint32(101), "UPDATE", false},
@@ -2139,3 +2139,22 @@ func TestG13PostgresPartialSizingDiscardedAndLowImpactMeasureMissing(t *testing.
 		t.Fatalf("G13 FAIL: expected app size 42.5 measured, got %+v", dbs[0])
 	}
 }
+
+func TestG24PostgresTablePermissionsIncludeDefaultOwnerACL(t *testing.T) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EnginePostgres, queryDBTablePermissions); err != nil {
+		t.Fatalf("queryDBTablePermissions must pass read-only guard: %v", err)
+	}
+	if strings.Contains(queryDBTablePermissions, "c.relacl IS NOT NULL") {
+		t.Fatalf("G24: queryDBTablePermissions must not skip rows with relacl IS NULL:\n%s", queryDBTablePermissions)
+	}
+	if !strings.Contains(queryDBTablePermissions, "COALESCE(") || !strings.Contains(queryDBTablePermissions, "pg_catalog.acldefault(") {
+		t.Fatalf("G24: queryDBTablePermissions must expand NULL relacl via COALESCE(..., pg_catalog.acldefault(...)):\n%s", queryDBTablePermissions)
+	}
+	if !strings.Contains(queryDBTablePermissions, "c.relkind = 'S'") || !strings.Contains(queryDBTablePermissions, "'s'::\"char\"") || !strings.Contains(queryDBTablePermissions, "'r'::\"char\"") {
+		t.Fatalf("G24: queryDBTablePermissions must map sequence relkind 'S' to 's'::\"char\" and relations to 'r'::\"char\":\n%s", queryDBTablePermissions)
+	}
+	if !strings.Contains(queryDBTablePermissions, "c.relkind NOT IN ('i', 'I', 't', 'c')") {
+		t.Fatalf("G24: queryDBTablePermissions must exclude indexes/toast/composite while staying PG 9.6 compatible:\n%s", queryDBTablePermissions)
+	}
+}
+

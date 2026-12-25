@@ -26,7 +26,9 @@ import { formatLocalDateTime } from '../utils/dateFormat'
 import { formatPrincipalType } from '../utils/principals'
 import { buildAccessGovernanceCSV, buildAccessGovernanceMarkdown } from '../utils/accessExport'
 import {
+  accessLevelRank,
   describeRoleMeaning,
+  effectiveAccountAccessLevel,
   isRoleSummary,
   unifyAccessPrincipals,
   type UnifiedAccessRow,
@@ -264,6 +266,7 @@ function haystackOf(acc: AccessAccountSummary): string {
       acc.custody?.purpose ?? '',
       acc.custody?.notes ?? '',
       acc.inherited_roles.join(' '),
+      (acc.assumable_roles ?? []).join(' '),
       acc.databases.join(' '),
       acc.observed_apps.join(' '),
     ]
@@ -321,8 +324,21 @@ const scopedBaseRows = computed<UnifiedAccessRow[]>(() =>
   activeUnified.value.rows.filter((r) => !hideSystem.value || !r.summary.is_system)
 )
 
+function displayedLevel(acc: AccessAccountSummary): string {
+  return effectiveAccountAccessLevel(acc, selectedDbName.value)
+}
+
 const activeKpis = computed(() => {
-  const list = scopedBaseRows.value
+  const dbNeedle = selectedDbName.value.trim().toLowerCase()
+  const list = dbNeedle
+    ? scopedBaseRows.value.filter((row) => {
+        const acc = row.summary
+        return (
+          (acc.database_name || '').toLowerCase() === dbNeedle ||
+          acc.databases.some((d) => d.toLowerCase() === dbNeedle)
+        )
+      })
+    : scopedBaseRows.value
   let admin = 0
   let write = 0
   let execute = 0
@@ -333,7 +349,7 @@ const activeKpis = computed(() => {
     const acc = row.summary
     if (acc.principal.is_disabled) disabled++
     if (!acc.custody?.assigned_to?.trim()) undocumented++
-    switch (acc.access_level) {
+    switch (displayedLevel(acc)) {
       case 'admin':
         admin++
         break
@@ -383,18 +399,19 @@ const matchingRows = computed<UnifiedAccessRow[]>(() => {
       if (!matchesOwnDB && !matchesAccessDB) return false
     }
 
+    const lv = displayedLevel(acc)
     switch (kpiFilter.value) {
       case 'admin':
-        if (acc.access_level !== 'admin') return false
+        if (lv !== 'admin') return false
         break
       case 'write':
-        if (acc.access_level !== 'write') return false
+        if (lv !== 'write') return false
         break
       case 'execute':
-        if (acc.access_level !== 'execute' && acc.routine_count === 0) return false
+        if (lv !== 'execute' && acc.routine_count === 0) return false
         break
       case 'read':
-        if (acc.access_level !== 'read') return false
+        if (lv !== 'read') return false
         break
       case 'undocumented':
         if (acc.custody?.assigned_to?.trim()) return false
@@ -419,7 +436,8 @@ const filteredRows = computed<UnifiedAccessRow[]>(() => {
     case 'sessions':
       return [...list].sort((a, b) => b.summary.active_session_count - a.summary.active_session_count)
     default:
-      return list
+      if (!selectedDbName.value.trim()) return list
+      return [...list].sort((a, b) => accessLevelRank(displayedLevel(a.summary)) - accessLevelRank(displayedLevel(b.summary)))
   }
 })
 
@@ -744,8 +762,8 @@ async function handleExport(format: 'csv' | 'md'): Promise<void> {
   const exportSummaries = filteredRows.value.map((r) => r.summary)
   const content =
     format === 'csv'
-      ? buildAccessGovernanceCSV(report.value, exportSummaries, { redactHosts })
-      : buildAccessGovernanceMarkdown(report.value, exportSummaries, selectedDbName.value, { redactHosts })
+      ? buildAccessGovernanceCSV(report.value, exportSummaries, { redactHosts, dbFilter: selectedDbName.value })
+      : buildAccessGovernanceMarkdown(report.value, exportSummaries, selectedDbName.value, { redactHosts, dbFilter: selectedDbName.value })
   const ext = format === 'csv' ? 'csv' : 'md'
   const filterName = format === 'csv' ? 'CSV (*.csv)' : 'Markdown (*.md)'
   try {
@@ -768,6 +786,8 @@ function levelBadgeClass(level: string): string {
       return 'bg-indigo-100 text-indigo-900 border-indigo-200'
     case 'read':
       return 'bg-emerald-100 text-emerald-900 border-emerald-200'
+    case 'no_login':
+      return 'bg-rose-50 text-rose-800 border-rose-300'
     case 'deny_only':
       return 'bg-slate-200 text-slate-800 border-slate-300'
     default:
@@ -785,6 +805,8 @@ function levelLabel(level: string): string {
       return t('access.levelExecute')
     case 'read':
       return t('access.levelRead')
+    case 'no_login':
+      return t('access.levelNoLogin')
     case 'deny_only':
       return t('access.levelDeny')
     default:
@@ -1288,7 +1310,7 @@ onMounted(async () => {
                 <tr>
                   <th class="px-3 py-2.5">{{ activeListMode === 'roles' ? t('access.colRole') : t('access.colAccount') }}</th>
                   <th class="px-3 py-2.5">{{ activeListMode === 'roles' ? t('access.colMembers') : t('access.colCustody') }}</th>
-                  <th class="px-3 py-2.5">{{ t('access.colLevel') }}</th>
+                  <th class="px-3 py-2.5">{{ selectedDbName ? t('access.colLevelDb', { db: selectedDbName }) : t('access.colLevel') }}</th>
                   <th class="px-3 py-2.5">{{ t('access.colDatabases') }}</th>
                   <th class="px-3 py-2.5 text-right">{{ t('access.colRoutinesObjects') }}</th>
                 </tr>
@@ -1377,6 +1399,13 @@ onMounted(async () => {
                       >
                         {{ t('access.disabledBadge') }}
                       </span>
+                      <span
+                        v-if="(row.summary.assumable_roles?.length ?? 0) > 0"
+                        data-testid="assumable-roles-badge"
+                        class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                      >
+                        {{ t('access.assumableRolesBadge', { roles: (row.summary.assumable_roles ?? []).join(', ') }) }}
+                      </span>
                     </div>
                     <p
                       v-if="activeListMode === 'roles'"
@@ -1435,9 +1464,9 @@ onMounted(async () => {
                   <td class="px-3 py-2.5 align-top">
                     <span
                       class="inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold"
-                      :class="levelBadgeClass(row.summary.access_level)"
+                      :class="levelBadgeClass(displayedLevel(row.summary))"
                     >
-                      {{ levelLabel(row.summary.access_level) }}
+                      {{ levelLabel(displayedLevel(row.summary)) }}
                     </span>
                   </td>
 
@@ -1504,6 +1533,20 @@ onMounted(async () => {
               <p v-if="detail.account.inherited_roles.length > 0" class="mt-0.5 text-[11px] text-slate-500">
                 {{ t('access.colRoles') }}: {{ detail.account.inherited_roles.join(', ') }}
               </p>
+              <div
+                v-if="detail.account.login_blocked"
+                data-testid="access-no-login-notice"
+                class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900"
+              >
+                {{ t('access.noLoginNotice') }}
+              </div>
+              <div
+                v-if="(detail.account.assumable_roles?.length ?? 0) > 0"
+                data-testid="access-assumable-roles-notice"
+                class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950"
+              >
+                {{ t('access.assumableRolesNotice', { roles: (detail.account.assumable_roles ?? []).join(', ') }) }}
+              </div>
               <div
                 v-if="selectedRoleMeaning"
                 data-testid="access-role-meaning"

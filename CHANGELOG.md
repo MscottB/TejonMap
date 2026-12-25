@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.40.5
+
+### Español
+- **Dueños visibles en PostgreSQL y SQL Server:** las cuentas dueñas de tablas, vistas, secuencias (PostgreSQL) o de esquemas y objetos explícitos (SQL Server) ahora muestran su nivel de acceso real en lugar de *Sin permisos*.
+- **Reglas de acceso más exactas en SQL Server:** «Quién tiene acceso» excluye permisos bloqueados por `DENY`, los logins con `DENY CONNECT SQL` se muestran como *Sin inicio de sesión* (en lugar de *Escritura*), el acceso de `guest` se aplica a logins sin usuario propio cuando `guest` tiene `CONNECT`, y las filas de roles fijos como `db_datawriter` reflejan su nivel real.
+- **Permisos y riesgos de escalamiento en PostgreSQL:** `CREATE` en esquema se clasifica como *Escritura* (evitando que las cuentas de PostgreSQL 14 aparezcan como *Admin*), los permisos sobre tablas o rutinas sin `USAGE` en su esquema ya no se muestran como *Solo lectura*, y las membresías `NOINHERIT` o `SET ROLE` hacia roles privilegiados muestran el aviso *Puede asumir el rol* y se incluyen en los riesgos de acceso de Reportes.
+- **Revocaciones parciales y roles obligatorios en MySQL 8:** ahora se leen `partial_revokes` (las revocaciones por base anulan permisos globales en esa base) y `mandatory_roles`.
+- **Carga mucho más rápida y nivel por base al filtrar o exportar:** el módulo de Accesos & Cuentas carga decenas de veces más rápido en servidores PostgreSQL con cientos de bases, y al filtrar o exportar por una base concreta se muestra el nivel real en esa base en lugar del nivel global.
+
+### English
+- **Visible owners on PostgreSQL and SQL Server:** accounts that own tables, views, or sequences (PostgreSQL) or schemas and explicit objects (SQL Server) now reflect their real access level instead of *No permissions*.
+- **More accurate SQL Server access rules:** "Who has access" excludes grants blocked by `DENY`, logins with `DENY CONNECT SQL` appear as *No sign-in* instead of *Write*, `guest` grants apply to logins without their own database user when `guest` has `CONNECT`, and fixed role rows such as `db_datawriter` show their real level.
+- **PostgreSQL schema rules and escalation risks:** schema `CREATE` classifies as *Write* instead of *Admin* (preventing PostgreSQL 14 accounts from appearing as administrators), table or routine grants without schema `USAGE` no longer appear as *Read-only*, and `NOINHERIT` or `SET ROLE` memberships in powerful roles display a *Can assume role* warning and appear under Access Risks in Reports.
+- **MySQL 8 partial revokes and mandatory roles:** reads `partial_revokes` (database-scoped revocations override global grants on that database) and `mandatory_roles`.
+- **Much faster loading and per-database level on filter/export:** Access & Accounts loads dramatically faster on PostgreSQL servers with hundreds of databases, and filtering or exporting by a specific database shows that database's effective access level instead of the global level.
+
 ## v2.40.4
 
 ### Español

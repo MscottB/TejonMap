@@ -406,6 +406,30 @@ LEFT JOIN sys.all_columns c ON dp.class = 1 AND dp.minor_id > 0 AND c.object_id 
 LEFT JOIN sys.schemas sc ON dp.class = 3 AND sc.schema_id = dp.major_id
 LEFT JOIN sys.database_principals pr ON dp.class = 4 AND pr.principal_id = dp.major_id
 LEFT JOIN sys.types ty ON dp.class = 6 AND ty.user_type_id = dp.major_id
+UNION ALL
+SELECT
+	s.principal_id AS grantee_principal_id,
+	N'SCHEMA' AS class_desc,
+	ISNULL(s.name, '') AS object_name,
+	N'CONTROL' AS permission_name,
+	N'GRANT' AS state_desc
+FROM sys.schemas s
+WHERE s.schema_id < 16384
+  AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest')
+  AND s.principal_id NOT IN (0, 1, 2, 3, 4)
+UNION ALL
+SELECT
+	o.principal_id AS grantee_principal_id,
+	N'OBJECT_OR_COLUMN' AS class_desc,
+	ISNULL(os.name + N'.' + o.name, '') AS object_name,
+	N'CONTROL' AS permission_name,
+	N'GRANT' AS state_desc
+FROM sys.objects o
+INNER JOIN sys.schemas os ON os.schema_id = o.schema_id
+WHERE o.is_ms_shipped = 0
+  AND o.principal_id IS NOT NULL
+  AND o.principal_id NOT IN (0, 1, 2, 3, 4)
+  AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'SN', 'SO')
 OPTION (MAXDOP 1)`
 
 	queryServerStartTime = sessionGuardrailsPrefix + `SELECT

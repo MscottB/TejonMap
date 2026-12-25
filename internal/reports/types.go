@@ -483,9 +483,10 @@ type EvaluatedAccessAccount struct {
 	IsSystem      bool
 	IsDisabled    bool
 	LinkedLoginID string
-	GrantCount    int
-	DenyCount     int
-	Custodian     string
+	GrantCount     int
+	DenyCount      int
+	Custodian      string
+	AssumableRoles []string
 }
 
 // Dataset holds all local catalog data required to build a report without hitting remote servers.

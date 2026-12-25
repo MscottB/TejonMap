@@ -449,9 +449,9 @@ describe('AccessGovernanceView', () => {
     expect(wrapper.find('[data-testid="access-folded-badge"]').text()).toContain('2')
     expect(wrapper.find('[data-testid="access-count"]').text()).toContain('3')
 
-    // Filtering by DB shows remaining vs total (2 of 3).
+    // Filtering by DB shows remaining vs total (2 of 3), sorted by effective level on Reporting (write before read).
     await wrapper.find('[data-testid="access-db-select"]').setValue('Reporting')
-    expect(rowIds(wrapper)).toEqual(['access-row-p-bi', 'access-row-dp-orphan-1'])
+    expect(rowIds(wrapper)).toEqual(['access-row-dp-orphan-1', 'access-row-p-bi'])
     const filteredText = wrapper.find('[data-testid="access-count"]').text()
     expect(filteredText).toContain('2')
     expect(filteredText).toContain('3')
@@ -651,5 +651,109 @@ describe('AccessGovernanceView', () => {
     await flushPromises()
     expect(saveOrphan).toHaveBeenCalledWith(expect.objectContaining({ database_name: '_dbuser:0x99', principal_name: 'plain' }))
     w2.unmount()
+  })
+
+  it('G25/G26/G29 renders no_login badge, assumable_roles risk notice, and per-DB level when filtering by DB', async () => {
+    const report = makeSampleReport()
+    report.accounts = [
+      {
+        principal: { id: 'p-owner', server_id: 'srv-1', database_id: '', name: 'owner_d1', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: false,
+        access_level: 'admin',
+        database_levels: { CoreERP: 'admin', Reporting: 'read' },
+        inherited_roles: ['db_owner', 'db_datareader'],
+        databases: ['CoreERP', 'Reporting'],
+        routine_count: 0,
+        object_count: 0,
+        permission_count: 0,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/owner_d1',
+      },
+      {
+        principal: { id: 'p-blocked', server_id: 'srv-1', database_id: '', name: 'blocked_u', principal_type: 'SQL_LOGIN', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: false,
+        login_blocked: true,
+        access_level: 'no_login',
+        database_levels: { CoreERP: 'no_login' },
+        inherited_roles: ['db_datawriter'],
+        databases: ['CoreERP'],
+        routine_count: 0,
+        object_count: 0,
+        permission_count: 1,
+        deny_count: 1,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/blocked_u',
+      },
+      {
+        principal: { id: 'p-assume', server_id: 'srv-1', database_id: '', name: 'noinh_u', principal_type: 'LOGIN_ROLE', is_superuser_or_sysadmin: false, is_disabled: false, metadata_json: '' },
+        database_name: '',
+        is_system: false,
+        access_level: 'none',
+        assumable_roles: ['pg_execute_server_program'],
+        database_levels: {},
+        inherited_roles: [],
+        databases: [],
+        routine_count: 0,
+        object_count: 0,
+        permission_count: 0,
+        active_session_count: 0,
+        observed_apps: [],
+        custody_key: 'srv-1/_server/noinh_u',
+      },
+    ]
+
+    const exportSpy = vi.fn().mockResolvedValue('C:\\Exports\\d2.md')
+    setApiOverride({
+      listServers: vi.fn().mockResolvedValue([{ id: 'srv-1', name: 'SQL-ERP-PROD', engine: 'mssql', last_scanned_at: '2026-12-09T10:00:00Z' }]),
+      getServerAccessGovernance: vi.fn().mockResolvedValue(report),
+      getPrincipalAccessDetail: vi.fn().mockImplementation(async (_srv: string, id: string) => ({
+        account: report.accounts.find((a) => a.principal.id === id)!,
+        inherited_roles: [],
+        member_principals: [],
+        database_access: [],
+        routines: [],
+        objects: [],
+        sessions: [],
+      })),
+      saveTextExportFile: exportSpy,
+      eventsOn: vi.fn().mockReturnValue(() => {}),
+    } as unknown as TejonApi)
+
+    const wrapper = mount(AccessGovernanceView)
+    await flushPromises()
+
+    // G25: blocked login badge & notice
+    expect(wrapper.get('[data-testid="access-row-p-blocked"]').text()).toMatch(/Sin inicio de sesión|No sign-in/i)
+    await wrapper.get('[data-testid="access-row-p-blocked"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="access-no-login-notice"]').exists()).toBe(true)
+
+    // G26: assumable role badge & detail notice
+    expect(wrapper.get('[data-testid="access-row-p-assume"]').find('[data-testid="assumable-roles-badge"]').text()).toContain('pg_execute_server_program')
+    await wrapper.get('[data-testid="access-row-p-assume"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="access-assumable-roles-notice"]').text()).toContain('pg_execute_server_program')
+
+    // G29: filter by Reporting -> owner_d1 shows read (not admin), header mentions Reporting, export passes Reporting
+    await wrapper.get('[data-testid="access-db-select"]').setValue('Reporting')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="access-row-p-owner"]').text()).toMatch(/Solo lectura|Read-only/i)
+    expect(wrapper.find('thead').text()).toContain('Reporting')
+    await wrapper.get('[data-testid="access-export-md"]').trigger('click')
+    await flushPromises()
+    expect(exportSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      'Markdown (*.md)',
+      '*.md',
+      expect.stringContaining('Level (Reporting)')
+    )
+    const mdArg = exportSpy.mock.calls[0]![3] as string
+    expect(mdArg).toContain('| read |')
+    expect(mdArg).not.toContain('| admin |')
+    wrapper.unmount()
   })
 })

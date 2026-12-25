@@ -509,7 +509,7 @@ func (s *Service) QueryPrincipalAccess(principalID string) (PrincipalAccessView,
 		if !ok {
 			continue
 		}
-		eval := resolvePrincipalEvaluation(ac, target, false)
+		eval := resolvePrincipalEvaluationWithPerms(ac, target, false)
 		return PrincipalAccessView{
 			Principal:      target,
 			InheritedRoles: eval.inheritedRoles,
@@ -688,6 +688,163 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 		}
 	}
 
+	// Track bypassDeny (sysadmin/db_owner/dbo/superuser), connectBlocked (DENY CONNECT SQL),
+	// and MSSQL SID mappings between login and DB user.
+	dbUsersWithLoginInTarget := make(map[string]bool)
+	loginToTargetDBUser := make(map[string]string)
+	targetDBUserToLogin := make(map[string]string)
+	bypassDeny := make(map[string]bool)
+	connectBlocked := make(map[string]bool)
+	pgHasSchemaPermsInDB := false
+	var guestDBUser *storage.PrincipalRecord
+	var publicDBRoleID string
+	for i := range principals {
+		p := principals[i]
+		if isPG && p.DatabaseID == targetDBID && strings.EqualFold(strings.TrimSpace(p.Name), "PUBLIC") {
+			publicDBRoleID = p.ID
+		}
+		if !isPG && !isMySQL && p.DatabaseID == targetDBID && strings.EqualFold(strings.TrimSpace(p.Name), "guest") && !isRolePrincipal(p) {
+			cp := p
+			guestDBUser = &cp
+		}
+		if !isPG && !isMySQL && p.DatabaseID == targetDBID && !isRolePrincipal(p) {
+			if sid, ok := principalSID(p); ok && sid != "" {
+				if login, found := loginBySID[strings.ToLower(sid)]; found && loginOwnsDBUser(login, p) {
+					dbUsersWithLoginInTarget[login.ID] = true
+					loginToTargetDBUser[login.ID] = p.ID
+					targetDBUserToLogin[p.ID] = login.ID
+				}
+			}
+		}
+		if p.IsSuperuserOrSysadmin && (p.DatabaseID == "" || p.DatabaseID == targetDBID) {
+			bypassDeny[canon(p.ID)] = true
+		}
+		if !isPG && !isMySQL && p.DatabaseID == "" && isServerWideAdminRole(p, srv.Engine) {
+			bypassDeny[p.ID] = true
+		}
+	}
+	if !isPG && !isMySQL {
+		// Propagate sysadmin/db_owner through role memberships in this DB.
+		for _, p := range principals {
+			if p.DatabaseID == targetDBID && strings.EqualFold(strings.TrimSpace(p.Name), "db_owner") && isRolePrincipal(p) {
+				q := []string{p.ID}
+				seenAdm := map[string]bool{p.ID: true}
+				bypassDeny[p.ID] = true
+				for len(q) > 0 {
+					rID := q[0]
+					q = q[1:]
+					for _, m := range membershipsByRole[rID] {
+						if !seenAdm[m.MemberPrincipalID] {
+							seenAdm[m.MemberPrincipalID] = true
+							bypassDeny[m.MemberPrincipalID] = true
+							q = append(q, m.MemberPrincipalID)
+						}
+					}
+				}
+			}
+			if p.DatabaseID == "" && strings.EqualFold(strings.TrimSpace(p.Name), "sysadmin") && isRolePrincipal(p) {
+				q := []string{p.ID}
+				seenAdm := map[string]bool{p.ID: true}
+				bypassDeny[p.ID] = true
+				for len(q) > 0 {
+					rID := q[0]
+					q = q[1:]
+					for _, m := range membershipsByRole[rID] {
+						if !seenAdm[m.MemberPrincipalID] {
+							seenAdm[m.MemberPrincipalID] = true
+							bypassDeny[m.MemberPrincipalID] = true
+							q = append(q, m.MemberPrincipalID)
+						}
+					}
+				}
+			}
+		}
+		for _, perm := range permissions {
+			if strings.ToUpper(strings.TrimSpace(perm.ScopeType)) == "SERVER" &&
+				normalizePermUS(perm.PermissionName) == "CONTROL_SERVER" &&
+				classifyPermissionCategory(perm.State, perm.PermissionName) != "deny" {
+				bypassDeny[perm.PrincipalID] = true
+			}
+		}
+		for loginID, dbUserID := range loginToTargetDBUser {
+			if bypassDeny[loginID] || bypassDeny[dbUserID] {
+				bypassDeny[loginID] = true
+				bypassDeny[dbUserID] = true
+			}
+		}
+		for _, perm := range permissions {
+			if isMSSQLDenyConnectSQL(perm) && !bypassDeny[perm.PrincipalID] {
+				connectBlocked[perm.PrincipalID] = true
+				if dbUID := loginToTargetDBUser[perm.PrincipalID]; dbUID != "" {
+					connectBlocked[dbUID] = true
+				}
+			}
+		}
+	}
+
+	// G26.2: compute which principals have USAGE on tgt.schema in PostgreSQL.
+	pgHasSchemaUsage := make(map[string]bool)
+	if isPG && tgt.object != "" && tgt.schema != "" && targetDBID != "" {
+		for _, perm := range permissions {
+			if perm.DatabaseID == targetDBID && strings.EqualFold(strings.TrimSpace(perm.ScopeType), "SCHEMA") {
+				pgHasSchemaPermsInDB = true
+				if classifyPermissionCategory(perm.State, perm.PermissionName) == "deny" {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(perm.ObjectName), tgt.schema) {
+					continue
+				}
+				pUS := normalizePermUS(perm.PermissionName)
+				if pUS != "USAGE" && pUS != "ALL" && pUS != "ALL_PRIVILEGES" {
+					continue
+				}
+				holderID := canon(perm.PrincipalID)
+				if holderID == publicDBRoleID || strings.EqualFold(strings.TrimSpace(prinByID[holderID].Name), "PUBLIC") {
+					pgHasSchemaUsage["__PUBLIC__"] = true
+					continue
+				}
+				pgHasSchemaUsage[holderID] = true
+				q := []string{holderID}
+				seenU := map[string]bool{holderID: true}
+				for len(q) > 0 {
+					rID := q[0]
+					q = q[1:]
+					for _, m := range membershipsByRole[rID] {
+						memID := canon(m.MemberPrincipalID)
+						if seenU[memID] {
+							continue
+						}
+						memPrin, ok := prinByID[memID]
+						if !ok || !membershipInherits(m, memPrin, srv.Engine) {
+							continue
+						}
+						seenU[memID] = true
+						pgHasSchemaUsage[memID] = true
+						q = append(q, memID)
+					}
+				}
+			}
+		}
+	}
+
+	// G25.3: determine whether MSSQL guest CONNECT is enabled in targetDBID.
+	guestConnectEnabled := false
+	if guestDBUser != nil {
+		hasG, hasD := false, false
+		for _, perm := range permissions {
+			if perm.PrincipalID == guestDBUser.ID && perm.DatabaseID == targetDBID &&
+				strings.ToUpper(strings.TrimSpace(perm.ScopeType)) == "DATABASE" &&
+				normalizePermUS(perm.PermissionName) == "CONNECT" {
+				if classifyPermissionCategory(perm.State, perm.PermissionName) == "deny" {
+					hasD = true
+				} else {
+					hasG = true
+				}
+			}
+		}
+		guestConnectEnabled = hasG && !hasD
+	}
+
 	for _, perm := range permissions {
 		if scope := permissionScopeForTarget(perm, dbNameByID[perm.DatabaseID], tgt); scope != "" {
 			grant(perm.PrincipalID, perm, scope)
@@ -730,6 +887,149 @@ func (s *Service) QueryTargetAccess(serverID, dbName, objectName string) (Target
 				list(p, implicitPerm(role, implicitRoleGrants[role].perm, false), role, "implicit_role")
 			}
 		}
+	}
+
+	// G25.3: when MSSQL guest has CONNECT in targetDBID, propagate guest's GRANTs on tgt to logins
+	// that do not have their own DB user in targetDBID.
+	if guestConnectEnabled && guestDBUser != nil && tgt.object != "" {
+		var guestGrants []TargetAccessEntry
+		for _, e := range view.Entries {
+			if e.Principal.ID == guestDBUser.ID && !strings.Contains(strings.ToUpper(e.Permission.State), "DENY") {
+				guestGrants = append(guestGrants, e)
+			}
+		}
+		if len(guestGrants) > 0 {
+			for _, p := range principals {
+				if p.DatabaseID != "" || isRolePrincipal(p) || p.IsDisabled || isSystemPrincipalName(p.Name) ||
+					dbUsersWithLoginInTarget[p.ID] || connectBlocked[p.ID] {
+					continue
+				}
+				for _, ge := range guestGrants {
+					list(p, ge.Permission, "guest", ge.Scope)
+				}
+			}
+		}
+	}
+
+	// G25.1 / G25.2 / G26.2 / G27: filter GRANT entries suppressed by DENY, DENY CONNECT SQL,
+	// or missing PostgreSQL schema USAGE (always retaining DENY entries themselves).
+	if tgt.object != "" {
+		splitVerbs := func(raw string) []string {
+			parts := strings.Split(raw, ",")
+			out := make([]string, 0, len(parts))
+			for _, part := range parts {
+				v := strings.TrimSpace(part)
+				if v != "" {
+					out = append(out, v)
+				}
+			}
+			return out
+		}
+		denyCoversVerb := func(denyUS, grantUS string) bool {
+			if denyUS == "CONTROL" || denyUS == "ALL" || denyUS == "ALL_PRIVILEGES" {
+				return grantUS != "CONNECT"
+			}
+			if grantUS == "SELECT_ALL_USER_SECURABLES" {
+				grantUS = "SELECT"
+			}
+			return denyUS == grantUS
+		}
+
+		// Collect non-COLUMN target DENYs per principal ID (sharing across SID-linked login/DB user).
+		wholeTargetDeniesByPrin := make(map[string][]string)
+		colDeniesByPrin := make(map[string]map[string][]string)
+		addWholeDeny := func(pid, verbUS string) {
+			wholeTargetDeniesByPrin[pid] = append(wholeTargetDeniesByPrin[pid], verbUS)
+			if lID := targetDBUserToLogin[pid]; lID != "" {
+				wholeTargetDeniesByPrin[lID] = append(wholeTargetDeniesByPrin[lID], verbUS)
+			}
+			if uID := loginToTargetDBUser[pid]; uID != "" {
+				wholeTargetDeniesByPrin[uID] = append(wholeTargetDeniesByPrin[uID], verbUS)
+			}
+		}
+		addColDeny := func(pid, objLower, verbUS string) {
+			if colDeniesByPrin[pid] == nil {
+				colDeniesByPrin[pid] = make(map[string][]string)
+			}
+			colDeniesByPrin[pid][objLower] = append(colDeniesByPrin[pid][objLower], verbUS)
+		}
+		for _, e := range view.Entries {
+			if !strings.Contains(strings.ToUpper(e.Permission.State), "DENY") {
+				continue
+			}
+			if strings.ToUpper(strings.TrimSpace(e.Permission.ScopeType)) == "COLUMN" {
+				objLow := strings.ToLower(strings.TrimSpace(e.Permission.ObjectName))
+				for _, v := range splitVerbs(e.Permission.PermissionName) {
+					addColDeny(e.Principal.ID, objLow, normalizePermUS(v))
+				}
+				continue
+			}
+			for _, v := range splitVerbs(e.Permission.PermissionName) {
+				addWholeDeny(e.Principal.ID, normalizePermUS(v))
+			}
+		}
+
+		filtered := make([]TargetAccessEntry, 0, len(view.Entries))
+		for _, e := range view.Entries {
+			if strings.Contains(strings.ToUpper(e.Permission.State), "DENY") {
+				filtered = append(filtered, e)
+				continue
+			}
+			pid := e.Principal.ID
+			if connectBlocked[pid] {
+				continue
+			}
+			if isPG && pgHasSchemaPermsInDB && strings.ToUpper(strings.TrimSpace(e.Permission.ScopeType)) != "SCHEMA" {
+				lowName := strings.ToLower(strings.TrimSpace(e.Principal.Name))
+				if !bypassDeny[canon(pid)] &&
+					lowName != "pg_read_all_data" && lowName != "pg_write_all_data" &&
+					!strings.EqualFold(e.ViaRole, "pg_read_all_data") && !strings.EqualFold(e.ViaRole, "pg_write_all_data") &&
+					!pgHasSchemaUsage["__PUBLIC__"] && !pgHasSchemaUsage[canon(pid)] {
+					continue
+				}
+			}
+			if bypassDeny[pid] || bypassDeny[canon(pid)] {
+				filtered = append(filtered, e)
+				continue
+			}
+			verbs := splitVerbs(e.Permission.PermissionName)
+			if len(verbs) == 0 {
+				filtered = append(filtered, e)
+				continue
+			}
+			isColPerm := strings.ToUpper(strings.TrimSpace(e.Permission.ScopeType)) == "COLUMN"
+			colObjLow := strings.ToLower(strings.TrimSpace(e.Permission.ObjectName))
+			var kept []string
+			for _, v := range verbs {
+				vUS := normalizePermUS(v)
+				denied := false
+				for _, dUS := range wholeTargetDeniesByPrin[pid] {
+					if denyCoversVerb(dUS, vUS) {
+						denied = true
+						break
+					}
+				}
+				if !denied && isColPerm {
+					for _, dUS := range colDeniesByPrin[pid][colObjLow] {
+						if denyCoversVerb(dUS, vUS) {
+							denied = true
+							break
+						}
+					}
+				}
+				if !denied {
+					kept = append(kept, v)
+				}
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			if len(kept) < len(verbs) {
+				e.Permission.PermissionName = strings.Join(kept, ", ")
+			}
+			filtered = append(filtered, e)
+		}
+		view.Entries = filtered
 	}
 
 	sort.Slice(view.Entries, func(i, j int) bool {

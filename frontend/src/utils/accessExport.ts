@@ -1,4 +1,5 @@
 import type { AccessAccountSummary, AccessGovernanceReport } from '../types/api'
+import { effectiveAccountAccessLevel } from './roleDescriptions'
 
 function escapeCsvCell(raw: string): string {
   const val = String(raw ?? '')
@@ -20,6 +21,7 @@ function escapeMdCell(raw: string): string {
 
 export interface AccessExportOptions {
   redactHosts?: boolean
+  dbFilter?: string
 }
 
 function escapeRegExp(s: string): string {
@@ -145,15 +147,17 @@ export function buildAccessGovernanceCSV(
     'Purpose',
     'Notes',
   ]
+  const dbFilter = (options?.dbFilter ?? '').trim()
   const serverLabel = red ? red.registerHost(report.server_name) || 'HOST_01' : report.server_name
   const lines = [headers.join(',')]
   for (const acc of accounts) {
+    const level = effectiveAccountAccessLevel(acc, dbFilter)
     const row = [
       serverLabel,
       red ? red.registerLogin(acc.principal.name) : acc.principal.name,
       acc.principal.principal_type,
       clean(acc.database_name || '_server'),
-      acc.access_level,
+      level,
       acc.principal.is_disabled ? 'true' : 'false',
       clean(acc.custody?.assigned_to ?? ''),
       clean(acc.custody?.owner_area ?? ''),
@@ -210,15 +214,19 @@ export function buildAccessGovernanceMarkdown(
     lines.push('')
   }
 
+  const levelColHeader = dbFilter.trim()
+    ? `Level (${escapeMdCell(clean(dbFilter))})`
+    : 'Level'
   lines.push(
-    '| Account | Type | Level | Delivered To | Area / Ticket | Databases | SPs | Objects | DENY | Roles |',
+    `| Account | Type | ${levelColHeader} | Delivered To | Area / Ticket | Databases | SPs | Objects | DENY | Roles |`,
     '|---|---|---|---|---|---|---:|---:|---:|---|'
   )
   for (const acc of accounts) {
     const areaTicket = [clean(acc.custody?.owner_area ?? ''), clean(acc.custody?.ticket_ref ?? '')].filter(Boolean).join(' · ')
     const acctName = red ? red.registerLogin(acc.principal.name) : acc.principal.name
+    const level = effectiveAccountAccessLevel(acc, dbFilter)
     lines.push(
-      `| ${escapeMdCell(acctName)} | ${escapeMdCell(acc.principal.principal_type)} | ${escapeMdCell(acc.access_level)} | ${escapeMdCell(clean(acc.custody?.assigned_to ?? '') || '—')} | ${escapeMdCell(areaTicket || '—')} | ${escapeMdCell(clean(acc.databases.join(', ') || acc.database_name) || '—')} | ${acc.routine_count} | ${acc.object_count} | ${acc.deny_count ?? 0} | ${escapeMdCell(clean(acc.inherited_roles.join(', ')) || '—')} |`
+      `| ${escapeMdCell(acctName)} | ${escapeMdCell(acc.principal.principal_type)} | ${escapeMdCell(level)} | ${escapeMdCell(clean(acc.custody?.assigned_to ?? '') || '—')} | ${escapeMdCell(areaTicket || '—')} | ${escapeMdCell(clean(acc.databases.join(', ') || acc.database_name) || '—')} | ${acc.routine_count} | ${acc.object_count} | ${acc.deny_count ?? 0} | ${escapeMdCell(clean(acc.inherited_roles.join(', ')) || '—')} |`
     )
   }
   lines.push('')

@@ -1557,6 +1557,30 @@ func buildAccessRisks(ds Dataset, ic *indexedContext, scopedDBSet, scopedSrvSet 
 			isPriv := ev.AccessLevel == "admin"
 			isWrite := ev.AccessLevel == "write"
 			appendAccessRiskRow(out, en, srv.Name, ev.DatabaseName, ev.PrincipalName, ev.PrincipalType, ev.IsDisabled, isPriv, isWrite, ev.GrantCount, ev.DenyCount, ev.Custodian)
+			if len(ev.AssumableRoles) > 0 {
+				sev := "high"
+				if strings.TrimSpace(ev.Custodian) != "" {
+					sev = "medium"
+				}
+				rolesText := strings.Join(ev.AssumableRoles, ", ")
+				detail := tern(
+					en,
+					fmt.Sprintf("Can assume powerful role(s) via SET ROLE: %s", rolesText),
+					fmt.Sprintf("Puede asumir rol(es) privilegiado(s) vía SET ROLE: %s", rolesText),
+				)
+				*out = append(*out, AccessRiskRow{
+					Severity:      sev,
+					RiskCode:      "assumable_powerful_role",
+					ServerName:    srv.Name,
+					DatabaseName:  ev.DatabaseName,
+					PrincipalName: ev.PrincipalName,
+					PrincipalType: ev.PrincipalType,
+					Detail:        detail,
+					GrantCount:    ev.GrantCount,
+					DenyCount:     ev.DenyCount,
+					Custodian:     ev.Custodian,
+				})
+			}
 		}
 		sortAccessRiskRows(out)
 		return

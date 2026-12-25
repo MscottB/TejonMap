@@ -217,6 +217,10 @@ ORDER BY User, Host`
 
 	queryMySQLProxiesPriv = `SELECT Host, User, Proxied_host, Proxied_user, With_grant FROM mysql.proxies_priv`
 
+	queryMySQLPartialRevokes = `SELECT User, Host, COALESCE(CAST(JSON_EXTRACT(User_attributes, '$.Restrictions') AS CHAR), '') FROM mysql.user WHERE User_attributes IS NOT NULL AND JSON_EXTRACT(User_attributes, '$.Restrictions') IS NOT NULL`
+
+	queryMySQLMandatoryRoles = `SELECT COALESCE(CAST(@@mandatory_roles AS CHAR), '')`
+
 	queryMySQLDBGrants = `
 SELECT
 	Host, Db, User,
