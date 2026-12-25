@@ -253,7 +253,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.mod.bundles.b1':
     'Safe import with diff preview, SHA-256 verification, and anti-downgrade protection.',
   'helpCenter.mod.bundles.b2':
-    'Two import modes: create a Separate Workspace (leaving your local servers untouched) or merge into your current workspace with a conflict policy.',
+    'Two import modes: create a Separate Workspace (leaving local servers untouched and warning if Logbook notes are unsaved) or merge into your current workspace while preserving local linked servers, job steps, metadata keys, and dependency notes when omitted or empty in the bundle.',
   'helpCenter.mod.bundles.b3':
     'Switch workspaces from the top sidebar selector to review catalogs from different clients or teams.',
   'helpCenter.mod.bundles.caption':

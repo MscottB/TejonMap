@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.40.3
+
+### Español
+- **Importación de paquetes más segura:** al fusionar un paquete `.tejonmap` se conservan tus servidores vinculados, pasos de jobs, claves locales de metadatos (huella y desglose de tamaño) y notas de dependencias cuando el paquete no los incluye o los trae vacíos, con aviso en la vista previa; además, las aplicaciones «C» y «C#» antiguas ya no se mezclan ni chocan por su identificador.
+- **Protección de notas sin guardar:** la Bitácora pide confirmación o espera al guardado en curso antes de bloquear la bóveda, importar un paquete en un espacio nuevo, instalar una actualización, cambiar de espacio de trabajo o cerrar la ventana (con diálogo nativo que siempre permite salir).
+- **Resguardo de datos y re-escaneo selectivo:** volver a agregar una dependencia sin nota conserva la nota existente, los controles de favoritos respetan el nombre personalizado del marcador, «Re-escanear fallidas» ya no agrega bases de sistema vacías ni mantiene bases eliminadas como fallidas, y eliminar una base en PostgreSQL solo borra el historial que coincide exactamente con sus mayúsculas y minúsculas.
+
+### English
+- **Safer `.tejonmap` bundle merges:** merging a bundle preserves local linked servers, job steps, local database metadata keys (fingerprint and size breakdown), and dependency notes when the package omits them or carries empty notes, with warnings in the preview; legacy "C#" applications no longer collide or merge with a separate "C" application.
+- **Unsaved Logbook note protection:** the Logbook prompts or waits for an in-flight save before locking the vault, importing a bundle into a new workspace, installing an update, switching workspaces, or closing the app window (via a native confirmation dialog that always lets you exit).
+- **Data integrity and selective retries:** re-adding a dependency with empty notes preserves the existing note, bookmark controls keep custom labels, retrying failed databases no longer adds empty system databases or leaves dropped databases stuck as failed, and deleting a database on PostgreSQL only clears usage/activity stats matching its exact case.
+
 ## v2.40.2
 
 ### Español

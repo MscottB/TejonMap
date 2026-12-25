@@ -142,6 +142,10 @@ var backendMessages = map[string]map[string]string{
 		"update.check_failed":             "No se pudo comprobar si existen actualizaciones: %v",
 		"update.download_cancelled":       "Descarga de actualización cancelada.",
 		"update.missing_installer":        "Este release todavía no incluye el instalador oficial para Windows con su archivo SHA256SUMS.txt.",
+		"before_close.title":              "Cambios sin guardar",
+		"before_close.message":            "Tienes notas sin guardar en la Bitácora. ¿Quieres salir igualmente y descartarlas?",
+		"before_close.exit_btn":           "Salir sin guardar",
+		"before_close.stay_btn":           "Volver a la app",
 	},
 	"en": {
 		"scan.unexpected_error":        "unexpected error during scan: %v",
@@ -252,6 +256,10 @@ var backendMessages = map[string]map[string]string{
 		"update.check_failed":             "Could not check for updates: %v",
 		"update.download_cancelled":       "Update download cancelled.",
 		"update.missing_installer":        "This release does not yet include the official Windows installer and its SHA256SUMS.txt checksum.",
+		"before_close.title":              "Unsaved changes",
+		"before_close.message":            "You have unsaved notes in the Logbook. Do you want to exit anyway and discard them?",
+		"before_close.exit_btn":           "Exit without saving",
+		"before_close.stay_btn":           "Return to app",
 	},
 }
 

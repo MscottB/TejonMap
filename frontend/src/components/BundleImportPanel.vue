@@ -3,6 +3,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { AlertOctagon, CheckCircle2, Layers, ShieldAlert } from 'lucide-vue-next'
 import ConfirmDialog from './ConfirmDialog.vue'
 import { useI18n } from '../i18n'
+import { useAppStore } from '../stores/app'
 import {
   api,
   type AnnotationStrategy,
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const appStore = useAppStore()
 
 const form = reactive({
   file_path: '',
@@ -235,6 +237,10 @@ async function executeImport(): Promise<void> {
 
 function handleImport(): void {
   if (!preview.value || isApplyBlocked.value) return
+  if (form.import_mode === 'separate_workspace') {
+    appStore.runWithUnsavedGuard(() => executeImport())
+    return
+  }
   if (form.import_mode === 'merge' && form.policy === 'force_overwrite') {
     showForceConfirm.value = true
     return

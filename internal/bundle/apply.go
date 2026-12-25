@@ -263,9 +263,7 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 						if db.SizeMB <= 0 {
 							db.SizeMB = prevDB.SizeMB
 						}
-						if db.MetadataJSON == "" {
-							db.MetadataJSON = prevDB.MetadataJSON
-						}
+						db.MetadataJSON = mergeDatabaseMetadataJSON(prevDB.MetadataJSON, db.MetadataJSON, prevDB.SizeMB, db.SizeMB)
 						if db.LastSeenAt == "" {
 							db.LastSeenAt = prevDB.LastSeenAt
 						}
@@ -275,12 +273,43 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 			}
 			serverLinks := serverLinksByServer[srv.ID]
 			linksFailed := anonymizedPreserveLocal && serverHasLocalScan[srv.ID]
+			jobStepsFailed := false
+			if policy != ConflictForceOverwrite && !linksFailed {
+				if len(serverLinks) == 0 {
+					linksFailed = true
+				} else {
+					hasIncomingJob := false
+					hasIncomingNonJob := false
+					seenLinkIDs := make(map[string]bool, len(serverLinks))
+					for _, lnk := range serverLinks {
+						seenLinkIDs[lnk.ID] = true
+						if lnk.LinkType == "job_step" {
+							hasIncomingJob = true
+						} else {
+							hasIncomingNonJob = true
+						}
+					}
+					if !hasIncomingJob {
+						jobStepsFailed = true
+					}
+					if !hasIncomingNonJob {
+						for _, ex := range localInTx.ExistingServerLinksByServer[srv.ID] {
+							if ex.SourceDatabaseID != "" || ex.LinkType == "job_step" || seenLinkIDs[ex.ID] {
+								continue
+							}
+							serverLinks = append(serverLinks, ex)
+							seenLinkIDs[ex.ID] = true
+						}
+					}
+				}
+			}
 			if len(serverDBs) > 0 || (len(serverLinks) > 0 && !linksFailed) {
 				if err := txStore.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
 					Databases:             serverDBs,
 					ExternalLinks:         serverLinks,
 					ScannedAt:             srv.LastScannedAt,
 					LinksFailed:           linksFailed,
+					JobStepsFailed:        jobStepsFailed,
 					SessionsFailed:        true,
 					PreserveSecurity:      true,
 					PruneMissingDatabases: false,
@@ -399,10 +428,19 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 				if err != nil {
 					return fmt.Errorf("lookup dependency %s->%s: %w", dep.SourceKey, dep.TargetKey, err)
 				}
-				isBundleAI := dep.Source == "ai" || dep.Source == "ai_draft"
-				isLocalHuman := existing.Source != "ai" && existing.Source != "ai_draft"
-				if found && isLocalHuman && isBundleAI {
-					continue
+				if found {
+					isBundleAI := dep.Source == "ai" || dep.Source == "ai_draft"
+					isLocalHuman := existing.Source != "ai" && existing.Source != "ai_draft"
+					if isLocalHuman && isBundleAI {
+						continue
+					}
+					if strings.TrimSpace(dep.Notes) == "" {
+						dep.Notes = existing.Notes
+					} else if annStrategy == AnnotationStrategyCombine && strings.TrimSpace(existing.Notes) != "" {
+						dep.Notes = combineAnnotationNotes(existing.Notes, dep.Notes, bnd.ExportedBy, dep.UpdatedAt)
+					} else if annStrategy == AnnotationStrategyKeepNewer && strings.TrimSpace(existing.Notes) != "" && existing.UpdatedAt != "" && dep.UpdatedAt != "" && isOlderTimestamp(dep.UpdatedAt, existing.UpdatedAt) {
+						dep.Notes = existing.Notes
+					}
 				}
 			}
 			if _, err := txStore.UpsertCatalogDependency(ctx, dep); err != nil {
@@ -616,14 +654,64 @@ func ApplyImportWithOptions(ctx context.Context, store *storage.Store, preview I
 	})
 }
 
+func mergeDatabaseMetadataJSON(localJSON, incomingJSON string, prevSizeMB, incomingSizeMB float64) string {
+	var localMap map[string]any
+	var incomingMap map[string]any
+	hasLocal := strings.TrimSpace(localJSON) != "" && json.Unmarshal([]byte(localJSON), &localMap) == nil
+	hasIncoming := strings.TrimSpace(incomingJSON) != "" && json.Unmarshal([]byte(incomingJSON), &incomingMap) == nil
+	switch {
+	case !hasLocal && !hasIncoming:
+		if strings.TrimSpace(incomingJSON) != "" {
+			return incomingJSON
+		}
+		return localJSON
+	case !hasIncoming:
+		return localJSON
+	case !hasLocal:
+		return incomingJSON
+	}
+	merged := make(map[string]any, len(incomingMap)+len(localMap))
+	for k, v := range incomingMap {
+		merged[k] = v
+	}
+	localUnmeasured, _ := localMap["size_measured"].(bool)
+	_, hasLocalMeasured := localMap["size_measured"]
+	incomingMeasured, _ := incomingMap["size_measured"].(bool)
+	upgradeSizeMeasured := hasLocalMeasured && !localUnmeasured && prevSizeMB <= 0 && (incomingSizeMB > 0 || incomingMeasured)
+	for k, v := range localMap {
+		if k == "size_measured" && upgradeSizeMeasured {
+			continue
+		}
+		merged[k] = v
+	}
+	if upgradeSizeMeasured {
+		merged["size_measured"] = true
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return localJSON
+	}
+	return string(raw)
+}
+
 func loadTxLocalState(ctx context.Context, txStore *storage.Store) (LocalState, error) {
 	srvs, err := txStore.ListServers(ctx)
 	if err != nil {
 		return LocalState{}, err
 	}
 	existingServers := make(map[string]storage.ServerRecord, len(srvs))
+	existingServerLinks := make(map[string][]storage.ExternalLinkRecord, len(srvs))
 	for _, srv := range srvs {
 		existingServers[srv.ID] = srv
+		links, lErr := txStore.ListExternalLinks(ctx, srv.ID)
+		if lErr != nil {
+			return LocalState{}, lErr
+		}
+		for _, lnk := range links {
+			if lnk.SourceDatabaseID == "" {
+				existingServerLinks[srv.ID] = append(existingServerLinks[srv.ID], lnk)
+			}
+		}
 	}
 	dbs, err := txStore.ListAllDatabases(ctx)
 	if err != nil {
@@ -646,9 +734,10 @@ func loadTxLocalState(ctx context.Context, txStore *storage.Store) (LocalState, 
 		existingRtsByDB[db.ID] = rts
 	}
 	return LocalState{
-		ExistingServers:      existingServers,
-		ExistingDatabases:    existingDBs,
-		ExistingObjectsByDB:  existingObjsByDB,
-		ExistingRoutinesByDB: existingRtsByDB,
+		ExistingServers:             existingServers,
+		ExistingServerLinksByServer: existingServerLinks,
+		ExistingDatabases:           existingDBs,
+		ExistingObjectsByDB:         existingObjsByDB,
+		ExistingRoutinesByDB:        existingRtsByDB,
 	}, nil
 }

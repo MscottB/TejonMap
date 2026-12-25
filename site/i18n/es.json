@@ -371,7 +371,7 @@
   "help.mod.7.badge": ".tejonmap · Multi-workspace",
   "help.mod.7.summary": "Comparte catálogos, mapas, notas y consultas mediante archivos cifrados .tejonmap sin credenciales ni API keys.",
   "help.mod.7.b1": "Importación con vista previa de diferencias (diff), verificación SHA-256 y anti-downgrade.",
-  "help.mod.7.b2": "Elige entre Espacio separado (aislado) o Fusión en tu espacio actual.",
+  "help.mod.7.b2": "Elige entre Espacio separado (aislado; avisa si hay notas sin guardar) o Fusión en tu espacio actual conservando servidores vinculados, jobs, metadatos locales y notas de dependencias omitidas o vacías.",
   "help.mod.7.b3": "Selector de espacios en la barra lateral para alternar entre equipos o clientes.",
   "help.mod.7.caption": "Modal de Paquete de Equipo para exportar e importar archivos cifrados .tejonmap.",
   "help.mod.8.title": "8. Actualizaciones y Gobernanza TI",

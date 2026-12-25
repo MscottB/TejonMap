@@ -213,6 +213,18 @@ func main() {
 			appCtx.Store(&ctx)
 			svc.Startup(ctx)
 		},
+		OnBeforeClose: func(ctx context.Context) bool {
+			return app.HandleBeforeClose(ctx, svc, func(title, message, exitBtn, stayBtn string) (string, error) {
+				return wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:          wailsruntime.QuestionDialog,
+					Title:         title,
+					Message:       message,
+					Buttons:       []string{exitBtn, stayBtn},
+					DefaultButton: stayBtn,
+					CancelButton:  stayBtn,
+				})
+			})
+		},
 		OnShutdown: svc.Shutdown,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "com.tejonmap.desktop.singleinstance",

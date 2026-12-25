@@ -2007,4 +2007,54 @@ describe('LogbookView', () => {
 
     wrapper.unmount()
   })
+
+  it('G20 waits for in-flight save before switching workspace and prompts if save fails', async () => {
+    const server = makeServer()
+    const db = makeDatabase()
+    const cat = makeCatalog(db)
+    let rejectSave!: (err: Error) => void
+    const upsertAnnotation = vi.fn(
+      () => new Promise<never>((_resolve, reject) => {
+        rejectSave = reject
+      })
+    )
+    const base = createFallbackMockApi()
+    setApiOverride({
+      ...base,
+      listServers: vi.fn(async () => [server]),
+      listServerDatabases: vi.fn(async () => [db]),
+      listDatabaseCatalog: vi.fn(async () => cat),
+      listAnnotations: vi.fn(async () => []),
+      listCatalogDependencies: vi.fn(async () => []),
+      listCatalogBookmarks: vi.fn(async () => []),
+      getLogbookOverview: vi.fn(async () => makeOverview(server, db)),
+      searchLogbook: vi.fn(async () => makeSearchResult([])),
+      upsertAnnotation,
+    } as TejonApi)
+
+    const appStore = useAppStore()
+    const wrapper = mount(LogbookView)
+    await flushPromises()
+
+    const descInput = wrapper.get<HTMLTextAreaElement>('[data-testid="logbook-desc-input"]')
+    await descInput.setValue('Nota en vuelo')
+    await wrapper.get('[data-testid="logbook-save-desc-btn"]').trigger('click')
+    await flushPromises()
+
+    const switchWorkspaceSpy = vi.fn()
+    appStore.runWithUnsavedGuard(switchWorkspaceSpy)
+    await flushPromises()
+
+    // While saving, workspace switch must NOT run yet.
+    expect(switchWorkspaceSpy).not.toHaveBeenCalled()
+
+    // If the save rejects, Logbook must keep the draft and open the unsaved prompt instead of switching.
+    rejectSave(new Error('disk error'))
+    await flushPromises()
+    await flushPromises()
+    expect(switchWorkspaceSpy).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="logbook-unsaved-modal"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
 })

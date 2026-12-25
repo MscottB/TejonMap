@@ -157,3 +157,78 @@ func TestScanFailedDatabasesTrackingAndSelectiveRetry(t *testing.T) {
 		t.Fatalf("expected latest run %q, got %q", run4, latest[srv.ID].ID)
 	}
 }
+
+func TestG21SelectiveRetrySkipsSystemDBsAndDropsDeletedFailedDB(t *testing.T) {
+	fake := &singleSessionFakeScanner{
+		fakeScanner: fakeScanner{
+			engine:      storage.EngineMSSQL,
+			serverAudit: scanner.AuditReport{Status: storage.AuditGreen},
+			meta: scanner.ServerMeta{
+				Databases: []scanner.DatabaseInfo{
+					{Name: "master", State: "ONLINE", Accessible: true},
+					{Name: "msdb", State: "ONLINE", Accessible: true},
+					{Name: "OKDB", State: "ONLINE", Accessible: true},
+					{Name: "GhostDB", State: "ONLINE", Accessible: true},
+				},
+			},
+			dbSnaps: map[string]scanner.DatabaseSnapshot{
+				"OKDB": {Objects: []storage.DBObjectRecord{{ID: "o-ok", SchemaName: "dbo", Name: "Items", ObjectType: "table"}}},
+			},
+		},
+		dbErrors: map[string]error{
+			"GhostDB": errors.New("timeout"),
+		},
+	}
+
+	h := newTestHarness(t, fake)
+	h.svc.scanThrottleDelay = 1 * time.Millisecond
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "SQL-G21", Engine: storage.EngineMSSQL, Host: "10.0.0.51", AuthMode: storage.AuthSQL, Username: "tejonmap_ro",
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+
+	// Run 1: GhostDB fails; master/msdb are skipped and not stored.
+	run1, err := h.svc.StartScan(srv.ID, "")
+	if err != nil {
+		t.Fatalf("StartScan #1: %v", err)
+	}
+	done1 := waitForScanDoneByID(t, h, run1, 5*time.Second)
+	if !reflect.DeepEqual(done1.FailedDatabases, []string{"GhostDB"}) {
+		t.Fatalf("run1 expected GhostDB failed, got %v", done1.FailedDatabases)
+	}
+
+	// Drop GhostDB from server metadata, then run selective retry on OKDB (simulating retrying a subset).
+	fake.mu.Lock()
+	fake.meta.Databases = []scanner.DatabaseInfo{
+		{Name: "master", State: "ONLINE", Accessible: true},
+		{Name: "msdb", State: "ONLINE", Accessible: true},
+		{Name: "OKDB", State: "ONLINE", Accessible: true},
+	}
+	delete(fake.dbErrors, "GhostDB")
+	fake.mu.Unlock()
+
+	run2, err := h.svc.StartScanWithOptions(StartScanRequest{
+		ServerID:         srv.ID,
+		TargetDatabases:  []string{"OKDB"},
+		IncludeSystemDBs: false,
+		ForceFullScan:    true,
+	})
+	if err != nil {
+		t.Fatalf("StartScan #2: %v", err)
+	}
+	done2 := waitForScanDoneByID(t, h, run2, 5*time.Second)
+	if len(done2.FailedDatabases) != 0 {
+		t.Fatalf("G21.3 expected dropped GhostDB cleared from FailedDatabases, got %v", done2.FailedDatabases)
+	}
+	dbs, err := h.svc.ListServerDatabases(srv.ID)
+	if err != nil {
+		t.Fatalf("ListServerDatabases: %v", err)
+	}
+	for _, db := range dbs {
+		if db.Name == "master" || db.Name == "msdb" {
+			t.Fatalf("G21.3 expected system DB %q NOT added during selective scan, got %+v", db.Name, dbs)
+		}
+	}
+}

@@ -132,3 +132,53 @@ func TestApplicationsCRUDAndEncryptionAtRest(t *testing.T) {
 		t.Fatalf("expected 0 remaining assets after cascade delete, got %d", len(remainingAssets))
 	}
 }
+
+func TestG19ApplicationCDoesNotMergeIntoLegacyCSharpSlug(t *testing.T) {
+	ctx := context.Background()
+	st, _, _ := openTestStore(t)
+	defer st.Close()
+
+	// Seed pre-N7 legacy "C#" with stale slug "c".
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO applications (id, name, slug, kind, environment, criticality, lifecycle, owner, repo_url, tags_json, notes, created_at, updated_at)
+		VALUES ('app-csharp', 'C#', 'c', 'application', 'production', 'medium', 'active', '', '', '[]', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+	`); err != nil {
+		t.Fatalf("seed legacy C#: %v", err)
+	}
+
+	// FindApplicationMatch("C", "c") must NOT match legacy "C#".
+	if match, found, err := st.FindApplicationMatch(ctx, "C", "c"); err != nil {
+		t.Fatalf("FindApplicationMatch(C): %v", err)
+	} else if found {
+		t.Fatalf("G19.4 expected 'C' NOT to match legacy 'C#', got %+v", match)
+	}
+
+	// FindApplicationMatch("C#", "c-sharp") MUST still match legacy "C#" by name.
+	if match, found, err := st.FindApplicationMatch(ctx, "C#", "c-sharp"); err != nil || !found || match.ID != "app-csharp" {
+		t.Fatalf("G19.4 expected 'C#' to match legacy row by name, got %+v found=%v err=%v", match, found, err)
+	}
+
+	// Saving "C" must succeed alongside legacy "C#" (healing legacy slug to "c-sharp").
+	cApp, err := st.SaveApplication(ctx, ApplicationRecord{Name: "C", Kind: "application"})
+	if err != nil {
+		t.Fatalf("G19.4 SaveApplication(C) failed against legacy C# slug 'c': %v", err)
+	}
+	if cApp.ID == "app-csharp" || cApp.Slug != "c" {
+		t.Fatalf("unexpected saved C app: %+v", cApp)
+	}
+	csharp, err := st.GetApplication(ctx, "app-csharp")
+	if err != nil {
+		t.Fatalf("GetApplication(app-csharp): %v", err)
+	}
+	if csharp.Slug != "c-sharp" {
+		t.Fatalf("expected legacy C# slug healed to 'c-sharp', got %q", csharp.Slug)
+	}
+
+	// Accent-folded matching ("Facturacion" -> "Facturación") must keep working.
+	if _, err := st.SaveApplication(ctx, ApplicationRecord{Name: "Facturación", Kind: "application"}); err != nil {
+		t.Fatalf("SaveApplication(Facturación): %v", err)
+	}
+	if match, found, err := st.FindApplicationMatch(ctx, "Facturacion", NormalizeApplicationSlug("Facturacion")); err != nil || !found || match.Name != "Facturación" {
+		t.Fatalf("expected Facturacion to match Facturación, got %+v found=%v err=%v", match, found, err)
+	}
+}

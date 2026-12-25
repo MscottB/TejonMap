@@ -486,25 +486,52 @@ func (s *Store) DeleteDatabase(ctx context.Context, databaseID string) error {
 		return errors.New("database id must not be empty")
 	}
 	return s.withTx(ctx, "DeleteDatabase", func(tx sqlExecutor) error {
-		var serverID, dbName string
-		err := tx.QueryRowContext(ctx, `SELECT server_id, name FROM databases WHERE id = ?`, id).Scan(&serverID, &dbName)
+		var serverID, dbName, engineRaw string
+		err := tx.QueryRowContext(ctx, `
+			SELECT d.server_id, d.name, COALESCE(s.engine, '')
+			FROM databases d
+			LEFT JOIN servers s ON s.id = d.server_id
+			WHERE d.id = ?`, id).Scan(&serverID, &dbName, &engineRaw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("lookup database %s: %w", id, err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM object_usage_stats
-			WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
-			serverID, dbName); err != nil {
-			return fmt.Errorf("delete database usage stats: %w", err)
+		var casePeers int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM databases
+			WHERE server_id = ? AND id <> ? AND LOWER(name) = LOWER(?)`,
+			serverID, id, dbName).Scan(&casePeers); err != nil {
+			return fmt.Errorf("check case-colliding databases: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM activity_stats
-			WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
-			serverID, dbName); err != nil {
-			return fmt.Errorf("delete database activity stats: %w", err)
+		// G21.4: preserve stats for sibling databases whose names differ only by case (e.g. PostgreSQL app vs App).
+		if EngineKind(engineRaw) == EnginePostgres || casePeers > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM object_usage_stats
+				WHERE server_id = ? AND database_name = ?`,
+				serverID, dbName); err != nil {
+				return fmt.Errorf("delete database usage stats: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM activity_stats
+				WHERE server_id = ? AND database_name = ?`,
+				serverID, dbName); err != nil {
+				return fmt.Errorf("delete database activity stats: %w", err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM object_usage_stats
+				WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
+				serverID, dbName); err != nil {
+				return fmt.Errorf("delete database usage stats: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM activity_stats
+				WHERE server_id = ? AND LOWER(database_name) = LOWER(?)`,
+				serverID, dbName); err != nil {
+				return fmt.Errorf("delete database activity stats: %w", err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM databases WHERE id = ?`, id); err != nil {
 			return fmt.Errorf("delete database %s: %w", id, err)

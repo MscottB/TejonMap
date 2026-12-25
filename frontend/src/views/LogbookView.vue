@@ -95,6 +95,7 @@ const deleteDbTarget = ref<{ id: string; name: string } | null>(null)
 const deletingDb = ref(false)
 const pendingDirtyAction = ref<(() => void | Promise<void>) | null>(null)
 const unsavedModalRef = ref<HTMLElement | null>(null)
+let activeSavePromise: Promise<void> | null = null
 useModalA11y({
   open: () => Boolean(pendingDirtyAction.value),
   containerRef: unsavedModalRef,
@@ -151,11 +152,40 @@ function isSameSelection(kind?: string, canonicalKey?: string): boolean {
   return selectedNode.value.kind === kind && selectedNode.value.canonicalKey.toLowerCase() === canonicalKey.toLowerCase()
 }
 
+function trackSave(promise: Promise<void>): Promise<void> {
+  activeSavePromise = promise
+  void promise.finally(() => {
+    if (activeSavePromise === promise) activeSavePromise = null
+  })
+  return promise
+}
+
+function waitForSaveOrPrompt(action: () => void | Promise<void>, switchTab = false): void {
+  const inflight = activeSavePromise
+  if (!inflight) {
+    if (switchTab) appStore.setActiveTab('logbook')
+    pendingDirtyAction.value = action
+    return
+  }
+  void inflight.finally(() => {
+    if (!error.value && !isDescDirty()) {
+      void action()
+    } else {
+      if (switchTab) appStore.setActiveTab('logbook')
+      pendingDirtyAction.value = action
+    }
+  })
+}
+
 function guardDirtySelection(target: { kind?: string; key?: string } | null, action: () => void | Promise<void>): void {
   if (target && isSameSelection(target.kind, target.key) && isDescDirty()) {
     return
   }
-  if (savingDesc.value || !isDescDirty()) {
+  if (savingDesc.value && activeSavePromise) {
+    waitForSaveOrPrompt(action, false)
+    return
+  }
+  if (!isDescDirty()) {
     void action()
     return
   }
@@ -704,11 +734,22 @@ function handleBeforeUnload(evt: BeforeUnloadEvent): void {
 }
 
 function handleUnsavedGuard(proceed: () => void | Promise<void>): boolean {
-  if (!isDescDirty() || savingDesc.value) return false
+  if (savingDesc.value && activeSavePromise) {
+    waitForSaveOrPrompt(proceed, true)
+    return true
+  }
+  if (!isDescDirty()) return false
   appStore.setActiveTab('logbook')
   pendingDirtyAction.value = proceed
   return true
 }
+
+watch(() => Boolean(pendingDirtyAction.value), (open) => {
+  appStore.setUnsavedPromptActive(open)
+}, { immediate: true })
+watch(() => isDescDirty() || savingDesc.value, (dirty) => {
+  appStore.setUnsavedState('logbook', dirty)
+}, { immediate: true })
 
 function reloadIfCatalogStale(ver = serversStore.catalogVersion): boolean {
   if (ver === loadedCatalogVersion) return false
@@ -734,6 +775,8 @@ onUnmounted(() => {
   clearSearchDebounce()
   setKeydownListening(false)
   if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
+  appStore.setUnsavedPromptActive(false)
+  appStore.setUnsavedState('logbook', false)
   appStore.unregisterUnsavedGuard('logbook')
 })
 watch(() => serversStore.catalogVersion, (ver) => { if (isViewActive.value) reloadIfCatalogStale(ver) })
@@ -768,7 +811,7 @@ async function saveDescription(): Promise<void> {
   const targetKind = cur.kind
   const targetKey = cur.canonicalKey
   const draftToSave = descDraft.value
-  await runMutation(savingDesc, async () => {
+  await trackSave(runMutation(savingDesc, async () => {
     const saved = await upsertHumanNote(targetKind, targetKey, draftToSave)
     if (isSameSelection(targetKind, targetKey)) {
       savedDescText.value = saved.notes
@@ -776,7 +819,7 @@ async function saveDescription(): Promise<void> {
       descSaved.value = true
     }
     return t('logbook.descSavedNotice')
-  })
+  }))
 }
 
 // Inline column notes: no banner and no busy flag, so several columns can be saved back to back.
@@ -786,7 +829,7 @@ async function saveColumnDescription(payload: { target_key: string; notes: strin
 }
 
 async function acceptDraft(draft: AnnotationRecord): Promise<void> {
-  await runMutation(savingDesc, async () => {
+  await trackSave(runMutation(savingDesc, async () => {
     const saved = await api.upsertAnnotation({ target_kind: draft.target_kind, target_key: draft.target_key, notes: draft.notes, source: 'human' })
     await api.deleteAnnotation(draft.id)
     annotations.value = [saved, ...annotations.value.filter((a) => a.id !== draft.id && a.id !== saved.id)]
@@ -796,7 +839,7 @@ async function acceptDraft(draft: AnnotationRecord): Promise<void> {
     }
     void serversStore.refreshNotes()
     return t('logbook.draftAcceptedNotice')
-  })
+  }))
 }
 
 async function discardDraft(draft: AnnotationRecord): Promise<void> {

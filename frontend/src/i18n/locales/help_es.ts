@@ -251,7 +251,7 @@ export const helpEs = {
   'helpCenter.mod.bundles.b1':
     'Importación segura con vista previa de diferencias (diff), verificación SHA-256 y protección anti-downgrade.',
   'helpCenter.mod.bundles.b2':
-    'Dos modos de importación: crear un Espacio separado (sin tocar tus servidores locales) o fusionar en tu espacio actual con política de conflictos.',
+    'Dos modos de importación: crear un Espacio separado (sin tocar tus servidores locales; avisa si tienes notas sin guardar en Bitácora) o fusionar en tu espacio actual conservando servidores vinculados, jobs, metadatos locales y notas de dependencias cuando el paquete los omite o los trae vacíos.',
   'helpCenter.mod.bundles.b3':
     'Cambia entre espacios desde el selector superior de la barra lateral para revisar entornos de distintos clientes o equipos.',
   'helpCenter.mod.bundles.caption':

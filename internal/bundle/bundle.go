@@ -185,8 +185,9 @@ type LocalState struct {
 	ServerScanTimes      map[string]string
 	Annotations          map[string]storage.AnnotationRecord
 	Dependencies         map[string]storage.CatalogDependencyRecord
-	ExistingServers      map[string]storage.ServerRecord
-	ExistingDatabases    map[string][]storage.DatabaseRecord
+	ExistingServers             map[string]storage.ServerRecord
+	ExistingServerLinksByServer map[string][]storage.ExternalLinkRecord
+	ExistingDatabases           map[string][]storage.DatabaseRecord
 	ExistingObjectsByDB  map[string][]storage.DBObjectRecord
 	ExistingRoutinesByDB map[string][]storage.RoutineRecord
 	ExistingObjects      map[string]bool
@@ -412,6 +413,50 @@ func computeMergeDiffAndConflicts(p BundlePayload, local LocalState, annStrategy
 				BundleTimestamp: bundleTS,
 				Reason:          "bundle scan timestamp is older than local scan timestamp",
 			})
+		}
+
+		// G19.1: warn when an incoming server omits locally stored linked servers or job steps.
+		localLinks := local.ExistingServerLinksByServer[srv.ID]
+		if len(localLinks) > 0 {
+			localNonJob, localJob := 0, 0
+			for _, lnk := range localLinks {
+				if lnk.SourceDatabaseID != "" {
+					continue
+				}
+				if lnk.LinkType == "job_step" {
+					localJob++
+				} else {
+					localNonJob++
+				}
+			}
+			inNonJob, inJob := 0, 0
+			for _, lnk := range p.Links {
+				if lnk.SourceServerID != srv.ID || lnk.SourceDatabaseID != "" {
+					continue
+				}
+				if lnk.LinkType == "job_step" {
+					inJob++
+				} else {
+					inNonJob++
+				}
+			}
+			switch {
+			case (localNonJob > 0 || localJob > 0) && inNonJob == 0 && inJob == 0:
+				warnings = append(warnings, fmt.Sprintf(
+					"Server %q: local linked servers and job steps (%d) preserved because the incoming bundle omits server-level links.",
+					srv.Name, localNonJob+localJob,
+				))
+			case localJob > 0 && inJob == 0:
+				warnings = append(warnings, fmt.Sprintf(
+					"Server %q: local job steps (%d) preserved because the incoming bundle omits them.",
+					srv.Name, localJob,
+				))
+			case localNonJob > 0 && inNonJob == 0:
+				warnings = append(warnings, fmt.Sprintf(
+					"Server %q: local linked servers (%d) preserved because the incoming bundle omits them.",
+					srv.Name, localNonJob,
+				))
+			}
 		}
 	}
 

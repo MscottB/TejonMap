@@ -26,6 +26,7 @@ const props = defineProps<{
   downloading: boolean
   progress: UpdateProgressEvent | null
   error: string | null
+  suppressed?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -41,7 +42,7 @@ const { locale, t } = useI18n()
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
-  open: () => props.open,
+  open: () => props.open && !props.suppressed,
   containerRef: modalRef,
   dismissible: () => !props.downloading,
   onClose: () => emit('close'),
@@ -145,6 +146,7 @@ watch(
 <template>
   <div
     v-if="open"
+    v-show="!suppressed"
     ref="modalRef"
     role="dialog"
     aria-modal="true"

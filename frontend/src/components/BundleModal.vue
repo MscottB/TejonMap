@@ -47,7 +47,7 @@ const activeWorkspaceName = computed(
 
 const modalRef = ref<HTMLElement | null>(null)
 useModalA11y({
-  open: () => props.open,
+  open: () => props.open && !appStore.unsavedPromptActive,
   containerRef: modalRef,
   dismissible: () => !busy.value && !importConfirmOpen.value,
   onClose: () => emit('close'),
@@ -112,6 +112,7 @@ async function handleExport(): Promise<void> {
 <template>
   <div
     v-if="open"
+    v-show="!appStore.unsavedPromptActive"
     ref="modalRef"
     role="dialog"
     aria-modal="true"

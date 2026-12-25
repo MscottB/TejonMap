@@ -138,11 +138,24 @@ export const useAppStore = defineStore('app', () => {
   const pendingQueriesServerId = ref<string | null>(null)
   const pendingSavedQueryId = ref<string | null>(null)
   const unsavedGuards = new Map<string, UnsavedChangesGuard>()
+  const unsavedSources = new Set<string>()
+  const unsavedPromptActive = ref(false)
   function registerUnsavedGuard(id: string, guard: UnsavedChangesGuard): void {
     unsavedGuards.set(id, guard)
   }
   function unregisterUnsavedGuard(id: string): void {
     unsavedGuards.delete(id)
+  }
+  function setUnsavedPromptActive(active: boolean): void {
+    unsavedPromptActive.value = active
+  }
+  function setUnsavedState(sourceId: string, dirty: boolean): void {
+    if (dirty) unsavedSources.add(sourceId)
+    else unsavedSources.delete(sourceId)
+    const fn = getApi().setUnsavedChanges
+    if (typeof fn === 'function') {
+      void Promise.resolve(fn(unsavedSources.size > 0)).catch(() => {})
+    }
   }
   function runWithUnsavedGuard(action: () => void | Promise<void>): boolean {
     for (const guard of unsavedGuards.values()) {
@@ -681,6 +694,9 @@ export const useAppStore = defineStore('app', () => {
     consumePendingApplicationId,
     applicationsVersion,
     bumpApplicationsVersion,
+    unsavedPromptActive,
+    setUnsavedPromptActive,
+    setUnsavedState,
     registerUnsavedGuard,
     unregisterUnsavedGuard,
     runWithUnsavedGuard,

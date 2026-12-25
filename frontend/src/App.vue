@@ -152,11 +152,19 @@ async function handleDisablePassphrase(currentPass: string): Promise<void> {
 }
 
 async function handleLockVault(): Promise<void> {
-  try {
-    await appStore.lockVault()
-  } catch {
-    // Error captured in appStore.error
-  }
+  appStore.runWithUnsavedGuard(async () => {
+    try {
+      await appStore.lockVault()
+    } catch {
+      // Error captured in appStore.error
+    }
+  })
+}
+
+function handleDownloadAndInstallUpdate(): void {
+  appStore.runWithUnsavedGuard(() => {
+    void appStore.downloadAndInstallUpdate().catch(() => {})
+  })
 }
 
 async function refreshWorkspaceCatalog(): Promise<void> {
@@ -385,10 +393,11 @@ async function handleBundleImported(switched = false): Promise<void> {
       :downloading="appStore.updateDownloading"
       :progress="appStore.updateProgress"
       :error="appStore.updateError"
+      :suppressed="appStore.unsavedPromptActive"
       @close="appStore.showUpdateModal = false"
       @check="void appStore.checkForUpdates(false)"
       @toggle-auto-check="void appStore.setAutoCheckUpdates($event)"
-      @download-install="void appStore.downloadAndInstallUpdate().catch(() => {})"
+      @download-install="handleDownloadAndInstallUpdate"
       @cancel-download="void appStore.cancelUpdateDownload()"
       @open-release-page="void appStore.openReleasePage($event)"
     />
