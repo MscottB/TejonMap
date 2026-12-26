@@ -53,12 +53,31 @@ const LEVEL_RANK = new Map<string, number>([
   ['write', 1],
   ['execute', 2],
   ['read', 3],
-  ['deny_only', 4],
-  ['none', 5],
+  ['no_login', 4],
+  ['deny_only', 5],
+  ['none', 6],
 ])
 
 export function accessLevelRank(level: string): number {
-  return LEVEL_RANK.get(level) ?? 5
+  return LEVEL_RANK.get(level) ?? 6
+}
+
+/** Resolve the effective access level for an account, scoped to dbFilter when provided. */
+export function effectiveAccountAccessLevel(acc: AccessAccountSummary, dbFilter?: string): string {
+  const db = (dbFilter || '').trim()
+  if (!db) return acc.access_level
+  if (acc.access_level === 'no_login' || acc.login_blocked) return 'no_login'
+  if (acc.database_levels !== undefined) {
+    if (Object.prototype.hasOwnProperty.call(acc.database_levels, db)) {
+      return acc.database_levels[db] || 'none'
+    }
+    const dbLower = db.toLowerCase()
+    for (const [k, v] of Object.entries(acc.database_levels)) {
+      if (k.toLowerCase() === dbLower) return v || 'none'
+    }
+    return 'none'
+  }
+  return acc.access_level
 }
 
 /** True when a scanned principal is a Role (never a PostgreSQL LOGIN_ROLE that signs in). */
@@ -167,6 +186,8 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
   const dbSet = new Set<string>()
   const roleSet = new Set<string>()
   const appSet = new Set<string>()
+  const assumableSet = new Set<string>()
+  const mergedDBLevels = new Map<string, string>()
   let routineCount = 0
   let objectCount = 0
   let permissionCount = 0
@@ -175,6 +196,8 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
   let memberCount = 0
   let allSystem = true
   let allDisabled = true
+  let allBlocked = Boolean(first.login_blocked)
+  let anyHasDBLevels = false
   let anySuper = Boolean(first.principal.is_superuser_or_sysadmin)
   let custody = hasCustodyContent(first.custody) ? first.custody! : null
   let custodyInherited = first.custody_inherited
@@ -182,6 +205,14 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
   let custodySourceDB = first.custody_source_database
   let custodySourcePrincipal = first.custody_source_principal
   const mergedIds: string[] = []
+
+  const recordDBLevel = (dbName: string, level: string) => {
+    if (!dbName || !level || level === 'none') return
+    const prev = mergedDBLevels.get(dbName)
+    if (!prev || accessLevelRank(level) < accessLevelRank(prev)) {
+      mergedDBLevels.set(dbName, level)
+    }
+  }
 
   for (const item of items) {
     mergedIds.push(item.principal.id)
@@ -194,8 +225,19 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     for (const d of item.databases) {
       if (d) dbSet.add(d)
     }
+    if (item.database_levels !== undefined) {
+      anyHasDBLevels = true
+      for (const [dbName, lv] of Object.entries(item.database_levels)) {
+        recordDBLevel(dbName, lv)
+      }
+    } else if (item.database_name) {
+      recordDBLevel(item.database_name, item.access_level)
+    }
     for (const rl of item.inherited_roles) {
       if (rl) roleSet.add(rl)
+    }
+    for (const ar of item.assumable_roles ?? []) {
+      if (ar) assumableSet.add(ar)
     }
     for (const app of item.observed_apps) {
       if (app) appSet.add(app)
@@ -210,6 +252,7 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     memberCount += item.member_count ?? 0
     if (!item.is_system) allSystem = false
     if (!item.principal.is_disabled) allDisabled = false
+    if (!item.login_blocked) allBlocked = false
     if (item.principal.is_superuser_or_sysadmin) anySuper = true
     if (!hasCustodyContent(custody) && hasCustodyContent(item.custody)) {
       custody = item.custody!
@@ -220,6 +263,11 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     }
   }
 
+  const databaseLevelsObj: Record<string, string> | undefined =
+    anyHasDBLevels || mergedDBLevels.size > 0
+      ? Object.fromEntries(mergedDBLevels.entries())
+      : undefined
+
   const mergedSummary: AccessAccountSummary = {
     ...first,
     principal: {
@@ -229,7 +277,10 @@ function mergeGroup(items: AccessAccountSummary[]): UnifiedAccessRow {
     },
     database_name: '',
     is_system: allSystem,
+    login_blocked: allBlocked || undefined,
+    assumable_roles: assumableSet.size > 0 ? [...assumableSet].sort(nameCollator.compare) : undefined,
     access_level: bestLevel,
+    database_levels: databaseLevelsObj,
     databases: [...dbSet].sort(nameCollator.compare),
     inherited_roles: [...roleSet].sort(nameCollator.compare),
     observed_apps: [...appSet].sort(nameCollator.compare),

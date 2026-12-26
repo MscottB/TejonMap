@@ -8,7 +8,7 @@ import { accessLevelRank } from '../utils/roleDescriptions'
 type DbSortKey = 'level' | 'name' | 'routines' | 'permissions'
 
 const DB_PAGE = 100
-const LEVEL_ORDER = ['admin', 'write', 'execute', 'read', 'deny_only', 'none'] as const
+const LEVEL_ORDER = ['admin', 'write', 'execute', 'read', 'no_login', 'deny_only', 'none'] as const
 
 const props = defineProps<{
   databases: PrincipalDatabaseAccess[]

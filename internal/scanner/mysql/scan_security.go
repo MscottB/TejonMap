@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -213,6 +214,14 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql role memberships skipped: %v", err))
 	}
 
+	if err := s.scanMySQLMandatoryRoles(ctx, ro, serverID, serverKey, isMariaDB, meta, prinIndex); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.MembershipsFailed = true
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql mandatory_roles skipped: %v", err))
+	}
+
 	if err := s.scanMySQLGlobalGrants(ctx, ro, serverID, serverKey, isMariaDB, meta, prinIndex, seenServerPerm); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -235,6 +244,14 @@ func (s *Scanner) scanServerSecurity(ctx context.Context, ro *scanner.ReadOnlyDB
 		}
 		meta.PermissionsFailed = true
 		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql database grants skipped: %v", err))
+	}
+
+	if err := s.scanMySQLPartialRevokes(ctx, ro, serverID, serverKey, isMariaDB, meta, prinIndex); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		meta.PermissionsFailed = true
+		meta.Warnings = append(meta.Warnings, fmt.Sprintf("mysql partial_revokes skipped: %v", err))
 	}
 
 	return nil
@@ -386,6 +403,283 @@ func (s *Scanner) scanMySQLRoleMemberships(
 		return nil
 	}
 	return lastErr
+}
+
+func isMySQLUnknownSysVarErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var myErr *mysqldriver.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == 1193 {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "error 1193") || strings.Contains(low, "unknown system variable")
+}
+
+func parseMySQLMandatoryRoles(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	flush := func() {
+		tok := strings.TrimSpace(cur.String())
+		cur.Reset()
+		if tok == "" {
+			return
+		}
+		unquote := func(s string) string {
+			s = strings.TrimSpace(s)
+			if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '`' && s[len(s)-1] == '`') || (s[0] == '"' && s[len(s)-1] == '"')) {
+				return s[1 : len(s)-1]
+			}
+			return s
+		}
+		// Split on '@' outside quotes.
+		atIdx := -1
+		var q byte
+		for i := 0; i < len(tok); i++ {
+			c := tok[i]
+			if q != 0 {
+				if c == q {
+					q = 0
+				}
+				continue
+			}
+			if c == '\'' || c == '`' || c == '"' {
+				q = c
+				continue
+			}
+			if c == '@' {
+				atIdx = i
+				break
+			}
+		}
+		if atIdx >= 0 {
+			user := unquote(tok[:atIdx])
+			host := unquote(tok[atIdx+1:])
+			if user != "" {
+				if host == "" {
+					host = "%"
+				}
+				out = append(out, formatMySQLPrincipal(user, host))
+			}
+			return
+		}
+		if user := unquote(tok); user != "" {
+			out = append(out, formatMySQLPrincipal(user, "%"))
+		}
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != 0 {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '\'' || c == '`' || c == '"' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ',' {
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return out
+}
+
+func (s *Scanner) scanMySQLMandatoryRoles(
+	ctx context.Context,
+	ro *scanner.ReadOnlyDB,
+	serverID, serverKey string,
+	isMariaDB bool,
+	meta *scanner.ServerMeta,
+	prinIndex map[string]int,
+) error {
+	if isMariaDB {
+		return nil
+	}
+	qCtx, cancel := withQueryTimeout(ctx)
+	var raw string
+	err := ro.QueryRowContext(qCtx, queryMySQLMandatoryRoles).Scan(&raw)
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isMySQLUnknownSysVarErr(err) || isMySQLAccessDeniedErr(err) {
+			return nil
+		}
+		return err
+	}
+	roleNames := parseMySQLMandatoryRoles(raw)
+	if len(roleNames) == 0 {
+		return nil
+	}
+	existing := make(map[string]bool, len(meta.Memberships))
+	for _, m := range meta.Memberships {
+		existing[m.MemberPrincipalID+"|"+m.RolePrincipalID] = true
+	}
+	for _, roleName := range roleNames {
+		roleID := mysqlPrincipalID(serverKey, roleName)
+		idx, ok := prinIndex[roleID]
+		if !ok {
+			continue
+		}
+		meta.Principals[idx].PrincipalType = "MYSQL_ROLE"
+	}
+	for _, roleName := range roleNames {
+		roleID := mysqlPrincipalID(serverKey, roleName)
+		if _, ok := prinIndex[roleID]; !ok {
+			continue
+		}
+		for _, p := range meta.Principals {
+			if p.ID == roleID || p.PrincipalType == "MYSQL_ROLE" {
+				continue
+			}
+			low := strings.ToLower(strings.TrimSpace(p.Name))
+			if strings.HasPrefix(low, "mysql.") || strings.HasPrefix(low, "mariadb.") {
+				continue
+			}
+			key := p.ID + "|" + roleID
+			if existing[key] {
+				continue
+			}
+			existing[key] = true
+			meta.Memberships = append(meta.Memberships, storage.MembershipRecord{
+				ID:                makeStableID("mem", serverKey, "", p.ID, roleID),
+				ServerID:          serverID,
+				DatabaseID:        "",
+				MemberPrincipalID: p.ID,
+				RolePrincipalID:   roleID,
+			})
+		}
+	}
+	return nil
+}
+
+func unescapeMySQLIdentifierPattern(p string) string {
+	var b strings.Builder
+	b.Grow(len(p))
+	for i := 0; i < len(p); i++ {
+		if p[i] == '\\' && i+1 < len(p) && (p[i+1] == '_' || p[i+1] == '%') {
+			b.WriteByte(p[i+1])
+			i++
+			continue
+		}
+		b.WriteByte(p[i])
+	}
+	return b.String()
+}
+
+func (s *Scanner) scanMySQLPartialRevokes(
+	ctx context.Context,
+	ro *scanner.ReadOnlyDB,
+	serverID, serverKey string,
+	isMariaDB bool,
+	meta *scanner.ServerMeta,
+	prinIndex map[string]int,
+) error {
+	if isMariaDB {
+		return nil
+	}
+	qCtx, cancel := withQueryTimeout(ctx)
+	rows, err := ro.QueryContext(qCtx, queryMySQLPartialRevokes)
+	if err != nil {
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isMySQLMissingColumnOrTable(err) || isMySQLAccessDeniedErr(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() {
+		rows.Close()
+		cancel()
+	}()
+
+	type restrictionEntry struct {
+		Database   string   `json:"Database"`
+		Privileges []string `json:"Privileges"`
+	}
+	seen := make(map[string]bool)
+	for _, p := range meta.Permissions {
+		if p.State == "DENY" && p.ScopeType == "DATABASE" {
+			seen[p.PrincipalID+"|"+p.ObjectName+"|"+strings.ToUpper(p.PermissionName)] = true
+		}
+	}
+	for rows.Next() {
+		var user, host, restrictionsRaw string
+		if scanErr := rows.Scan(&user, &host, &restrictionsRaw); scanErr != nil {
+			return scanErr
+		}
+		pid := mysqlPrincipalID(serverKey, formatMySQLPrincipal(user, host))
+		if _, ok := prinIndex[pid]; !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(restrictionsRaw)
+		if trimmed == "" || trimmed == "null" || trimmed == "[]" {
+			continue
+		}
+		var entries []restrictionEntry
+		if unmarshalErr := json.Unmarshal([]byte(trimmed), &entries); unmarshalErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			literalDB := strings.TrimSpace(unescapeMySQLIdentifierPattern(entry.Database))
+			if literalDB == "" {
+				continue
+			}
+			// G27: literal match only — never wildcard-expand partial revokes.
+			matchedDB := literalDB
+			for _, db := range meta.Databases {
+				if db.Name == literalDB {
+					matchedDB = db.Name
+					break
+				}
+			}
+			for _, priv := range entry.Privileges {
+				pUpper := strings.ToUpper(strings.Join(strings.Fields(priv), " "))
+				if pUpper == "" || pUpper == "USAGE" {
+					continue
+				}
+				k := pid + "|" + matchedDB + "|" + pUpper
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				meta.Permissions = append(meta.Permissions, storage.PermissionRecord{
+					ID:             makeStableID("perm", serverKey, "", pid, "DATABASE", matchedDB, pUpper, "DENY"),
+					ServerID:       serverID,
+					DatabaseID:     "",
+					PrincipalID:    pid,
+					ScopeType:      "DATABASE",
+					ObjectName:     matchedDB,
+					PermissionName: pUpper,
+					State:          "DENY",
+				})
+			}
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Scanner) scanMySQLGlobalGrants(

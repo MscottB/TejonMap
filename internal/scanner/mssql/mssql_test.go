@@ -1997,3 +1997,34 @@ func TestAuditAndScanDatabaseRetriesTransientVersionTimeoutAndPermissionsLock122
 		t.Fatalf("sqlmock: %v", err)
 	}
 }
+
+func TestG24MSSQLDBPermissionsIncludeSchemaAndObjectOwners(t *testing.T) {
+	if err := scanner.ValidateReadOnlyQueryForEngine(storage.EngineMSSQL, queryDBPermissions); err != nil {
+		t.Fatalf("queryDBPermissions must pass read-only guard: %v", err)
+	}
+	upper := strings.ToUpper(queryDBPermissions)
+	for _, want := range []string{
+		"UNION ALL",
+		"S.PRINCIPAL_ID AS GRANTEE_PRINCIPAL_ID",
+		"N'SCHEMA' AS CLASS_DESC",
+		"S.SCHEMA_ID < 16384",
+		"S.NAME NOT IN (N'SYS', N'INFORMATION_SCHEMA', N'GUEST')",
+		"S.PRINCIPAL_ID NOT IN (0, 1, 2, 3, 4)",
+		"O.PRINCIPAL_ID AS GRANTEE_PRINCIPAL_ID",
+		"O.PRINCIPAL_ID IS NOT NULL",
+		"O.PRINCIPAL_ID NOT IN (0, 1, 2, 3, 4)",
+		"N'CONTROL' AS PERMISSION_NAME",
+	} {
+		if !strings.Contains(upper, want) {
+			t.Fatalf("G24: queryDBPermissions missing %s:\n%s", want, queryDBPermissions)
+		}
+	}
+	for _, fn := range []string{"OBJECT_SCHEMA_NAME(", "OBJECT_NAME(", "COL_NAME(", "SCHEMA_NAME(", "USER_NAME(", "TYPE_NAME("} {
+		if strings.Contains(upper, fn) {
+			t.Fatalf("G24: queryDBPermissions must avoid locking helper %s", fn)
+		}
+	}
+	if strings.Count(upper, "OPTION (MAXDOP 1)") != 1 || !strings.HasSuffix(strings.TrimSpace(upper), "OPTION (MAXDOP 1)") {
+		t.Fatalf("G24: queryDBPermissions must end with a single OPTION (MAXDOP 1):\n%s", queryDBPermissions)
+	}
+}

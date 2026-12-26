@@ -1408,7 +1408,10 @@ export interface AccessAccountSummary {
   possible_login_id?: string
   possible_login_name?: string
   member_count?: number
-  access_level: 'admin' | 'write' | 'execute' | 'read' | 'deny_only' | 'none' | string
+  login_blocked?: boolean
+  assumable_roles?: string[]
+  access_level: 'admin' | 'write' | 'execute' | 'read' | 'no_login' | 'deny_only' | 'none' | string
+  database_levels?: Record<string, string>
   inherited_roles: string[]
   databases: string[]
   routine_count: number

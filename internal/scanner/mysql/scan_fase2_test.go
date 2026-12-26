@@ -52,6 +52,9 @@ func TestScanServerSecurityFullWithRolesAndWildcards(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"fu", "fh", "tu", "th"}).
 			AddRow("role_readers", "%", "analyst", "10.0.%"))
 
+	mock.ExpectQuery(`@@mandatory_roles`).
+		WillReturnRows(sqlmock.NewRows([]string{"mr"}).AddRow(""))
+
 	mock.ExpectQuery(`FROM mysql\.global_grants`).
 		WillReturnRows(sqlmock.NewRows([]string{"u", "h", "p", "g"}).
 			AddRow("analyst", "10.0.%", "BACKUP_ADMIN", "N"))
@@ -69,6 +72,9 @@ func TestScanServerSecurityFullWithRolesAndWildcards(t *testing.T) {
 	mock.ExpectQuery(`FROM mysql\.db`).
 		WillReturnRows(sqlmock.NewRows(dbCols).
 			AddRow("%", "app_%", "role_readers", "Y", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "N", "Y", "N", "N", "N", "N", "N", "N"))
+
+	mock.ExpectQuery(`User_attributes`).
+		WillReturnRows(sqlmock.NewRows([]string{"u", "h", "r"}))
 
 	mock.ExpectQuery(`FROM information_schema\.PROCESSLIST`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user", "host", "db", "cmd", "state"}))

@@ -110,4 +110,20 @@ describe('accessExport redaction (D8)', () => {
     expect(md).not.toContain('<script>')
     expect(md).toContain('&lt;script&gt;')
   })
+
+  it('G29 exports per-database access level when dbFilter is provided', () => {
+    const ownerAcc: AccessAccountSummary[] = [{
+      ...sampleAccounts[0]!,
+      access_level: 'admin',
+      databases: ['D1', 'D2'],
+      database_levels: { D1: 'admin', D2: 'read' },
+    }]
+    const csv = buildAccessGovernanceCSV(sampleReport, ownerAcc, { redactHosts: false, dbFilter: 'D2' })
+    const md = buildAccessGovernanceMarkdown(sampleReport, ownerAcc, 'D2', { redactHosts: false })
+    expect(csv).toContain(',read,')
+    expect(csv).not.toContain(',admin,')
+    expect(md).toContain('Level (D2)')
+    expect(md).toContain('| read |')
+    expect(md).not.toContain('| admin |')
+  })
 })

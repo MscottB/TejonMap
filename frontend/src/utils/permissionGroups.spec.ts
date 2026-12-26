@@ -116,4 +116,11 @@ describe('permissionGroups', () => {
     expect(classifyPermissionCategory('GRANT', 'SHOW PROCESSLIST')).toBe('read')
     expect(classifyPermissionCategory('GRANT', 'VIEW ANY DATABASE')).toBe('basic')
   })
+
+  it('G26.1 classifies bare CREATE as write while keeping CREATE USER/ROLE/DATABASE as admin', () => {
+    expect(classifyPermissionCategory('GRANT', 'CREATE')).toBe('write')
+    for (const perm of ['CREATE USER', 'CREATE ROLE', 'CREATE DATABASE', 'CREATE TABLESPACE']) {
+      expect(classifyPermissionCategory('GRANT', perm)).toBe('admin')
+    }
+  })
 })
