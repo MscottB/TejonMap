@@ -15,11 +15,14 @@ func MaskCrossDBReferences(
 	currentDBName string,
 	knownOtherDBs map[string]bool,
 ) string {
-	cleaned := StripSQLCommentsForEngine(engine, strings.ToValidUTF8(sqlText, ""))
-	if strings.TrimSpace(cleaned) == "" || engine == storage.EnginePostgres {
-		return cleaned
+	cleaned := prepareSQLForAnalysis(engine, sqlText)
+	if strings.TrimSpace(cleaned) == "" {
+		return ""
 	}
-	neutral := blankStringLiterals(cleaned)
+	neutral := blankStringLiteralsForEngine(engine, cleaned)
+	if engine == storage.EnginePostgres {
+		return neutral
+	}
 
 	type span struct{ start, end int }
 	var masks []span
@@ -110,7 +113,7 @@ func tableAccessCleaned(engine storage.EngineKind, cleaned string, objects []sto
 	if strings.TrimSpace(cleaned) == "" || len(objects) == 0 {
 		return nil, nil
 	}
-	stmts := splitSQLStatements(cleaned)
+	stmts := splitSQLStatementsForEngine(engine, cleaned)
 	if len(stmts) == 0 {
 		return nil, nil
 	}
@@ -131,7 +134,7 @@ func tableAccessCleaned(engine storage.EngineKind, cleaned string, objects []sto
 	}
 	metas := make([]stmtMeta, 0, len(stmts))
 	for _, st := range stmts {
-		cLow, cEx := extractCTENames(st)
+		cLow, cEx := extractCTENamesForEngine(engine, st)
 		metas = append(metas, stmtMeta{
 			text:     st,
 			lower:    strings.ToLower(st),

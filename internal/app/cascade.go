@@ -702,11 +702,11 @@ func (b *cascadeBuilder) hasPendingDownstream(frontier []string, visited map[str
 					}
 					if strings.Contains(strings.ToLower(body), lowName) {
 						cp := rt
-						cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+						cp.Definition = body
 						cands = append(cands, cp)
 					}
 				}
-				for _, hit := range analyzer.FindRoutinesReferencing(target, "", cands) {
+				for _, hit := range analyzer.FindRoutinesReferencingForDB(b.srv.Engine, c.db.Name, b.knownDBLowerSet, target, "", cands) {
 					if hit.AccessKind != "WRITE" && !visited[routineNodeID(hit.RoutineID)] {
 						return true, nil
 					}
@@ -797,11 +797,11 @@ func (b *cascadeBuilder) expandObjectReaders(
 		}
 		if strings.Contains(strings.ToLower(body), lowName) {
 			cp := rt
-			cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+			cp.Definition = body
 			candidates = append(candidates, cp)
 		}
 	}
-	for _, hit := range analyzer.FindRoutinesReferencing(target, "", candidates) {
+	for _, hit := range analyzer.FindRoutinesReferencingForDB(b.srv.Engine, c.db.Name, b.knownDBLowerSet, target, "", candidates) {
 		if hit.AccessKind == "WRITE" {
 			continue
 		}
@@ -1064,11 +1064,11 @@ func (b *cascadeBuilder) hasPendingUpstream(frontier []string, visited map[strin
 				}
 				if strings.Contains(strings.ToLower(body), lowName) {
 					cp := rt
-					cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+					cp.Definition = body
 					cands = append(cands, cp)
 				}
 			}
-			for _, hit := range analyzer.FindRoutinesReferencing(target, "", cands) {
+			for _, hit := range analyzer.FindRoutinesReferencingForDB(b.srv.Engine, c.db.Name, b.knownDBLowerSet, target, "", cands) {
 				if hit.AccessKind == "WRITE" && !visited[routineNodeID(hit.RoutineID)] {
 					return true, nil
 				}
@@ -1139,11 +1139,11 @@ func (b *cascadeBuilder) expandObjectWritersUpstream(
 		}
 		if strings.Contains(strings.ToLower(body), lowName) {
 			cp := rt
-			cp.Definition = analyzer.MaskCrossDBReferences(b.srv.Engine, body, c.db.Name, b.knownDBLowerSet)
+			cp.Definition = body
 			candidates = append(candidates, cp)
 		}
 	}
-	for _, hit := range analyzer.FindRoutinesReferencing(target, "", candidates) {
+	for _, hit := range analyzer.FindRoutinesReferencingForDB(b.srv.Engine, c.db.Name, b.knownDBLowerSet, target, "", candidates) {
 		if hit.AccessKind != "WRITE" {
 			continue
 		}

@@ -453,6 +453,7 @@ func (s *Service) DiscoverContextRelations(req ContextRelationDiscoveryRequest) 
 
 		if len(dbFocusObjs) > 0 {
 			rels, relWarnings := analyzer.InferDatabaseRelationsWithWarnings(analyzer.InferRelationsInput{
+				Engine:         srv.Engine,
 				ServerID:       db.ServerID,
 				Database:       db,
 				Objects:        dbObjs,

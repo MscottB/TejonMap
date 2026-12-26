@@ -65,7 +65,6 @@ var (
 	mssqlDynExecParRe = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s*\(`)
 	mssqlDynExecSpRe  = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s+(?:@[A-Za-z0-9_]+\s*=\s*)?(?:\[?dbo\]?\s*\.\s*)?\[?sp_executesql\]?\b`)
 	mssqlDynExecVarRe = regexp.MustCompile(`(?i)\b(?:EXEC|EXECUTE)\s+@[A-Za-z0-9_]+`)
-	pgDollarBodyRe    = regexp.MustCompile(`(?is)\bAS\s+(\$[A-Za-z0-9_]*\$)([\s\S]*?)`)
 	pgDynExecuteRe    = regexp.MustCompile(`(?i)\bEXECUTE\s+(?:FORMAT\s*\(|USING\b|INTO\b|['$]|[A-Za-z_][A-Za-z0-9_]*)`)
 	mysqlPrepareRe    = regexp.MustCompile(`(?i)\bPREPARE\s+[A-Za-z_][A-Za-z0-9_]*\s+FROM\b`)
 	createRoutineHdr  = regexp.MustCompile(`(?is)^\s*(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+|OR\s+ALTER\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|PROC|FUNCTION)\s+` + qualifiedIdentRe)
@@ -235,18 +234,16 @@ func AnalyzeRoutineExecution(engine storage.EngineKind, rt storage.RoutineRecord
 	bodyRaw := rt.Definition
 	if trig.IsTrigger {
 		bodyRaw = trig.Body
-	} else if engine == storage.EnginePostgres {
-		bodyRaw = unwrapPGDollarBody(bodyRaw)
 	}
 	if strings.TrimSpace(bodyRaw) == "" {
 		return analysis
 	}
 
-	cleaned := StripSQLCommentsForEngine(engine, bodyRaw)
+	cleaned := prepareSQLForAnalysis(engine, bodyRaw)
 	if strings.TrimSpace(cleaned) == "" {
 		return analysis
 	}
-	neutral := blankStringLiterals(cleaned)
+	neutral := blankStringLiteralsForEngine(engine, cleaned)
 
 	// Detect dynamic SQL patterns per engine.
 	switch engine {
@@ -364,7 +361,7 @@ func CrossDBTableAccess(
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	cleaned := blankStringLiterals(StripSQLCommentsForEngine(engine, definition))
+	cleaned := blankStringLiteralsForEngine(engine, StripSQLCommentsForEngine(engine, definition))
 
 	dbByLower := make(map[string]storage.DatabaseRecord, len(dbs))
 	for _, d := range dbs {
@@ -393,7 +390,7 @@ func CrossDBTableAccess(
 		if !found {
 			continue
 		}
-		isWrite := isCrossDBWrite(cleaned, ref.TargetDBRaw, ref.TargetSchemaRaw, ref.TargetObjectRaw)
+		isWrite := isCrossDBWrite(engine, cleaned, ref.TargetDBRaw, ref.TargetSchemaRaw, ref.TargetObjectRaw)
 		if isWrite {
 			if !seenWrite[matched.ID] {
 				seenWrite[matched.ID] = true
@@ -451,7 +448,7 @@ func matchObjectInDB(objs []storage.DBObjectRecord, schemaRaw, objRaw string) (s
 	return storage.DBObjectRecord{}, false
 }
 
-func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
+func isCrossDBWrite(engine storage.EngineKind, cleaned, dbName, schemaName, tableName string) bool {
 	dbPart := identMatchToken(dbName)
 	tblPart := identMatchToken(tableName)
 	var qual string
@@ -460,11 +457,28 @@ func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
 	} else {
 		qual = dbPart + `\s*\.\s*(?:(?:` + identPart + `)?\s*\.\s*)?` + tblPart
 	}
-	endBound := `(?:[^A-Za-z0-9_@$#]|$)`
+	endBound := `(?:[^\p{L}\p{N}_@$#]|$)`
 	writeRe := regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:LOW_PRIORITY\s+|DELAYED\s+|HIGH_PRIORITY\s+)?(?:IGNORE\s+)?(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|REPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?(?:INTO\s+)?|MERGE\s+(?:TOP\s*\([^)]*\)\s+)?(?:INTO\s+)?|DELETE\s+(?:LOW_PRIORITY\s+)?(?:QUICK\s+)?(?:IGNORE\s+)?(?:TOP\s*\([^)]*\)\s+)?(?:FROM\s+)?|UPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?(?:ONLY\s+)?(?:TOP\s*\([^)]*\)\s+)?|TRUNCATE\s+(?:TABLE\s+)?|LOAD\s+DATA\b[^;]*?\bINTO\s+TABLE\s+)` + qual + endBound)
-	for _, stmt := range splitSQLStatements(cleaned) {
+	intoRe := regexp.MustCompile(`(?is)\bINTO\s+(?:(?:TEMPORARY|TEMP|UNLOGGED|TABLE)\s+)*` + qual + endBound)
+	fromKwRe := regexp.MustCompile(`(?i)\bFROM\b`)
+	outputKwRe := regexp.MustCompile(`(?i)\bOUTPUT\b`)
+	for _, stmt := range splitSQLStatementsForEngine(engine, cleaned) {
 		if writeRe.MatchString(stmt) {
 			return true
+		}
+		if intoLoc := intoRe.FindStringIndex(stmt); intoLoc != nil {
+			trimStmt := strings.TrimSpace(stmt)
+			if len(trimStmt) >= 6 && strings.EqualFold(trimStmt[:6], "SELECT") {
+				if _, isId := isIdentAt(trimStmt, 6); !isId {
+					fromLoc := fromKwRe.FindStringIndex(stmt)
+					if fromLoc == nil || intoLoc[0] < fromLoc[0] {
+						return true
+					}
+				}
+			}
+			if outLoc := outputKwRe.FindStringIndex(stmt); outLoc != nil && outLoc[0] < intoLoc[0] {
+				return true
+			}
 		}
 		// T-SQL `UPDATE alias SET ... FROM ... qual [AS] alias` and `DELETE alias FROM ... qual [AS] alias`.
 		aliasStmtRe := regexp.MustCompile(`(?is)^(?:UPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?(?:ONLY\s+)?|DELETE\s+(?:LOW_PRIORITY\s+)?(?:QUICK\s+)?(?:IGNORE\s+)?)(?:TOP\s*\([^)]*\)\s+)?(` + identPart + `)\s+(?:SET\b|FROM\b)`)
@@ -480,7 +494,7 @@ func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
 		}
 		// MySQL multi-table `UPDATE t1 [a1] JOIN qual [AS] alias ... SET alias.col = ...`
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt)), "UPDATE") && !strings.Contains(strings.ToUpper(stmt), " FROM ") {
-			if mysqlMultiUpdateWritesTarget(stmt, qual, endBound) {
+			if mysqlMultiUpdateWritesTarget(engine, stmt, qual, endBound) {
 				return true
 			}
 		}
@@ -488,8 +502,8 @@ func isCrossDBWrite(cleaned, dbName, schemaName, tableName string) bool {
 	return false
 }
 
-func mysqlMultiUpdateWritesTarget(stmt, qualPattern, endBound string) bool {
-	setIdx := findTopLevelSetIndex(stmt)
+func mysqlMultiUpdateWritesTarget(engine storage.EngineKind, stmt, qualPattern, endBound string) bool {
+	setIdx := findTopLevelSetIndexForEngine(engine, stmt)
 	if setIdx < 0 {
 		return false
 	}
@@ -518,12 +532,12 @@ func mysqlMultiUpdateWritesTarget(stmt, qualPattern, endBound string) bool {
 	return false
 }
 
-func findTopLevelSetIndex(stmt string) int {
+func findTopLevelSetIndexForEngine(engine storage.EngineKind, stmt string) int {
 	depth := 0
 	for i := 0; i < len(stmt); {
 		ch := stmt[i]
 		if ch == '\'' {
-			i = skipSingleQuoted(stmt, i)
+			i = skipSingleQuotedForEngine(engine, stmt, i)
 			continue
 		}
 		if ch == '[' {
@@ -550,14 +564,12 @@ func findTopLevelSetIndex(stmt string) int {
 			i++
 			continue
 		}
-		if depth == 0 && isIdentStartByte(ch) {
-			s := i
-			for i < len(stmt) && isIdentByte(stmt[i]) {
-				i++
+		if _, ok := isIdentStartAt(stmt, i); ok {
+			tok, end := readIdentToken(stmt, i)
+			if depth == 0 && strings.EqualFold(tok, "SET") {
+				return i
 			}
-			if strings.EqualFold(stmt[s:i], "SET") {
-				return s
-			}
+			i = end
 			continue
 		}
 		i++
@@ -571,8 +583,12 @@ func identMatchToken(name string) string {
 }
 
 func blankStringLiterals(cleaned string) string {
+	return blankStringLiteralsForEngine("", cleaned)
+}
+
+func blankStringLiteralsForEngine(engine storage.EngineKind, cleaned string) string {
 	buf := []byte(cleaned)
-	for _, sp := range findLiteralAndCallSpans(cleaned) {
+	for _, sp := range findLiteralAndCallSpansForEngine(engine, cleaned) {
 		if sp.kind != spanLiteral {
 			continue
 		}
@@ -606,19 +622,6 @@ func hasMSSQLDynamicVarExec(neutral string) bool {
 	return false
 }
 
-func unwrapPGDollarBody(def string) string {
-	loc := pgDollarBodyRe.FindStringSubmatchIndex(def)
-	if loc == nil {
-		return def
-	}
-	tag := def[loc[2]:loc[3]]
-	bodyStart := loc[3]
-	if endIdx := strings.Index(def[bodyStart:], tag); endIdx >= 0 {
-		return def[bodyStart : bodyStart+endIdx]
-	}
-	return def
-}
-
 func stripCreateRoutineHeader(sqlText string) string {
 	loc := createRoutineHdr.FindStringIndex(sqlText)
 	if loc == nil {
@@ -631,7 +634,7 @@ func matchesFunctionCall(body, schema, name string, allowBare bool) bool {
 	escName := regexp.QuoteMeta(strings.TrimSpace(name))
 	if strings.TrimSpace(schema) != "" {
 		escSchema := regexp.QuoteMeta(strings.TrimSpace(schema))
-		qualRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_@#$])(?:` + identMatchToken(escSchema) + `\s*\.\s*)` + identMatchToken(escName) + `\s*\(`)
+		qualRe := regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_@#$])(?:` + identMatchToken(escSchema) + `\s*\.\s*)` + identMatchToken(escName) + `\s*\(`)
 		if qualRe.MatchString(body) {
 			return true
 		}
@@ -639,7 +642,7 @@ func matchesFunctionCall(body, schema, name string, allowBare bool) bool {
 	if !allowBare {
 		return false
 	}
-	bareRe := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_@#$.])` + identMatchToken(escName) + `\s*\(`)
+	bareRe := regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_@#$.])` + identMatchToken(escName) + `\s*\(`)
 	return bareRe.MatchString(body)
 }
 

@@ -708,7 +708,12 @@ func Retrieve(ctx context.Context, ds Dataset, req SmartContextRequest) (SmartCo
 					dbRts = append(dbRts, rt)
 				}
 			}
+			var srvEngine storage.EngineKind
+			if srv, okSrv := srvByID[db.ServerID]; okSrv {
+				srvEngine = srv.Engine
+			}
 			rels := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
+				Engine:         srvEngine,
 				ServerID:       db.ServerID,
 				Database:       db,
 				Objects:        dbObjs,

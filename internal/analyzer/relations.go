@@ -49,6 +49,7 @@ type InferredRelation struct {
 
 // InferRelationsInput provides database catalog slices for offline relationship inference.
 type InferRelationsInput struct {
+	Engine         storage.EngineKind
 	ServerID       string
 	Database       storage.DatabaseRecord
 	Objects        []storage.DBObjectRecord
@@ -78,10 +79,10 @@ var (
 
 	fromTableClauseRe = regexp.MustCompile(`(?i)\bFROM\s+((?:` + identPart + `\s*\.\s*)?` + identPart + `)(?:\s+(?:AS\s+)?(` + identPart + `))?`)
 	commaTableRe      = regexp.MustCompile(`(?i),\s*((?:` + identPart + `\s*\.\s*)?` + identPart + `)(?:\s+(?:AS\s+)?(` + identPart + `))?`)
-	eqQualColPairRe   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.])(` + identPart + `)\s*\.\s*(` + identPart + `)\s*=\s*(` + identPart + `)\s*\.\s*(` + identPart + `)(?:[^A-Za-z0-9_]|$)`)
+	eqQualColPairRe   = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_.])(` + identPart + `)\s*\.\s*(` + identPart + `)\s*=\s*(` + identPart + `)\s*\.\s*(` + identPart + `)(?:[^\p{L}\p{N}_]|$)`)
 	whereClauseRe     = regexp.MustCompile(`(?i)\bWHERE\b`)
 	whereClauseStop   = regexp.MustCompile(`(?i)\b(?:GROUP\s+BY|ORDER\s+BY|HAVING|UNION|SELECT|INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|RETURN|END)\b|;`)
-	sqlCodeIdentRe    = regexp.MustCompile(`(?:\[[^\]]+\]|"[^"]+"|` + "`[^`]+`" + `|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|` + "`[^`]+`" + `|[A-Za-z_][A-Za-z0-9_]*)){0,2}`)
+	sqlCodeIdentRe    = regexp.MustCompile(`(?:\[[^\]]+\]|"[^"]+"|` + "`[^`]+`" + `|[\p{L}_][\p{L}\p{N}_]*)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|` + "`[^`]+`" + `|[\p{L}_][\p{L}\p{N}_]*)){0,2}`)
 
 	sqlNoiseKeywords = map[string]bool{
 		"select": true, "from": true, "where": true, "join": true, "inner": true, "left": true,
@@ -232,16 +233,28 @@ func TableMatchesLookupStems(tableName string, stems []string) bool {
 	return false
 }
 
+// ExtractAllTableJoinPairsForEngine extracts column-to-column join pairs with dialect awareness.
+func ExtractAllTableJoinPairsForEngine(engine storage.EngineKind, sqlText string) []TableJoinPair {
+	pairs, _ := ExtractAllTableJoinPairsForEngineWithInfo(engine, sqlText)
+	return pairs
+}
+
 // ExtractAllTableJoinPairs extracts column-to-column join pairs from explicit JOIN ... ON
 // clauses and legacy comma-join WHERE clauses in comment-stripped SQL.
 func ExtractAllTableJoinPairs(sqlText string) []TableJoinPair {
-	pairs, _ := ExtractAllTableJoinPairsWithInfo(sqlText)
+	pairs, _ := ExtractAllTableJoinPairsForEngineWithInfo("", sqlText)
 	return pairs
 }
 
 // ExtractAllTableJoinPairsWithInfo behaves like ExtractAllTableJoinPairs while enforcing
 // MaxJoinParseBytes (valid UTF-8 boundary) and isolating table aliases per SQL statement.
 func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
+	return ExtractAllTableJoinPairsForEngineWithInfo("", sqlText)
+}
+
+// ExtractAllTableJoinPairsForEngineWithInfo behaves like ExtractAllTableJoinPairsWithInfo
+// with engine-aware comment stripping, PostgreSQL routine body unwrapping, and string escaping.
+func ExtractAllTableJoinPairsForEngineWithInfo(engine storage.EngineKind, sqlText string) ([]TableJoinPair, bool) {
 	s := strings.ToValidUTF8(sqlText, "")
 	truncated := false
 	if len(s) > MaxJoinParseBytes {
@@ -252,7 +265,7 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 		s = s[:cut]
 		truncated = true
 	}
-	cleaned := StripSQLComments(s)
+	cleaned := prepareSQLForAnalysis(engine, s)
 	if strings.TrimSpace(cleaned) == "" {
 		return nil, truncated
 	}
@@ -264,10 +277,11 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 	seen := make(map[string]struct{})
 	out := make([]TableJoinPair, 0)
 
-	for _, stmt := range splitSQLStatements(cleaned) {
+	for _, stmt := range splitSQLStatementsForEngine(engine, cleaned) {
 		if strings.TrimSpace(stmt) == "" {
 			continue
 		}
+		stmtNeutral := blankStringLiteralsForEngine(engine, stmt)
 		aliasMap := make(map[string]tableRef)
 		registerAlias := func(rawTable, rawAlias string) {
 			schema, table := splitSchemaTable(strings.TrimSpace(rawTable))
@@ -282,15 +296,15 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 		}
 
 		// Collect FROM tables (including legacy comma-separated FROM t1 a, t2 b).
-		for _, m := range fromTableClauseRe.FindAllStringSubmatchIndex(stmt, -1) {
-			rawTbl := stmt[m[2]:m[3]]
+		for _, m := range fromTableClauseRe.FindAllStringSubmatchIndex(stmtNeutral, -1) {
+			rawTbl := stmtNeutral[m[2]:m[3]]
 			rawAlias := ""
 			if m[4] >= 0 && m[5] >= 0 {
-				rawAlias = stmt[m[4]:m[5]]
+				rawAlias = stmtNeutral[m[4]:m[5]]
 			}
 			registerAlias(rawTbl, rawAlias)
 
-			tail := stmt[m[1]:]
+			tail := stmtNeutral[m[1]:]
 			if stop := onClauseStop.FindStringIndex(tail); stop != nil {
 				tail = tail[:stop[0]]
 			}
@@ -309,12 +323,12 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 		}
 
 		// Collect JOIN tables and their ON conditions.
-		joinMatches := joinClauseRe.FindAllStringSubmatchIndex(stmt, -1)
+		joinMatches := joinClauseRe.FindAllStringSubmatchIndex(stmtNeutral, -1)
 		for _, m := range joinMatches {
-			rawTbl := stmt[m[2]:m[3]]
+			rawTbl := stmtNeutral[m[2]:m[3]]
 			rawAlias := ""
 			if m[4] >= 0 && m[5] >= 0 {
-				rawAlias = stmt[m[4]:m[5]]
+				rawAlias = stmtNeutral[m[4]:m[5]]
 			}
 			registerAlias(rawTbl, rawAlias)
 		}
@@ -368,19 +382,21 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 					rawAlias = cand
 				}
 			}
-			onRest := stmt[m[1]:]
-			if stopLoc := onClauseStop.FindStringIndex(onRest); stopLoc != nil {
-				onRest = onRest[:stopLoc[0]]
+			onEnd := len(stmtNeutral)
+			onRestNeutral := stmtNeutral[m[1]:onEnd]
+			if stopLoc := onClauseStop.FindStringIndex(onRestNeutral); stopLoc != nil {
+				onRestNeutral = onRestNeutral[:stopLoc[0]]
 			}
-			if len(onRest) > 500 {
-				onRest = onRest[:500]
+			if len(onRestNeutral) > 500 {
+				onRestNeutral = onRestNeutral[:500]
 			}
+			onRestOrig := stmt[m[1] : m[1]+len(onRestNeutral)]
 			header := "JOIN " + rawTbl
 			if rawAlias != "" {
 				header += " " + rawAlias
 			}
-			snippet := header + " ON " + strings.TrimSpace(onRest)
-			for _, eq := range eqQualColPairRe.FindAllStringSubmatch(onRest, -1) {
+			snippet := header + " ON " + strings.TrimSpace(onRestOrig)
+			for _, eq := range eqQualColPairRe.FindAllStringSubmatch(onRestNeutral, -1) {
 				if len(eq) >= 5 {
 					addPair(eq[1], eq[2], eq[3], eq[4], snippet)
 				}
@@ -388,8 +404,8 @@ func ExtractAllTableJoinPairsWithInfo(sqlText string) ([]TableJoinPair, bool) {
 		}
 
 		// Pass 2: legacy comma-join WHERE clauses.
-		for _, wm := range whereClauseRe.FindAllStringIndex(stmt, -1) {
-			rest := stmt[wm[1]:]
+		for _, wm := range whereClauseRe.FindAllStringIndex(stmtNeutral, -1) {
+			rest := stmtNeutral[wm[1]:]
 			if stop := whereClauseStop.FindStringIndex(rest); stop != nil {
 				rest = rest[:stop[0]]
 			}
@@ -851,7 +867,7 @@ func InferDatabaseRelationsWithWarnings(in InferRelationsInput) ([]InferredRelat
 		if strings.TrimSpace(rt.Definition) == "" {
 			continue
 		}
-		pairs, truncated := ExtractAllTableJoinPairsWithInfo(rt.Definition)
+		pairs, truncated := ExtractAllTableJoinPairsForEngineWithInfo(in.Engine, rt.Definition)
 		rtName := storage.QualifiedObjectName(rt.SchemaName, rt.Name)
 		if truncated {
 			addWarn("join_parse_truncated|" + rtName + "|" + maxJoinKB)
@@ -878,7 +894,7 @@ func InferDatabaseRelationsWithWarnings(in InferRelationsInput) ([]InferredRelat
 		if sq.DatabaseID == "" && sq.DatabaseName != "" && in.Database.Name != "" && !strings.EqualFold(sq.DatabaseName, in.Database.Name) {
 			continue
 		}
-		pairs, truncated := ExtractAllTableJoinPairsWithInfo(sq.SQLText)
+		pairs, truncated := ExtractAllTableJoinPairsForEngineWithInfo(in.Engine, sq.SQLText)
 		if truncated {
 			label := strings.TrimSpace(sq.Title)
 			if label == "" {
