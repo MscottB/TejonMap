@@ -296,6 +296,10 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 		return exporter.ExportDataset{}, err
 	}
 
+	serverByID := make(map[string]storage.ServerRecord, len(servers))
+	for _, srv := range servers {
+		serverByID[srv.ID] = srv
+	}
 	dbByID := make(map[string]storage.DatabaseRecord, len(allDBs))
 	for _, db := range allDBs {
 		dbByID[db.ID] = db
@@ -471,7 +475,12 @@ func (s *Service) buildExportDatasetForRequest(ctx context.Context, req exporter
 					}
 					dbSelectedQueries = append(dbSelectedQueries, sq)
 				}
+				var srvEngine storage.EngineKind
+				if srvRec, okSrv := serverByID[dbRec.ServerID]; okSrv {
+					srvEngine = srvRec.Engine
+				}
 				inferred := analyzer.InferDatabaseRelations(analyzer.InferRelationsInput{
+					Engine:         srvEngine,
 					ServerID:       dbRec.ServerID,
 					Database:       dbRec,
 					Objects:        dbObjs,

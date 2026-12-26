@@ -1,5 +1,17 @@
 # Novedades / Release Notes
 
+## v2.40.6
+
+### Español
+- **Escrituras reales en SQL Server tras `SET NOCOUNT ON`:** las sentencias `UPDATE`, `INSERT`, `DELETE` o `MERGE` escritas sin punto y coma después de `SET NOCOUNT ON` (o `SET XACT_ABORT ON`) ahora se detectan correctamente como escritura en el linaje, la cascada SQL y el rastreo de columnas.
+- **Análisis más preciso en PostgreSQL:** el contenido de funciones y procedimientos PL/pgSQL (`$function$` / `$$`) se analiza correctamente sin ignorar sus sentencias internas ni cruzar alias entre sentencias; el texto dentro de cadenas ya no inventa lecturas o escrituras; y las tablas entre comillas con mayúsculas (`"Orders"`) se distinguen con exactitud de sus homónimas en minúsculas (`orders`).
+- **Mejor clasificación de sentencias SQL complejas:** se reconocen como escritura los CTEs actualizables (`WITH c AS (...) UPDATE/DELETE`), los bloques `MERGE ... WHEN MATCHED THEN UPDATE SET`, los `UPDATE` con sugerencias de tabla (`WITH (ROWLOCK, UPDLOCK)`), los destinos de `SELECT ... INTO` y `OUTPUT ... INTO`, las asignaciones cualificadas en `UPDATE ... JOIN` de MySQL, las comillas escapadas con barra invertida en MySQL/MariaDB (`'it\'s'`), los nombres con tildes o `ñ`, y las llamadas a la función `REPLACE(...)` dejan de cortar la sentencia; además, `INSERT ... VALUES` seguido de `SELECT` sin punto y coma se analiza como dos sentencias separadas.
+
+### English
+- **Accurate SQL Server writes after `SET NOCOUNT ON`:** `UPDATE`, `INSERT`, `DELETE`, and `MERGE` statements written without a semicolon after `SET NOCOUNT ON` (or `SET XACT_ABORT ON`) are now properly classified as writes in lineage, SQL Cascade, and column tracing.
+- **More accurate PostgreSQL analysis:** PL/pgSQL function and procedure bodies (`$function$` / `$$`) are unwrapped and analyzed statement by statement so aliases do not bleed across statements; SQL inside string literals no longer invents reads or writes; and double-quoted mixed-case identifiers (`"Orders"`) stay distinct from lowercase tables (`orders`).
+- **Better classification of complex SQL statements:** detects writes through updatable CTEs (`WITH c AS (...) UPDATE/DELETE`), keeps `MERGE ... WHEN MATCHED THEN UPDATE SET` intact for column tracing, recognizes `UPDATE` table hints (`WITH (ROWLOCK, UPDLOCK)`), `SELECT ... INTO` and `OUTPUT ... INTO` targets, qualified multi-table MySQL `UPDATE ... JOIN ... SET` assignments, backslash-escaped quotes in MySQL/MariaDB (`'it\'s'`), and accented identifiers; treats `REPLACE(...)` calls as expressions instead of statement boundaries; and separates `INSERT ... VALUES` from a following `SELECT` without a semicolon.
+
 ## v2.40.5
 
 ### Español

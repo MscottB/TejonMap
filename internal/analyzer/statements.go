@@ -3,6 +3,8 @@ package analyzer
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"tejonmap/internal/storage"
 )
@@ -64,6 +66,19 @@ func IsGenericColumnName(colName string) bool {
 // standalone GO batch separators, and top-level statement-starting keywords at depth 0
 // so reused table aliases never bleed across statements.
 func splitSQLStatements(cleaned string) []string {
+	return splitSQLStatementsForEngine("", cleaned)
+}
+
+func isWithMainVerb(word string) bool {
+	switch word {
+	case "SELECT", "UPDATE", "DELETE", "INSERT", "MERGE", "REPLACE":
+		return true
+	default:
+		return false
+	}
+}
+
+func splitSQLStatementsForEngine(engine storage.EngineKind, cleaned string) []string {
 	s := strings.ToValidUTF8(cleaned, "")
 	n := len(s)
 	if n == 0 {
@@ -80,12 +95,22 @@ func splitSQLStatements(cleaned string) []string {
 
 	stmtStart := 0
 	stmtLead := ""
+	withMainVerb := ""
 	seenSetInUpdate := false
 	seenFromOrWhereInUpdate := false
+	seenValuesInInsert := false
 	prevWord := ""
 	prevNonSpace := byte(0)
 	depth := 0
 	atLineStart := true
+
+	resetStmt := func() {
+		stmtLead = ""
+		withMainVerb = ""
+		seenSetInUpdate = false
+		seenFromOrWhereInUpdate = false
+		seenValuesInInsert = false
+	}
 
 	for i := 0; i < n; {
 		ch := s[i]
@@ -100,7 +125,7 @@ func splitSQLStatements(cleaned string) []string {
 			continue
 		}
 		if ch == '\'' {
-			i = skipSingleQuoted(s, i)
+			i = skipSingleQuotedForEngine(engine, s, i)
 			prevWord = ""
 			prevNonSpace = '\''
 			atLineStart = false
@@ -159,9 +184,7 @@ func splitSQLStatements(cleaned string) []string {
 		if ch == ';' && depth == 0 {
 			flush(stmtStart, i)
 			stmtStart = i + 1
-			stmtLead = ""
-			seenSetInUpdate = false
-			seenFromOrWhereInUpdate = false
+			resetStmt()
 			prevWord = ""
 			prevNonSpace = ';'
 			atLineStart = false
@@ -169,33 +192,28 @@ func splitSQLStatements(cleaned string) []string {
 			continue
 		}
 
-		if isIdentStartByte(ch) {
+		if _, ok := isIdentStartAt(s, i); ok {
 			wStart := i
-			i++
-			for i < n && isIdentByte(s[i]) {
-				i++
-			}
-			word := strings.ToUpper(s[wStart:i])
+			rawWord, wEnd := readIdentToken(s, i)
+			i = wEnd
+			word := strings.ToUpper(rawWord)
 
 			// Standalone batch separator "GO" on its own line at depth 0.
 			if depth == 0 && word == "GO" && atLineStart && isRestOfLineBlank(s, i) {
 				flush(stmtStart, wStart)
 				stmtStart = i
-				stmtLead = ""
-				seenSetInUpdate = false
-				seenFromOrWhereInUpdate = false
+				resetStmt()
 				prevWord = ""
 				prevNonSpace = 0
 				continue
 			}
 
 			atLineStart = false
-			if depth == 0 && stmtLead != "" && shouldSplitOnKeyword(word, stmtLead, prevWord, prevNonSpace, seenSetInUpdate, seenFromOrWhereInUpdate, s[i:]) {
+			if depth == 0 && stmtLead != "" && shouldSplitOnKeyword(word, stmtLead, withMainVerb, prevWord, prevNonSpace, seenSetInUpdate, seenFromOrWhereInUpdate, seenValuesInInsert, s[i:]) {
 				flush(stmtStart, wStart)
 				stmtStart = wStart
+				resetStmt()
 				stmtLead = word
-				seenSetInUpdate = false
-				seenFromOrWhereInUpdate = false
 				prevWord = word
 				prevNonSpace = 'A'
 				continue
@@ -203,11 +221,23 @@ func splitSQLStatements(cleaned string) []string {
 
 			if stmtLead == "" && depth == 0 {
 				stmtLead = word
-			} else if depth == 0 && (stmtLead == "UPDATE" || stmtLead == "MERGE") {
-				if word == "SET" {
-					seenSetInUpdate = true
-				} else if word == "FROM" || word == "WHERE" {
-					seenFromOrWhereInUpdate = true
+			} else if depth == 0 {
+				if stmtLead == "WITH" && withMainVerb == "" && prevNonSpace == ')' && isWithMainVerb(word) {
+					withMainVerb = word
+				}
+				effectiveLead := stmtLead
+				if effectiveLead == "WITH" && withMainVerb != "" {
+					effectiveLead = withMainVerb
+				}
+				if effectiveLead == "UPDATE" || effectiveLead == "MERGE" {
+					if word == "SET" {
+						seenSetInUpdate = true
+					} else if word == "FROM" || word == "WHERE" {
+						seenFromOrWhereInUpdate = true
+					}
+				}
+				if (effectiveLead == "INSERT" || effectiveLead == "REPLACE") && word == "VALUES" {
+					seenValuesInInsert = true
 				}
 			}
 			prevWord = word
@@ -247,8 +277,18 @@ func nextNonSpaceByte(s string) byte {
 	return 0
 }
 
-func shouldSplitOnKeyword(word, stmtLead, prevWord string, prevNonSpace byte, seenSet, seenFromOrWhere bool, after string) bool {
+func shouldSplitOnKeyword(word, stmtLead, withMainVerb, prevWord string, prevNonSpace byte, seenSet, seenFromOrWhere, seenValuesInInsert bool, after string) bool {
 	if !stmtBoundaryKeywords[word] || prevNonSpace == '.' || prevNonSpace == ',' || prevNonSpace == '(' || prevNonSpace == '=' {
+		return false
+	}
+	if word == "REPLACE" && nextNonSpaceByte(after) == '(' {
+		return false
+	}
+	effectiveLead := stmtLead
+	if effectiveLead == "WITH" && withMainVerb != "" {
+		effectiveLead = withMainVerb
+	}
+	if stmtLead == "WITH" && withMainVerb == "" && prevNonSpace == ')' && isWithMainVerb(word) {
 		return false
 	}
 	if word == "WITH" {
@@ -259,52 +299,76 @@ func shouldSplitOnKeyword(word, stmtLead, prevWord string, prevNonSpace byte, se
 		return true
 	}
 	if word == "SET" {
-		if stmtLead == "UPDATE" || stmtLead == "MERGE" {
+		if effectiveLead == "MERGE" {
+			if prevWord == "UPDATE" {
+				return false
+			}
 			return seenSet || seenFromOrWhere
 		}
-		if stmtLead == "INSERT" || stmtLead == "REPLACE" {
+		if effectiveLead == "UPDATE" {
+			return seenSet || seenFromOrWhere
+		}
+		if effectiveLead == "INSERT" || effectiveLead == "REPLACE" {
 			return false
 		}
 		return true
 	}
 	if word == "SELECT" {
-		if stmtLead == "INSERT" || stmtLead == "REPLACE" || stmtLead == "WITH" || stmtLead == "CREATE" || stmtLead == "ALTER" || stmtLead == "DECLARE" || stmtLead == "COPY" {
+		if effectiveLead == "INSERT" || effectiveLead == "REPLACE" {
+			return seenValuesInInsert && !selectContinuePrevWords[prevWord]
+		}
+		if effectiveLead == "CREATE" || effectiveLead == "ALTER" || effectiveLead == "DECLARE" || effectiveLead == "COPY" {
+			return false
+		}
+		if stmtLead == "WITH" && withMainVerb == "" {
 			return false
 		}
 		return !selectContinuePrevWords[prevWord]
 	}
+	if effectiveLead == "MERGE" && prevWord == "THEN" && (word == "UPDATE" || word == "INSERT" || word == "DELETE") {
+		return false
+	}
 	if word == "EXEC" || word == "EXECUTE" {
-		return stmtLead != "CREATE" && prevWord != "FUNCTION" && prevWord != "PROCEDURE"
+		return effectiveLead != "CREATE" && prevWord != "FUNCTION" && prevWord != "PROCEDURE"
 	}
 	if word == "IF" {
 		return prevWord != "DROP" && prevWord != "CREATE" && prevWord != "ALTER" && prevWord != "END"
 	}
-	if dmlNoSplitPrevWords[prevWord] {
+	if dmlNoSplitPrevWords[prevWord] && !(prevWord == "ON" && effectiveLead == "SET") {
 		return false
 	}
-	if stmtLead == "GRANT" || stmtLead == "REVOKE" || stmtLead == "DENY" {
+	if effectiveLead == "GRANT" || effectiveLead == "REVOKE" || effectiveLead == "DENY" {
 		return false
 	}
-	if stmtLead == "CREATE" && (word == "TABLE" || word == "VIEW" || word == "TRIGGER" || word == "PROCEDURE") {
+	if effectiveLead == "CREATE" && (word == "TABLE" || word == "VIEW" || word == "TRIGGER" || word == "PROCEDURE") {
 		return false
 	}
-	if stmtLead == "INSERT" || stmtLead == "REPLACE" {
-		if word == "UPDATE" && (prevWord == "DUPLICATE" || prevWord == "DO") {
+	if effectiveLead == "INSERT" || effectiveLead == "REPLACE" {
+		if word == "UPDATE" && (prevWord == "DUPLICATE" || prevWord == "KEY" || prevWord == "DO") {
 			return false
 		}
 	}
-	if stmtLead == "ALTER" || stmtLead == "DROP" {
+	if effectiveLead == "ALTER" || effectiveLead == "DROP" {
 		return false
 	}
 	return true
 }
 
-// extractCTENames extracts CTE names declared at the start of a single SQL statement
-// (`WITH [RECURSIVE] cte1 [(cols)] AS (...), cte2 AS (...)`).
-func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool) {
+type cteDef struct {
+	rawName    string
+	foldedName string
+	body       string
+}
+
+// extractCTEDefinitions parses CTE headers and bodies at the start of a single SQL statement
+// (`WITH [RECURSIVE] cte1 [(cols)] AS (...), cte2 AS (...) <mainStmt>`).
+func extractCTEDefinitions(engine storage.EngineKind, stmt string) ([]cteDef, string) {
 	s := strings.TrimSpace(stmt)
-	if len(s) < 5 || !strings.EqualFold(s[:4], "WITH") || isIdentByte(s[4]) {
-		return nil, nil
+	if len(s) < 5 || !strings.EqualFold(s[:4], "WITH") {
+		return nil, ""
+	}
+	if _, isId := isIdentAt(s, 4); isId {
+		return nil, ""
 	}
 	i := 4
 	n := len(s)
@@ -328,16 +392,14 @@ func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool)
 			} else {
 				i = skipBracketed(s, i)
 			}
-			return unquoteIdent(s[start:i]), true
+			return s[start:i], true
 		default:
-			if !isIdentStartByte(s[i]) {
+			tok, end := readIdentToken(s, i)
+			if tok == "" {
 				return "", false
 			}
-			start := i
-			for i < n && isIdentByte(s[i]) {
-				i++
-			}
-			return s[start:i], true
+			i = end
+			return tok, true
 		}
 	}
 
@@ -349,15 +411,16 @@ func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool)
 		i = saved
 	}
 
+	var ctes []cteDef
 	for {
-		name, ok := readIdent()
-		if !ok || name == "" {
+		rawName, ok := readIdent()
+		if !ok || rawName == "" {
 			break
 		}
 		skipWS()
 		// Optional column list `(c1, c2)`.
 		if i < n && s[i] == '(' {
-			end := findMatchingParen(s, i)
+			end := findMatchingParenForEngine(engine, s, i)
 			if end < 0 {
 				break
 			}
@@ -383,16 +446,19 @@ func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool)
 		if i >= n || s[i] != '(' {
 			break
 		}
-		endBody := findMatchingParen(s, i)
+		endBody := findMatchingParenForEngine(engine, s, i)
 		if endBody < 0 {
 			break
 		}
-		if lower == nil {
-			lower = make(map[string]bool)
-			exact = make(map[string]bool)
+		folded := strings.ToLower(unquoteIdent(rawName))
+		if engine == storage.EnginePostgres {
+			folded = pgFoldIdent(rawName)
 		}
-		lower[strings.ToLower(name)] = true
-		exact[name] = true
+		ctes = append(ctes, cteDef{
+			rawName:    rawName,
+			foldedName: folded,
+			body:       strings.TrimSpace(s[i+1 : endBody]),
+		})
 		i = endBody + 1
 		skipWS()
 		if i < n && s[i] == ',' {
@@ -401,7 +467,147 @@ func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool)
 		}
 		break
 	}
+	return ctes, strings.TrimSpace(s[i:])
+}
+
+// extractCTENames extracts CTE names declared at the start of a single SQL statement.
+func extractCTENames(stmt string) (lower map[string]bool, exact map[string]bool) {
+	return extractCTENamesForEngine("", stmt)
+}
+
+func extractCTENamesForEngine(engine storage.EngineKind, stmt string) (lower map[string]bool, exact map[string]bool) {
+	ctes, _ := extractCTEDefinitions(engine, stmt)
+	if len(ctes) == 0 {
+		return nil, nil
+	}
+	lower = make(map[string]bool, len(ctes))
+	exact = make(map[string]bool, len(ctes))
+	for _, c := range ctes {
+		name := unquoteIdent(c.rawName)
+		lower[strings.ToLower(name)] = true
+		if engine == storage.EnginePostgres {
+			exact[c.foldedName] = true
+		} else {
+			exact[name] = true
+		}
+	}
 	return lower, exact
+}
+
+func readQualifiedRawIdent(s string, start int) (rawSchema, rawTable string, next int) {
+	n := len(s)
+	skipWS := func(i int) int {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+		return i
+	}
+	readOne := func(i int) (string, int) {
+		i = skipWS(i)
+		if i >= n {
+			return "", i
+		}
+		switch s[i] {
+		case '"':
+			end := skipDoubleQuoted(s, i)
+			return s[i:end], end
+		case '`':
+			end := skipBackticked(s, i)
+			return s[i:end], end
+		case '[':
+			end := skipBracketed(s, i)
+			return s[i:end], end
+		default:
+			tok, end := readIdentToken(s, i)
+			return tok, end
+		}
+	}
+	first, pos := readOne(start)
+	if first == "" {
+		return "", "", start
+	}
+	afterFirst := skipWS(pos)
+	if afterFirst < n && s[afterFirst] == '.' {
+		second, pos2 := readOne(afterFirst + 1)
+		if second != "" {
+			return first, second, pos2
+		}
+	}
+	return "", first, pos
+}
+
+func extractCTEPrimaryFromTargets(engine storage.EngineKind, cteBody string) [][2]string {
+	n := len(cteBody)
+	depth := 0
+	var out [][2]string
+	for i := 0; i < n; {
+		ch := cteBody[i]
+		if ch == '\'' {
+			i = skipSingleQuotedForEngine(engine, cteBody, i)
+			continue
+		}
+		if ch == '"' {
+			i = skipDoubleQuoted(cteBody, i)
+			continue
+		}
+		if ch == '`' {
+			i = skipBackticked(cteBody, i)
+			continue
+		}
+		if ch == '[' {
+			i = skipBracketed(cteBody, i)
+			continue
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if _, ok := isIdentStartAt(cteBody, i); ok {
+			tok, end := readIdentToken(cteBody, i)
+			if depth == 0 && strings.EqualFold(tok, "FROM") {
+				j := end
+				for j < n && (cteBody[j] == ' ' || cteBody[j] == '\t' || cteBody[j] == '\r' || cteBody[j] == '\n') {
+					j++
+				}
+				if j < n && cteBody[j] != '(' {
+					rs, rt, next := readQualifiedRawIdent(cteBody, j)
+					if rt != "" && !strings.HasPrefix(rt, "#") && !strings.HasPrefix(rt, "@") {
+						out = append(out, [2]string{rs, rt})
+						i = next
+						continue
+					}
+				}
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	return out
+}
+
+func pgFoldIdent(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
+	}
+	return strings.ToLower(unquoteIdent(s))
+}
+
+func pgIdentMatchExpr(leftAllowQuote, leftNoQuote, ident, rightAllowQuote, rightNoQuote string) string {
+	q := regexp.QuoteMeta(ident)
+	if ident != strings.ToLower(ident) {
+		return leftAllowQuote + `"` + q + `"` + rightAllowQuote
+	}
+	return `(?:` + leftAllowQuote + `"` + q + `"` + rightAllowQuote + `|` + leftNoQuote + `(?i:` + q + `)` + rightNoQuote + `)`
 }
 
 // buildTableMatchRegexForEngine builds a dialect-aware matcher for [schema.]table.
@@ -411,12 +617,24 @@ func buildTableMatchRegexForEngine(engine storage.EngineKind, schema, table stri
 	if engine != storage.EnginePostgres {
 		return buildTableMatchRegex(schema, table)
 	}
-	tPart := pgIdentRegexPart(table)
+	const (
+		rightAllow = `(?:[^\p{L}\p{N}_]|$)`
+		rightNoQ   = `(?:[^\p{L}\p{N}_"]|$)`
+	)
 	if schema != "" {
-		sPart := pgIdentRegexPart(schema)
-		return regexp.MustCompile(`(?:^|[^A-Za-z0-9_#@.])` + sPart + `\s*\.\s*` + tPart + `(?:[^A-Za-z0-9_]|$)`)
+		const (
+			leftAllow = `(?:^|[^\p{L}\p{N}_#@.])`
+			leftNoQ   = `(?:^|[^\p{L}\p{N}_#@."])`
+		)
+		sPart := pgIdentMatchExpr(leftAllow, leftNoQ, schema, "", "")
+		tPart := pgIdentMatchExpr("", "", table, rightAllow, rightNoQ)
+		return regexp.MustCompile(sPart + `\s*\.\s*` + tPart)
 	}
-	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_#@])` + tPart + `(?:[^A-Za-z0-9_]|$)`)
+	const (
+		leftAllow = `(?:^|[^\p{L}\p{N}_#@])`
+		leftNoQ   = `(?:^|[^\p{L}\p{N}_#@"])`
+	)
+	return regexp.MustCompile(pgIdentMatchExpr(leftAllow, leftNoQ, table, rightAllow, rightNoQ))
 }
 
 func pgIdentRegexPart(ident string) string {
@@ -429,11 +647,17 @@ func pgIdentRegexPart(ident string) string {
 
 func buildBareUnqualifiedTableRegex(engine storage.EngineKind, table string) *regexp.Regexp {
 	if engine == storage.EnginePostgres {
-		return regexp.MustCompile(`(?:^|[^A-Za-z0-9_#@.])` + pgIdentRegexPart(table) + `(?:[^A-Za-z0-9_]|$)`)
+		const (
+			leftAllow  = `(?:^|[^\p{L}\p{N}_#@.])`
+			leftNoQ    = `(?:^|[^\p{L}\p{N}_#@."])`
+			rightAllow = `(?:[^\p{L}\p{N}_]|$)`
+			rightNoQ   = `(?:[^\p{L}\p{N}_"]|$)`
+		)
+		return regexp.MustCompile(pgIdentMatchExpr(leftAllow, leftNoQ, table, rightAllow, rightNoQ))
 	}
 	qt := regexp.QuoteMeta(table)
 	tablePart := "(?:\\[" + qt + "\\]|`" + qt + "`|\"" + qt + "\"|" + qt + ")"
-	return regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_#@.])` + tablePart + `(?:[^A-Za-z0-9_]|$)`)
+	return regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}_#@.])` + tablePart + `(?:[^\p{L}\p{N}_]|$)`)
 }
 
 // matchesUnqualifiedTable reports whether re matches an identifier not preceded by '#', '@',
@@ -441,9 +665,12 @@ func buildBareUnqualifiedTableRegex(engine storage.EngineKind, table string) *re
 func matchesUnqualifiedTable(re *regexp.Regexp, stmt string, rejectDot bool) bool {
 	for _, loc := range re.FindAllStringIndex(stmt, -1) {
 		pos := loc[0]
-		if pos < len(stmt) && !isIdentStartByte(stmt[pos]) && stmt[pos] != '[' && stmt[pos] != '"' && stmt[pos] != '`' {
-			// Skip the single leading non-ident boundary character captured by `(?:^|[^...])`.
-			pos++
+		if pos < len(stmt) {
+			r, size := utf8.DecodeRuneInString(stmt[pos:])
+			if !isIdentStartRune(r) && !unicode.IsDigit(r) && r != '[' && r != '"' && r != '`' {
+				// Skip the single leading non-ident boundary rune captured by `(?:^|[^...])`.
+				pos += size
+			}
 		}
 		k := pos
 		for k > 0 && (stmt[k-1] == ' ' || stmt[k-1] == '\t' || stmt[k-1] == '\r' || stmt[k-1] == '\n') {
@@ -471,7 +698,7 @@ func statementMatchesTable(engine storage.EngineKind, stmt, schema, table string
 	}
 	// Bare reference must not resolve to a CTE declared in this statement.
 	if engine == storage.EnginePostgres {
-		if cteExact[table] || (table == strings.ToLower(table) && cteLower[table]) {
+		if cteExact[table] {
 			return nil, "", false
 		}
 	} else if cteLower[strings.ToLower(table)] {

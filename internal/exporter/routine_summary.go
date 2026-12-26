@@ -134,7 +134,7 @@ func summarizeRoutine(engine storage.EngineKind, rt storage.RoutineRecord, scrub
 	sort.Strings(out.CalledRoutines)
 
 	joinSeen := make(map[string]struct{})
-	for _, pair := range analyzer.ExtractAllTableJoinPairs(trimmedDef) {
+	for _, pair := range analyzer.ExtractAllTableJoinPairsForEngine(engine, trimmedDef) {
 		snip := strings.TrimSpace(scrub(pair.Snippet))
 		if snip == "" {
 			continue
