@@ -52,9 +52,14 @@ const visibleRawIssues = computed(() =>
   showAllRaw.value ? summary.value.rawIssues : summary.value.rawIssues.slice(0, RAW_ISSUES_PAGE)
 )
 
+const copyError = ref<string | null>(null)
 async function copyScript(): Promise<void> {
   if (!props.scriptText) return
+  copyError.value = null
   try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
+    }
     await navigator.clipboard.writeText(props.scriptText)
     copied.value = true
     setTimeout(() => {
@@ -62,6 +67,7 @@ async function copyScript(): Promise<void> {
     }, 1800)
   } catch {
     copied.value = false
+    copyError.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -217,5 +223,8 @@ function onScriptToggle(event: Event): void {
         <pre class="max-h-40 overflow-auto rounded-md bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-emerald-200"><code>{{ scriptText }}</code></pre>
       </div>
     </details>
+    <p v-if="copyError" role="alert" data-testid="audit-copy-error" class="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+      {{ copyError }}
+    </p>
   </div>
 </template>

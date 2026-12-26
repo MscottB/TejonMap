@@ -790,12 +790,14 @@ function addBasketItem(kind: 'server' | 'database' | 'object' | 'routine' | 'lin
 async function copyToClipboard(text: string): Promise<void> {
   if (!text) return
   try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
     }
+    await navigator.clipboard.writeText(text)
+    error.value = null
     showMapNotice(t('map.copiedNotice', { label: text }))
   } catch {
-    showMapNotice(text)
+    error.value = t('common.clipboardCopyFailed')
   }
 }
 

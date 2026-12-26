@@ -277,3 +277,73 @@ func TestPR2AppReportsG16ParityAndG17FailClosed(t *testing.T) {
 		t.Fatalf("G17 FAIL: expected buildCatalogRedactor to fail closed when store is closed")
 	}
 }
+
+func TestG35ReportDatasetCacheReusedAcrossOptionsAndInvalidatedOnWrite(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := h.svc.baseContext()
+
+	srv, err := h.svc.SaveServer(SaveServerRequest{
+		Name: "sql-cache-01", Engine: storage.EngineMSSQL, Host: "10.1.2.3", Port: 1433,
+		AuthMode: storage.AuthSQL, Username: "ro", Password: "pw", TLSMode: storage.TLSDisable,
+	})
+	if err != nil {
+		t.Fatalf("SaveServer: %v", err)
+	}
+	if err := h.store.ReplaceServerMeta(ctx, srv.ID, storage.ServerMetaSnapshot{
+		Databases: []storage.DatabaseRecord{
+			{ID: "db-c1", ServerID: srv.ID, Name: "ERP", State: "ONLINE", Accessible: true, SizeMB: 100},
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceServerMeta: %v", err)
+	}
+
+	req1 := reports.ReportRequest{
+		Template: reports.TemplateInventory,
+		Sections: reports.ReportSections{ExecutiveKPIs: true, DatabaseInventory: true},
+		Branding: reports.ReportBranding{Locale: "es"},
+	}
+	req2 := reports.ReportRequest{
+		Template: reports.TemplateCleanup,
+		Sections: reports.ReportSections{ExecutiveKPIs: true, CleanupCandidates: true},
+		Branding: reports.ReportBranding{Locale: "es", Format: reports.FormatMarkdown},
+	}
+
+	before := h.svc.reportDatasetBuilds.Load()
+	if _, err := h.svc.PreviewCustomReport(req1); err != nil {
+		t.Fatalf("PreviewCustomReport(1): %v", err)
+	}
+	if _, err := h.svc.PreviewCustomReport(req2); err != nil {
+		t.Fatalf("PreviewCustomReport(2): %v", err)
+	}
+	if _, err := h.svc.GenerateCustomReport(req2); err != nil {
+		t.Fatalf("GenerateCustomReport(2): %v", err)
+	}
+	if got := h.svc.reportDatasetBuilds.Load() - before; got != 1 {
+		t.Fatalf("G35: expected 1 report dataset build across preview/option-change/generate, got %d", got)
+	}
+
+	// Any store write must invalidate the cache.
+	if _, err := h.svc.UpsertCatalogBookmark(storage.CatalogBookmarkRecord{
+		TargetKind: "database", TargetID: "db-c1", ServerID: srv.ID, DatabaseID: "db-c1",
+		Label: "ERP", IsFavorite: true, Tags: []string{"db_status:active"},
+	}); err != nil {
+		t.Fatalf("UpsertCatalogBookmark: %v", err)
+	}
+	if _, err := h.svc.PreviewCustomReport(req1); err != nil {
+		t.Fatalf("PreviewCustomReport after write: %v", err)
+	}
+	if got := h.svc.reportDatasetBuilds.Load() - before; got != 2 {
+		t.Fatalf("G35: expected rebuild after catalog write (want 2, got %d)", got)
+	}
+
+	// Explicit GetReportCatalogMeta reload also invalidates the cache.
+	if _, err := h.svc.GetReportCatalogMeta(); err != nil {
+		t.Fatalf("GetReportCatalogMeta: %v", err)
+	}
+	if _, err := h.svc.PreviewCustomReport(req1); err != nil {
+		t.Fatalf("PreviewCustomReport after meta reload: %v", err)
+	}
+	if got := h.svc.reportDatasetBuilds.Load() - before; got != 3 {
+		t.Fatalf("G35: expected rebuild after GetReportCatalogMeta (want 3, got %d)", got)
+	}
+}

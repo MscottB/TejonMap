@@ -108,4 +108,40 @@ describe('UpdateModal', () => {
     await wrapper.find('[data-testid="update-cancel-download-btn"]').trigger('click')
     expect(wrapper.emitted('cancel-download')).toBeTruthy()
   })
+
+  it('strips inline markdown safely and shows release notes even when up to date', () => {
+    const checkResult: UpdateCheckResult = {
+      current_version: '2.40.5',
+      latest_version: '2.40.5',
+      update_available: false,
+      release_notes: '- **Dueños visibles:** soporte para *escritura* y `DENY`.\n- <script>alert(1)</script>',
+      release_url: 'https://github.com/MscottB/TejonMap/releases/tag/v2.40.5',
+      published_at: '2026-12-26T00:46:25Z',
+      installer_name: '',
+      installer_size: 0,
+      install_mode: 'installed',
+      checked_at: '2026-12-26T01:00:00Z',
+    }
+
+    const wrapper = mount(UpdateModal, {
+      props: {
+        open: true,
+        appVersion: '2.40.5',
+        settings: { ...baseSettings, current_version: '2.40.5' },
+        checkResult,
+        checking: false,
+        downloading: false,
+        progress: null,
+        error: null,
+      },
+    })
+
+    expect(wrapper.find('[data-testid="update-uptodate-panel"]').exists()).toBe(true)
+    const notesEl = wrapper.find('[data-testid="update-release-notes"]')
+    expect(notesEl.exists()).toBe(true)
+    expect(notesEl.text()).toContain('Dueños visibles: soporte para escritura y DENY.')
+    expect(notesEl.text()).not.toContain('**')
+    expect(notesEl.text()).not.toContain('`')
+    expect(notesEl.find('script').exists()).toBe(false)
+  })
 })

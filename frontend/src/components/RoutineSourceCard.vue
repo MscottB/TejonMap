@@ -91,13 +91,19 @@ const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i
 const extRefCount = computed(() => highlightedSqlTokens.value.filter((tok) => tok.highlight).length)
 
 const copied = ref(false)
+const copyError = ref<string | null>(null)
 async function copySql() {
+  copyError.value = null
   try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
+    }
     await navigator.clipboard.writeText(props.routine.definition ?? '')
     copied.value = true
     setTimeout(() => (copied.value = false), 1500)
   } catch {
     copied.value = false
+    copyError.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -365,6 +371,9 @@ watch(
           <span aria-live="polite">{{ copied ? t('common.copied') : t('routine.copySqlBtn') }}</span>
         </button>
       </div>
+      <p v-if="copyError" role="alert" data-testid="routine-copy-error" class="border-b border-red-900/40 bg-red-950/70 px-3 py-1.5 text-[11px] text-red-200">
+        {{ copyError }}
+      </p>
       <div class="flex max-h-[60vh] overflow-auto text-xs leading-relaxed">
         <pre aria-hidden="true" class="sticky left-0 select-none bg-slate-950 px-3 py-4 text-right text-slate-400">{{ lineNumbers }}</pre>
         <pre class="flex-1 py-4 pr-4 text-slate-100"><code><span

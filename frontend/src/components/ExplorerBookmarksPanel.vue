@@ -120,21 +120,17 @@ const filtered = computed(() => {
 
 const filteredTotalSizeMB = computed(() => sumDeduplicatedBookmarkSizeMB(filtered.value))
 
-const sortedFiltered = computed(() => {
-  if (sortMode.value !== 'size_desc') return filtered.value
-  return [...filtered.value].sort((a, b) => (b.size_mb ?? 0) - (a.size_mb ?? 0))
-})
-
-const visibleFolders = computed(() => {
-  const folders = groupBookmarksByFolder(sortedFiltered.value.slice(0, limit.value)).folders.map((folder) => {
-    const items =
+const allFilteredFolders = computed(() => {
+  const folders = groupBookmarksByFolder(filtered.value).folders.map((folder) => {
+    const allItems =
       sortMode.value === 'size_desc'
         ? [...folder.items].sort((a, b) => (b.size_mb ?? 0) - (a.size_mb ?? 0))
         : folder.items
     return {
       ...folder,
-      items,
-      totalSizeMB: sumDeduplicatedBookmarkSizeMB(folder.items),
+      allItems,
+      totalCount: allItems.length,
+      totalSizeMB: sumDeduplicatedBookmarkSizeMB(allItems),
     }
   })
   if (sortMode.value !== 'size_desc') return folders
@@ -142,6 +138,22 @@ const visibleFolders = computed(() => {
     if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1
     if (b.totalSizeMB !== a.totalSizeMB) return b.totalSizeMB - a.totalSizeMB
     return a.name.localeCompare(b.name)
+  })
+})
+
+const visibleFolders = computed(() => {
+  let remaining = limit.value
+  return allFilteredFolders.value.map((folder) => {
+    if (collapsedGroups.value.has(folder.key)) {
+      return { ...folder, items: [] as CatalogBookmarkRecord[], hiddenCount: folder.totalCount }
+    }
+    const items = remaining > 0 ? folder.allItems.slice(0, remaining) : []
+    remaining -= items.length
+    return {
+      ...folder,
+      items,
+      hiddenCount: folder.totalCount - items.length,
+    }
   })
 })
 
@@ -455,7 +467,7 @@ watch(
             <Folder class="h-3.5 w-3.5 shrink-0" :class="folder.isUngrouped ? 'text-slate-400' : 'text-indigo-600'" />
             <span class="truncate">{{ folder.isUngrouped ? t('bookmarks.ungrouped') : folder.name }}</span>
             <span class="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
-              {{ folder.items.length }}
+              {{ folder.totalCount }}
             </span>
             <span
               v-if="formatSizeMB(folder.totalSizeMB)"
@@ -632,6 +644,15 @@ watch(
               </button>
             </form>
           </div>
+          <button
+            v-if="folder.hiddenCount > 0"
+            type="button"
+            :data-testid="`bookmark-group-more-${folder.key}`"
+            class="w-full rounded border border-dashed border-slate-300 bg-white px-2 py-1 text-center text-[11px] font-semibold text-slate-600 hover:border-tejon-emerald hover:text-tejon-navy"
+            @click="limit += PAGE_SIZE"
+          >
+            {{ t('bookmarks.folderShowMore', { count: folder.hiddenCount }) }}
+          </button>
         </div>
       </div>
 

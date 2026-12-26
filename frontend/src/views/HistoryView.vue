@@ -39,6 +39,7 @@ const baselines = ref<BaselineRecord[]>([])
 const allBaselines = ref<BaselineRecord[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
+const serversError = ref<string | null>(null)
 
 const filterServerId = ref('')
 const filterCategory = ref('')
@@ -111,14 +112,18 @@ function toggleDatePreset(days: 7 | 30): void {
 
 let serversLoadPromise: Promise<void> | null = null
 let compareSeq = 0
+let baselinesSeq = 0
 
 async function loadServers(): Promise<void> {
   if (serversLoadPromise) return serversLoadPromise
   serversLoadPromise = (async () => {
     try {
-      servers.value = (await api.listServers()) ?? []
-    } catch {
+      const list = (await api.listServers()) ?? []
+      servers.value = list
+      serversError.value = null
+    } catch (err) {
       servers.value = []
+      serversError.value = err instanceof Error ? err.message : String(err)
     } finally {
       serversLoadPromise = null
     }
@@ -127,6 +132,7 @@ async function loadServers(): Promise<void> {
 }
 
 async function loadBaselines(): Promise<void> {
+  const seq = ++baselinesSeq
   loading.value = true
   error.value = null
   try {
@@ -138,16 +144,22 @@ async function loadBaselines(): Promise<void> {
         created_from: filterDateFrom.value ? localDateBoundToRFC3339(filterDateFrom.value, false) : undefined,
         created_to: filterDateTo.value ? localDateBoundToRFC3339(filterDateTo.value, true) : undefined,
       })) ?? []
+    if (seq !== baselinesSeq) return
     baselines.value = filtered
     if (!hasFilters.value) {
       allBaselines.value = filtered
     } else if (allBaselines.value.length === 0) {
-      allBaselines.value = (await api.listDatabaseBaselines({})) ?? filtered
+      const full = (await api.listDatabaseBaselines({})) ?? filtered
+      if (seq !== baselinesSeq) return
+      allBaselines.value = full
     }
   } catch (err) {
+    if (seq !== baselinesSeq) return
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    loading.value = false
+    if (seq === baselinesSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -354,6 +366,7 @@ watch(
   () => [appStore.activeWorkspaceId, serversStore.catalogVersion],
   () => {
     compareSeq++
+    baselinesSeq++
     activeDetail.value = null
     diffReport.value = null
     comparePreset.value = null
@@ -418,8 +431,8 @@ watch(
       </div>
     </header>
 
-    <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-      {{ error }}
+    <p v-if="error || serversError" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+      {{ error || serversError }}
     </p>
 
     <p v-if="notice" data-testid="history-notice" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">

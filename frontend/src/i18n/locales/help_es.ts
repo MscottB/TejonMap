@@ -133,7 +133,7 @@ export const helpEs = {
   'helpCenter.caps.bundles.what': 'Comparte catálogos, mapas, notas y consultas en archivos cifrados .tejonmap y separa equipos o clientes por espacios.',
   'helpCenter.caps.bundles.limits': 'Sin contraseñas ni claves API. Al importar eliges un espacio separado o fusionar con el actual.',
   'helpCenter.caps.updates.name': 'Actualizaciones y gobernanza TI',
-  'helpCenter.caps.updates.what': 'Busca versiones nuevas y verifica firma digital Ed25519 y SHA-256 antes de instalar. Admite políticas corporativas de TI.',
+  'helpCenter.caps.updates.what': 'Busca versiones nuevas (mostrando siempre las novedades publicadas en GitHub, incluso con límite temporal de la API) y verifica firma digital Ed25519 y SHA-256 antes de instalar. Admite políticas corporativas de TI.',
   'helpCenter.caps.updates.limits': 'Una política TI puede exigir TLS estricto, bloquear overrides ÁMBAR o pausar la IA y las actualizaciones.',
 
   // Modules section header

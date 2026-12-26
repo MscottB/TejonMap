@@ -899,3 +899,92 @@ func TestUpdaterRejectsVersionReplayAndSuffixFallbackF42(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckLatestWebRedirectFallbackExtractsReleaseNotesAndDate(t *testing.T) {
+	const releaseHTML = `<!DOCTYPE html><html><body>
+<relative-time datetime="2026-12-26T00:46:25Z">Dec 26, 2026</relative-time>
+<div data-pjax="true" data-test-selector="body-content" data-view-component="true" class="markdown-body tmp-my-3">
+<h3>Español</h3>
+<ul>
+<li><strong>Dueños visibles:</strong> acceso real y <code>DENY</code>.</li>
+</ul>
+<h3>English</h3>
+<ul>
+<li><strong>Visible owners:</strong> real access and <code>DENY</code>.</li>
+</ul>
+</div>
+</body></html>`
+
+	t.Run("extracts_localized_notes_and_date", func(t *testing.T) {
+		client := NewClient()
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case "https://api.github.com/repos/MscottB/TejonMap/releases/latest":
+					return makeResponse(http.StatusForbidden, `{"message":"API rate limit exceeded"}`, nil), nil
+				case "https://github.com/MscottB/TejonMap/releases/latest":
+					return makeResponse(http.StatusFound, "", map[string]string{
+						"Location": "https://github.com/MscottB/TejonMap/releases/tag/v2.40.5",
+					}), nil
+				case "https://github.com/MscottB/TejonMap/releases/tag/v2.40.5":
+					return makeResponse(http.StatusOK, releaseHTML, nil), nil
+				default:
+					return makeResponse(http.StatusNotFound, "not found", nil), nil
+				}
+			}),
+		}
+
+		esRel, err := client.CheckLatest(context.Background(), "2.40.4", "es")
+		if err != nil {
+			t.Fatalf("CheckLatest(es) failed: %v", err)
+		}
+		if !esRel.UpdateAvailable || esRel.LatestVersion != "2.40.5" {
+			t.Fatalf("unexpected es ReleaseInfo: %+v", esRel)
+		}
+		if !strings.Contains(esRel.ReleaseNotes, "Dueños visibles:") || strings.Contains(esRel.ReleaseNotes, "Visible owners") {
+			t.Fatalf("expected Spanish notes only, got %q", esRel.ReleaseNotes)
+		}
+		if strings.Contains(esRel.ReleaseNotes, "<") || strings.Contains(esRel.ReleaseNotes, ">") {
+			t.Fatalf("expected HTML tags stripped from notes, got %q", esRel.ReleaseNotes)
+		}
+		if esRel.PublishedAt != "2026-12-26T00:46:25Z" {
+			t.Fatalf("expected PublishedAt=2026-12-26T00:46:25Z, got %q", esRel.PublishedAt)
+		}
+
+		enRel, err := client.CheckLatest(context.Background(), "2.40.4", "en")
+		if err != nil {
+			t.Fatalf("CheckLatest(en) failed: %v", err)
+		}
+		if !strings.Contains(enRel.ReleaseNotes, "Visible owners:") || strings.Contains(enRel.ReleaseNotes, "Dueños visibles") {
+			t.Fatalf("expected English notes only, got %q", enRel.ReleaseNotes)
+		}
+	})
+
+	t.Run("html_fetch_error_is_fail_soft", func(t *testing.T) {
+		client := NewClient()
+		client.HTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case "https://api.github.com/repos/MscottB/TejonMap/releases/latest":
+					return makeResponse(http.StatusForbidden, "rate limited", nil), nil
+				case "https://github.com/MscottB/TejonMap/releases/latest":
+					return makeResponse(http.StatusFound, "", map[string]string{
+						"Location": "https://github.com/MscottB/TejonMap/releases/tag/v2.40.5",
+					}), nil
+				case "https://github.com/MscottB/TejonMap/releases/tag/v2.40.5":
+					return makeResponse(http.StatusInternalServerError, "oops", nil), nil
+				default:
+					return makeResponse(http.StatusNotFound, "not found", nil), nil
+				}
+			}),
+		}
+
+		rel, err := client.CheckLatest(context.Background(), "2.40.4", "es")
+		if err != nil {
+			t.Fatalf("expected fail-soft success when HTML fetch returns 500, got %v", err)
+		}
+		if !rel.UpdateAvailable || rel.LatestVersion != "2.40.5" || rel.ReleaseNotes != "" {
+			t.Fatalf("unexpected fail-soft ReleaseInfo: %+v", rel)
+		}
+	})
+}

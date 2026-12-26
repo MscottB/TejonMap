@@ -78,6 +78,9 @@ func (s *Store) SaveSavedQueriesTx(ctx context.Context, records []SavedQueryReco
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit saved queries tx: %w", err)
 	}
+	if s.writeSeq != nil {
+		s.writeSeq.Add(1)
+	}
 	return out, nil
 }
 

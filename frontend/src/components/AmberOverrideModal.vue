@@ -176,6 +176,9 @@ async function copyRoScript(): Promise<void> {
   }
   if (!sql) return
   try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
+    }
     await navigator.clipboard.writeText(sql)
     copiedScript.value = true
     setTimeout(() => {
@@ -183,6 +186,7 @@ async function copyRoScript(): Promise<void> {
     }, 1800)
   } catch {
     copiedScript.value = false
+    copyError.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -305,7 +309,7 @@ function handleSubmit(): void {
             {{ copiedScript ? t('amberModal.scriptCopied') : t('amberModal.copyScriptBtn') }}
           </button>
         </div>
-        <p v-if="copyError" class="text-[11px] text-red-700">{{ copyError }}</p>
+        <p v-if="copyError" role="alert" data-testid="amber-copy-error" class="text-[11px] text-red-700">{{ copyError }}</p>
 
         <fieldset class="space-y-1.5">
           <legend class="font-semibold text-tejon-navy">{{ t('amberModal.durationLabel') }}</legend>

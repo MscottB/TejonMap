@@ -109,10 +109,17 @@ const ctxMenu = reactive<{
   sections: ContextMenuSection[]
 }>({ open: false, x: 0, y: 0, title: '', subtitle: '', targetNodeId: null, sections: [] })
 
+const SEARCH_PAGE_SIZE = 12
 const searchQuery = ref('')
 const searching = ref(false)
-const searchObjects = ref<SearchObjectHit[]>([])
-const searchRoutines = ref<SearchRoutineHit[]>([])
+const allSearchObjects = ref<SearchObjectHit[]>([])
+const allSearchRoutines = ref<SearchRoutineHit[]>([])
+const searchObjectsTruncated = ref(false)
+const searchRoutinesTruncated = ref(false)
+const searchObjLimit = ref(SEARCH_PAGE_SIZE)
+const searchRtLimit = ref(SEARCH_PAGE_SIZE)
+const searchObjects = computed(() => allSearchObjects.value.slice(0, searchObjLimit.value))
+const searchRoutines = computed(() => allSearchRoutines.value.slice(0, searchRtLimit.value))
 const searchOpen = ref(false)
 
 const loading = ref(false)
@@ -249,19 +256,27 @@ watch(showAllEdgeLabels, () => rebuildLayout(false))
 async function runRootSearch(): Promise<void> {
   const q = searchQuery.value.trim()
   if (!q) {
-    searchObjects.value = []
-    searchRoutines.value = []
+    allSearchObjects.value = []
+    allSearchRoutines.value = []
+    searchObjectsTruncated.value = false
+    searchRoutinesTruncated.value = false
+    searchObjLimit.value = SEARCH_PAGE_SIZE
+    searchRtLimit.value = SEARCH_PAGE_SIZE
     searchOpen.value = false
     return
   }
   const current = ++searchSeq
   searching.value = true
   searchOpen.value = true
+  searchObjLimit.value = SEARCH_PAGE_SIZE
+  searchRtLimit.value = SEARCH_PAGE_SIZE
   try {
     const res = await api.searchCatalog(q)
     if (current !== searchSeq) return
-    searchObjects.value = (res.objects ?? []).slice(0, 12)
-    searchRoutines.value = (res.routines ?? []).slice(0, 12)
+    allSearchObjects.value = res.objects ?? []
+    allSearchRoutines.value = res.routines ?? []
+    searchObjectsTruncated.value = Boolean(res.objects_truncated)
+    searchRoutinesTruncated.value = Boolean(res.routines_truncated)
   } catch (err) {
     if (current === searchSeq) {
       error.value = err instanceof Error ? err.message : String(err)
@@ -354,12 +369,14 @@ function handleQuickPeekBasket(target: QuickPeekTarget): void {
 async function copyNodeLabel(text: string): Promise<void> {
   if (!text) return
   try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
     }
+    await navigator.clipboard.writeText(text)
+    error.value = null
     emit('basket-notice', t('map.copiedNotice', { label: text }))
   } catch {
-    emit('basket-notice', text)
+    error.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -585,9 +602,9 @@ function sendWholeCascadeToBasket(): void {
               {{ t('map.searchNoMatches') }}
             </p>
             <template v-else>
-              <div v-if="searchObjects.length > 0" class="mb-1.5">
+              <div v-if="allSearchObjects.length > 0" class="mb-1.5">
                 <p class="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">
-                  {{ t('explorer.tablesViews', { count: searchObjects.length }) }}
+                  {{ t('explorer.tablesViews', { count: searchObjectsTruncated ? `${allSearchObjects.length}+` : allSearchObjects.length }) }}
                 </p>
                 <button
                   v-for="obj in searchObjects"
@@ -602,10 +619,31 @@ function sendWholeCascadeToBasket(): void {
                   </span>
                   <span class="shrink-0 text-[10px] text-slate-500">{{ obj.database_name }}</span>
                 </button>
+                <div
+                  v-if="allSearchObjects.length > searchObjects.length || searchObjectsTruncated"
+                  class="mt-1 flex items-center justify-between gap-2 px-2 text-[10px] text-slate-500"
+                >
+                  <span>
+                    {{
+                      searchObjectsTruncated
+                        ? t('cascade.searchShowingCapMore', { shown: searchObjects.length, total: allSearchObjects.length })
+                        : t('cascade.searchShowingCap', { shown: searchObjects.length, total: allSearchObjects.length })
+                    }}
+                  </span>
+                  <button
+                    v-if="allSearchObjects.length > searchObjects.length"
+                    type="button"
+                    data-testid="cascade-search-objects-more"
+                    class="font-semibold text-tejon-emerald-dark hover:underline"
+                    @click="searchObjLimit += SEARCH_PAGE_SIZE"
+                  >
+                    {{ t('cascade.searchShowMore', { remaining: allSearchObjects.length - searchObjects.length }) }}
+                  </button>
+                </div>
               </div>
-              <div v-if="searchRoutines.length > 0">
+              <div v-if="allSearchRoutines.length > 0">
                 <p class="px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">
-                  {{ t('explorer.sqlRoutines', { count: searchRoutines.length }) }}
+                  {{ t('explorer.sqlRoutines', { count: searchRoutinesTruncated ? `${allSearchRoutines.length}+` : allSearchRoutines.length }) }}
                 </p>
                 <button
                   v-for="rt in searchRoutines"
@@ -620,6 +658,27 @@ function sendWholeCascadeToBasket(): void {
                   </span>
                   <span class="shrink-0 text-[10px] text-slate-500">{{ rt.database_name }} · {{ rt.routine_type }}</span>
                 </button>
+                <div
+                  v-if="allSearchRoutines.length > searchRoutines.length || searchRoutinesTruncated"
+                  class="mt-1 flex items-center justify-between gap-2 px-2 text-[10px] text-slate-500"
+                >
+                  <span>
+                    {{
+                      searchRoutinesTruncated
+                        ? t('cascade.searchShowingCapMore', { shown: searchRoutines.length, total: allSearchRoutines.length })
+                        : t('cascade.searchShowingCap', { shown: searchRoutines.length, total: allSearchRoutines.length })
+                    }}
+                  </span>
+                  <button
+                    v-if="allSearchRoutines.length > searchRoutines.length"
+                    type="button"
+                    data-testid="cascade-search-routines-more"
+                    class="font-semibold text-indigo-700 hover:underline"
+                    @click="searchRtLimit += SEARCH_PAGE_SIZE"
+                  >
+                    {{ t('cascade.searchShowMore', { remaining: allSearchRoutines.length - searchRoutines.length }) }}
+                  </button>
+                </div>
               </div>
             </template>
           </div>
