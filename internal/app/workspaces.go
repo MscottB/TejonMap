@@ -369,6 +369,7 @@ func (s *Service) SwitchWorkspace(workspaceID string) (WorkspaceInfo, error) {
 	}
 
 	s.clearLogbookCache()
+	s.clearReportCache()
 	var prevWSStore *storage.Store
 	s.storeMu.Lock()
 	prevWSStore = s.activeWSStore
@@ -381,6 +382,7 @@ func (s *Service) SwitchWorkspace(workspaceID string) (WorkspaceInfo, error) {
 	}
 	s.storeMu.Unlock()
 	s.clearLogbookCache()
+	s.clearReportCache()
 	s.invalidateAdHocAuditCache("")
 
 	if prevWSStore != nil && prevWSStore != s.rootStore {
@@ -500,6 +502,7 @@ func (s *Service) DeleteWorkspace(workspaceID string) error {
 	}
 	cleanupWorkspaceFiles(wsPath)
 	s.clearLogbookCache()
+	s.clearReportCache()
 
 	remaining := make([]workspaceRegistryEntry, 0, len(entries))
 	for _, e := range entries {
@@ -598,6 +601,7 @@ func (s *Service) createWorkspaceFromBundle(
 	s.refreshActiveWorkspaceCounts(ctx)
 
 	s.clearLogbookCache()
+	s.clearReportCache()
 	var prevWSStore *storage.Store
 	s.storeMu.Lock()
 	prevWSStore = s.activeWSStore
@@ -605,6 +609,7 @@ func (s *Service) createWorkspaceFromBundle(
 	s.activeWSStore = wsStore
 	s.storeMu.Unlock()
 	s.clearLogbookCache()
+	s.clearReportCache()
 	s.invalidateAdHocAuditCache("")
 
 	if prevWSStore != nil && prevWSStore != s.rootStore {

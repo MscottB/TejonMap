@@ -1,5 +1,21 @@
 # Novedades / Release Notes
 
+## v2.40.7
+
+### Español
+- **Novedades siempre visibles al actualizar:** cuando GitHub limita temporalmente las consultas de la API, el diálogo de actualización ahora extrae automáticamente las novedades y la fecha de publicación desde la página oficial de la versión, limpia el formato Markdown para una lectura clara y también muestra las novedades de la versión actual.
+- **Errores reales de descarga visibles en Windows:** los cortes de red en Windows ya no se ocultan como si fueran una cancelación del usuario.
+- **Favoritos con más de 50 elementos:** las carpetas muestran siempre todas las carpetas, sus conteos y sus pesos totales reales antes de expandir filas.
+- **Explorador y Reportes más rápidos:** ordenar y filtrar catálogos grandes (10.000+ tablas) es mucho más fluido, y Reportes reutiliza los datos cargados mientras no cambie el catálogo ni se modifique una opción que afecte la vista previa.
+- **Avisos de error y totales claros:** las acciones de copiar al portapapeles avisan claramente si fallan, Historial & Cambios descarta respuestas tardías y muestra errores al cargar servidores, y el buscador de Cascada SQL muestra el total real de coincidencias y permite expandir más de 12 resultados.
+
+### English
+- **Release notes always visible when updating:** when GitHub temporarily rate-limits API requests, the update dialog now extracts the release notes and publication date from the official release page, formats inline Markdown cleanly as plain text, and also displays release notes for the current version.
+- **Real download errors surfaced on Windows:** Windows network drops are no longer swallowed as user-cancelled downloads.
+- **Accurate bookmark folders above 50 items:** all folders stay visible with their true item counts and total sizes before expanding rows.
+- **Faster Explorer and Reports:** sorting and filtering large catalogs (10,000+ tables) is noticeably smoother, and Reports reuses cached catalog data until a write occurs or a preview-affecting option changes.
+- **Clear error notices and search totals:** clipboard copy actions report errors explicitly when copying fails, History & Changes discards stale responses and surfaces server-loading errors, and the SQL Cascade root search displays real match counts and lets you expand past 12 results.
+
 ## v2.40.6
 
 ### Español

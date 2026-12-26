@@ -14,9 +14,9 @@ import {
   buildDatabaseSizingMarkdown,
   formatSizeMB,
   isDatabaseSizeMeasured,
-  objectTotalSizeMB,
   parseDatabaseStorage,
   parseObjectStorage,
+  roundMB,
 } from '../utils/storageSizing'
 import { formatLocalDateTime } from '../utils/dateFormat'
 import {
@@ -226,15 +226,19 @@ const selectedServerName = computed(
 )
 
 const hasAnyObjectSize = computed(() =>
-  primaryObjects.value.some((o) => objectTotalSizeMB(o) > 0)
+  indexedPrimaryObjects.value.some((e) => e.totalSizeMB > 0)
 )
 
 const showDbStorageBar = computed(() =>
   Boolean(selectedDb.value && ((selectedDb.value.size_mb ?? 0) > 0 || selectedDbStorage.value || hasAnyObjectSize.value))
 )
 
-function objectSizeTooltip(obj: DBObjectRecord): string {
-  const info = parseObjectStorage(obj.metadata_json)
+function objectSizeMB(objId: string): number {
+  return objectMetricsById.value.get(objId)?.totalSizeMB ?? 0
+}
+
+function objectSizeTooltip(objId: string): string {
+  const info = objectMetricsById.value.get(objId)?.storage
   if (!info) return ''
   const parts: string[] = []
   if ((info.data_mb ?? 0) > 0) parts.push(`${t('storage.data')}: ${formatSizeMB(info.data_mb)}`)
@@ -307,10 +311,39 @@ const selectedDb = computed(
   () => databases.value.find((d) => d.id === selectedDbId.value) ?? null
 )
 
-const primaryObjects = computed<DBObjectRecord[]>(() =>
-  [...(catalog.value?.objects ?? [])]
+const indexedPrimaryObjects = computed(() =>
+  (catalog.value?.objects ?? [])
     .filter((o) => !o.parent_object_id)
-    .sort((a, b) => `${a.schema_name}.${a.name}`.localeCompare(`${b.schema_name}.${b.name}`))
+    .map((obj) => {
+      const storage = parseObjectStorage(obj.metadata_json)
+      const totalSizeMB = storage
+        ? (storage.total_mb ?? 0) > 0
+          ? storage.total_mb ?? 0
+          : roundMB((storage.data_mb ?? 0) + (storage.index_mb ?? 0) + (storage.lob_mb ?? 0))
+        : 0
+      const qualified = `${obj.schema_name}.${obj.name}`
+      return {
+        obj,
+        isView: isView(obj),
+        storage,
+        totalSizeMB,
+        qualified,
+        searchHaystack: `${qualified} ${obj.description || ''}`.toLowerCase(),
+      }
+    })
+    .sort((a, b) => a.qualified.localeCompare(b.qualified))
+)
+
+const objectMetricsById = computed(() => {
+  const m = new Map<string, { storage: ReturnType<typeof parseObjectStorage>; totalSizeMB: number }>()
+  for (const entry of indexedPrimaryObjects.value) {
+    m.set(entry.obj.id, { storage: entry.storage, totalSizeMB: entry.totalSizeMB })
+  }
+  return m
+})
+
+const primaryObjects = computed<DBObjectRecord[]>(() =>
+  indexedPrimaryObjects.value.map((e) => e.obj)
 )
 
 const sortedRoutines = computed<RoutineRecord[]>(() =>
@@ -362,28 +395,36 @@ const hasActiveFilters = computed(() =>
 const filteredObjects = computed(() => {
   if (typeFilter.value === 'routine') return []
   const q = filterText.value.trim().toLowerCase()
-  const rows = primaryObjects.value.filter((o) => {
-    if (typeFilter.value && (typeFilter.value === 'view') !== isView(o)) return false
-    if (schemaFilter.value && o.schema_name !== schemaFilter.value) return false
-    if (!matchesMarkerFilter(bookmarkMap.value.get(`object:${o.id}`), markerFilter.value)) return false
+  const rows = indexedPrimaryObjects.value.filter((entry) => {
+    if (typeFilter.value && (typeFilter.value === 'view') !== entry.isView) return false
+    if (schemaFilter.value && entry.obj.schema_name !== schemaFilter.value) return false
+    if (!matchesMarkerFilter(bookmarkMap.value.get(`object:${entry.obj.id}`), markerFilter.value)) return false
     if (!q) return true
-    return `${o.schema_name}.${o.name} ${o.description || ''}`.toLowerCase().includes(q)
+    return entry.searchHaystack.includes(q)
   })
   if (objectSortBy.value === 'size_desc') {
-    return [...rows].sort((a, b) => {
-      const diff = objectTotalSizeMB(b) - objectTotalSizeMB(a)
-      if (diff !== 0) return diff
-      if ((b.row_estimate ?? 0) !== (a.row_estimate ?? 0)) return (b.row_estimate ?? 0) - (a.row_estimate ?? 0)
-      return `${a.schema_name}.${a.name}`.localeCompare(`${b.schema_name}.${b.name}`)
-    })
+    return [...rows]
+      .sort((a, b) => {
+        const diff = b.totalSizeMB - a.totalSizeMB
+        if (diff !== 0) return diff
+        if ((b.obj.row_estimate ?? 0) !== (a.obj.row_estimate ?? 0)) {
+          return (b.obj.row_estimate ?? 0) - (a.obj.row_estimate ?? 0)
+        }
+        return a.qualified.localeCompare(b.qualified)
+      })
+      .map((e) => e.obj)
   }
   if (objectSortBy.value === 'rows_desc') {
-    return [...rows].sort((a, b) => {
-      if ((b.row_estimate ?? 0) !== (a.row_estimate ?? 0)) return (b.row_estimate ?? 0) - (a.row_estimate ?? 0)
-      return `${a.schema_name}.${a.name}`.localeCompare(`${b.schema_name}.${b.name}`)
-    })
+    return [...rows]
+      .sort((a, b) => {
+        if ((b.obj.row_estimate ?? 0) !== (a.obj.row_estimate ?? 0)) {
+          return (b.obj.row_estimate ?? 0) - (a.obj.row_estimate ?? 0)
+        }
+        return a.qualified.localeCompare(b.qualified)
+      })
+      .map((e) => e.obj)
   }
-  return rows
+  return rows.map((e) => e.obj)
 })
 
 const filteredRoutines = computed(() => {
@@ -1001,12 +1042,12 @@ watch(
                     {{ markerLabel(markerForItem('object', obj.id) as MarkerType) }}
                   </span>
                   <span
-                    v-if="formatSizeMB(objectTotalSizeMB(obj))"
+                    v-if="formatSizeMB(objectSizeMB(obj.id))"
                     :data-testid="`quick-catalog-obj-size-${obj.id}`"
-                    :title="objectSizeTooltip(obj)"
+                    :title="objectSizeTooltip(obj.id)"
                     class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-tejon-emerald-dark ring-1 ring-emerald-200"
                   >
-                    {{ formatSizeMB(objectTotalSizeMB(obj)) }}
+                    {{ formatSizeMB(objectSizeMB(obj.id)) }}
                   </span>
                   <span class="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
                     {{ objectTypeLabel(obj.object_type) }}

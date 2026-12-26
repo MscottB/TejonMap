@@ -169,11 +169,77 @@ func (s *Service) buildReportDataset(ctx context.Context, includeObjects bool) (
 	return ds, nil
 }
 
+type cachedReportDataset struct {
+	store                 *storage.Store
+	writeSeq              uint64
+	workspaceName         string
+	policyForcedRedaction bool
+	ds                    reports.Dataset
+}
+
+func (s *Service) clearReportCache() {
+	s.reportMu.Lock()
+	s.reportCache = nil
+	s.reportMu.Unlock()
+}
+
+func (s *Service) getOrBuildReportDataset(ctx context.Context, needRedactor bool) (reports.Dataset, error) {
+	st := s.activeStore()
+	writeSeq := st.WriteSeq()
+	_, wsName := s.activeWorkspaceMetaLocked(ctx)
+	polForce := s.currentPolicy().EnforceHostRedaction
+
+	s.reportMu.Lock()
+	cached := s.reportCache
+	s.reportMu.Unlock()
+
+	var ds reports.Dataset
+	if cached != nil &&
+		cached.store == st &&
+		cached.writeSeq == writeSeq &&
+		cached.workspaceName == wsName &&
+		cached.policyForcedRedaction == polForce {
+		ds = cached.ds
+	} else {
+		built, err := s.buildReportDataset(ctx, true)
+		if err != nil {
+			return reports.Dataset{}, err
+		}
+		s.reportDatasetBuilds.Add(1)
+		ds = built
+		s.reportMu.Lock()
+		s.reportCache = &cachedReportDataset{
+			store:                 st,
+			writeSeq:              writeSeq,
+			workspaceName:         wsName,
+			policyForcedRedaction: polForce,
+			ds:                    built,
+		}
+		s.reportMu.Unlock()
+	}
+
+	ds.GeneratedAt = s.currentTime().Format(time.RFC3339)
+	if needRedactor && ds.Redactor == nil {
+		red, err := s.buildCatalogRedactor(ctx)
+		if err != nil {
+			return reports.Dataset{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
+		}
+		ds.Redactor = red
+		s.reportMu.Lock()
+		if s.reportCache != nil && s.reportCache.store == st && s.reportCache.writeSeq == writeSeq {
+			s.reportCache.ds.Redactor = red
+		}
+		s.reportMu.Unlock()
+	}
+	return ds, nil
+}
+
 // GetReportCatalogMeta returns lightweight server, database, application, and bookmark-group options for Reports UI.
 func (s *Service) GetReportCatalogMeta() (reports.CatalogMeta, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return reports.CatalogMeta{}, err
 	}
+	s.clearReportCache()
 	ds, err := s.buildReportDataset(s.baseContext(), false)
 	if err != nil {
 		return reports.CatalogMeta{}, err
@@ -186,17 +252,9 @@ func (s *Service) PreviewCustomReport(req reports.ReportRequest) (reports.Report
 	if err := s.requireUnlocked(); err != nil {
 		return reports.ReportPreview{}, err
 	}
-	ctx := s.baseContext()
-	ds, err := s.buildReportDataset(ctx, true)
+	ds, err := s.getOrBuildReportDataset(s.baseContext(), req.Branding.RedactHosts)
 	if err != nil {
 		return reports.ReportPreview{}, err
-	}
-	if req.Branding.RedactHosts && ds.Redactor == nil {
-		red, err := s.buildCatalogRedactor(ctx)
-		if err != nil {
-			return reports.ReportPreview{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
-		}
-		ds.Redactor = red
 	}
 	return reports.BuildReportPreview(ds, req), nil
 }
@@ -206,17 +264,9 @@ func (s *Service) GenerateCustomReport(req reports.ReportRequest) (reports.Gener
 	if err := s.requireUnlocked(); err != nil {
 		return reports.GeneratedReport{}, err
 	}
-	ctx := s.baseContext()
-	ds, err := s.buildReportDataset(ctx, true)
+	ds, err := s.getOrBuildReportDataset(s.baseContext(), req.Branding.RedactHosts)
 	if err != nil {
 		return reports.GeneratedReport{}, err
-	}
-	if req.Branding.RedactHosts && ds.Redactor == nil {
-		red, err := s.buildCatalogRedactor(ctx)
-		if err != nil {
-			return reports.GeneratedReport{}, fmt.Errorf("cannot build anonymization redactor: %w", err)
-		}
-		ds.Redactor = red
 	}
 	return reports.GenerateReport(ds, req), nil
 }
