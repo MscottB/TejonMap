@@ -135,7 +135,7 @@ export const helpEn: Record<keyof typeof helpEs, string> = {
   'helpCenter.caps.bundles.what': 'Shares catalogs, maps, notes, and queries in encrypted .tejonmap files and keeps teams or clients apart in workspaces.',
   'helpCenter.caps.bundles.limits': 'No passwords or API keys. On import you choose a separate workspace or merge into the current one.',
   'helpCenter.caps.updates.name': 'Updates and IT governance',
-  'helpCenter.caps.updates.what': 'Checks for new versions and verifies the Ed25519 digital signature and SHA-256 checksum before installing. Supports corporate IT policies.',
+  'helpCenter.caps.updates.what': 'Checks for new versions (always displaying published GitHub release notes, even when the API is temporarily rate-limited) and verifies the Ed25519 digital signature and SHA-256 checksum before installing. Supports corporate IT policies.',
   'helpCenter.caps.updates.limits': 'An IT policy can enforce strict TLS, block AMBER overrides, or pause AI and updates.',
 
   // Modules section header

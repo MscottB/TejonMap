@@ -131,6 +131,7 @@ export const queriesEs = {
   'bookmarks.onlyFavorites': 'Solo ★',
   'bookmarks.allGroups': 'Todos ({count})',
   'bookmarks.ungrouped': 'Sin grupo',
+  'bookmarks.folderShowMore': '+{count} más en esta carpeta (mostrar más)',
   'bookmarks.expandAll': 'Expandir todo',
   'bookmarks.collapseAll': 'Colapsar todo',
   'bookmarks.renameGroupBtn': 'Renombrar grupo',

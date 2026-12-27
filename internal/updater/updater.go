@@ -296,7 +296,7 @@ func (c *Client) CheckLatest(ctx context.Context, currentVersion, locale string)
 		return ReleaseInfo{}, apiErr
 	}
 
-	fallbackInfo, webErr := c.checkLatestViaWebRedirect(ctx, currentVersion)
+	fallbackInfo, webErr := c.checkLatestViaWebRedirect(ctx, currentVersion, locale)
 	if webErr == nil {
 		return fallbackInfo, nil
 	}
@@ -384,7 +384,7 @@ func (c *Client) checkLatestViaAPI(ctx context.Context, currentVersion, locale s
 	return info, nil
 }
 
-func (c *Client) checkLatestViaWebRedirect(ctx context.Context, currentVersion string) (ReleaseInfo, error) {
+func (c *Client) checkLatestViaWebRedirect(ctx context.Context, currentVersion, locale string) (ReleaseInfo, error) {
 	owner := c.repoOwner()
 	repo := c.repoName()
 	webBase := c.webBaseURL()
@@ -449,16 +449,34 @@ func (c *Client) checkLatestViaWebRedirect(ctx context.Context, currentVersion s
 
 	installerName := fmt.Sprintf("TejonMap-%s%s", latestVer, ExpectedInstallerSuffix)
 	encodedTag := url.PathEscape(rawTag)
+	notes, publishedAt := c.fetchWebReleaseNotes(ctx, locURL, currentVersion, locale)
 	return ReleaseInfo{
 		CurrentVersion:  NormalizeVersion(currentVersion),
 		LatestVersion:   latestVer,
 		UpdateAvailable: IsNewerVersion(currentVersion, rawTag),
+		ReleaseNotes:    notes,
+		PublishedAt:     publishedAt,
 		ReleaseURL:      locURL,
 		InstallerName:   installerName,
 		InstallerURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, installerName),
 		ChecksumsURL:    fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, ChecksumsAssetName),
 		ChecksumsSigURL: fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase, owner, repo, encodedTag, ChecksumsSigAssetName),
 	}, nil
+}
+
+func (c *Client) fetchWebReleaseNotes(ctx context.Context, pageURL, currentVersion, locale string) (notes, publishedAt string) {
+	if err := ValidateAllowedURL(pageURL); err != nil {
+		return "", ""
+	}
+	if err := ValidateReleasePageURL(pageURL, c.repoOwner(), c.repoName()); err != nil {
+		return "", ""
+	}
+	raw, status, err := c.fetchBoundedAsset(ctx, pageURL, "release page HTML", MaxAPIResponseBytes, currentVersion)
+	if err != nil || status != http.StatusOK || len(raw) == 0 {
+		return "", ""
+	}
+	htmlText := string(raw)
+	return ExtractReleaseNotesFromHTML(htmlText, locale), ExtractPublishedAtFromHTML(htmlText)
 }
 
 // ParseSHA256Sum finds the expected lowercase 64-hex SHA-256 digest for targetFilename

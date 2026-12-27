@@ -269,8 +269,7 @@ export const useAppStore = defineStore('app', () => {
     return (
       raw.includes('context canceled') ||
       raw.includes('download cancelled') ||
-      raw.includes('descarga cancelada') ||
-      raw.includes('abort')
+      raw.includes('descarga cancelada')
     )
   }
 

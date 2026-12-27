@@ -83,10 +83,13 @@ const parsedNotesLines = computed<Array<{ text: string; isBullet: boolean }>>(()
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'))
     .map((line) => {
-      if (line.startsWith('- ') || line.startsWith('* ') || line.startsWith('• ')) {
-        return { text: line.slice(2).trim(), isBullet: true }
-      }
-      return { text: line, isBullet: false }
+      const isBullet = line.startsWith('- ') || line.startsWith('* ') || line.startsWith('• ')
+      const clean = (isBullet ? line.slice(2).trim() : line)
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/\*([^*]+)\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+      return { text: clean, isBullet }
     })
 })
 
@@ -256,7 +259,7 @@ watch(
         <div
           v-else-if="!blockedByPolicy && !checking"
           data-testid="update-uptodate-panel"
-          class="rounded-lg border border-slate-200 bg-white px-4 py-3 text-slate-600"
+          class="space-y-2.5 rounded-lg border border-slate-200 bg-white px-4 py-3 text-slate-600"
         >
           <p v-if="checkResult">
             {{ t('updates.upToDateMessage', { version: `v${currentVersionDisplay}` }) }}
@@ -264,6 +267,23 @@ watch(
           <p v-else>
             {{ t('updates.notCheckedYet') }}
           </p>
+          <div
+            v-if="checkResult && parsedNotesLines.length > 0"
+            class="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3"
+          >
+            <p class="font-semibold text-tejon-navy">
+              {{ t('updates.releaseNotesTitle', { version: checkResult.latest_version }) }}
+            </p>
+            <ul
+              data-testid="update-release-notes"
+              class="mt-2 space-y-1 text-slate-700"
+            >
+              <li v-for="(item, idx) in parsedNotesLines" :key="idx" class="flex items-start gap-2">
+                <span v-if="item.isBullet" class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-tejon-emerald" />
+                <span class="leading-relaxed">{{ item.text }}</span>
+              </li>
+            </ul>
+          </div>
         </div>
 
         <!-- Portable mode informational note -->

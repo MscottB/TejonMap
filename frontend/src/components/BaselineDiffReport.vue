@@ -154,18 +154,23 @@ const hasViewDefNotComparedNote = computed(() =>
   props.report.notes?.includes('view_definitions_not_compared')
 )
 
+const copyError = ref<string | null>(null)
 async function copyHunk(rt: RoutineDiff): Promise<void> {
+  copyError.value = null
   const text = rt.hunks
     .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'remove' ? '-' : ' '} ${l.text}`)
     .join('\n')
   try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error(t('common.clipboardCopyFailed'))
+    }
     await navigator.clipboard.writeText(text)
     copiedRoutineKey.value = rt.key
     setTimeout(() => {
       if (copiedRoutineKey.value === rt.key) copiedRoutineKey.value = ''
     }, 1500)
   } catch {
-    // Ignore clipboard unavailability in headless tests
+    copyError.value = t('common.clipboardCopyFailed')
   }
 }
 
@@ -176,6 +181,9 @@ function toggleSeverityKpi(sev: 'breaking' | 'warning' | 'info' | ''): void {
 
 <template>
   <section data-testid="baseline-diff-report" class="space-y-4">
+    <p v-if="copyError" role="alert" data-testid="diff-copy-error" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+      {{ copyError }}
+    </p>
     <!-- Export & AI actions toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs shadow-xs">
       <div class="flex flex-wrap items-center gap-1.5">

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,10 +53,40 @@ type sqlExecutor interface {
 // Store manages the local SQLite database with transparent AES-256-GCM encryption
 // for sensitive metadata fields.
 type Store struct {
-	db     *sql.DB
-	tx     *sql.Tx
-	vault  *secrets.Vault
-	dbPath string
+	db       *sql.DB
+	tx       *sql.Tx
+	vault    *secrets.Vault
+	dbPath   string
+	writeSeq *atomic.Uint64
+}
+
+type trackedExecutor struct {
+	ex       sqlExecutor
+	writeSeq *atomic.Uint64
+}
+
+func (t trackedExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	res, err := t.ex.ExecContext(ctx, query, args...)
+	if err == nil && t.writeSeq != nil {
+		t.writeSeq.Add(1)
+	}
+	return res, err
+}
+
+func (t trackedExecutor) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.ex.QueryContext(ctx, query, args...)
+}
+
+func (t trackedExecutor) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return t.ex.QueryRowContext(ctx, query, args...)
+}
+
+// WriteSeq returns a monotonically increasing counter bumped on every successful write to the store.
+func (s *Store) WriteSeq() uint64 {
+	if s == nil || s.writeSeq == nil {
+		return 0
+	}
+	return s.writeSeq.Load()
 }
 
 // DBPath returns the filesystem path of the backing SQLite database, or empty for in-memory stores.
@@ -67,7 +98,7 @@ func (s *Store) exec() sqlExecutor {
 	if s.tx != nil {
 		return s.tx
 	}
-	return s.db
+	return trackedExecutor{ex: s.db, writeSeq: s.writeSeq}
 }
 
 func (s *Store) lockWrite() func() {
@@ -95,6 +126,9 @@ func (s *Store) withTx(ctx context.Context, opName string, fn func(ex sqlExecuto
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit %s: %w", opName, err)
 	}
+	if s.writeSeq != nil {
+		s.writeSeq.Add(1)
+	}
 	return nil
 }
 
@@ -111,12 +145,15 @@ func (s *Store) RunInTx(ctx context.Context, opName string, fn func(txStore *Sto
 		return fmt.Errorf("begin %s: %w", opName, err)
 	}
 	defer tx.Rollback()
-	txStore := &Store{db: s.db, tx: tx, vault: s.vault}
+	txStore := &Store{db: s.db, tx: tx, vault: s.vault, writeSeq: s.writeSeq}
 	if err := fn(txStore); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit %s: %w", opName, err)
+	}
+	if s.writeSeq != nil {
+		s.writeSeq.Add(1)
 	}
 	return nil
 }
@@ -165,7 +202,7 @@ func Open(dbPath string, vault *secrets.Vault) (*Store, error) {
 		}
 	}
 
-	s := &Store{db: db, vault: vault, dbPath: filePath}
+	s := &Store{db: db, vault: vault, dbPath: filePath, writeSeq: new(atomic.Uint64)}
 	if err := s.applyMigrations(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err

@@ -178,6 +178,10 @@ type Service struct {
 	accessEpoch uint64
 	accessCache map[string]*cachedAccessContext
 
+	reportMu            sync.Mutex
+	reportCache         *cachedReportDataset
+	reportDatasetBuilds atomic.Int64
+
 	updaterClient       *updater.Client
 	updateCancel        context.CancelFunc
 	updateInFlight      bool
@@ -319,10 +323,12 @@ func collectScanServerIDs(snaps []activeScanSnapshot) []string {
 // Shutdown cancels any in-flight scans and waits up to 5s for them to stop before returning.
 func (s *Service) Shutdown(ctx context.Context) {
 	s.clearLogbookCache()
+	s.clearReportCache()
 	snaps := s.snapshotAndCancelActiveWork()
 
 	defer func() {
 		s.clearLogbookCache()
+		s.clearReportCache()
 		s.storeMu.Lock()
 		wsStore := s.activeWSStore
 		s.activeWSStore = nil
@@ -973,6 +979,7 @@ func (s *Service) LockVault() error {
 		return errors.New("master passphrase is not enabled")
 	}
 	s.clearLogbookCache()
+	s.clearReportCache()
 	snaps := s.snapshotAndCancelActiveWork()
 	if timedOutIDs := waitActiveScans(context.Background(), snaps, activeWorkShutdownTimeout); len(timedOutIDs) > 0 {
 		s.consumeSingleScanOverridesOnLockTimeout(timedOutIDs)
@@ -981,6 +988,7 @@ func (s *Service) LockVault() error {
 	s.vault.Lock()
 	s.hasUnsavedChanges.Store(false)
 	s.clearLogbookCache()
+	s.clearReportCache()
 	return nil
 }
 

@@ -160,6 +160,27 @@ const exportSectionKeys = ref<ReportSectionKey[] | null>(null)
 let previewSeq = 0
 let docSeq = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let lastMetaKey = ''
+let lastPreviewKey = ''
+
+function currentMetaKey(): string {
+  return `${appStore.activeWorkspaceId}|${serversStore.catalogVersion}|${appStore.applicationsVersion}`
+}
+
+function previewAffectingKey(): string {
+  const { branding, ...rest } = request.value
+  const { csv_target: _csvTarget, format: _format, ...brandingRest } = branding
+  void _csvTarget
+  void _format
+  return JSON.stringify({
+    ...rest,
+    branding: {
+      ...brandingRest,
+      locale: locale.value,
+      redact_hosts: meta.value?.enforce_host_redaction ? true : branding.redact_hosts,
+    },
+  })
+}
 
 function normalizedPayload(formatOverride?: ReportFormat): ReportRequest {
   return {
@@ -196,6 +217,7 @@ async function loadMeta(): Promise<void> {
   try {
     const res = await api.getReportCatalogMeta()
     meta.value = res
+    lastMetaKey = currentMetaKey()
     if (res.enforce_host_redaction) {
       request.value = {
         ...request.value,
@@ -219,6 +241,7 @@ async function loadMeta(): Promise<void> {
 
 async function runPreview(): Promise<void> {
   if (!api.previewCustomReport) return
+  lastPreviewKey = previewAffectingKey()
   const seq = ++previewSeq
   loadingPreview.value = true
   error.value = null
@@ -253,6 +276,8 @@ async function loadHtmlDocument(): Promise<void> {
 }
 
 function scheduleRefresh(): void {
+  const nextKey = previewAffectingKey()
+  if (nextKey === lastPreviewKey) return
   if (debounceTimer) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => {
     void runPreview()
@@ -464,7 +489,9 @@ onMounted(() => {
   void loadMeta()
 })
 onActivated(() => {
-  void loadMeta()
+  if (!loadingMeta.value && (!meta.value || currentMetaKey() !== lastMetaKey)) {
+    void loadMeta()
+  }
 })
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer)

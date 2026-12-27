@@ -135,6 +135,7 @@ export const queriesEn: Record<QueriesKey, string> = {
   'bookmarks.onlyFavorites': '★ only',
   'bookmarks.allGroups': 'All ({count})',
   'bookmarks.ungrouped': 'Ungrouped',
+  'bookmarks.folderShowMore': '+{count} more in this folder (show more)',
   'bookmarks.expandAll': 'Expand all',
   'bookmarks.collapseAll': 'Collapse all',
   'bookmarks.renameGroupBtn': 'Rename group',
